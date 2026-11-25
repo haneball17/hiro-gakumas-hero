@@ -69,7 +69,8 @@
   "committed_at": "2026-11-16T15:04:58Z",
   "snapshot": { "...": "catalog.sqlite metadata 里 snapshot 那条，原样" },
   "tables": { "<表名>": { "sha256": "...", "rows": 1432, "bytes": 123456, "gz_bytes": 23456, "asset": "t.<表名>.<sha16>.jsonl.gz" } },
-  "all": { "asset": "all.jsonl.gz", "sha256": "<gz 文件的 sha256>", "bytes": 5700000 }
+  "all": { "asset": "all.jsonl.gz", "sha256": "<gz 文件的 sha256>", "bytes": 5700000 },
+  "requires_compat": 1
 }
 ```
 
@@ -79,20 +80,23 @@
 
 新工作流 `.github/workflows/master-publish.yml`：
 
-- 触发：push 到 main 且改了 `vendor/gakumas-player/scripts/fetch_master.py`；也能手动触发（可指定提交）。
-- 步骤：`fetch_master.py` 下载并构建 → 新脚本 `vendor/gakumas-player/scripts/pack_master.py` 从 `catalog.sqlite` 导出上面那组文件 → 建 Release `master-<提交前 12 位>`，上传全部文件（约 280 个表文件 + 整包 + manifest），不标 Latest → 全部传完后，更新固定的 Release `master-latest` 里的 `master-latest.json`（`{"commit", "manifest_url", "published_at"}`，`--clobber` 覆盖）。
-- 已经有同名 Release 且 manifest 一致就跳过（重跑不重复上传）。
+- 触发：push 到 main 且改了 `vendor/gakumas-player/scripts/fetch_master.py`、`build-master.py` 或 `pack_master.py`（格式或哈希方式变了也要重发）；也能手动触发（可指定提交）。手动指定的提交不是 main 上钉的那个时，只发 Release、不更新 `master-latest`。
+- 步骤：`fetch_master.py` 下载并构建 → 复算日程表哈希（见第 3 节）→ 新脚本 `vendor/gakumas-player/scripts/pack_master.py` 从 `catalog.sqlite` 导出上面那组文件 → 建 Release `master-v1-<提交前 12 位>`（`v1` 是数据包格式版本，和 manifest 的 `schema` 对应），上传全部文件（约 280 个表文件 + 整包 + manifest），不标 Latest → 全部传完后，更新固定的 Release `master-latest` 里的 `master-latest.json`（`{"commit", "manifest_url", "published_at"}`，`--clobber` 覆盖）。
+- 已经有同名 Release 且各表哈希都一致就跳过（重跑不重复上传；`snapshot` 里的构建耗时等字段每次都不同，不比）。
 - 权限只要 `contents: write`，GITHUB_TOKEN 建 Release 不需要额外的仓库设置。
 
 已有的 `master-update.yml`（每天开升级 PR）不变；升级 PR 合入 main 后，这个发布工作流接着跑。
 
-### 3. 日程按依赖表校验
+### 3. 日程按依赖表校验，加数据兼容号
 
 - 两份日程文件（`data/schedules/hif.json`、`hajime_nia.json`）新增 `master_tables`：`{"Produce": "<表 sha256>", "ProduceSetting": "...", "ProduceStepOpenLesson": "..."}`，值是用 edc305a 算出来的表哈希。`master_commit` 保留，只作「当时按哪一版核对的」说明，不再参与校验。
 - 校验改成：当前主数据里这几张表的哈希都等于 `master_tables` 里记的，才认这份日程；有一张不等就 `Unsupported`（和现在一样的报错路径）。
 - 表哈希的来源：`catalog.sqlite` 的 metadata 新增一条 `table_sha256`（`{表名: sha256}`），新构建 / 新组装的库都写；旧库没有这条时，当场从 records 算这几张表（都是小表）。
 - `bump_master.py` 不再改日程的 `master_commit`；它照旧比较上游这三张表的 YAML 有没有变，变了就让自动升级 PR 开成草稿、写明要人核对（这时还要人重算 `master_tables`）。
 - 实现时先核对 `hajime_nia.py` 实际依赖哪几张表；如果和 hif 不同，各自记各自的。
+- **哈希以 CI 构建的为准**：表哈希取决于 PyYAML 解析后的 JSON 文本，PyYAML 版本不同可能差一个字节。所以：构建主数据的地方都钉 `pyyaml==6.0.3`（`pyproject.toml` 的 play 组、`master-update.yml`、`master-publish.yml`）；一个共用函数算表哈希（日程校验、`pack_master.py`、`bump_master.py` 都调它）；`master-update.yml` 和 `master-publish.yml` 在构建完以后复算日程依赖的那几张表，和代码里的 `master_tables` 对不上就失败、不发布（升级 PR 里会直接看到）。
+- 日程对不上时的报错信息补一句怎么办：安装模式提示「到设置页更新游戏数据」，开发者模式提示跑 `fetch_master.py`。
+- **数据兼容号**：日程表之外，引擎读的其余几百张表如果改了结构，旧程序也可能出错。代码里加一个整数常量 `MASTER_COMPAT`（从 1 开始，只在「旧程序读新数据会出问题」时手动加一）；`pack_master.py` 把发布时 main 上的这个值写进 manifest 的 `requires_compat`；客户端的 `MASTER_COMPAT` 小于它就拒绝更新，原因同「需要新程序」。平时不改它，新数据照常能更新。
 
 ### 4. 数据放在哪：`HIRO_HOME/master`
 
@@ -104,7 +108,12 @@ HIRO_HOME/master/
   <提交>/manifest.json
 ```
 
-- `Catalog`、`master_ready()`、`sim_catalog_path()` 改成从一个「主数据目录」读，顺序是：环境变量 `GAKUMAS_MASTER_DIR` → `HIRO_HOME/master`（里面有 `current.json` 时）→ 仓库 `vendor/gakumas-player/data/master`（开发者现在的用法）。`gakumas_exam` 是引擎目录，不认识 `HIRO_HOME`，所以由 hiro 在启动时把找到的目录写进 `GAKUMAS_MASTER_DIR`，引擎只认这个环境变量。
+- `Catalog`、`master_ready()`、`sim_catalog_path()` 改成从一个「主数据目录」读，规则：
+  1. 设了环境变量 `GAKUMAS_MASTER_DIR` 就用它；
+  2. 否则看是不是**安装模式**：代码目录（仓库根）就是 `HIRO_HOME/src`（桌面版装出来的那份），是就用 `HIRO_HOME/master`；
+  3. 其余情况（开发者的仓库和各个 worktree）用仓库自己的 `vendor/gakumas-player/data/master`，和现在完全一样。即使默认 `HIRO_HOME` 下有 `master/`，开发者的 worktree 也不读它，各 worktree 钉的版本互不干扰，`master-update.yml` 的新旧对照测试也照旧读当前 checkout 的数据。
+- `gakumas_exam` 是引擎目录，不认识 `HIRO_HOME`，所以由 hiro 在启动时按上面的规则算出目录、写进 `GAKUMAS_MASTER_DIR`，引擎只认这个环境变量。
+- `hiro data update` 只在安装模式（或设了 `GAKUMAS_MASTER_DIR`）下写数据；开发者模式下运行它直接提示「开发环境用 fetch_master.py」。
 - `game.db`：指针里有 `game_db` 时用它；`HIRO_MASTER_DB` 仍然最优先。仓库里的 `cache/master/game.db` 只在开发者模式（数据在仓库目录）时用。
 - 每个版本一个目录：切换只改 `current.json`（先写临时文件再替换），上一版留着可以回退。保留当前版和上一版，更早的删掉。
 
@@ -121,7 +130,7 @@ HIRO_HOME/master/
 1. 读指针和 manifest，校验 `schema`。和当前版本相同就结束。
 2. **拒绝条件**（任何一条都不更新，返回白话原因）：
    - 有局在跑（`HIRO_HOME/jobs` 里有没结束的任务）：「正在打局，打完再更新」。
-   - 新版本里日程依赖的表和本机程序的 `master_tables` 对不上：「这次数据改了日程用到的表，要等初星助手程序更新」。
+   - 新版本里日程依赖的表和本机程序的 `master_tables` 对不上，或者 manifest 的 `requires_compat` 大于本机的 `MASTER_COMPAT`：「这次数据要新版初星助手程序」（后续怎么办见「待定」）。
 3. **算要下载什么**：本机当前库的 `table_sha256`（没有就当场算）对比 manifest。本机没有数据、加了 `--full`、或者要下载的表合计超过整包的一半，就下整包；否则只下变了的表。
 4. **下载并校验**：每个文件下载到临时位置，按 manifest 的 SHA256 校验，不对就重试一次，再不对就失败。
 5. **组装** `HIRO_HOME/master/<新提交>/catalog.sqlite.building`：按 `build-master.py` 的结构建表；没变的表从当前库整表拷过来，变了的表从下载的文件写入（payload 用 zlib 重新压缩）；按 `build-master.py` 的规则重建 `cards`；`metadata` 写 manifest 的 `snapshot` 和 `table_sha256`。最后逐表重算哈希，必须和 manifest 全部一致，再改名成 `catalog.sqlite`。
@@ -179,6 +188,17 @@ HIRO_HOME/master/
 6. **日程依赖的表变了就拒绝更新**，提示等程序更新；不做「数据新、日程旧」时的部分可用。
 7. **界面放在设置页「运行环境」里**，不新建插件。
 8. **更新完让后台服务退出重启**，不在服务进程里热替换主数据。
+9. **安装模式才用 `HIRO_HOME/master`**：判定规则是代码目录就是 `HIRO_HOME/src`；开发者的仓库和 worktree 一律读仓库里的数据，行为不变。
+10. **钉 `pyyaml==6.0.3`，表哈希以 CI 构建为准**，CI 复算日程表哈希，对不上就不发布。
+11. **加手动维护的数据兼容号 `MASTER_COMPAT`**，挡住「旧程序配新数据」；日程表之外的改动平时不拦。
+12. **发布细节**：Release 名带格式版本（`master-v1-<提交>`）；构建或打包脚本变了也重发；手动发非主线提交时不动 `master-latest`。
+
+## 待定（要用户决定）
+
+桌面版现在**没有任何更新程序的途径**：`app/bootstrap.go` 只在第一次安装时 `git clone` 一次，「重装运行环境」（`Bootstrap.Reset`）只删掉安装完成标记、重跑安装脚本，不拉新代码。所以「这次数据要新版程序」时，使用者没法自己解决，只能一直用旧数据。
+
+- 方案 A：这个项目不管，提示写「这次数据要新版初星助手程序，暂时继续用现在的数据」，程序更新另开一个项目做。
+- 方案 B：这个项目顺带做一个最小的「更新程序」：设置页一个按钮，`HIRO_HOME/src` 没有本地改动时拉到 main 最新、重跑安装脚本；有改动就不动并提示。
 
 ## 工作量
 
