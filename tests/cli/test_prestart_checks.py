@@ -29,7 +29,7 @@ def test_plan_for_another_idol_without_inventory_is_refused_before_confirm(run_c
     _plan(hiro_home)
     _code, env = run_cli("run", "start", kind, "--idol", KOTONE, "--difficulty", "master")
     assert env["ok"] is False and env["error"]["code"] == "no_plan"
-    assert "扫描" in env["error"]["hint"] and "自动出方案" in env["error"]["hint"]
+    assert "扫描" in env["error"]["hint"] and "自动生成方案" in env["error"]["hint"]
 
 
 def test_no_plan_is_refused_before_confirm(run_cli, hiro_home):
@@ -109,14 +109,14 @@ def test_write_refused_when_a_produce_finished_after_memory_scan(run_cli, hiro_h
                  produce_ended="2026-11-23 21:23:10")  # fmt: skip
     _code, env = run_cli("run", "start", "write-formation", "--scenario", "hajime")
     assert env["ok"] is False and env["error"]["code"] == "inventory_stale"
-    assert "scan-memories" in env["error"]["hint"] and "plan formation" in env["error"]["hint"]
+    assert "重扫回忆" in env["error"]["hint"] and "编成方案" in env["error"]["hint"]
 
 
 def test_write_refused_when_plan_is_older_than_memory_scan(run_cli, hiro_home):
     _write_setup(hiro_home, mem_scanned="2026-11-24 18:09:09", plan_created="2026-11-24 16:40:00")
     _code, env = run_cli("run", "start", "write-formation", "--scenario", "hajime")
     assert env["ok"] is False and env["error"]["code"] == "plan_stale"
-    assert "plan formation --idol i_card-fktn-3-000" in env["error"]["hint"]
+    assert "编成方案" in env["error"]["hint"]
 
 
 def test_write_allowed_when_scan_and_plan_are_fresh(run_cli, hiro_home):

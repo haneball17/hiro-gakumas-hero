@@ -11,13 +11,13 @@ from hiro.cli.store import KINDS, open_store
 from hiro.state.memory_slices import SLICES
 
 SCAN_HINT = {
-    "account": "还没读过首页数值：游戏停在首页时运行 hiro run start scan-account",
-    "idols": "还没扫描偶像卡：游戏停在首页时运行 hiro run start scan-idols",
-    "supports": "还没扫描支援卡：运行 hiro run start scan-supports",
-    "memories": "还没扫描回忆：运行 hiro run start scan-memories",
-    "affection": "还没扫描好感度（这一项的扫描还没做，先在游戏里看）",
-    "game_settings": "还没检查游戏设置：运行 hiro run start check-settings",
-    "formations": "还没读过编成位：游戏停在首页时运行 hiro run start scan-formations",
+    "account": "尚未读取首页数值，请前往「资料库 → 扫描」执行。",
+    "idols": "尚未扫描偶像卡，请前往「资料库 → 扫描」执行。",
+    "supports": "尚未扫描支援卡，请前往「资料库 → 扫描」执行。",
+    "memories": "尚未扫描回忆，请前往「资料库 → 扫描」执行。",
+    "affection": "尚未扫描好感度（该项暂未支持自动扫描）。",
+    "game_settings": "尚未检查游戏设置，请前往「资料库 → 扫描」执行。",
+    "formations": "尚未读取编成位，请前往「编成方案」点击「读取编成位」。",
 }
 
 logger = logging.getLogger(__name__)
@@ -196,7 +196,7 @@ def _contains(value, want) -> bool:
     return want is None or (value is not None and want.lower() in str(value).lower())
 
 
-@command("info summary", Risk.READ, "账号概况：首页数值（PLv / AP / ジュエル）和每类信息的数量、上次扫描时间。")
+@command("info summary", Risk.READ, "账号概况：首页数值（PLv / AP / 钻石）和每类信息的数量、上次扫描时间。")
 def _summary(args: dict) -> dict:
     st = open_store()
     kinds = {}

@@ -40,8 +40,8 @@ func (a *App) transcript(c *ui.Context) {
 	}).Grow(1).Padding(20, a.chatPad()).Gap(14).Children(func() {
 		if rows == 0 {
 			ui.Column(c).Margin(ui.Auto).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "想做什么？").FontSize(18).FontWeight(600).TextColor(kit.Ink)
-				ui.Text(c, "比如「帮我用月村手毬打一把初」，或者输入「/」看看插件能做什么。").FontSize(kit.FSmall).TextColor(kit.Ink3)
+				ui.Text(c, "需要处理哪项任务？").FontSize(18).FontWeight(600).TextColor(kit.Ink)
+				ui.Text(c, "输入指令（如「用月村手毬打一把初」），或键入 / 调用命令。").FontSize(kit.FSmall).TextColor(kit.Ink3)
 			})
 		}
 	})
@@ -59,7 +59,7 @@ func (a *App) thinking(c *ui.Context) {
 		for _, l := range a.tools {
 			toolLine(c, l)
 		}
-		ui.Text(c, "初星助手在想…").FontSize(kit.FSmall).TextColor(kit.Ink3)
+		ui.Text(c, "思考中…").FontSize(kit.FSmall).TextColor(kit.Ink3)
 	})
 }
 
@@ -133,23 +133,23 @@ func (a *App) confirmLine(c *ui.Context, card plugin.Card) {
 	text, col := "", kit.Ink3
 	switch status {
 	case "confirmed":
-		text = "已开始「" + summary + "」· 你点了「开始」"
+		text = "已确认开始：" + summary
 		if n := len(batchOf(card)); n > 1 {
-			text = fmt.Sprintf("已开始「%s」等 %d 项 · 你点了「全部开始」", summary, n)
+			text = fmt.Sprintf("已确认执行：%s 等 %d 项", summary, n)
 		}
 		if lv, _ := card["auto"].(string); lv != "" {
-			text = "已自动开始「" + summary + "」· 操作权限是「" + PermName[lv] + "」，不用确认"
+			text = "已自动开始：" + summary + "（" + PermName[lv] + "）"
 			if n := len(batchOf(card)); n > 1 {
-				text = fmt.Sprintf("已自动开始「%s」等 %d 项 · 操作权限是「%s」，不用确认", summary, n, PermName[lv])
+				text = fmt.Sprintf("已自动执行：%s 等 %d 项（%s）", summary, n, PermName[lv])
 			}
 		}
 	case "cancelled":
-		text = "已取消「" + summary + "」"
+		text = "已取消：" + summary
 	case "expired":
-		text = "「" + summary + "」的确认过期了，再说一次就行"
+		text = "确认已过期：" + summary
 	case "failed":
 		msg, _ := card["message"].(string)
-		text, col = "没能开始「"+summary+"」："+msg, kit.Bad
+		text, col = "启动失败："+summary+"（"+msg+"）", kit.Bad
 	default:
 		text = summary
 	}
@@ -165,7 +165,7 @@ func (a *App) nextCard(c *ui.Context, m *Message, card plugin.Card) {
 	label, _ := card["label"].(string)
 	say, _ := card["say"].(string)
 	if used, _ := card["used"].(bool); used || say == "" {
-		ui.Text(c, "已经说了「"+say+"」").FontSize(kit.FNote).TextColor(kit.Ink3)
+		ui.Text(c, "已发送："+say).FontSize(kit.FNote).TextColor(kit.Ink3)
 		return
 	}
 	if kit.Secondary(c, label).Key("next-"+m.ID).Label(label).Disabled(a.busy).Clicked() && !a.busy {
@@ -188,14 +188,14 @@ func (a *App) retryCard(c *ui.Context, m *Message, card plugin.Card) {
 		}
 	}
 	if used, _ := card["used"].(bool); used || len(args) == 0 {
-		ui.Text(c, "已重新发起「"+summary+"」").FontSize(kit.FNote).TextColor(kit.Ink3)
+		ui.Text(c, "已重试："+summary).FontSize(kit.FNote).TextColor(kit.Ink3)
 		return
 	}
 	busy, _ := card["sending"].(bool)
-	if kit.Secondary(c, "再试一次").Key("retry-"+m.ID).Label("再试一次").Disabled(busy).Clicked() && !busy {
+	if kit.Secondary(c, "重试").Key("retry-"+m.ID).Label("重试").Disabled(busy).Clicked() && !busy {
 		card["sending"] = true
 		// #108 review：发起成功了才算用掉；没发起成（CLI 报错）就留着这个按钮，玩家还能再点
-		a.runArgs("再试一次「"+summary+"」", args, func(ok bool) {
+		a.runArgs("重试「"+summary+"」", args, func(ok bool) {
 			delete(card, "sending")
 			if ok {
 				card["used"] = true
@@ -259,7 +259,7 @@ func (a *App) errorCard(c *ui.Context, m *Message, card plugin.Card) {
 					switch act {
 					case plugin.ActionSettings:
 						if kit.Secondary(c, "去设置").Key("err-settings-" + m.ID).Label("去设置").Clicked() {
-							a.OpenPanel("settings", "")
+							a.OpenPanel("settings", "model")
 						}
 					case plugin.ActionRetry:
 						if text == "" {
@@ -269,7 +269,7 @@ func (a *App) errorCard(c *ui.Context, m *Message, card plugin.Card) {
 							ui.Text(c, "已重新发送").FontSize(kit.FNote).TextColor(kit.Ink3)
 							continue
 						}
-						if kit.Secondary(c, "再试一次").Key("err-retry-"+m.ID).Label("再试一次").Disabled(a.busy).Clicked() && !a.busy {
+						if kit.Secondary(c, "重试").Key("err-retry-"+m.ID).Label("重试").Disabled(a.busy).Clicked() && !a.busy {
 							card["used"] = true
 							a.Send(text)
 						}

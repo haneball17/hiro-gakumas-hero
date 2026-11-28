@@ -34,7 +34,7 @@ func (a *App) welcome(c *ui.Context) {
 			hero(c, art)
 			ui.Column(c).Gap(6).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, WelcomeTitle).FontSize(22).FontWeight(700).TextColor(kit.Ink)
-				sub := "想打哪一局、查什么卡，直接说就行"
+				sub := "输入指令开始培育、查卡，或键入 / 调用命令"
 				if greet != "" {
 					sub = greet
 				}
@@ -53,7 +53,7 @@ func (a *App) welcome(c *ui.Context) {
 					}
 				})
 			}
-			ui.Text(c, "输入「/」看看插件能做什么 · ⌘N 新对话").FontSize(kit.FNote).TextColor(kit.Ink3)
+			ui.Text(c, "/ 命令列表 · ⌘N 新对话").FontSize(kit.FNote).TextColor(kit.Ink3)
 		})
 	})
 }

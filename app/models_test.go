@@ -92,7 +92,7 @@ func TestKeysArePerProviderAndOldDeepSeekKeyStays(t *testing.T) {
 	if env := a.jobEnv(); env[0] != "HIRO_LLM=off" {
 		t.Fatalf("no model env %v", env)
 	}
-	if _, err := a.Ask(context.Background(), nil, "hi"); err == nil || !strings.Contains(err.Error(), "选模型") {
+	if _, err := a.Ask(context.Background(), nil, "hi"); err == nil || !strings.Contains(err.Error(), "未选择模型") {
 		t.Fatalf("no model: %v", err)
 	}
 	if err := a.Save(Settings{Provider: "codex"}, "sk-x"); err == nil {

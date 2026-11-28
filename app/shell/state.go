@@ -269,7 +269,7 @@ func (a *App) hasModel() bool {
 }
 
 // NoModelText 是没配模型时的回答。
-const NoModelText = "还没配模型，初星助手现在只能做输入框上面那几件事，或者用「/」命令。到设置里配好模型，就可以直接说话了。"
+const NoModelText = "尚未配置 AI 模型，暂无法自由对话。可使用上方快捷按钮、/ 命令，或前往「设置 → AI 模型」配置。"
 
 // Send 发一句话：配了模型交给 agent，没配就提示。
 func (a *App) Send(text string) {
@@ -471,7 +471,7 @@ func safeAsk(ask Asker, ctx context.Context, hist []Turn, text, extra string, on
 	defer func() {
 		if r := recover(); r != nil {
 			log.Printf("对话助手出错：%v\n%s", r, debug.Stack())
-			reply, err = Reply{}, fmt.Errorf("对话助手内部出错了（%v）", r)
+			reply, err = Reply{}, fmt.Errorf("AI 助手内部异常（%v）", r)
 		}
 	}()
 	return ask(ctx, hist, text, extra, onTool)

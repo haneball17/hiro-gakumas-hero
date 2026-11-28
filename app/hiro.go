@@ -29,7 +29,7 @@ type Hiro struct {
 
 // errUpgrading 是更新运行环境期间所有调用的回复。
 func errUpgrading() Result {
-	return Result{Exit: 1, Error: &CliError{Code: "upgrading", Message: "正在更新运行环境", Hint: "等更新做完（几分钟）再试"}}
+	return Result{Exit: 1, Error: &CliError{Code: "upgrading", Message: "正在更新运行环境", Hint: "请等待更新完成后重试"}}
 }
 
 // 信封类型在 hiroapi 包（界面子包也用）；这里留别名，老代码不用改。
@@ -138,8 +138,8 @@ func (h *Hiro) run(ctx context.Context, args []string, stdin []byte) Result {
 	case errors.As(err, &ee):
 		exit = ee.ExitCode()
 	default:
-		return Result{Exit: -1, Error: &CliError{Code: "hiro_missing", Message: "找不到 hiro 工具层：" + err.Error(),
-			Hint: "打开设置 → 环境，重新安装；开发时设 HIRO_CLI"}}
+		return Result{Exit: -1, Error: &CliError{Code: "hiro_missing", Message: "未找到运行环境核心组件：" + err.Error(),
+			Hint: "请前往「设置 → 运行环境」重装运行环境"}}
 	}
 	// 信封是最后一行 JSON（--follow 之类会先打印事件行）
 	lines := strings.Split(strings.TrimSpace(stdout.String()), "\n")
@@ -150,7 +150,7 @@ func (h *Hiro) run(ctx context.Context, args []string, stdin []byte) Result {
 			msg = strings.TrimSpace(stdout.String())
 		}
 		return Result{Exit: exit, Error: &CliError{Code: "bad_output", Message: badOutputMessage(msg),
-			Hint: "运行 hiro doctor 检查环境"}}
+			Hint: "请前往「设置 → 运行环境」检查环境"}}
 	}
 	r.Exit = exit
 	if r.OK && exit == PendingExit {
@@ -171,13 +171,13 @@ func badOutputMessage(msg string) string {
 		lines := strings.Split(strings.TrimSpace(msg), "\n")
 		last := strings.TrimSpace(lines[len(lines)-1])
 		if last != "" {
-			return "hiro 工具层出错了：" + last
+			return "运行环境异常：" + last
 		}
 	}
 	if len(msg) > 2000 { // 先认 traceback 再截断（#174 review：长 traceback 截掉开头那行就认不出了）
 		msg = msg[len(msg)-2000:]
 	}
-	return "hiro 工具层输出看不懂：" + msg
+	return "运行环境输出异常：" + msg
 }
 
 func exists(p string) bool {

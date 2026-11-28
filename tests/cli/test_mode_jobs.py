@@ -84,9 +84,9 @@ def test_daily_shop_items_only_with_shop_on(hiro_home):
 def test_daily_summary_lists_spending(hiro_home):
     """确认摘要写出会花什么；不买不抽也写明（CodeRabbit #122）。"""
     s = KINDS["daily"].summary({})
-    assert "商店不买" in s and "硬币扭蛋不抽" in s
+    assert "金币商店：不买" in s and "硬币扭蛋：不抽" in s
     s = KINDS["daily"].summary({"shop": "all", "shop_ap": "retry", "coin_gacha": "friend:2"})
-    assert "能买的都买" in s and "再挑战券" in s and "友情 2 次" in s and "花硬币" in s
+    assert "金币商店：全部" in s and "再挑战券" in s and "硬币扭蛋：友情 2 次" in s
     s = KINDS["daily"].summary({"items": "presents", "shop": "all"})
     assert "商店" not in s and "扭蛋" not in s
 

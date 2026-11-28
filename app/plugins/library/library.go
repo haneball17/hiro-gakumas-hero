@@ -38,12 +38,12 @@ func sliceLine(sl map[string]any) string {
 	if total == 0 {
 		return ""
 	}
-	out := fmt.Sprintf("按片：%d 片里全读过 %d 片", int(total), int(done))
+	out := fmt.Sprintf("分组覆盖：已全扫 %d/%d 组", int(done), int(total))
 	if o, _ := sl["oldest"].(string); o != "" {
 		out += " · 最旧 " + shortDate(o)
 	}
 	if p, _ := sl["pending"].([]any); len(p) > 0 {
-		out += fmt.Sprintf(" · 待补 %d 片", len(p))
+		out += fmt.Sprintf(" · 待补 %d 组", len(p))
 	}
 	return out
 }
@@ -70,10 +70,10 @@ func New() *plugin.Plugin {
 		Icon:  kit.IcBook,
 		Tools: []string{"info summary", "info supports", "info memories", "info idols", "info affection", "info formations", "info game-settings", "catalog search", "catalog get", "catalog supports", "catalog sync"},
 		Commands: []plugin.Command{
-			{Name: "资料库", Hint: "看支援卡、回忆、偶像卡"},
-			{Name: "扫描", Hint: "扫描支援卡 / 回忆 / 偶像卡 / 首页数值", Route: "scan"},
+			{Name: "资料库", Hint: "查看支援卡、回忆与偶像卡"},
+			{Name: "扫描", Hint: "扫描卡片、回忆与账号概况", Route: "scan"},
 			// 设计 5.7 / D7：对话里「/全收集」发起一键全收集（同样出确认卡）
-			{Name: "全收集", Hint: "一键全收集：首页数值、偶像卡、支援卡、编成、回忆按顺序扫一遍", Run: func(h plugin.Host) {
+			{Name: "全收集", Hint: "按顺序扫描账号概况、偶像卡、支援卡、编成与回忆", Run: func(h plugin.Host) {
 				h.RunArgs("一键全收集", []string{"run", "start", "collect-all"})
 			}},
 		},
@@ -85,7 +85,7 @@ func New() *plugin.Plugin {
 		Panel:    func(c *ui.Context, h plugin.Host, route string) { s.panel(c, h, route) },
 		Greeting: s.greeting,
 		Starters: func(plugin.Host) []plugin.Starter {
-			return []plugin.Starter{{Label: "看看我的 SSR 支援卡", Sub: "按属性、等级、突破列出来", Say: "我有哪些 SSR 支援卡？", Icon: kit.IcBook}}
+			return []plugin.Starter{{Label: "查看 SSR 支援卡", Sub: "按属性、等级与突破汇总", Say: "我有哪些 SSR 支援卡？", Icon: kit.IcBook}}
 		},
 		ContextTitle: "账号和库存",
 		Context:      func(ctx context.Context, h plugin.Host) string { return summaryContext(ctx, h) },
@@ -159,7 +159,7 @@ func (s *state) infoCard(c *ui.Context, h plugin.Host, card plugin.Card) {
 			kit.Note(c, sliceLine(sl))
 		}
 		if len(items) == 0 {
-			kit.Note(c, or(hint, "没有符合的"))
+			kit.Note(c, or(hint, "暂无匹配结果"))
 			return
 		}
 		shown := items
@@ -170,7 +170,7 @@ func (s *state) infoCard(c *ui.Context, h plugin.Host, card plugin.Card) {
 			s.row(c, h, kind, it)
 		}
 		if len(items) > len(shown) {
-			if kit.Ghost(c, fmt.Sprintf("看全部 %d 条 ›", len(items))).Key("all-" + kind).Clicked() {
+			if kit.Ghost(c, fmt.Sprintf("查看全部 %d 条 ›", len(items))).Key("all-" + kind).Clicked() {
 				h.OpenPanel("library", kind)
 			}
 		}
@@ -191,7 +191,7 @@ func choiceCard(c *ui.Context, h plugin.Host, card plugin.Card) {
 				name, title, chara, rarity, plan, art := idolLabel(h, it)
 				unknown := name == id // 卡名还没查到：不给看编号、不让选（CodeRabbit #79）
 				if unknown {
-					name, chara, title = "卡名还在查", "卡名还在查…", ""
+					name, chara, title = "加载中", "加载中…", ""
 				}
 				sel := picked == id
 				b := ui.ButtonBase(c).Key("pick-"+id).Label("选"+name).Width(132).Padding(10).Radius(kit.R12).
@@ -227,9 +227,9 @@ func choiceCard(c *ui.Context, h plugin.Host, card plugin.Card) {
 			}
 		})
 		if done {
-			kit.Note(c, "已选好，接着去开局。")
+			kit.Note(c, "已选择，准备继续。")
 		} else if busy {
-			kit.Note(c, "等这条回复说完再选。")
+			kit.Note(c, "请等待当前回复完成。")
 		}
 	})
 }
@@ -383,7 +383,7 @@ func supportRow(c *ui.Context, h plugin.Host, it map[string]any) {
 	art := common.Shared.Sprite(h, "support-"+id)
 	e := common.Shared.Get(h, id)
 	ja := str(it, "name")
-	name := or(ja, "（没认出）")
+	name := or(ja, "未识别")
 	if e != nil && e.Name != "" {
 		name = e.Name // 资料库的中文名（11-22：资源站的信息用上，先加中文）；日文原名跟在后面
 	}
@@ -420,7 +420,7 @@ func memoryRow(c *ui.Context, h plugin.Host, it map[string]any) {
 	}
 	id := str(it, "card_id")
 	ja := str(it, "card")
-	name := or(ja, "（没认出）")
+	name := or(ja, "未识别")
 	art := ""
 	e := common.Shared.Get(h, id)
 	if e != nil {
@@ -463,7 +463,7 @@ func settingWrong(it map[string]any) bool {
 
 func settingRow(c *ui.Context, it map[string]any) {
 	state := str(it, "state")
-	col, text := kit.Ink3, "读不到"
+	col, text := kit.Ink3, "未读取"
 	if state != "" {
 		col, text = kit.Good, state
 		if settingWrong(it) {
@@ -505,7 +505,7 @@ func (s *state) load(h plugin.Host, kind string, force bool) *listing {
 
 func (s *state) tabs(c *ui.Context, h plugin.Host, route string) {
 	ui.Row(c).Gap(6).Wrap().Children(func() {
-		for _, t := range [][2]string{{"", "概况"}, {"supports", "支援卡"}, {"memories", "回忆"}, {"idols", "偶像卡"}, {"search", "搜资料库"}, {"scan", "扫描"}} {
+		for _, t := range [][2]string{{"", "概况"}, {"supports", "支援卡"}, {"memories", "回忆"}, {"idols", "偶像卡"}, {"search", "搜索"}, {"scan", "扫描"}} {
 			b := ui.Button(c, t[1]).Key("tab-"+t[0]).FontSize(kit.FNote).Padding(4, 10).Radius(99)
 			if t[0] == route {
 				b = b.Background(kit.BrandT).TextColor(kit.WarnInk).Border(kit.Hair, kit.Warn)
@@ -560,7 +560,7 @@ func (s *state) listPanel(c *ui.Context, h plugin.Host, kind string) {
 		kit.Note(c, line)
 	}
 	if len(l.Items) == 0 {
-		kit.Note(c, or(l.Hint, "还没扫描过；到「扫描」里扫一次。"))
+		kit.Note(c, or(l.Hint, "尚未扫描，请前往「扫描」标签执行。"))
 		return
 	}
 	if kind == "game_settings" {
@@ -587,29 +587,29 @@ func (s *state) settingsFix(c *ui.Context, h plugin.Host, items []map[string]any
 		return
 	}
 	ui.Row(c).Gap(10).AlignItems(ui.Center).Padding(6, 0).Children(func() {
-		kit.Note(c, fmt.Sprintf("%d 项不对（%s）：开局会多弹几个设置框。游戏停在首页时可以让初星助手改好。", len(wrong), strings.Join(wrong, "、"))).Shrink(1)
+		kit.Note(c, fmt.Sprintf("%d 项未开启（%s），可能影响自动跳过。游戏停在首页时可自动修正。", len(wrong), strings.Join(wrong, "、"))).Shrink(1)
 		ui.Spacer(c)
-		if kit.Primary(c, "一键改好").Key("settings-fix").Label("一键改好").Clicked() {
-			h.RunArgs("把游戏设置改好", []string{"run", "start", "check-settings", "--fix"})
+		if kit.Primary(c, "一键修正").Key("settings-fix").Label("一键修正").Clicked() {
+			h.RunArgs("修正游戏设置", []string{"run", "start", "check-settings", "--fix"})
 		}
 	})
 }
 
 var scans = [][3]string{
-	{"scan-supports", "扫描支援卡", "翻一遍支援卡列表，记下等级和突破。"},
-	{"scan-memories", "扫描回忆", "翻一遍回忆列表，记下技能卡、参数和能力；设置里开了「回忆按片扫描」时只补扫新回忆。"},
-	{"scan-idols", "扫描偶像卡", "记下持有的偶像卡。"},
-	{"scan-account", "读首页数值", "PLv、AP、钻石。"},
-	{"check-settings", "检查游戏设置", "快进、跳过演出那几项开没开。"},
+	{"scan-supports", "扫描支援卡", "读取支援卡等级与突破"},
+	{"scan-memories", "扫描回忆", "读取技能卡、属性与能力（开启增量扫描时仅补扫新增）"},
+	{"scan-idols", "扫描偶像卡", "读取已持有偶像卡"},
+	{"scan-account", "读取首页数值", "读取 PLv、AP 与钻石"},
+	{"check-settings", "检查游戏设置", "检查快进与跳过演出等开关"},
 }
 
 func (s *state) scanPanel(c *ui.Context, h plugin.Host) {
-	kit.Note(c, "扫描会操作游戏（只看画面、翻列表，不改东西）。点了会在对话里出确认卡。")
-	// 设计 5.7：一键全收集（首页数值 → 偶像卡 → 支援卡 → 编成 → 回忆 12 片全读），放在最上面
+	kit.Note(c, "扫描仅读取游戏画面，不修改数据。")
+	// 设计 5.7：一键全收集（首页数值 → 偶像卡 → 支援卡 → 编成 → 回忆 12 组全读），放在最上面
 	ui.Row(c).Gap(10).AlignItems(ui.Center).Padding(8, 0).BorderColor(kit.Line).BorderWidth(0, 0, kit.Hair, 0).Children(func() {
 		ui.Column(c).Gap(2).Shrink(1).Children(func() {
 			ui.Text(c, "一键全收集").FontSize(kit.FSmall).FontWeight(600).TextColor(kit.Ink)
-			kit.Note(c, "首页数值、偶像卡、支援卡、编成、回忆（全读）按顺序扫一遍，约半小时；中途能停，扫完的照样入库。")
+			kit.Note(c, "按顺序扫描首页数值、偶像卡、支援卡、编成与回忆（约 30 分钟，支持中途停止并保留已扫结果）。")
 		})
 		ui.Spacer(c)
 		if kit.Primary(c, "一键全收集").Key("scan-collect-all").Label("一键全收集").Clicked() {
@@ -623,16 +623,15 @@ func (s *state) scanPanel(c *ui.Context, h plugin.Host) {
 				kit.Note(c, sc[2])
 			})
 			ui.Spacer(c)
-			if kit.Secondary(c, sc[1]).Key("scan-" + sc[0]).Label(sc[1]).Clicked() {
+			if kit.Secondary(c, "开始扫描").Key("scan-" + sc[0]).Label(sc[1]).Clicked() {
 				h.RunArgs(sc[1], []string{"run", "start", sc[0]})
 			}
-			kit.Note(c, sc[2]).Shrink(1)
 		})
 	}
 }
 
 func (s *state) searchPanel(c *ui.Context, h plugin.Host) {
-	in := ui.SearchField(c, &s.query).Placeholder("搜卡名或效果，例如 好调、尤里卡")
+	in := ui.SearchField(c, &s.query).Placeholder("搜索卡名或效果，如 好调、尤里卡")
 	if in.Submitted() && strings.TrimSpace(s.query) != "" {
 		q := strings.TrimSpace(s.query)
 		s.searched = q
@@ -645,7 +644,7 @@ func (s *state) searchPanel(c *ui.Context, h plugin.Host) {
 		})
 	}
 	if s.searched != "" && len(s.results) == 0 {
-		kit.Note(c, "没搜到「"+s.searched+"」。资料库没同步时先到设置里同步一次。")
+		kit.Note(c, "未找到「"+s.searched+"」。如资料库未同步，请先到「设置 → 运行环境」更新。")
 	}
 	for i, it := range s.results {
 		ui.Column(c).Key(fmt.Sprintf("res-%d", i)).Gap(2).Padding(6, 0).BorderColor(kit.Line).BorderWidth(0, 0, kit.Hair, 0).Children(func() {

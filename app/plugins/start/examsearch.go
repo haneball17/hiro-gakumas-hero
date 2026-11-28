@@ -22,7 +22,7 @@ type examRound struct {
 }
 
 var examRounds = map[string][]examRound{
-	"hajime": {{"mid1", "中間試験", true}, {"final", "最終試験", true}, {"lesson", "练习课", true}},
+	"hajime": {{"mid1", "中间考试", true}, {"final", "最终考试", true}, {"lesson", "练习课", true}},
 	"nia":    {{"mid1", "第 1 场试镜", false}, {"mid2", "第 2 场试镜", false}, {"final", "最终试镜", false}},
 	"hif-q":  {{"q1", "选拔第 1 场", false}, {"q2", "选拔第 2 场", false}, {"q3", "选拔第 3 场", false}},
 	"hif-m":  {{"r1", "本战 R1", true}, {"r2", "本战 R2", true}},
@@ -129,13 +129,13 @@ func (ss *searchState) draw(c *ui.Context, h plugin.Host, groups []string) {
 	for _, group := range groups {
 		ss.drawGroup(c, group)
 	}
-	note := "快速：每步不到 1 秒。搜索：更准，每步约 5 秒。搜索缺东西或出错时那一步自动用快速。"
+	note := "快速：<1s/步；搜索：更准但约 5s/步，异常自动回退快速。"
 	for _, group := range groups {
 		if group == "hif-m" {
-			note = "快速：每步不到 1 秒。搜索：更准，每步约 5 秒（H.I.F 本战约 15 秒，多占约 600 MB 内存，内存紧时模拟器可能被系统关掉）。搜索缺东西或出错时那一步自动用快速。"
+			note = "快速：<1s/步；搜索：本战约 15s/步（多占约 600MB 内存），异常自动回退快速。"
 		}
 		if group == "nia" {
-			note += "N.I.A 的搜索还在验证，缺省都是快速。"
+			note += " N.I.A 搜索仍在验证中，默认快速。"
 		}
 	}
 	kit.Note(c, note)

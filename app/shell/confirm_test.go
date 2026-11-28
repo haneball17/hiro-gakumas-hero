@@ -39,13 +39,13 @@ func lastCards(a *App) []plugin.Card {
 
 func TestConfirmCardShowsExplanationAndStarts(t *testing.T) {
 	a, run, call, tt := confirmApp(t, 4102444800)
-	for _, s := range []string{"开一局 初", "月村手毬 · 普通", "沿用编成方案", "会操作游戏 · 用掉 1 次培育", "等你确认", "先不"} {
+	for _, s := range []string{"开一局 初", "月村手毬 · 普通", "沿用编成方案", "会操作游戏 · 用掉 1 次培育", "待确认", "取消"} {
 		if !tt.HasText(s) {
 			t.Errorf("确认卡没有 %q：%q", s, tt.Texts())
 		}
 	}
 	snap(t, tt, "confirm-waiting")
-	if err := tt.Click("开始"); err != nil {
+	if err := tt.Click("确认开始"); err != nil {
 		t.Fatal(err)
 	}
 	run.Drain()
@@ -61,7 +61,7 @@ func TestConfirmCardShowsExplanationAndStarts(t *testing.T) {
 	if cards[len(cards)-1]["type"] != "run" || cards[len(cards)-1]["jobId"] != "j7" {
 		t.Errorf("没加对局卡：%+v", cards)
 	}
-	if tt.HasText("先不") {
+	if tt.HasText("取消") {
 		t.Error("确认过的卡不该还有按钮")
 	}
 	// 再按 Enter 不会再确认一次
@@ -106,7 +106,7 @@ func TestEnterWithTextSendsInsteadOfConfirming(t *testing.T) {
 
 func TestExpiredConfirmShowsExpired(t *testing.T) {
 	_, run, call, tt := confirmApp(t, float64(fixedNow.Unix()-10))
-	if !tt.HasText("「初」的确认过期了，再说一次就行") || tt.HasText("先不") {
+	if !tt.HasText("确认已过期：初") || tt.HasText("取消") {
 		t.Errorf("过期显示：%q", tt.Texts())
 	}
 	tt.Key(0, ui.KeyEnter)

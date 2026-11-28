@@ -71,7 +71,7 @@ def _precheck(a: dict) -> None:
         from hiro.cli.home import hiro_home
 
         if not paths.plan_path(hiro_home()).is_file():
-            raise CliError("no_plan", "还没有编成方案，没东西可写", "先出一份：hiro plan formation --idol <偶像卡编号>")
+            raise CliError("no_plan", "尚未生成编成方案", "请先前往「编成方案」页生成方案")
         if not a.get("dry_run"):
             try:
                 plan = json.loads(paths.plan_path(hiro_home()).read_text(encoding="utf-8"))
@@ -151,8 +151,6 @@ def _check_memory_freshness(plan_path: Path, home: Path) -> None:
         scanned_ts = datetime.strptime(scanned, "%Y-%m-%d %H:%M:%S").timestamp()
     except ValueError:
         return
-    idol = (plan.get("idol") or {}).get("idol_card_id") or "<偶像卡编号>"
-    replan = f"重新出方案：hiro plan formation --idol {idol}；再写编成"
     played = []
     for p in jobs_dir(home).glob("*/job.json"):
         try:
@@ -164,14 +162,14 @@ def _check_memory_freshness(plan_path: Path, home: Path) -> None:
     if played:
         raise CliError(
             "inventory_stale",
-            f"回忆库存是 {scanned} 扫的，之后又打完了 {len(played)} 局培育（每局会多一份回忆，列表位置变了）",
-            f"先重扫回忆：hiro run start scan-memories；{replan}",
+            f"回忆库存扫描于 {scanned}，之后已完成 {len(played)} 局培育（列表位置已变化）",
+            "请先在「资料库 → 扫描」重扫回忆，并在「编成方案」页重新生成方案",
         )
     if (plan.get("created") or "") < scanned:
         raise CliError(
             "plan_stale",
-            f"编成方案是 {plan.get('created') or '?'} 出的，之后回忆库存重扫过（{scanned}），方案里记的位置是旧的",
-            replan,
+            f"当前编成方案早于最新回忆扫描（{scanned}），列表位置已过期",
+            "请前往「编成方案」页重新生成方案",
         )
 
 
@@ -280,8 +278,8 @@ def _check_formation_plan(a: dict) -> None:
             if e.code == "no_inventory":
                 raise CliError(
                     "no_plan",
-                    "这张卡在这个模式还没有开局编成方案，也没有支援卡和回忆的库存，出不了方案",
-                    "先扫描支援卡和回忆（hiro run start scan-supports / scan-memories），开局时会按社区攻略自动出方案",
+                    "尚无编成方案，且缺少支援卡与回忆库存",
+                    "请先前往「资料库 → 扫描」扫描支援卡与回忆，开局时将自动生成方案",
                 ) from None
             raise
         name = (plan.get("idol") or {}).get("name") or idol
@@ -377,25 +375,24 @@ def _prepare_in_job(a: dict, home: Path, plan: dict, kind: str, todo: list[str],
             if picked:
                 fp.save_plan(home, dict(base, **{w: dict(base.get(w) or {}, set=n) for w, n in picked.items()}), kind)
                 steps.append(
-                    "把编成方案写进"
+                    "自动写入"
                     + "、".join(
-                        f"{label[w]}编成 {n} 号（{'都满了，覆盖初星助手之前写过的' if w in reused else '空着的'}）"
-                        for w, n in picked.items()
+                        f"{label[w]}编成 {n} 号（{'复用助手位' if w in reused else '空位'}）" for w, n in picked.items()
                     )
                 )
             if given:  # 号定了、还没写进去的那几样（含玩家同意覆盖的）也写在确认卡上（#192 review）
-                steps.append("把编成方案写进" + "、".join(where(w) for w in given))
+                steps.append("自动写入" + "、".join(where(w) for w in given))
             if unread:
                 steps.append(
-                    f"先读一遍{_MODE_NAME.get(kind, kind)}的{'、'.join(label[w] for w in unread)}编成位，挑空着的把编成方案写进去"
+                    f"先读取{_MODE_NAME.get(kind, kind)}的{'、'.join(label[w] for w in unread)}编成位并选用空位写入"
                 )
         else:
-            steps.append(f"先读一遍{_MODE_NAME.get(kind, kind)}的编成位，挑空着的把编成方案写进去")
+            steps.append(f"先读取{_MODE_NAME.get(kind, kind)}的编成位并选用空位写入")
     elif left := fp.unwritten(plan, kind, todo):
         # 编成号是沿用的：只有那个位是空的、或者是初星助手自己写过的，才自动写；玩家自己的编成照旧让玩家确认覆盖（CodeRabbit #95）
         if not all(writable(w) for w in left):
             return False
-        steps.append("把编成方案写进" + "、".join(where(w) for w in left))
+        steps.append("自动写入" + "、".join(where(w) for w in left))
     if not steps:
         return False
     if "memory" in missing or "memory" in fp.unwritten(plan, kind, todo):
@@ -405,9 +402,7 @@ def _prepare_in_job(a: dict, home: Path, plan: dict, kind: str, todo: list[str],
         _check_memory_freshness(paths.plan_path(home), home)
     a["prepare"] = True
     a["prepare_what"] = ",".join(todo)
-    a["prepare_note"] = "；".join(steps) + (
-        "（写完回读核对）" if agreed else "（只写空着的或初星助手自己写过的编成位，写完回读核对）"
-    )
+    a["prepare_note"] = "；".join(steps) + ("，写后自动核对" if agreed else "；仅写入空位或助手位，写后自动核对")
     # 玩家点名的号（这次真要写的）照样传给任务：任务开始时方案改用这个号，确认卡和任务用同一个号（#192 CodeRabbit：
     # 点名的是空位 / 初星助手写过的号时，原来把 overwrite 删了，任务读磁盘上的旧号开局）。要不要靠同意才能写，
     # 由 prepare_start 按方案号核对；确认卡说明里「你同意覆盖」只写给 agreed 里的

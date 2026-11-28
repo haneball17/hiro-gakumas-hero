@@ -26,12 +26,12 @@ func (a *App) inputBox(c *ui.Context) {
 	{
 		ui.Column(c).Gap(6).Padding(10, 10, 8, 16).Radius(kit.R20).Background(kit.CardBg).Border(kit.Hair, kit.LineStr).
 			Shadow(0, 4, 18, 0, ui.RGBA(0, 0, 0, 0.04)).Children(func() {
-			ph := "说点什么，或者输入「/」用插件"
+			ph := "输入指令，或键入 / 调用命令"
 			if _, w := a.latestWaiting(); w != nil {
-				ph = "回复，或者直接点上面的「开始」"
+				ph = "输入回复，或点击上方「确认开始」"
 			}
 			if !a.hasModel() {
-				ph = "先到设置里配一个模型，才能直接说话；现在可以用「/」命令"
+				ph = "未配置模型，可使用 / 命令（前往「设置 → AI 模型」配置）"
 			}
 			ui.TextAreaBase(c, &a.input).Lines(1, 6).AutoFocus().Placeholder(ph).FontSize(kit.FBody).TextColor(kit.Ink).Padding(5, 0).
 				Label("输入框").OnTextKey(func(k ui.TextKey) bool {
@@ -92,7 +92,7 @@ func (a *App) palette(c *ui.Context) {
 	cmds := a.reg.Commands(strings.TrimSpace(a.input))
 	ui.Column(c).Gap(2).Padding(6).Radius(kit.R12).Background(kit.CardBg).Border(kit.Hair, kit.Line).Shadow(0, 6, 20, 0, ui.RGBA(0, 0, 0, 0.06)).Children(func() {
 		if len(cmds) == 0 {
-			ui.Text(c, "没有这个命令").FontSize(kit.FNote).TextColor(kit.Ink3).Padding(6, 8)
+			ui.Text(c, "未找到匹配命令").FontSize(kit.FNote).TextColor(kit.Ink3).Padding(6, 8)
 			return
 		}
 		for _, r := range cmds {

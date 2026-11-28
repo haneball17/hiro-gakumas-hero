@@ -66,14 +66,14 @@ func TestReadAutoStartsUnderDefault(t *testing.T) {
 	if card["status"] != "confirmed" || card["auto"] != PermRead {
 		t.Errorf("卡 %+v", card)
 	}
-	if all := strings.Join(tt.Texts(), "\n"); !strings.Contains(all, "自动开始") || !strings.Contains(all, "允许读操作") {
+	if all := strings.Join(tt.Texts(), "\n"); !strings.Contains(all, "自动开始") || !strings.Contains(all, "低风险自动") {
 		t.Errorf("没写明是按权限自动开始的：%q", tt.Texts())
 	}
 }
 
 func TestAskLevelAlwaysWaits(t *testing.T) {
 	_, _, call, tt := permApp(t, PermAsk, ConfirmCard(accessPending("p1", "scan-memories", "read")))
-	if call.called("confirm p1") || !tt.HasText("先不") {
+	if call.called("confirm p1") || !tt.HasText("取消") {
 		t.Errorf("总是询问时不该自动开始：%v", call.calls)
 	}
 }
@@ -239,7 +239,7 @@ func composerPermApp(t *testing.T, level string, confirmed bool) (*App, *ui.Test
 
 func TestComposerShowsCurrentPermission(t *testing.T) {
 	_, tt, _ := composerPermApp(t, "", false)
-	if !tt.HasText("允许读操作") {
+	if !tt.HasText("低风险自动") {
 		t.Fatalf("输入框里应看得到当前档位：%q", tt.Texts())
 	}
 }
@@ -250,14 +250,14 @@ func TestComposerSwitchesPermission(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if err := tt.Click("允许读写操作"); err != nil {
-		t.Fatalf("菜单里没有「允许读写操作」：%v %q", err, tt.Texts())
+	if err := tt.Click("仅开局确认"); err != nil {
+		t.Fatalf("菜单里没有「仅开局确认」：%v %q", err, tt.Texts())
 	}
 	tt.Frame()
 	if len(*saved) != 1 || (*saved)[0] != PermReadWrite {
 		t.Fatalf("应存成 readwrite：%v", *saved)
 	}
-	if !tt.HasText("允许读写操作") {
+	if !tt.HasText("仅开局确认") {
 		t.Errorf("换档后输入框里应显示新档位：%q", tt.Texts())
 	}
 }
@@ -268,12 +268,12 @@ func TestComposerAllowAllAsksOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	_ = tt.Click("允许所有行为")
+	_ = tt.Click("全自动")
 	tt.Frame()
-	if len(*saved) != 0 || !tt.HasText("确定允许所有行为？") {
-		t.Fatalf("第一次切到允许所有行为要先二次确认：%v %q", *saved, tt.Texts())
+	if len(*saved) != 0 || !tt.HasText("确认切换为全自动？") {
+		t.Fatalf("第一次切到全自动要先二次确认：%v %q", *saved, tt.Texts())
 	}
-	if err := tt.Click("确定，允许所有行为"); err != nil {
+	if err := tt.Click("确认开启"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
@@ -284,9 +284,9 @@ func TestComposerAllowAllAsksOnce(t *testing.T) {
 	_, tt2, saved2 := composerPermApp(t, PermRead, true)
 	_ = tt2.Click("操作权限：" + PermName[PermRead])
 	tt2.Frame()
-	_ = tt2.Click("允许所有行为")
+	_ = tt2.Click("全自动")
 	tt2.Frame()
-	if len(*saved2) != 1 || tt2.HasText("确定允许所有行为？") {
+	if len(*saved2) != 1 || tt2.HasText("确认切换为全自动？") {
 		t.Errorf("确认过的不再弹：%v", *saved2)
 	}
 }
@@ -305,20 +305,20 @@ func TestComposerPermissionSaveErrorShown(t *testing.T) {
 	a.d.SetPermission = func(string) error { return errors.New("settings.json 写不进去") }
 	_ = tt.Click("操作权限：" + PermName[PermAll])
 	tt.Frame()
-	_ = tt.Click("总是询问")
+	_ = tt.Click("每次确认")
 	tt.Frame()
-	if !tt.HasText("操作权限没存上：settings.json 写不进去。现在还是「允许所有行为」，再选一次试试") {
+	if !tt.HasText("权限保存失败：settings.json 写不进去。当前仍为「全自动」，请重试。") {
 		t.Errorf("保存失败要说原因和下一步：%q", tt.Texts())
 	}
 	a2, tt2, _ := composerPermApp(t, PermRead, false)
 	a2.d.SetPermission = func(string) error { return errors.New("磁盘满了") }
 	_ = tt2.Click("操作权限：" + PermName[PermRead])
 	tt2.Frame()
-	_ = tt2.Click("允许所有行为")
+	_ = tt2.Click("全自动")
 	tt2.Frame()
-	_ = tt2.Click("确定，允许所有行为")
+	_ = tt2.Click("确认开启")
 	tt2.Frame()
-	if !tt2.HasText("确定允许所有行为？") || !tt2.HasText("没存上：磁盘满了，再点一次试试") {
+	if !tt2.HasText("确认切换为全自动？") || !tt2.HasText("保存失败：磁盘满了，请重试") {
 		t.Errorf("确认框存失败不能关，要说原因：%q", tt2.Texts())
 	}
 }

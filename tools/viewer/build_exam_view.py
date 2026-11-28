@@ -52,7 +52,7 @@ def exam_name(label: str | None) -> str:
             out = f"{attr} 课程"
             if len(parts) == 2:
                 if parts[1] == "hard":
-                    out = "追い込み " + out
+                    out = "冲刺 " + out
                 elif parts[1] == "sp":
                     out = "SP " + out
                 else:

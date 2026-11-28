@@ -63,7 +63,7 @@ func TestReplyMergesConfirmCards(t *testing.T) {
 	if confirms != 1 || infos != 1 {
 		t.Fatalf("确认卡 %d 张、信息卡 %d 张：%+v", confirms, infos, cards)
 	}
-	for _, s := range []string{"扫描回忆", "写编成", "全部开始", "先不"} {
+	for _, s := range []string{"扫描回忆", "写编成", "全部执行", "取消"} {
 		if !tt.HasText(s) {
 			t.Errorf("合并的确认卡没有 %q：%q", s, tt.Texts())
 		}
@@ -73,7 +73,7 @@ func TestReplyMergesConfirmCards(t *testing.T) {
 
 func TestBatchRunsInOrder(t *testing.T) {
 	a, run, call, tt := batchApp(t)
-	if err := tt.Click("全部开始"); err != nil {
+	if err := tt.Click("全部执行"); err != nil {
 		t.Fatal(err)
 	}
 	run.Drain()
@@ -105,7 +105,7 @@ func TestBatchRunsInOrder(t *testing.T) {
 
 func TestBatchStopsWhenItemFails(t *testing.T) {
 	a, run, call, tt := batchApp(t)
-	_ = tt.Click("全部开始")
+	_ = tt.Click("全部执行")
 	run.Drain()
 	a.PollJobs()
 	run.Drain()
@@ -118,7 +118,7 @@ func TestBatchStopsWhenItemFails(t *testing.T) {
 	}
 	found := false
 	for _, m := range a.Current().Messages {
-		if strings.Contains(m.Text, "后面 1 项没做") {
+		if strings.Contains(m.Text, "已跳过后续 1 项") {
 			found = true
 		}
 	}
@@ -129,7 +129,7 @@ func TestBatchStopsWhenItemFails(t *testing.T) {
 
 func TestBatchRemoveItem(t *testing.T) {
 	a, run, call, tt := batchApp(t)
-	if err := tt.Click("去掉第 2 项"); err != nil {
+	if err := tt.Click("移除第 2 项"); err != nil {
 		t.Fatal(err)
 	}
 	run.Drain()
@@ -163,7 +163,7 @@ func TestQuickFailStillNoticedAndStopsQueue(t *testing.T) {
 	a, run, call, tt := batchApp(t)
 	call.resp["run status"] = ok(`{"current":null,"recent":[{"id":"j1","kind":"scan-memories","state":"failed","summary":"扫描回忆","started_at":1,"reason":"游戏掉线"}]}`)
 	call.resp["run events"] = ok(`{"state":"failed","events":[]}`)
-	_ = tt.Click("全部开始")
+	_ = tt.Click("全部执行")
 	run.Drain()
 	a.PollJobs()
 	run.Drain()
@@ -172,7 +172,7 @@ func TestQuickFailStillNoticedAndStopsQueue(t *testing.T) {
 		texts = append(texts, m.Text)
 	}
 	all := strings.Join(texts, "\n")
-	if !strings.Contains(all, "后面 1 项没做") || !strings.Contains(all, "出错停下了：游戏掉线") {
+	if !strings.Contains(all, "已跳过后续 1 项") || !strings.Contains(all, "运行出错：游戏掉线") {
 		t.Errorf("开局即失败也要通知、停队列：%q", texts)
 	}
 }
@@ -195,14 +195,14 @@ func TestRemoveIgnoredWhileResolving(t *testing.T) {
 func TestBatchFirstItemFails(t *testing.T) {
 	a, run, call, tt := batchApp(t)
 	call.resp["confirm p1"] = hiroapi.Result{OK: false, Error: &hiroapi.CliError{Code: "service_down", Message: "游戏没连上"}}
-	_ = tt.Click("全部开始")
+	_ = tt.Click("全部执行")
 	run.Drain()
 	if !call.called("cancel p2") {
 		t.Errorf("要退掉第 2 项的待确认：%v", call.calls)
 	}
 	found := false
 	for _, m := range a.Current().Messages {
-		if strings.Contains(m.Text, "后面 1 项没做") {
+		if strings.Contains(m.Text, "已跳过后续 1 项") {
 			found = true
 		}
 	}

@@ -40,7 +40,7 @@ func New() *plugin.Plugin {
 	s := &state{busy: map[string]bool{}, review: map[string]string{}, reviewE: map[string]string{}}
 	return &plugin.Plugin{
 		ID:    "cockpit",
-		Name:  "游戏运行现状",
+		Name:  "运行状态",
 		Icon:  kit.IcGauge,
 		Tools: []string{"run events", "run review", "run pause", "run resume", "run stop", "run takeover"},
 		Cards: map[string]plugin.CardView{
@@ -49,7 +49,7 @@ func New() *plugin.Plugin {
 		},
 		Panel:        func(c *ui.Context, h plugin.Host, route string) { s.panel(c, h, route) },
 		Page:         func(c *ui.Context, h plugin.Host, route string) { s.page(c, h, route) },
-		ContextTitle: "游戏运行现状",
+		ContextTitle: "运行状态",
 		Context:      func(ctx context.Context, h plugin.Host) string { return s.context(ctx, h) },
 	}
 }
@@ -89,8 +89,6 @@ func stats(h plugin.Host, v *plugin.JobView) string {
 		switch {
 		case !v.Live():
 			parts = append(parts, "用时 "+e)
-		case plays(v):
-			parts = append(parts, "已打 "+e)
 		default:
 			parts = append(parts, "已用时 "+e)
 		}
@@ -149,14 +147,14 @@ func progress(v *plugin.JobView) string {
 	}
 	switch {
 	case v == nil || v.State == "running": // 暂停 / 等接手 / 停止中不是在连游戏，交给下面按状态说（#109 review）
-		return "正在连游戏…"
+		return "正在连接游戏…"
 	case v.State == "done":
-		return "做完了"
+		return "已完成"
 	case v.State == "failed":
 		if why := v.FailReason(); why != "" {
-			return "出错停下：" + why
+			return "运行出错：" + why
 		}
-		return "出错停下了"
+		return "运行出错"
 	}
 	return labels.State(v.State)
 }
@@ -184,25 +182,25 @@ func (s *state) runCard(c *ui.Context, h plugin.Host, id string) {
 				ui.Text(c, stats(h, v)).FontSize(kit.FNote).TextColor(kit.Ink3)
 			})
 			ui.Spacer(c)
-			ui.Text(c, "看画面 ›").FontSize(kit.FNote).TextColor(kit.Ink3)
+			ui.Text(c, "详情 ›").FontSize(kit.FNote).TextColor(kit.Ink3)
 		}).Clicked() {
 			h.OpenPanel("cockpit", "job:"+id)
 		}
 		ui.Column(c).Padding(4, 8, 8, 8).Children(func() {
 			rows := streamRows(steps)
 			if len(rows) == 0 {
-				msg := "还没有步骤"
+				msg := "暂无步骤记录"
 				switch {
 				case !plays(v):
 					msg = progress(v)
 				case v.Live():
-					msg = "正在连游戏、开局…"
+					msg = "正在连接游戏…"
 				}
 				ui.Text(c, msg).FontSize(kit.FNote).TextColor(kit.Ink3).Padding(8, 6)
 				return
 			}
 			if n := len(rows) - MaxStreamSteps; n > 0 {
-				ui.Text(c, fmt.Sprintf("前面还有 %d 条（完整的在复盘里）", n)).FontSize(kit.FNote).TextColor(kit.Ink3).Padding(6, 6)
+				ui.Text(c, fmt.Sprintf("已折叠较早 %d 条（完整记录见复盘）", n)).FontSize(kit.FNote).TextColor(kit.Ink3).Padding(6, 6)
 				rows = rows[n:]
 			}
 			for i, r := range rows {
@@ -389,12 +387,12 @@ func (s *state) pinned(c *ui.Context, h plugin.Host, id string) {
 				ui.Text(c, title(v, id)).FontSize(kit.FSmall).FontWeight(600).TextColor(kit.Ink)
 				ui.Text(c, stats(h, v)).FontSize(kit.FNote).TextColor(kit.Ink3)
 			})
-			last := "正在连游戏、开局…"
+			last := "正在连接游戏…"
 			if !plays(v) {
 				last = progress(v)
 			}
 			if n := len(steps); n > 0 {
-				last = "刚才：" + labels.Page(steps[n-1].Page) + "，" + steps[n-1].Text
+				last = labels.Page(steps[n-1].Page) + " · " + labels.Reason(steps[n-1].Text)
 			}
 			ui.Text(c, last).FontSize(12.5).TextColor(kit.Ink2).MaxLines(1).Ellipsis("…")
 		})
@@ -420,11 +418,11 @@ func (s *state) controls(c *ui.Context, h plugin.Host, v *plugin.JobView, id str
 		if pausable {
 			bs = append(bs, btn{"pause", "暂停", kit.IcPause})
 			if !compact {
-				bs = append(bs, btn{"takeover", "我来接手", nil})
+				bs = append(bs, btn{"takeover", "手动接管", nil})
 			}
 		}
 	case "paused", "takeover":
-		bs = append(bs, btn{"resume", "继续自动打", kit.IcPlay})
+		bs = append(bs, btn{"resume", "继续", kit.IcPlay})
 	}
 	bs = append(bs, btn{"stop", "停止", kit.IcStop})
 	ui.Row(c).Gap(6).Wrap().Children(func() {
@@ -464,12 +462,12 @@ func (s *state) panel(c *ui.Context, h plugin.Host, route string) {
 		id = strings.TrimPrefix(route, "job:") // 对话里某张对局卡点进来的：结束了也能看成绩和复盘
 	}
 	if id == "" {
-		kit.Note(c, "现在没有在跑的对局。在对话里说「帮我用某某打一把初」就能开一局。")
+		kit.Note(c, "当前无运行中的任务。")
 		// 11-24 实测清单「结束后面板空」：对话里开的局一结束就从面板上消失了（后台任务有自己的列表）。
 		// 最近一局是对话里开的、已经结束：照样放在这里，看得到成绩、出错原因和复盘入口
 		s.refreshRecent(h)
 		if len(s.recent) > 0 && !plugin.LiveStates[s.recent[0].State] && h.ChatJob(s.recent[0].ID) {
-			kit.Section(c, "刚结束的一局")
+			kit.Section(c, "最近一次任务")
 			s.jobView(c, h, s.recent[0].ID, false)
 		}
 		s.background(c, h, "", false)
@@ -492,17 +490,17 @@ func (s *state) page(c *ui.Context, h plugin.Host, route string) {
 	}
 	s.refreshRecent(h)
 	if id == "" {
-		kit.Note(c, "现在没有在跑的任务。在「开局」「日常」页发起，或者点下面最近的任务看结果。")
+		kit.Note(c, "当前无运行中的任务，可在「开局」或「日常」发起。")
 		if len(s.recent) > 0 && !plugin.LiveStates[s.recent[0].State] {
 			id = s.recent[0].ID
-			kit.Section(c, "刚结束的一个")
+			kit.Section(c, "最近一次任务")
 		}
 	}
 	if id != "" {
 		ui.Row(c).Gap(20).AlignItems(ui.Start).Children(func() {
 			ui.Column(c).Width(PanelFrameWidth + 40).Shrink(0).Gap(12).Children(func() { s.jobView(c, h, id, true) })
 			ui.Column(c).Grow(1).Shrink(1).Gap(8).Children(func() {
-				ui.Text(c, "每一步").FontSize(kit.FSmall).FontWeight(600).TextColor(kit.Ink2)
+				ui.Text(c, "步骤记录").FontSize(kit.FSmall).FontWeight(600).TextColor(kit.Ink2)
 				s.runCard(c, h, id)
 			})
 		})
@@ -533,7 +531,7 @@ func (s *state) jobView(c *ui.Context, h plugin.Host, id string, wide bool) {
 		if plays(v) {
 			kv("步数", fmt.Sprint(len(v.Steps())))
 			if e := elapsed(h, v); e != "" {
-				kv("已打", e)
+				kv("用时", e)
 			}
 		} else {
 			if e := elapsed(h, v); e != "" {
@@ -541,17 +539,17 @@ func (s *state) jobView(c *ui.Context, h plugin.Host, id string, wide bool) {
 			}
 			ui.Text(c, progress(v)).FontSize(kit.FNote).TextColor(kit.Ink2).Wrap()
 		}
-		if st := v.Steps(); len(st) > 0 && v.Live() { // 打完了不写「现在 考试中」（N38）
-			kv("现在", labels.Page(st[len(st)-1].Page))
+		if st := v.Steps(); len(st) > 0 && v.Live() { // 打完了不写「当前画面 考试中」（N38）
+			kv("当前画面", labels.Page(st[len(st)-1].Page))
 		}
 	})
 	failLine(c, v)
 	s.controls(c, h, v, id, false)
 	if v.State == "takeover" {
-		kit.Note(c, "自动操作已停下。你在游戏里点完，按「继续自动打」，初星助手会从当前画面接着打。")
+		kit.Note(c, "已暂停自动操作。在游戏内处理完成后点击「继续」恢复运行。")
 	}
 	if !wide {
-		kit.Note(c, "每一步做了什么、为什么，在左边对话里那张对局卡下面。")
+		kit.Note(c, "详细步骤与决策理由见左侧对局卡。")
 	}
 	if exams := v.Report(); len(exams) > 0 {
 		kit.Section(c, "成绩")
@@ -607,13 +605,13 @@ func (s *state) background(c *ui.Context, h plugin.Host, current string, all boo
 	}
 	if all {
 		kit.Section(c, "最近任务")
-		kit.Note(c, "点一项看那次的结果、出错原因和复盘。")
+		kit.Note(c, "点击查看结果、报错与复盘。")
 	} else {
 		kit.Section(c, "后台任务")
-		kit.Note(c, "在对话外面（命令行、别的程序）开的任务，不往对话里发消息。")
+		kit.Note(c, "由外部或命令行启动的任务（不发送到对话）。")
 	}
 	if s.recentErr != "" {
-		ui.Text(c, "刷新失败："+s.recentErr+"。下面是上次读到的，过几秒会自动再试。").FontSize(kit.FNote).TextColor(kit.Bad).Wrap()
+		ui.Text(c, "刷新失败："+s.recentErr+"（显示缓存记录，稍后自动重试）").FontSize(kit.FNote).TextColor(kit.Bad).Wrap()
 	}
 	for _, j := range jobs {
 		name := labels.Title(j.Summary)
@@ -647,9 +645,9 @@ func frame(c *ui.Context, path string, live bool, w float32) {
 		ui.Image(c, b).Size(w, hgt).Fit(ui.Cover).Radius(10).Shrink(0)
 		return
 	}
-	msg := "没有画面"
+	msg := "暂无画面"
 	if live {
-		msg = "等第一张画面"
+		msg = "等待游戏画面…"
 	}
 	ui.Column(c).Size(w, hgt).Radius(10).Background(kit.Surface2).Center().Shrink(0).Children(func() {
 		ui.Text(c, msg).FontSize(kit.FNote).TextColor(kit.Ink3)
@@ -695,7 +693,7 @@ func thousands(n int64) string {
 }
 
 func (s *state) reviewButton(c *ui.Context, h plugin.Host, id string) {
-	label := "看复盘"
+	label := "查看复盘"
 	if s.busy["review-"+id] {
 		label = "生成中…"
 	}
@@ -749,7 +747,7 @@ func (s *state) context(ctx context.Context, h plugin.Host) string {
 			}
 		}
 	} else {
-		b.WriteString("现在没有在跑的对局。\n")
+		b.WriteString("当前无运行中的任务。\n")
 	}
 	var stt struct {
 		Recent []plugin.Job `json:"recent"`

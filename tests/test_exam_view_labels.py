@@ -76,4 +76,4 @@ def test_build_writes_exam_name(tmp_path):
     data = build_exam_view.build("job1", tmp_path)
     assert len(data["exams"]) == 1
     assert data["exams"][0]["label"] == "hajime-lesson-da-hard"
-    assert data["exams"][0]["name"] == "追い込み Da 课程"
+    assert data["exams"][0]["name"] == "冲刺 Da 课程"

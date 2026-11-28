@@ -17,7 +17,7 @@ func TestSourceTagShowsChineseLabel(t *testing.T) {
 			StatePill(c, "running")
 		})
 	}, 400, 60)
-	for _, s := range []string{"算法", "LLM", "游玩中"} {
+	for _, s := range []string{"算法", "LLM", "运行中"} {
 		if !tt.HasText(s) {
 			t.Errorf("没有 %q：%q", s, tt.Texts())
 		}

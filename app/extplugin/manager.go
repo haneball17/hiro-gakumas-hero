@@ -21,9 +21,9 @@ import (
 	"github.com/matto49/hiro-gakumas-hero/app/plugin"
 )
 
-// PluginTrustNote 是「管理插件」页上的说明：说实话，插件不是沙箱。
-const PluginTrustNote = "外部插件是一个普通程序，以你本人的权限在这台电脑上运行，能读写你能读写的文件；只装你信得过的人做的插件。" +
-	"清单里写的「动游戏」命令要你同意后才能经初星助手发起，每次真动游戏仍会出确认卡，没有「始终允许」。"
+// PluginTrustNote 是「插件」页上的说明：说实话，插件不是沙箱。
+const PluginTrustNote = "外部插件以你本人的权限在本地运行，可读写本地文件，请仅安装可信来源。" +
+	"声明的游戏操作指令须经授权，每次执行仍需二次确认（不支持跳过确认）。"
 
 // Manager 管 HIRO_HOME/plugins 下装的外部插件：读清单、同意记录（approved.json）、启用 / 卸载、「管理插件」页。
 type Manager struct {
@@ -410,7 +410,7 @@ func (m *Manager) Panel(c *ui.Context, h plugin.Host) {
 	ui.Text(c, "外部插件").FontSize(15).FontWeight(650).TextColor(kit.Ink)
 	kit.Note(c, PluginTrustNote)
 	if len(ids) == 0 {
-		kit.Note(c, "还没装外部插件。")
+		kit.Note(c, "尚未安装外部插件。")
 	}
 	for _, id := range ids {
 		m.mu.Lock()
@@ -433,23 +433,23 @@ func (m *Manager) Panel(c *ui.Context, h plugin.Host) {
 				case on:
 					kit.Tag(c, "已启用", kit.Good, ui.RGBA(46, 158, 91, 0.12))
 				case approved && !ap.Covers(man):
-					kit.Tag(c, "要的权限变了", kit.WarnInk, kit.WarnT)
+					kit.Tag(c, "权限已变更", kit.WarnInk, kit.WarnT)
 				case approved:
-					kit.Tag(c, "已同意 · 未启用", kit.Ink3, kit.Surface2)
+					kit.Tag(c, "已授权 · 未启用", kit.Ink3, kit.Surface2)
 				default:
-					kit.Tag(c, "没同意", kit.Ink3, kit.Surface2)
+					kit.Tag(c, "未授权", kit.Ink3, kit.Surface2)
 				}
 			})
-			acts := "不动游戏"
+			acts := "无"
 			if len(man.Acts) > 0 {
 				acts = strings.Join(man.Acts, "、")
 			}
-			kit.KV(c, "动游戏", acts)
+			kit.KV(c, "游戏操作", acts)
 			if n := len(man.Contributes.Tools); n > 0 {
-				kit.KV(c, "工具", fmt.Sprintf("给 agent %d 个工具", n))
+				kit.KV(c, "AI 工具", fmt.Sprintf("%d 个", n))
 			}
 			if man.Contributes.Context {
-				kit.KV(c, "上下文", "每轮给 agent 一段情况说明")
+				kit.KV(c, "对话上下文", "已启用")
 			}
 			ui.Row(c).Gap(8).Children(func() {
 				if (!approved || !ap.Covers(man)) && kit.Primary(c, approveLabel).Key("approve-"+id).Clicked() {
@@ -475,12 +475,12 @@ func (m *Manager) Panel(c *ui.Context, h plugin.Host) {
 	}
 	kit.Section(c, "从文件夹安装")
 	ui.Row(c).Gap(8).Children(func() {
-		ui.TextInput(c, &m.src).Placeholder("插件文件夹的路径（里面有 plugin.json）").FontSize(kit.FSmall).Grow(1)
+		ui.TextInput(c, &m.src).Placeholder("插件目录路径（含 plugin.json）").FontSize(kit.FSmall).Grow(1)
 		if kit.Secondary(c, "安装").Disabled(strings.TrimSpace(m.src) == "").Clicked() {
 			if man, err := m.Install(strings.TrimSpace(m.src)); err != nil {
 				m.note = err.Error()
 			} else {
-				m.note = "装好了「" + man.Name + "」，看一下它要的权限，同意后启用。"
+				m.note = "已安装「" + man.Name + "」，请确认权限后启用。"
 				m.src = ""
 			}
 		}

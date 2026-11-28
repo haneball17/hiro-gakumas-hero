@@ -144,7 +144,7 @@ func (a *App) batchFirstFailed(t *Thread, card plugin.Card) {
 	if msg, _ := card["message"].(string); msg != "" {
 		why = "（" + msg + "）"
 	}
-	a.addTo(t, "agent", fmt.Sprintf("第 1 项没能开始%s，后面 %d 项没做：%s。可以改一下再发起。", why, len(rest), queueNames(rest)), nil)
+	a.addTo(t, "agent", fmt.Sprintf("第 1 项启动失败%s，已跳过后续 %d 项：%s。", why, len(rest), queueNames(rest)), nil)
 }
 
 // removeBatchItem 去掉合并确认卡里的一项（退掉它的待确认）。
@@ -190,7 +190,7 @@ func (a *App) continueBatch(id string, v *plugin.JobView) {
 					if v.Job != nil && v.Job.Summary != "" {
 						name = labels.Title(v.Job.Summary)
 					}
-					a.addTo(t, "agent", fmt.Sprintf("「%s」没有做完，后面 %d 项没做：%s", name, len(queue), queueNames(queue)), nil)
+					a.addTo(t, "agent", fmt.Sprintf("「%s」未完成，已跳过后续 %d 项：%s", name, len(queue), queueNames(queue)), nil)
 					a.save(t)
 					return
 				}
@@ -241,16 +241,16 @@ func (a *App) startQueued(t *Thread, m *Message, card plugin.Card, item map[stri
 		case r.Error != nil:
 			why = r.Error.Message
 		default:
-			why = "没拿到待确认"
+			why = "未返回待确认项"
 		}
 		return func() {
 			a.ui.starting--
 			if ask != nil {
 				queue, _ := card["queue"].([]any)
 				card["queue"] = []any{}
-				text := "「" + ask.Summary + "」现在要你确认（重新查过，操作权限不够自动做）"
+				text := "「" + ask.Summary + "」需手动确认（当前权限不允许自动执行）"
 				if len(queue) > 0 {
-					text += fmt.Sprintf("；后面 %d 项先不做：%s", len(queue), queueNames(queue))
+					text += fmt.Sprintf("；已跳过后续 %d 项：%s", len(queue), queueNames(queue))
 				}
 				a.addTo(t, "agent", text, []plugin.Card{ConfirmCard(*ask)})
 				a.save(t)
@@ -259,9 +259,9 @@ func (a *App) startQueued(t *Thread, m *Message, card plugin.Card, item map[stri
 			if why != "" {
 				queue, _ := card["queue"].([]any)
 				card["queue"] = []any{}
-				text := fmt.Sprintf("没能开始「%s」：%s", p.Summary, why)
+				text := fmt.Sprintf("启动失败「%s」：%s", p.Summary, why)
 				if len(queue) > 0 {
-					text += fmt.Sprintf("。后面 %d 项没做：%s", len(queue), queueNames(queue))
+					text += fmt.Sprintf("。已跳过后续 %d 项：%s", len(queue), queueNames(queue))
 				}
 				a.addTo(t, "agent", text, nil)
 				a.save(t)
@@ -289,7 +289,7 @@ func (a *App) batchItems(c *ui.Context, card plugin.Card, items []map[string]any
 		p, _ := hiroapi.PendingFromMap(it)
 		e, ok := a.reg.Explain(a, p)
 		if !ok {
-			e = plugin.Explained{Title: p.Summary, Cost: "会操作游戏"}
+			e = plugin.Explained{Title: p.Summary, Cost: "需操作游戏"}
 		}
 		ui.Row(c).Key(fmt.Sprintf("batch-%s", p.ID)).Gap(10).Padding(8, 0).AlignItems(ui.Center).
 			BorderColor(kit.Line).BorderWidth(0, 0, kit.Hair, 0).Children(func() {
@@ -308,8 +308,8 @@ func (a *App) batchItems(c *ui.Context, card plugin.Card, items []map[string]any
 				ui.Text(c, e.Cost).FontSize(11.5).TextColor(kit.Ink3)
 			})
 			ui.Spacer(c)
-			label := fmt.Sprintf("去掉第 %d 项", i+1)
-			if ui.Button(c, "去掉").Key("rm-"+p.ID).Label(label).Disabled(busy).FontSize(11.5).TextColor(kit.Ink3).Padding(3, 8).Radius(6).Clicked() && !busy {
+			label := fmt.Sprintf("移除第 %d 项", i+1)
+			if ui.Button(c, "移除").Key("rm-"+p.ID).Label(label).Disabled(busy).FontSize(11.5).TextColor(kit.Ink3).Padding(3, 8).Radius(6).Clicked() && !busy {
 				a.removeBatchItem(a.cur, card, i)
 			}
 		})

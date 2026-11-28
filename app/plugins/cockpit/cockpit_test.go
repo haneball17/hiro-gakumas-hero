@@ -60,7 +60,7 @@ func TestPanelHasFrameControlsButNoSteps(t *testing.T) {
 	if tt.HasText("声乐课「レッスン」：声乐离上限还差 210") {
 		t.Error("右侧面板不放步骤")
 	}
-	for _, s := range []string{"初 · 月村手毬", "游玩中", "步数"} {
+	for _, s := range []string{"初 · 月村手毬", "运行中", "步数"} {
 		if !tt.HasText(s) {
 			t.Errorf("面板没有 %q：%q", s, tt.Texts())
 		}
@@ -93,7 +93,7 @@ func TestPanelShowsEndedJobScores(t *testing.T) {
 	v.Events = append(v.Events, plugin.JobEvent{Seq: 9, Type: "report", Exams: []plugin.ExamScore{{Label: "最终试验", Score: &score}}})
 	h.Live = ""
 	tt := ui.NewTester(plugintest.PanelView(func(c *ui.Context) { p.Panel(c, h, "job:j7") }), 520, 900)
-	for _, s := range []string{"初 · 月村手毬", "4,820", "看复盘"} {
+	for _, s := range []string{"初 · 月村手毬", "4,820", "查看复盘"} {
 		if !tt.HasText(s) {
 			t.Errorf("结束后的面板没有 %q：%q", s, tt.Texts())
 		}
@@ -251,7 +251,7 @@ func TestIdlePanelShowsLastEndedJob(t *testing.T) {
 	tt.Frame()
 	tt.Frame()
 	all := strings.Join(tt.Texts(), "\n")
-	for _, s := range []string{"现在没有在跑的对局", "刚结束的一局", "等不到support 页签"} {
+	for _, s := range []string{"当前无运行中的任务。", "最近一次任务", "等不到support 页签"} {
 		if !strings.Contains(all, s) {
 			t.Errorf("空闲面板没有 %q：%q", s, tt.Texts())
 		}
@@ -296,7 +296,7 @@ func TestScanJobUsesTaskWording(t *testing.T) {
 
 // #109 review：没日志的暂停 / 等接手的任务不说「正在连游戏…」，按状态说。
 func TestScanProgressFollowsState(t *testing.T) {
-	for state, want := range map[string]string{"running": "正在连游戏…", "paused": labels.State("paused"), "takeover": labels.State("takeover")} {
+	for state, want := range map[string]string{"running": "正在连接游戏…", "paused": labels.State("paused"), "takeover": labels.State("takeover")} {
 		v := &plugin.JobView{State: state, Job: &plugin.Job{Kind: "scan-idols", State: state}}
 		if got := progress(v); got != want || got == "" {
 			t.Errorf("%s：%q，要 %q", state, got, want)

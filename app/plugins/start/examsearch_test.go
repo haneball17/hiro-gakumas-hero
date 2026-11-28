@@ -58,7 +58,7 @@ func TestExamSearchDefaultsAndArgs(t *testing.T) {
 
 func TestExamSearchRow(t *testing.T) {
 	row, ok := examSearchRow("hajime", map[string]string{"exam-search": "final"})
-	if !ok || row[1] != "搜索：最終試験；快速：中間試験、练习课" {
+	if !ok || row[1] != "搜索：最终考试；快速：中间考试、练习课" {
 		t.Errorf("%v %q", ok, row)
 	}
 	row, _ = examSearchRow("hif", map[string]string{"exam-search": "none", "mode": "main"})
@@ -104,7 +104,7 @@ func TestResumeChipCarriesExamSearch(t *testing.T) {
 	h.HomeDir = t.TempDir()
 	p := New()
 	for _, ch := range p.Chips {
-		if ch.Label == "接着打进行中的培育" {
+		if ch.Label == "继续当前培育" {
 			ch.Run(h)
 		}
 	}

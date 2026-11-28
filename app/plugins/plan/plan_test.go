@@ -43,7 +43,7 @@ func TestFormationCardShowsSupportsAndMemories(t *testing.T) {
 func TestWriteFormationAsksConfirm(t *testing.T) {
 	h, p := host(), New()
 	tt := ui.NewTester(plugintest.PanelView(func(c *ui.Context) { p.Panel(c, h, "") }), 520, 900)
-	if err := plugintest.ClickButton(tt, "写进游戏"); err != nil {
+	if err := plugintest.ClickButton(tt, "写入游戏"); err != nil {
 		t.Fatalf("%v %q", err, tt.Texts())
 	}
 	if len(h.RunArgs_) != 1 || strings.Join(h.RunArgs_[0][1:], " ") != "run start write-formation --scenario hajime" {
@@ -73,7 +73,7 @@ func TestPanelReloadsAfterNewFormationCard(t *testing.T) {
 	}, 600, 600)
 	_ = cv
 	tt.Frame()
-	if !tt.HasText("出方案时间 2026-11-24 09:00") {
+	if !tt.HasText("生成时间 2026-11-24 09:00") {
 		t.Errorf("面板没换成新方案：%q", tt.Texts())
 	}
 }
@@ -102,8 +102,8 @@ func TestOldFormationCardDoesNotClearNewerPlan(t *testing.T) {
 			n++
 		}
 	}
-	if n > 1 || !tt.HasText("出方案时间 2026-11-24 09:00") {
-		t.Errorf("plan show 读了 %d 次，面板：%v", n, tt.HasText("出方案时间 2026-11-24 09:00"))
+	if n > 1 || !tt.HasText("生成时间 2026-11-24 09:00") {
+		t.Errorf("plan show 读了 %d 次，面板：%v", n, tt.HasText("生成时间 2026-11-24 09:00"))
 	}
 }
 
@@ -119,7 +119,7 @@ func TestCardWarnsWhenSetMissingAndShowsNotes(t *testing.T) {
 		ui.Column(c).Fill().Children(func() { v(c, h, plugin.Card{"type": "formation", "plan": card}) })
 	}, 760, 800)
 	all := strings.Join(tt.Texts(), "\n")
-	for _, s := range []string{"编成号未定", "建议手动挑"} {
+	for _, s := range []string{"未指定编成位", "建议手动挑"} {
 		if !strings.Contains(all, s) {
 			t.Errorf("方案卡没有 %q：%q", s, tt.Texts())
 		}
@@ -147,7 +147,7 @@ func TestRegeneratePlanWithSetNumbers(t *testing.T) {
 	if tt.HasText("用支援卡编成 4") {
 		t.Error("有东西的编成位不该列成空的")
 	}
-	if err := plugintest.ClickButton(tt, "重新出方案"); err != nil {
+	if err := plugintest.ClickButton(tt, "重新生成"); err != nil {
 		t.Fatal(err)
 	}
 	var got string

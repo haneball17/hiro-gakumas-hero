@@ -35,7 +35,7 @@ func TestNames(t *testing.T) {
 	if Page("HIF_EXAM") != "考试中" || Page("NEW_THING") != "NEW_THING" || Page("") != "—" {
 		t.Error("页面名")
 	}
-	if Action("PlayCard") != "出牌" || Kind("hajime") != "初" || State("takeover") != "你在接手" {
+	if Action("PlayCard") != "出牌" || Kind("hajime") != "初" || State("takeover") != "接管中" {
 		t.Error("动作 / 种类 / 状态")
 	}
 	for in, want := range map[string]string{"": "自动", "deepseek-flash": "LLM", "rescue": "兜底", "gnrpa": "算法", "community": "规则", "xyz": "xyz"} {
@@ -49,7 +49,7 @@ func TestNames(t *testing.T) {
 }
 
 func TestToolNames(t *testing.T) {
-	for in, want := range map[string]string{"info_idols": "查了偶像卡", "info_supports": "查了支援卡", "run_start": "发起任务", "plan_formation": "出了编成方案", "plugin_demo_echo": "用了插件工具", "weird_tool": "weird_tool"} {
+	for in, want := range map[string]string{"info_idols": "查询偶像卡", "info_supports": "查询支援卡", "run_start": "发起任务", "plan_formation": "生成编成方案", "plugin_demo_echo": "调用插件工具", "weird_tool": "weird_tool"} {
 		if got := Tool(in); got != want {
 			t.Errorf("Tool(%q) = %q，要 %q", in, got, want)
 		}
@@ -96,7 +96,7 @@ func TestTitleFirstLine(t *testing.T) {
 // N38（G1 第 3 轮 11-26）：成绩区不露出内部考试标签。
 func TestExam(t *testing.T) {
 	for in, want := range map[string]string{
-		"hajime-final": "最终考试", "hajime-mid1": "中间考试", "hajime-lesson-vo-hard": "追い込み Vo 课程",
+		"hajime-final": "最终考试", "hajime-mid1": "中间考试", "hajime-lesson-vo-hard": "冲刺 Vo 课程",
 		"hajime-lesson-da": "Da 课程", "hajime-lesson-vi-sp": "SP Vi 课程", "hajime-lesson": "课程",
 		"nia-mid2": "第 2 次中间考试", "nia-final#2": "最终考试", "r1": "本战 R1", "tower-12": "第 12 层", "weird": "weird",
 		"hajime-lesson-vo-custom": "hajime-lesson-vo-custom", "hajime-lesson-xx": "hajime-lesson-xx", "hajime-lessonx": "hajime-lessonx",

@@ -59,9 +59,9 @@ def test_exam_search_param_to_env():
 def test_job_env_and_summary(hiro_home):
     job = Job(hiro_home, KINDS["hajime"], {"command": "new", "idol": "x", "exam_search": "final"})
     assert job.child_env()["HIRO_EXAM_SEARCH_HAJIME"] == "final"
-    assert "搜索出牌：最終" in KINDS["hajime"].summary({"exam_search": "final"})
-    assert "全部快速出牌" in KINDS["nia"].summary({"exam_search": "none"})
-    assert "搜索出牌：选拔 3、R2" in KINDS["hif"].summary({"command": "resume", "exam_search": "q3,r2"})
+    assert "搜索：最终" in KINDS["hajime"].summary({"exam_search": "final"})
+    assert "全部快速" in KINDS["nia"].summary({"exam_search": "none"})
+    assert "搜索：选拔 3、R2" in KINDS["hif"].summary({"command": "resume", "exam_search": "q3,r2"})
 
 
 def test_run_start_rejects_unknown_rounds(run_cli):

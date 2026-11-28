@@ -159,7 +159,7 @@ func TestToolLineIsReadable(t *testing.T) {
 	a.Post("找到了", nil)
 	a.Current().Messages[0].Tools = []string{"info_idols · 1 条"}
 	tt := ui.NewTester(a.View, 1280, 800)
-	if !tt.HasText("查了偶像卡") || tt.HasText("info_idols") {
+	if !tt.HasText("查询偶像卡") || tt.HasText("info_idols") {
 		t.Errorf("工具行：%q", tt.Texts())
 	}
 }

@@ -280,7 +280,7 @@ func New() *plugin.Plugin {
 		Name:     "用量",
 		Icon:     kit.IcCoins,
 		Tools:    []string{"usage daily", "usage monthly", "usage job", "usage chat", "usage recent"},
-		Commands: []plugin.Command{{Name: "用量", Hint: "看模型调用次数、token 和花费"}},
+		Commands: []plugin.Command{{Name: "用量", Hint: "查看模型调用次数、token 与花费"}},
 		Cards: map[string]plugin.CardView{
 			"usage-job":   jobCard,
 			"usage-table": tableCard,
@@ -535,7 +535,7 @@ func (s *state) homePanel(c *ui.Context, h plugin.Host) {
 	ui.Text(c, "模型用量").FontSize(17).FontWeight(650).TextColor(kit.Ink)
 	x := s.home
 	if x == nil {
-		kit.Note(c, "正在读用量…")
+		kit.Note(c, "加载用量中…")
 		return
 	}
 	if x.err != "" {
@@ -551,7 +551,7 @@ func (s *state) homePanel(c *ui.Context, h plugin.Host) {
 	}
 	kit.Section(c, "最近每局")
 	if len(x.recent.Jobs) == 0 {
-		kit.Note(c, "还没有打完的局。打完一局，这里会列出它花了多少。")
+		kit.Note(c, "暂无已完成对局的用量记录。")
 	}
 	for _, a := range averages(x.recent) {
 		kit.Note(c, a)

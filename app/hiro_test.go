@@ -82,7 +82,7 @@ func TestCallShortensPythonTraceback(t *testing.T) {
 	if r.OK || r.Error == nil || r.Error.Code != "bad_output" {
 		t.Fatalf("got %+v", r)
 	}
-	want := "hiro 工具层出错了：zoneinfo._common.ZoneInfoNotFoundError: No time zone found with key Asia/Shanghai"
+	want := "运行环境异常：zoneinfo._common.ZoneInfoNotFoundError: No time zone found with key Asia/Shanghai"
 	if r.Error.Message != want {
 		t.Errorf("message = %q，要 %q", r.Error.Message, want)
 	}
@@ -92,7 +92,7 @@ func TestCallShortensPythonTraceback(t *testing.T) {
 }
 
 func TestBadOutputMessageKeepsPlainText(t *testing.T) {
-	if got := badOutputMessage("boom"); got != "hiro 工具层输出看不懂：boom" {
+	if got := badOutputMessage("boom"); got != "运行环境输出异常：boom" {
 		t.Errorf("got %q", got)
 	}
 }
@@ -104,7 +104,7 @@ func TestBadOutputLongTraceback(t *testing.T) {
 		t.Fatal("用例要超过 2000 字节")
 	}
 	got := badOutputMessage(msg)
-	if got != "hiro 工具层出错了：ZoneInfoNotFoundError: 'No time zone found with key Asia/Shanghai'" {
+	if got != "运行环境异常：ZoneInfoNotFoundError: 'No time zone found with key Asia/Shanghai'" {
 		t.Errorf("长 traceback：%q", got)
 	}
 	if long := badOutputMessage(strings.Repeat("a", 3000)); len(long) > 2100 {

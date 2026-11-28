@@ -110,11 +110,11 @@ func buildApp(d appDeps) *shell.App {
 			game, self := st.CloseGameAfter && settings.CloseGameSupported, st.CloseSelfAfter && d.Quit != nil
 			switch {
 			case game && self:
-				return "关游戏和初星助手（侧栏「跑完关游戏」「跑完关助手」开着）；之后要先自己把游戏打开"
+				return "自动关闭游戏与助手（下次启动需先手动打开游戏）"
 			case game:
-				return "关游戏（「跑完关游戏」开着）；之后要先自己把游戏打开"
+				return "自动关闭游戏（下次启动需先手动打开游戏）"
 			case self:
-				return "关掉初星助手（「跑完关助手」开着）"
+				return "自动关闭助手"
 			}
 			return ""
 		},
@@ -245,7 +245,7 @@ func settingsDeps(d appDeps, cache *settingsCache) settings.Deps {
 		BootReset: boot.Reset,
 		SetSecret: func(ctx context.Context, name, value string) hiroapi.Result {
 			if d.Hiro == nil {
-				return hiroapi.Result{Error: &hiroapi.CliError{Code: "error", Message: errors.New("工具层不可用").Error()}}
+				return hiroapi.Result{Error: &hiroapi.CliError{Code: "error", Message: errors.New("运行环境不可用").Error()}}
 			}
 			return d.Hiro.SetSecret(ctx, name, value)
 		},

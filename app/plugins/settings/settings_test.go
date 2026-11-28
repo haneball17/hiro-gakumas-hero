@@ -49,8 +49,8 @@ func TestGateShowsFirstRunUntilDone(t *testing.T) {
 			ui.Text(c, "主界面")
 		}
 	}, 1280, 800)
-	if !tt.HasText("第一次使用") || tt.HasText("主界面") {
-		t.Fatalf("环境没装好时应先走第一次使用：%q", tt.Texts())
+	if !tt.HasText("初始配置") || tt.HasText("主界面") {
+		t.Fatalf("环境没装好时应先走初始配置：%q", tt.Texts())
 	}
 	f.ready, f.s.WizardDone = true, true
 	s.Recheck(h)
@@ -66,7 +66,7 @@ func TestSaveKeyGoesToStoreNotChat(t *testing.T) {
 	h := plugintest.New(nil)
 	s := New(f.deps())
 	p := s.Plugin()
-	tt := ui.NewTester(plugintest.PanelView(func(c *ui.Context) { p.Panel(c, h, "") }), 560, 1200)
+	tt := ui.NewTester(plugintest.PanelView(func(c *ui.Context) { p.Panel(c, h, "model") }), 560, 1200)
 	s.key = "sk-test-not-real"
 	if err := plugintest.ClickButton(tt, "保存模型设置"); err != nil {
 		t.Fatalf("%v %q", err, tt.Texts())
@@ -95,11 +95,11 @@ func TestDeviceStatusFooterAndContext(t *testing.T) {
 	p := s.Plugin()
 	s.Probe(h)
 	tt := ui.NewTester(func(c *ui.Context) { ui.Column(c).Children(func() { p.Footer(c, h) }) }, 232, 80)
-	if !tt.HasText("学マス（PlayCover） 已连上") || !tt.HasText("DeepSeek · deepseek-chat") {
+	if !tt.HasText("学マス（PlayCover） 已连接") || !tt.HasText("DeepSeek · deepseek-chat") {
 		t.Errorf("侧栏底部：%q", tt.Texts())
 	}
 	out := p.Context(context.Background(), h)
-	if !strings.Contains(out, "已连上") || !strings.Contains(out, "01:30 试连") {
+	if !strings.Contains(out, "已连接") || !strings.Contains(out, "01:30 试连") {
 		t.Errorf("上下文：%q", out)
 	}
 	if h.Called("doctor --probe") && strings.Count(strings.Join(flat(h.Calls), "|"), "doctor --probe") > 1 {
@@ -128,8 +128,8 @@ func TestGateDoesNotFlashWizardWhileChecking(t *testing.T) {
 			ui.Text(c, "主界面")
 		}
 	}, 800, 600)
-	if tt.HasText("第一次使用 · 六步") {
-		t.Error("还在检查时不该画第一次使用")
+	if tt.HasText("初始配置") {
+		t.Error("还在检查时不该画初始配置")
 	}
 	for _, w := range queued {
 		if a := w(); a != nil {
@@ -156,7 +156,7 @@ func TestPermissionPointsToComposer(t *testing.T) {
 	h := plugintest.New(map[string]string{})
 	tt := ui.NewTester(func(c *ui.Context) { p.Panel(c, h, "") }, 760, 2400)
 	tt.Frame()
-	if !tt.HasText("现在是「允许读操作」。在侧栏底部（页面）或对话框左下角（问 AI）点它就能换，哪些事不用确认就直接做都写在那里。") || tt.HasText("总是询问") {
+	if !tt.HasText("当前档位：「低风险自动」。可在侧栏底部或 AI 助手输入框左下角随时切换。") || tt.HasText("每次确认") {
 		t.Errorf("设置页应只写档位和去哪换：%q", tt.Texts())
 	}
 }
@@ -182,7 +182,7 @@ func TestWizardConnectStepProbesByItself(t *testing.T) {
 	s, tt := wizardAt(t, f, h, 1)
 	tt.Frame()
 	// 连上后自己进下一步（N27），「已连上」留在侧栏底部和设置里
-	if !h.Called("doctor --probe") || s.step != 2 || !strings.Contains(s.deviceContext(), "已连上") {
+	if !h.Called("doctor --probe") || s.step != 2 || !strings.Contains(s.deviceContext(), "已连接") {
 		t.Errorf("进连游戏这一步应自己试连、连上后自己进下一步：step=%d %v %q", s.step, h.Calls, tt.Texts())
 	}
 }
@@ -309,7 +309,7 @@ func TestPanelShowsTheOcrBackendFromDoctor(t *testing.T) {
 		h := plugintest.New(map[string]string{"doctor": `{"items":[]}`, "doctor --probe": `{"items":[` + tc.item + `]}`})
 		s := New(f.deps())
 		p := s.Plugin()
-		tt := ui.NewTester(plugintest.PanelView(func(c *ui.Context) { p.Panel(c, h, "") }), 560, 2400) // 「培育」一节加进来后页面更长：「重装运行环境」在 1600 底边上点不全
+		tt := ui.NewTester(plugintest.PanelView(func(c *ui.Context) { p.Panel(c, h, "env") }), 560, 2400) // 「培育」一节加进来后页面更长：「重装运行环境」在 1600 底边上点不全
 		tt.Frame()
 		s.Probe(h)
 		tt.Frame()
@@ -328,7 +328,7 @@ func TestPanelHasNoOcrLineBeforeDoctorHasRun(t *testing.T) {
 	h := plugintest.New(map[string]string{"doctor": `{"items":[]}`})
 	s := New(f.deps())
 	p := s.Plugin()
-	tt := ui.NewTester(plugintest.PanelView(func(c *ui.Context) { p.Panel(c, h, "") }), 560, 2400) // 「培育」一节加进来后页面更长：「重装运行环境」在 1600 底边上点不全
+	tt := ui.NewTester(plugintest.PanelView(func(c *ui.Context) { p.Panel(c, h, "env") }), 560, 2400) // 「培育」一节加进来后页面更长：「重装运行环境」在 1600 底边上点不全
 	tt.Frame()
 	tt.Frame()
 	if tt.HasText("文字识别：") {
@@ -351,7 +351,7 @@ func TestReinstallRefreshesTheOcrLine(t *testing.T) {
 	}
 	s := New(d)
 	p := s.Plugin()
-	tt := ui.NewTester(plugintest.PanelView(func(c *ui.Context) { p.Panel(c, h, "") }), 560, 2400) // 「培育」一节加进来后页面更长：「重装运行环境」在 1600 底边上点不全
+	tt := ui.NewTester(plugintest.PanelView(func(c *ui.Context) { p.Panel(c, h, "env") }), 560, 2400) // 「培育」一节加进来后页面更长：「重装运行环境」在 1600 底边上点不全
 	tt.Frame()
 	s.Probe(h)
 	tt.Frame()
@@ -470,7 +470,7 @@ func TestWizardStepSurvivesRestart(t *testing.T) {
 	tt := ui.NewTester(func(c *ui.Context) { s2.Gate(c, h) }, 1280, 900)
 	tt.Frame()
 	tt.Frame()
-	if s2.step != 2 || !tt.HasText("关好了，下一步") {
+	if s2.step != 2 || !tt.HasText("已静音，下一步") {
 		t.Fatalf("重开后应接着第 3 步：step=%d %q", s2.step, tt.Texts())
 	}
 }
@@ -483,7 +483,7 @@ func TestFooterSaysWhenKeyMissing(t *testing.T) {
 	s := New(f.deps())
 	tt := ui.NewTester(func(c *ui.Context) { s.footer(c, h) }, 400, 200)
 	tt.Frame()
-	if !tt.HasText("还没配模型 Key · 点这里设置") || tt.HasText("DeepSeek · deepseek-flash") {
+	if !tt.HasText("未配置模型（点击设置）") || tt.HasText("DeepSeek · deepseek-flash") {
 		t.Fatalf("没 Key 时要说清楚：%q", tt.Texts())
 	}
 	f.s.HasKey = true
@@ -493,7 +493,7 @@ func TestFooterSaysWhenKeyMissing(t *testing.T) {
 	}
 	f.s = Settings{Provider: "codex", WizardDone: true} // 命令行类不要 Key
 	tt.Frame()
-	if tt.HasText("还没配模型 Key") {
+	if tt.HasText("未配置模型") {
 		t.Fatalf("codex 不要 Key：%q", tt.Texts())
 	}
 }
@@ -556,7 +556,7 @@ func TestWizardAdvancesByItself(t *testing.T) {
 	if s.step != 2 || !h.Called("doctor --probe") {
 		t.Fatalf("装好后应自己进「连游戏」、试连、连上再进下一步：step=%d calls=%v", s.step, h.Calls)
 	}
-	if err := plugintest.ClickButton(tt, "关好了，下一步"); err != nil {
+	if err := plugintest.ClickButton(tt, "已静音，下一步"); err != nil {
 		t.Fatalf("关游戏声音应一个按钮走完：%v %q", err, tt.Texts())
 	}
 	tt.Frame()
@@ -622,8 +622,8 @@ func TestWizardHasNoAccountStep(t *testing.T) {
 	f := &fake{secrets: map[string]string{}, ready: true}
 	h := plugintest.New(map[string]string{"doctor": `{"items":[]}`})
 	_, tt := wizardAt(t, f, h, 4)
-	if tt.HasText("保存游戏账号") || !tt.HasText("完成，去对话") || !tt.HasText("第一次使用 · 五步") {
-		t.Errorf("第 5 步应是第一次扫描、没有账号密码：%q", tt.Texts())
+	if tt.HasText("保存游戏账号") || !tt.HasText("开始使用") || !tt.HasText("初始配置") {
+		t.Errorf("第 5 步应是首次扫描、没有账号密码：%q", tt.Texts())
 	}
 	// 旧版存下的步数（原来第一次扫描是第 6 步）：落到最后一步，不越界
 	f.s.WizardStep = 5
@@ -749,16 +749,16 @@ func TestProduceSectionSaves(t *testing.T) {
 	h := plugintest.New(map[string]string{})
 	tt := ui.NewTester(func(c *ui.Context) { p.Panel(c, h, "") }, 760, 3600)
 	tt.Frame()
-	for _, s := range []string{"培育结束后的 LIVE", "照常播放，回忆照片我自己选", "没读过的剧情", "最多再挑战"} {
+	for _, s := range []string{"培育结束后的 LIVE", "播放 LIVE · 手选照片", "未读剧情", "最多再挑战"} {
 		if !tt.HasText(s) {
 			t.Errorf("没有 %q", s)
 		}
 	}
-	if err := tt.Click("跳过 LIVE，回忆照片我自己选"); err != nil {
+	if err := tt.Click("跳过 LIVE · 手选照片"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if err := tt.Click("停下等我看"); err != nil {
+	if err := tt.Click("暂停等待"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
@@ -784,7 +784,7 @@ func TestUpgradeEnvWhenProgramIsBehind(t *testing.T) {
 	s := New(d)
 	p := s.Plugin()
 	h := plugintest.New(map[string]string{"doctor": `{"items":[]}`})
-	tt := ui.NewTester(plugintest.PanelView(func(c *ui.Context) { p.Panel(c, h, "") }), 560, 2600)
+	tt := ui.NewTester(plugintest.PanelView(func(c *ui.Context) { p.Panel(c, h, "env") }), 560, 2600)
 	tt.Frame()
 	tt.Frame()
 	if !tt.HasText(behind) {
@@ -795,7 +795,7 @@ func TestUpgradeEnvWhenProgramIsBehind(t *testing.T) {
 		tt.Frame()
 		_ = plugintest.ClickButton(tt, "更新运行环境")
 		tt.Frame()
-		if upgraded != 0 || !tt.HasText("正在跑任务，跑完再更新。") {
+		if upgraded != 0 || !tt.HasText("当前有任务运行中，请结束后再更新。") {
 			t.Fatalf("有任务在跑 / 正在开局时不能更新：upgraded=%d %q", upgraded, tt.Texts())
 		}
 		set(false)
@@ -807,7 +807,37 @@ func TestUpgradeEnvWhenProgramIsBehind(t *testing.T) {
 	for i := 0; i < 4; i++ {
 		tt.Frame()
 	}
-	if upgraded != 1 || !tt.HasText("更新好了") || tt.HasText("程序还是 0.1.1-rc.9") {
-		t.Errorf("更新后应提示好了、不再说不一致：upgraded=%d %q", upgraded, tt.Texts())
+	if upgraded != 1 || !tt.HasText("更新完成") || tt.HasText("程序还是 0.1.1-rc.9") {
+		t.Errorf("更新后应提示完成、不再说不一致：upgraded=%d %q", upgraded, tt.Texts())
+	}
+}
+
+func TestSettingsTabSwitchAndRoute(t *testing.T) {
+	f := &fake{s: Settings{Provider: "deepseek", WizardDone: true}, secrets: map[string]string{}, ready: true}
+	s := New(f.deps())
+	p := s.Plugin()
+	h := plugintest.New(map[string]string{"doctor": `{"items":[]}`})
+	route := ""
+	tt := ui.NewTester(plugintest.PanelView(func(c *ui.Context) { p.Panel(c, h, route) }), 640, 1200)
+	tt.Frame()
+	if !tt.HasText("启动默认页") || tt.HasText("测试连接") {
+		t.Fatalf("默认应显示常规与培育页：%q", tt.Texts())
+	}
+	if err := tt.Click("AI 模型"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText("测试连接") || tt.HasText("启动默认页") {
+		t.Fatalf("切到 AI 模型 tab 失败：%q", tt.Texts())
+	}
+	route = "game"
+	tt.Frame()
+	if !tt.HasText("检测连接") {
+		t.Fatalf("route=game 应直达游戏与账号 tab：%q", tt.Texts())
+	}
+	route = "env"
+	tt.Frame()
+	if !tt.HasText("更新资料库") {
+		t.Fatalf("route=env 应直达运行环境 tab：%q", tt.Texts())
 	}
 }

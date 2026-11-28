@@ -138,13 +138,13 @@ func (a *Assistant) Models(ctx context.Context, provider, baseURL, key string) (
 	if key = strings.TrimSpace(key); key == "" {
 		k, err := a.Keys.Get(keyName(provider))
 		if err != nil || k == "" {
-			return nil, errors.New("还没填 API Key")
+			return nil, errors.New("未填写 API Key")
 		}
 		key = k
 	}
 	url := endpoint(provider, baseURL)
 	if url == "" {
-		return nil, errors.New("还没填接口地址")
+		return nil, errors.New("未填写接口地址")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
@@ -155,14 +155,14 @@ func (a *Assistant) Models(ctx context.Context, provider, baseURL, key string) (
 	req.Header.Set("Authorization", "Bearer "+key)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("连不上服务商：%w", err)
+		return nil, fmt.Errorf("无法连接服务商：%w", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == 401 || resp.StatusCode == 403 {
 		return nil, ErrUnauthorized
 	}
 	if resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("服务商出错（%d）", resp.StatusCode)
+		return nil, fmt.Errorf("服务商返回异常（HTTP %d）", resp.StatusCode)
 	}
 	var out struct {
 		Data []struct {
@@ -170,7 +170,7 @@ func (a *Assistant) Models(ctx context.Context, provider, baseURL, key string) (
 		} `json:"data"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-		return nil, errors.New("模型列表看不懂")
+		return nil, errors.New("模型列表解析失败")
 	}
 	ids := []string{}
 	for _, m := range out.Data {
@@ -229,11 +229,11 @@ func (a *Assistant) Settings() Settings {
 func (a *Assistant) apiConfig() (url, model, key string, err error) {
 	s := a.Settings()
 	if !isAPI(s.Provider) {
-		return "", "", "", errors.New("还没配模型：到设置里选服务商")
+		return "", "", "", errors.New("尚未配置模型：请前往「设置 → AI 模型」选择服务商")
 	}
 	key, kerr := a.Keys.Get(keyName(s.Provider))
 	if kerr != nil || key == "" {
-		return "", "", "", errors.New("还没填 API Key：到设置里填")
+		return "", "", "", errors.New("未填写 API Key：请前往「设置 → AI 模型」填写")
 	}
 	url, model = endpoint(s.Provider, s.BaseURL), s.Model
 	if p, _ := preset(s.Provider); model == "" {
@@ -241,9 +241,9 @@ func (a *Assistant) apiConfig() (url, model, key string, err error) {
 	}
 	switch {
 	case url == "":
-		return "", "", "", errors.New("还没填接口地址：到设置里填")
+		return "", "", "", errors.New("未填写接口地址：请前往「设置 → AI 模型」填写")
 	case model == "":
-		return "", "", "", errors.New("还没选模型：到设置里选")
+		return "", "", "", errors.New("未选择模型：请前往「设置 → AI 模型」选择")
 	}
 	return url, model, key, nil
 }
@@ -348,7 +348,7 @@ func (a *Assistant) AskWith(ctx context.Context, history []Turn, text, extra str
 	case "codex", "claude":
 		bin, err := exec.LookPath(s.Provider)
 		if err != nil {
-			return Reply{}, fmt.Errorf("找不到 %s 命令：先装好并登录，或到设置里换服务商", s.Provider)
+			return Reply{}, fmt.Errorf("未找到 %s 命令：请先安装并登录，或前往「设置 → AI 模型」切换服务商", s.Provider)
 		}
 		return CLIAgent{Kind: s.Provider, Bin: bin, Hiro: a.Hiro, Home: a.Home, Extra: extra}.Ask(ctx, history, text)
 	}
@@ -358,7 +358,7 @@ func (a *Assistant) AskWith(ctx context.Context, history []Turn, text, extra str
 	}
 	tools, err := LoadTools(ctx, a.Hiro)
 	if err != nil {
-		return Reply{}, fmt.Errorf("工具层不可用：%w", err)
+		return Reply{}, fmt.Errorf("运行环境不可用：%w", err)
 	}
 	var ext []ExtTool
 	if a.ExtTools != nil {

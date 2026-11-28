@@ -47,8 +47,8 @@ func TestAgentErrorCardCarriesHintAndActions(t *testing.T) {
 	if !a.ui.panelOpen || a.ui.panelPlugin != "settings" {
 		t.Fatalf("没打开设置：%v %q", a.ui.panelOpen, a.ui.panelPlugin)
 	}
-	// 「再试一次」把那句话再发一遍；点过就变成一行字
-	if err := tt.Click("再试一次"); err != nil {
+	// 「重试」把那句话再发一遍；点过就变成一行字
+	if err := tt.Click("重试"); err != nil {
 		t.Fatal(err)
 	}
 	run.Drain()
@@ -57,7 +57,7 @@ func TestAgentErrorCardCarriesHintAndActions(t *testing.T) {
 	if calls != 2 || msgs[len(msgs)-1].Text != "好的" || msgs[len(msgs)-2].Text != "帮我领日常奖励" {
 		t.Fatalf("重发后 %d 次调用，最后两条 %+v", calls, msgs[len(msgs)-2:])
 	}
-	if !tt.HasText("已重新发送") || tt.Click("再试一次") == nil {
+	if !tt.HasText("已重新发送") || tt.Click("重试") == nil {
 		t.Fatal("点过以后还能再点")
 	}
 }

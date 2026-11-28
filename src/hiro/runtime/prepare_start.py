@@ -98,10 +98,10 @@ def _full_hint(mode: str, what: str, rows: list) -> str:
     nums = sorted(int(r["set"]) for r in rows if r.get("kind") == what)
     span = f"{nums[0]}–{nums[-1]} 号" if nums else ""
     msg = (
-        f"{MODE_NAME[mode]}的{LABEL[what]}编成 {span}都有卡，没有空着的可以放编成方案，"
-        "也没有初星助手以前写过的号可以覆盖（初星助手不替你覆盖自己配的编成）"
+        f"{MODE_NAME[mode]}的{LABEL[what]}编成 {span}都有卡，没有空位可写入编成方案，"
+        "也没有初星助手以前写过的号可以复用（不会自动覆盖已有编成）"
     )
-    return msg + f"。要覆盖哪一号，在对话里说「{LABEL[what]}编成用 N 号覆盖」；也可以先在游戏里清空一组再开局"
+    return msg + f"。如需覆盖，请在「AI 助手」发送「{LABEL[what]}编成用 N 号覆盖」，或先在游戏内清空一组编成后再开局"
 
 
 def _stop(why: str, code: int) -> int:

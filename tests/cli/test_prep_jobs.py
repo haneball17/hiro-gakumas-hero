@@ -12,14 +12,14 @@ def test_write_formation_argv_and_flags(hiro_home, tmp_path):
     assert argv[2:] == ["--mode", "hajime", "--what", "memory", "--dry-run"]
     assert k.argv({}, tmp_path)[2:] == ["--mode", "hif"]
     assert k.pausable is False
-    assert "不改" in k.summary({"dry_run": True}) and "写进游戏" in k.summary({})
+    assert "对比" in k.summary({"dry_run": True}) and "写入" in k.summary({})
 
 
 def test_run_start_write_formation_is_pending(run_cli, hiro_home):
     hiro_home.mkdir(parents=True, exist_ok=True)
     (hiro_home / "formation-plan.json").write_text("{}", encoding="utf-8")
     code, env = run_cli("run", "start", "write-formation", "--scenario", "nia", "--dry-run")
-    assert code == 3 and "不改" in env["data"]["pending"]["summary"]
+    assert code == 3 and "对比" in env["data"]["pending"]["summary"]
 
 
 def test_write_formation_without_plan_is_refused_before_confirm(run_cli):
@@ -32,9 +32,9 @@ def test_check_settings_writes_json_for_ingest(tmp_path):
     argv = k.argv({}, tmp_path)
     assert argv[1].endswith("tools/check_settings.py") and argv[2:] == ["--json", str(tmp_path / "out.json")]
     assert k.output == "game_settings" and k.pausable is False
-    assert "只读" in k.summary({})
+    assert "检查游戏设置" in k.summary({})
     fix = k.argv({"fix": True}, tmp_path)
-    assert fix[2:] == ["--json", str(tmp_path / "out.json"), "--fix"] and "改好" in k.summary({"fix": True})
+    assert fix[2:] == ["--json", str(tmp_path / "out.json"), "--fix"] and "修正" in k.summary({"fix": True})
 
 
 def test_fit_window_only_on_windows(run_cli, monkeypatch):

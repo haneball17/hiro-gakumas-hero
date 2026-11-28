@@ -28,7 +28,7 @@ func TestPagesModeIsDefaultAndSwitchesToChat(t *testing.T) {
 		t.Fatalf("缺省模式 %q", a.Mode())
 	}
 	tt := ui.NewTester(a.View, 1280, 800)
-	for _, s := range []string{"首页", "开局", "资料库", "问 AI", WelcomeTitle} {
+	for _, s := range []string{"首页", "开局", "资料库", "AI 助手", WelcomeTitle} {
 		if !tt.HasText(s) {
 			t.Errorf("页面模式没有 %q：%q", s, tt.Texts())
 		}
@@ -36,14 +36,14 @@ func TestPagesModeIsDefaultAndSwitchesToChat(t *testing.T) {
 	if tt.HasText("新对话") {
 		t.Errorf("页面模式不该有对话列表：%q", tt.Texts())
 	}
-	if err := tt.Click("问 AI"); err != nil {
+	if err := tt.Click("AI 助手"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if a.Mode() != ModeChat || !tt.HasText("新对话") || !tt.HasText("回到页面") {
-		t.Fatalf("点「问 AI」没进对话界面：%s %q", a.Mode(), tt.Texts())
+	if a.Mode() != ModeChat || !tt.HasText("新对话") || !tt.HasText("返回面板") {
+		t.Fatalf("点「AI 助手」没进对话界面：%s %q", a.Mode(), tt.Texts())
 	}
-	if err := tt.Click("回到页面"); err != nil {
+	if err := tt.Click("返回面板"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
@@ -95,13 +95,13 @@ func TestPagesRunArgsConfirmsInModal(t *testing.T) {
 	if len(a.Threads()) != 0 {
 		t.Errorf("页面模式不该写进对话：%d 个对话", len(a.Threads()))
 	}
-	if !tt.HasText("领日常奖励") || !tt.HasText("开始") {
+	if !tt.HasText("领日常奖励") || !tt.HasText("确认开始") {
 		t.Fatalf("没弹确认框：%q", tt.Texts())
 	}
 	if call.called("confirm") {
 		t.Fatal("没点就 confirm 了")
 	}
-	if err := tt.Click("开始"); err != nil {
+	if err := tt.Click("确认开始"); err != nil {
 		t.Fatal(err)
 	}
 	run.Drain()
@@ -110,7 +110,7 @@ func TestPagesRunArgsConfirmsInModal(t *testing.T) {
 		t.Fatal("点了开始没 confirm")
 	}
 	if a.ui.pagePlugin != "cockpit" || a.ui.pageRoute != "job:j1" {
-		t.Errorf("开起来后没切到游戏运行现状：%s %s", a.ui.pagePlugin, a.ui.pageRoute)
+		t.Errorf("开起来后没切到运行状态：%s %s", a.ui.pagePlugin, a.ui.pageRoute)
 	}
 	if m, c := a.pageWaiting(); c != nil {
 		t.Errorf("确认过还在等：%+v %+v", m, c)
@@ -124,7 +124,7 @@ func TestPagesModalDismissCancels(t *testing.T) {
 	a.RunArgs("帮我领日常奖励", []string{"run", "start", "daily"})
 	run.Drain()
 	tt.Frame()
-	if err := tt.Click("先不"); err != nil {
+	if err := tt.Click("取消"); err != nil {
 		t.Fatal(err)
 	}
 	run.Drain()
@@ -163,7 +163,7 @@ func TestJobEndToastsInBothModes(t *testing.T) {
 	v2.Job = &plugin.Job{ID: "j2", Kind: "scan-idols", Summary: "扫描偶像卡"}
 	v2.State = "failed"
 	a.notify("j2", "running", v2)
-	if len(a.toasts) != 1 || a.toasts[0].Action != "再试一次" {
+	if len(a.toasts) != 1 || a.toasts[0].Action != "重试" {
 		t.Errorf("对话里开的局出错也要提示条（带再试一次）：%+v", a.toasts)
 	}
 	if n := len(th.Messages); n != 2 {
@@ -209,11 +209,11 @@ func TestPagesConfirmFailureToasts(t *testing.T) {
 	a.RunArgs("帮我领日常奖励", []string{"run", "start", "daily"})
 	run.Drain()
 	tt.Frame()
-	if err := tt.Click("开始"); err != nil {
+	if err := tt.Click("确认开始"); err != nil {
 		t.Fatal(err)
 	}
 	run.Drain()
-	if len(a.toasts) != 1 || !strings.Contains(a.toasts[0].Title, "没能开始") || !strings.Contains(a.toasts[0].Description, "已经有任务在跑") {
+	if len(a.toasts) != 1 || !strings.Contains(a.toasts[0].Title, "启动失败") || !strings.Contains(a.toasts[0].Description, "已经有任务在跑") {
 		t.Errorf("提示条 %+v", a.toasts)
 	}
 }
@@ -265,7 +265,7 @@ func TestPageConfirmShownInChatMode(t *testing.T) {
 	run.Drain()
 	a.SetMode(ModeChat)
 	tt.Frame()
-	if !tt.HasText("先不") || !tt.HasText("开始") {
+	if !tt.HasText("取消") || !tt.HasText("确认开始") {
 		t.Errorf("问 AI 里看不到页面的确认框：%q", tt.Texts())
 	}
 }
@@ -316,7 +316,7 @@ func TestPageConfirmCancelsStaleCards(t *testing.T) {
 	a.RunArgs("帮我领日常奖励", []string{"run", "start", "daily"})
 	run.Drain()
 	tt.Frame()
-	if err := tt.Click("先不"); err != nil {
+	if err := tt.Click("取消"); err != nil {
 		t.Fatal(err)
 	}
 	run.Drain()

@@ -76,7 +76,7 @@ func (a *App) toastFor(text string, cards []plugin.Card) {
 			msg, _ := e["message"].(string)
 			hint, _ := e["hint"].(string)
 			if msg == "" {
-				msg = "出错了"
+				msg = "运行出错"
 			}
 			if t.Title == "" {
 				t.Title = msg
@@ -91,8 +91,8 @@ func (a *App) toastFor(text string, cards []plugin.Card) {
 			summary, _ := c["summary"].(string)
 			args := retryArgs(c)
 			if len(args) > 0 {
-				t.Action = "再试一次"
-				t.OnAction = func() { a.runArgs("再试一次「"+summary+"」", args, nil) }
+				t.Action = "重试"
+				t.OnAction = func() { a.runArgs("重试「"+summary+"」", args, nil) }
 			}
 		case "next":
 			// 「下一步」按钮（扫描做完：打一把初…）：提示条上只放一个，点了去问 AI 说这句
@@ -169,7 +169,7 @@ func (a *App) pagesSidebar(c *ui.Context) {
 				}
 			}
 			ui.Box(c).Height(kit.Hair).Background(kit.Line).Margin(8, 6)
-			a.pageNav(c, "page-ai", kit.IcChat, "问 AI", false, false, func() { a.SetMode(ModeChat) })
+			a.pageNav(c, "page-ai", kit.IcChat, "AI 助手", false, false, func() { a.SetMode(ModeChat) })
 		})
 		ui.Column(c).Shrink(0).Gap(6).Padding(10, 8, 2, 8).BorderColor(kit.Line).BorderWidth(kit.Hair, 0, 0, 0).Children(func() {
 			for _, p := range a.reg.All() {
@@ -233,7 +233,7 @@ func (a *App) pageLiveBar(c *ui.Context) {
 				v(c, a, plugin.Card{"type": "run-pinned", "jobId": a.live})
 				return
 			}
-			if kit.Secondary(c, "正在跑一个任务 · 去看").Key("page-live").Clicked() {
+			if kit.Secondary(c, "任务运行中 · 查看").Key("page-live").Clicked() {
 				a.OpenPanel("cockpit", "job:"+a.live)
 			}
 		})
@@ -332,41 +332,26 @@ func (a *App) pageHome(c *ui.Context) {
 			ui.Column(c).Gap(8).Padding(12, 14).Radius(kit.R16).Background(kit.WarnT).Border(kit.Hair, kit.LineStr).Children(func() {
 				ui.Text(c, t).FontSize(kit.FSmall).TextColor(kit.Ink).Wrap()
 				if kit.Primary(c, "去设置更新").Key("home-notice-go").Clicked() {
-					a.ui.pagePlugin, a.ui.pageRoute = "settings", ""
+					a.ui.pagePlugin, a.ui.pageRoute = "settings", "env"
 				}
 			})
 		}
 	}
 	if a.live != "" {
-		kit.Section(c, "正在跑")
+		kit.Section(c, "进行中")
 		if _, v := a.reg.CardView("run-pinned"); v != nil {
 			v(c, a, plugin.Card{"type": "run-pinned", "jobId": a.live})
 		}
 	}
 	acts := a.HomeActions()
 	if len(acts) > 0 {
-		kit.Section(c, "常用")
+		kit.Section(c, "快捷开始")
 		ui.Row(c).Gap(10).Wrap().Children(func() {
 			for i, x := range acts {
 				a.homeAction(c, i, x)
 			}
 		})
-		kit.Note(c, "会动游戏的事，点了都会先弹出确认框，你点「开始」才做（按设置里的操作权限）。")
 	}
-	kit.Section(c, "去哪一页")
-	ui.Row(c).Gap(8).Wrap().Children(func() {
-		for _, p := range a.reg.All() {
-			for _, n := range p.Navs() {
-				p, n := p, n
-				if kit.Secondary(c, n.Label).Key("home-go-" + p.ID + "-" + n.Route).Clicked() {
-					a.ui.pagePlugin, a.ui.pageRoute = p.ID, n.Route
-				}
-			}
-		}
-		if kit.Secondary(c, "问 AI").Key("home-go-ai").Clicked() {
-			a.SetMode(ModeChat)
-		}
-	})
 }
 
 func (a *App) homeAction(c *ui.Context, i int, x HomeAction) {
@@ -471,9 +456,9 @@ func (a *App) cancelStalePages(keep plugin.Card) {
 
 // backToPages 是对话界面侧栏顶上回页面的那一项。
 func (a *App) backToPages(c *ui.Context) {
-	if kit.RowButton(c, "back-pages", "回到页面", false).Padding(7, 10).TextColor(kit.Ink2).Children(func() {
+	if kit.RowButton(c, "back-pages", "返回面板", false).Padding(7, 10).TextColor(kit.Ink2).Children(func() {
 		ui.Icon(c, kit.IcBack).FontSize(15)
-		ui.Text(c, "回到页面").FontSize(kit.FSmall).SingleLine()
+		ui.Text(c, "返回面板").FontSize(kit.FSmall).SingleLine()
 	}).Clicked() {
 		a.SetMode(ModePages)
 	}

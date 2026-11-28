@@ -61,7 +61,7 @@ func (p *IdolPicker) load(h plugin.Host) {
 				why = r.Error.Message
 			}
 		} else if err := r.Decode(&d); err != nil {
-			why = "读取结果看不懂：" + err.Error()
+			why = "解析失败：" + err.Error()
 		}
 		return func() { p.Items, p.loadErr = d.Items, why }
 	})
@@ -86,7 +86,7 @@ func (p *IdolPicker) Draw(c *ui.Context, h plugin.Host, key string) {
 		})
 	}
 	if p.loadErr != "" {
-		kit.Note(c, "偶像卡列表没读出来："+p.loadErr)
+		kit.Note(c, "读取偶像卡失败："+p.loadErr)
 		if kit.Secondary(c, "重试").Key(key + "-idol-picker-retry").Label("重新读取偶像卡").Clicked() {
 			p.loadErr = ""
 			p.Reload()
@@ -94,7 +94,7 @@ func (p *IdolPicker) Draw(c *ui.Context, h plugin.Host, key string) {
 		return
 	}
 	if len(p.Items) == 0 {
-		kit.Note(c, "还没扫描过偶像卡：在资料库的「扫描」里扫一次偶像卡。")
+		kit.Note(c, "尚未扫描偶像卡，请前往「资料库 → 扫描」执行。")
 		return
 	}
 	// 名字取资料库的中文名（info idols 的 name 是扫描读到的日文原文）；筛选时中日文都认

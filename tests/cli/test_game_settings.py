@@ -66,7 +66,7 @@ def test_doctor_follows_goal_and_suggests_fix(run_cli, tmp_path):
     run_cli("info", "import", "--kind", "game_settings", str(p))
     _, env = run_cli("doctor")
     gs = {i["id"]: i for i in env["data"]["items"]}["game_settings"]
-    assert gs["ok"] is False and gs["detail"].startswith("这几项不对：親愛度映像跳过") and "--fix" in gs["next"]
+    assert gs["ok"] is False and gs["detail"].startswith("未开启项：親愛度映像跳过") and "一键修正" in gs["next"]
 
 
 def test_info_formations_lists_empty_sets(run_cli, tmp_path):

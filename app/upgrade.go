@@ -191,7 +191,7 @@ func swapSource(ctx context.Context, sp swapSpec, say func(string)) (err error) 
 			err = &errKeptBoth{cause: err, old: old, stuck: []string{"旧程序目录（改回 src）"}}
 		}
 	}()
-	say("下载和界面同版本的程序…")
+	say("正在下载对应版本的运行环境…")
 	if err := sp.Fetch(ctx, src, say); err != nil {
 		return err
 	}
@@ -264,7 +264,7 @@ func waitServiceGone(home string, timeout time.Duration) bool {
 	}
 }
 
-var errNotBehind = errors.New("程序已经是和界面同一个版本")
+var errNotBehind = errors.New("运行环境已与当前客户端版本一致")
 
 // Upgrade 把运行环境换成和安装包同版本的程序（设置页「更新运行环境」）。期间 Hiro 的调用一律回「正在更新运行环境」，
 // 不会把后台服务拉起来、也开不了局；关窗口会取消并等回滚做完（StopUpgrade）。
@@ -298,10 +298,10 @@ func (b *Bootstrap) Upgrade(ctx context.Context, send func(Progress)) error {
 		defer b.Hiro.upgrading.Store(false)
 	}
 	say := func(line string) { send(Progress{Step: "upgrade", Line: line}) }
-	say("停下后台服务…")
+	say("正在停止后台服务…")
 	shutdownService(5 * time.Second)
 	if !waitServiceGone(b.Home, 15*time.Second) {
-		return errors.New("后台服务停不下来（可能有任务在跑）：等任务结束后再点一次")
+		return errors.New("后台服务未能停止（可能有任务运行中），请等待任务结束后重试")
 	}
 	repo := e.RepoURL
 	if repo == "" {
@@ -315,7 +315,7 @@ func (b *Bootstrap) Upgrade(ctx context.Context, send func(Progress)) error {
 			// 只下这个版本的标签，找不到就报错，不退回 main：换成另一份不知道是什么的代码不如不换
 			err := FetchSource(ctx, SourceSpec{Repo: repo, Tag: want, TagOnly: true, Dest: dest, Client: e.HTTP, Backoff: e.Backoff}, say)
 			if errors.Is(err, errSourceNotFound) {
-				return fmt.Errorf("网上还没有 %s 这个版本的程序（测试包）：不用更新，等正式发布后再点", strings.TrimPrefix(want, "desktop-v"))
+				return fmt.Errorf("尚未发布 %s 对应的运行环境包（测试版），请等待正式版发布后更新", strings.TrimPrefix(want, "desktop-v"))
 			}
 			return err
 		},
@@ -360,7 +360,7 @@ func behindText(home, version string) string {
 	if !behind {
 		return ""
 	}
-	return fmt.Sprintf("程序还是 %s 版，界面已经是 %s 版：有些新功能会出错。到设置 → 运行环境点「更新运行环境」换成同一个版本（库存、Key、编成方案都不受影响，约几分钟）。",
+	return fmt.Sprintf("运行环境版本（%s）落后于当前客户端（%s），可能导致部分新功能异常。请到「设置 → 运行环境」更新（保留现有数据与配置）。",
 		have, strings.TrimPrefix(want, "desktop-v"))
 }
 

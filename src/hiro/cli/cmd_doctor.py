@@ -30,8 +30,8 @@ def _python() -> dict:
             "python",
             "Python 环境",
             False,
-            f"Python 版本 {v.major}.{v.minor} 太旧，要 3.10 以上",
-            "重新安装（设置 → 环境 → 重新安装）",
+            f"Python 版本 {v.major}.{v.minor} 过低（需 3.10 及以上）",
+            "请前往「设置 → 运行环境」重装运行环境",
         )
     missing = []
     for mod in ("numpy", "cv2"):
@@ -41,7 +41,11 @@ def _python() -> dict:
             missing.append(mod)
     if missing:
         return _item(
-            "python", "Python 环境", False, f"缺依赖：{'、'.join(missing)}", "重新安装（设置 → 环境 → 重新安装）"
+            "python",
+            "Python 环境",
+            False,
+            f"缺少依赖：{'、'.join(missing)}",
+            "请前往「设置 → 运行环境」重装运行环境",
         )
     return _item("python", "Python 环境", True, f"Python {v.major}.{v.minor}.{v.micro}，依赖齐全")
 
@@ -68,7 +72,9 @@ def _platform(probe: bool) -> dict:
             "安装 hguandl 分支的 PlayCover，并在游戏设置里打开 maaTools",
         )
     if not probe:
-        return _item("platform", "游戏平台", None, f"{label}{suffix}：还没试连游戏", "打开游戏停在首页，再点「试连」")
+        return _item(
+            "platform", "游戏平台", None, f"{label}{suffix}：未检测连接", "请打开游戏并停在首页，点击「检测连接」"
+        )
     try:
         from hiro.devices import open_device
 
@@ -81,17 +87,17 @@ def _platform(probe: bool) -> dict:
             # G3（11-26 Windows 小白验收）：DMM 版游戏以管理员身份运行，安装包装的初星助手是普通权限，PrintWindow 报 WinError 5。
             # 原来只显示技术原文，小白要自己关掉再右键「以管理员身份运行」；现在说清楚，界面据 need_admin 给「以管理员身份重新打开」按钮
             it = _item("platform", "游戏平台", False,
-                       f"{label}{suffix}：游戏是以管理员身份运行的，初星助手现在不是管理员，截不到游戏画面",
-                       "点「以管理员身份重新打开」，在弹出的「是否允许」里点「是」")  # fmt: skip
+                       f"{label}{suffix}：游戏以管理员权限运行，当前助手权限不足，无法截取画面",
+                       "请点击「以管理员身份重新打开」，并在系统提示中允许")  # fmt: skip
             it["need_admin"] = True
             return it
         hint = {
-            "darwin": "确认游戏开着、用的是 hguandl 分支 PlayCover、游戏设置里打开了 maaTools",
-            "win32": "确认 DMM 版游戏开着、窗口没最小化；程序要以管理员身份运行",
-        }.get(sys.platform, "确认游戏开着")
-        return _item("platform", "游戏平台", False, f"{label}{suffix}：连不上游戏（{e}）", hint)
+            "darwin": "请确认游戏已启动、使用 hguandl 分支 PlayCover 且已开启 maaTools",
+            "win32": "请确认 DMM 版游戏已启动、窗口未最小化，并以管理员权限运行助手",
+        }.get(sys.platform, "请确认游戏已启动")
+        return _item("platform", "游戏平台", False, f"{label}{suffix}：无法连接游戏（{e}）", hint)
     h, w = img.shape[:2]
-    return _item("platform", "游戏平台", True, f"{label}{suffix}：已连上，画面 {w}×{h}")
+    return _item("platform", "游戏平台", True, f"{label}{suffix}：已连接，画面 {w}×{h}")
 
 
 def _access_denied(e: BaseException) -> bool:
@@ -125,8 +131,8 @@ def _model() -> dict:
             "model",
             "AI 模型",
             False,
-            "选了不用模型：只能用快捷指令，对局决策只用规则和算法",
-            "到设置里选 DeepSeek 并填 API Key（可以跳过）",
+            "未启用模型（仅使用页面功能与规则算法）",
+            "可前往「设置 → AI 模型」配置（可选）",
             optional=True,
         )
     if p == "deepseek" and not st.get("has_key"):
@@ -134,8 +140,8 @@ def _model() -> dict:
             "model",
             "AI 模型",
             False,
-            "默认用 DeepSeek，但还没填 API Key：现在只能用快捷指令，对局决策只用规则和算法",
-            "到设置里填 DeepSeek 的 API Key（可以跳过）",
+            "未填写 API Key（仅使用页面功能与规则算法）",
+            "可前往「设置 → AI 模型」填写 DeepSeek API Key（可选）",
             optional=True,
         )
     return _item("model", "AI 模型", True, f"已选 {PROVIDERS.get(p, p)}", optional=True)
@@ -147,13 +153,13 @@ def _secrets() -> dict:
     except (OSError, ValueError):
         names = []
     if {"game-account", "game-password"} <= set(names):
-        return _item("secrets", "游戏账号密码", True, "已保存（只用于掉登录时自动粘贴）", optional=True)
+        return _item("secrets", "游戏账号密码", True, "已保存（仅用于掉线自动重登）", optional=True)
     return _item(
         "secrets",
         "游戏账号密码",
         False,
-        "没保存：掉登录时要你自己登",
-        "可以跳过；要用就到设置 → 账号密码里填",
+        "未保存（掉线时需手动登录）",
+        "可前往「设置 → 游戏与账号」填写（可选）",
         optional=True,
     )
 
@@ -165,8 +171,8 @@ def _game_settings() -> dict:
             "game_settings",
             "游戏快进设置",
             None,
-            "还没检查过快进 / 跳过演出那几项",
-            "游戏停在首页时让初星助手检查（hiro run start check-settings，只读）",
+            "尚未检查快进与跳过演出开关",
+            "游戏停在首页时前往「资料库 → 扫描」执行检查",
         )
     # want：要的状态（check_settings.goals；旧记录没有时按要 ON；None = 不管）
     off = [r["item"] for r in rows if r["state"] is not None and r.get("want", "ON") not in (None, r["state"])]
@@ -176,25 +182,22 @@ def _game_settings() -> dict:
             "game_settings",
             "游戏快进设置",
             False,
-            f"这几项不对：{'、'.join(off)}（{meta['scanned_at'][5:16]} 检查）",
-            "游戏停在首页时让初星助手改好（资料库 → 游戏设置 →「一键改好」，或 hiro run start check-settings --fix）；"
-            "不改也能打，开局会多处理几个弹框",
+            f"未开启项：{'、'.join(off)}（{meta['scanned_at'][5:16]} 检查）",
+            "游戏停在首页时前往「资料库 → 游戏设置」点击「一键修正」",
         )
     if unknown:
-        return _item(
-            "game_settings", "游戏快进设置", None, f"有几项没读到：{'、'.join(unknown)}", "游戏停在首页时再检查一次"
-        )
-    return _item("game_settings", "游戏快进设置", True, f"5 项都是要的状态（{meta['scanned_at'][5:16]} 检查）")
+        return _item("game_settings", "游戏快进设置", None, f"未读取项：{'、'.join(unknown)}", "游戏停在首页时重新检查")
+    return _item("game_settings", "游戏快进设置", True, f"5 项均已开启（{meta['scanned_at'][5:16]} 检查）")
 
 
 def _catalog() -> dict:
     p = ensure_home() / "catalog" / "catalog.ja.json"
     if not p.is_file():
-        return _item("catalog", "游戏资料库", False, "还没下载", "运行 hiro catalog sync（向导里点「下载资料库」）")
+        return _item("catalog", "游戏资料库", False, "尚未下载", "请前往「设置 → 运行环境」点击「更新资料库」")
     try:
         n = len(json.loads(p.read_text(encoding="utf-8")).get("cards") or {})
     except (OSError, ValueError):
-        return _item("catalog", "游戏资料库", False, "文件坏了", "重新运行 hiro catalog sync")
+        return _item("catalog", "游戏资料库", False, "文件损坏", "请前往「设置 → 运行环境」重新更新资料库")
     return _item("catalog", "游戏资料库", True, f"已下载（{n} 张技能卡）")
 
 
@@ -202,7 +205,7 @@ def _scan() -> dict:
     st = open_store()
     done = [SCAN_NAMES[k] for k in SCAN_NAMES if st.latest(k)[0] is not None]
     if not done:
-        return _item("scan", "账号信息", False, "还没扫描过账号", "让初星助手扫描支援卡、回忆（向导最后一步）")
+        return _item("scan", "账号信息", False, "尚未扫描账号资料", "请前往「资料库 → 扫描」执行首次扫描")
     return _item("scan", "账号信息", True, f"已扫描：{'、'.join(done)}")
 
 
@@ -255,22 +258,22 @@ def _ocr() -> dict:
     if sys.platform == "darwin":
         # 和 engine() 的 auto 规则一致：Mac 也先 SIMD（#182），没装好用 Apple Vision，再不行 RapidOCR
         if (why := simd_deps.unusable_reason(simd_deps.deps_dir())) is None:
-            return _item("ocr", "文字识别", True, "SIMD PaddleOCR（PP-OCRv6，Mac 走 Metal）", optional=True)
+            return _item("ocr", "文字识别", True, "SIMD OCR（PP-OCRv6 · Metal 加速）", optional=True)
         if not _vision_installed():
             return _item(
-                "ocr", "文字识别", True, f"RapidOCR（SIMD 没装好：{why}；也没找到 Apple Vision）", optional=True
+                "ocr", "文字识别", True, f"RapidOCR（SIMD 未就绪：{why}；未检测到 Apple Vision）", optional=True
             )
-        return _item("ocr", "文字识别", True, f"Apple Vision（系统自带；SIMD 没装好：{why}）", optional=True)
+        return _item("ocr", "文字识别", True, f"Apple Vision（系统自带；SIMD 未就绪：{why}）", optional=True)
     if sys.platform != "win32":
         return _item("ocr", "文字识别", True, "RapidOCR", optional=True)
     if (why := simd_deps.unusable_reason(simd_deps.deps_dir())) is None:
-        return _item("ocr", "文字识别", True, "SIMD PaddleOCR（PP-OCRv6，有显卡走 Vulkan）", optional=True)
+        return _item("ocr", "文字识别", True, "SIMD OCR（PP-OCRv6 · Vulkan 加速）", optional=True)
     return _item(
         "ocr",
         "文字识别",
         False,
-        f"RapidOCR（SIMD 没装好：{why}；识别会慢一些、认错的多一点）",
-        "设置 → 运行环境 →「重装运行环境」会再试一次装 SIMD；装不上也不影响使用",
+        f"RapidOCR（备用模式，SIMD 未就绪：{why}）",
+        "可在「设置 → 运行环境」重装运行环境以尝试安装 SIMD，不装亦可正常使用",
         optional=True,
     )
 

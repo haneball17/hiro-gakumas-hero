@@ -186,55 +186,55 @@ func (a *App) notify(id, before string, v *plugin.JobView) {
 	}
 	switch v.State {
 	case "takeover":
-		text = "「" + name + "」停下来等你接手了：在游戏里处理完，到游戏运行现状点「继续自动打」。"
+		text = "「" + name + "」已暂停等待接管，处理完成后请在「运行状态」点击继续。"
 	case "paused":
 		text = "「" + name + "」已暂停。"
 	case "done":
 		switch {
 		case produceKind(kind):
-			text = "「" + name + "」打完了，成绩和复盘在游戏运行现状里。"
+			text = "「" + name + "」已完成，可在「运行状态」查看成绩与复盘。"
 		case kind == "write-formation" && v.Job != nil && v.Job.Params["dry_run"] != true:
 			// N36（G1 第 3 轮 11-26）：编成写好后对话停在「做完了」，不接着开局也不说下一步，小白要自己想到再说一次「开局」
 			mode := labels.Kind(fmt.Sprint(v.Job.Params["scenario"]))
 			if a.hasModel() {
-				text = "「" + name + "」做完了，编成已经写进游戏。点下面的按钮就用这套编成开一局" + mode + "（还会给你确认卡）。"
+				text = "「" + name + "」已完成，编成已写入游戏。点击下方按钮可直接开一局" + mode + "。"
 				say := "用刚写好的编成开一局" + mode
-				cards = []plugin.Card{{"type": "next", "label": "用这套编成开局", "say": say}}
+				cards = []plugin.Card{{"type": "next", "label": "用此编成开局", "say": say}}
 			} else {
-				text = "「" + name + "」做完了，编成已经写进游戏。要开局点侧栏的「开局」。"
+				text = "「" + name + "」已完成，编成已写入游戏。可前往「开局」发起培育。"
 			}
 		case v.DoneText() != "":
 			// 日常等任务的「结果：」（每项做了什么）
-			text = "「" + name + "」做完了：" + v.DoneText() + "。"
+			text = "「" + name + "」已完成：" + v.DoneText() + "。"
 		default:
-			text = "「" + name + "」做完了。"
+			text = "「" + name + "」已完成。"
 			// N31（G1 第 3 轮 11-26）：第一次三项扫描都做完后对话停在「做完了」，没说下一步能做什么。
 			// 扫描类做完、后面没有排队的扫描了，补一句（notify 在 continueBatch 之前调，这时还看得到排队）
 			// N59（G1 第 5 轮 11-26）：一键全收集（collect-all）做完也要给下一步，原来只认 scan- 开头的
 			if (strings.HasPrefix(kind, "scan-") && kind != "scan-formations" || kind == "collect-all") && !a.queuedAfter(id) {
 				if a.hasModel() {
-					text += "扫描都做完了，现在可以直接说「打一把初」（或者 N.I.A），初星助手会按你的卡出编成方案、给你确认后开局。"
+					text += "资料扫描完成，可点击下方按钮或直接发送指令开始培育。"
 					// N27（G3 第 3 轮 11-26：开局要点输入框、打字、回车 3 下）：给两个按钮，点一下就把话发出去（照样出确认卡）
 					cards = []plugin.Card{{"type": "next", "label": "打一把初", "say": "打一把初"},
 						{"type": "next", "label": "打一把 N.I.A", "say": "打一把 N.I.A"}}
 				} else {
-					text += "扫描都做完了，要开局点侧栏的「开局」。"
+					text += "资料扫描完成，可前往侧栏「开局」开始培育。"
 				}
 			}
 		}
 	case "failed":
 		// 11-25 review：原因直接写出来（原来只说「在最后几步里」，可对局卡只画步骤，原因在日志里）
 		if why := v.FailReason(); why != "" {
-			text = "「" + name + "」出错停下了：" + why + "。"
+			text = "「" + name + "」运行出错：" + why + "。"
 		} else {
-			text = "「" + name + "」出错停下了，日志里没写原因；可以到游戏运行现状看最后的画面。"
+			text = "「" + name + "」运行出错（无详细原因），可在「运行状态」查看最后画面。"
 		}
-		// G1-F2（11-26）：扫描这类任务出错后只有一句话，没有下一步；给「再试一次」（照样走权限 / 确认）。培育类不给，免得误开新一局——
+		// G1-F2（11-26）：扫描这类任务出错后只有一句话，没有下一步；给「重试」（照样走权限 / 确认）。培育类不给，免得误开新一局——
 		// 但停在开局前准备（写编成）、游戏还没开局的，重试不会多用一次培育（N61，G1 第 5 轮 11-27：只能在对话里自己打「再试一次」）
 		// 只认任务结束后读到的完整事件（v.Final）：读事件失败、手里只有准备阶段的旧日志时不判断，不给重试（#194 CodeRabbit）
 		preStart := v.Job != nil && v.Final && produceKind(kind) && failedBeforeStart(v.Job.Params, v.Events) && retryHelps(v.Job.ExitCode)
 		if preStart {
-			text += "游戏还没开局（停在开局前写编成），可以点「再试一次」。"
+			text += "游戏尚未开局（停在开局前写编成），可点击「重试」。"
 		}
 		if v.Job != nil && kind != "" && (!produceKind(kind) || preStart) {
 			params := v.Job.Params
@@ -246,7 +246,7 @@ func (a *App) notify(id, before string, v *plugin.JobView) {
 	case "stopped":
 		text = "「" + name + "」已停止。"
 	default:
-		text = "「" + name + "」" + labels.State(v.State) + "了。"
+		text = "「" + name + "」" + labels.State(v.State) + "。"
 	}
 	t := a.ownerThread(id)
 	if t != a.pages {

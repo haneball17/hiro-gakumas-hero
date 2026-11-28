@@ -32,7 +32,7 @@ func TestIdolPickerShowsLoadFailure(t *testing.T) {
 	tt := ui.NewTester(plugintest.PanelView(func(c *ui.Context) { p.Draw(c, h, "t") }), 600, 800)
 	tt.Frame()
 	tt.Frame()
-	if tt.HasText("还没扫描过偶像卡") || !tt.HasText("偶像卡列表没读出来") {
+	if tt.HasText("尚未扫描偶像卡") || !tt.HasText("读取偶像卡失败") {
 		t.Fatal("读取失败被当成了没扫描过")
 	}
 	h.Resp["info idols"] = hiroapi.Result{OK: true, Data: []byte(`{"items":[]}`)}
@@ -41,7 +41,7 @@ func TestIdolPickerShowsLoadFailure(t *testing.T) {
 	}
 	tt.Frame()
 	tt.Frame()
-	if !tt.HasText("还没扫描过偶像卡") {
+	if !tt.HasText("尚未扫描偶像卡") {
 		t.Fatal("重新读取后应显示真实状态（库存为空）")
 	}
 }

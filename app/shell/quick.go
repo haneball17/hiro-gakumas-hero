@@ -12,7 +12,7 @@ func CardsFor(r hiroapi.Result) []plugin.Card {
 	if !r.OK {
 		e := r.Error
 		if e == nil {
-			e = &hiroapi.CliError{Code: "error", Message: "出错了"}
+			e = &hiroapi.CliError{Code: "error", Message: "运行出错"}
 		}
 		return []plugin.Card{{"type": "error", "error": map[string]any{"code": e.Code, "message": e.Message, "hint": e.Hint}}}
 	}

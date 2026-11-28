@@ -163,7 +163,7 @@ def test_slice_scan_failure_falls_back_to_whole_list(tmp_path, monkeypatch, caps
     assert "--slices" in calls[0] and "--slices" not in calls[1] and "hiro.memory_scan" in calls[1]
     assert [k for k, _ in imported] == ["memories", "memories"] and imported[-1][1].endswith(":whole")
     out = capsys.readouterr().out
-    assert "改用整表扫描" in out and "（整表扫描）" in out
+    assert "切换为整表扫描" in out and "（整表扫描）" in out
     import os
 
     assert os.environ.get("HIRO_MEMORY_SLICES") == "1"  # 临时关掉的开关要还原

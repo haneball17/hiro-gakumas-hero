@@ -323,9 +323,9 @@ func (s *stationIntegration) panel(c *ui.Context, h plugin.Host) {
 		case stationOn(pref) && pref.StationSubject != s.status.Subject:
 			message = "采集站配对已更换，请断开后重新启用。"
 		case !installed:
-			message = "请在「管理插件」安装采集站插件。"
+			message = "请在「插件」页安装采集站插件。"
 		case !approved:
-			message = "请在「管理插件」同意采集站插件的权限。"
+			message = "请在「插件」页授权采集站插件的权限。"
 		case enabled:
 			message = "采集站已启用。"
 		case !h.Now().Before(s.next):

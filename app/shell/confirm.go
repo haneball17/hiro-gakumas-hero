@@ -79,12 +79,12 @@ func (a *App) resolve(m *Message, card plugin.Card, action string) {
 				}
 				if t == a.pages && action == "confirm" && len(batchOf(card)) < 2 {
 					// 页面上没有对话可看：确认框关了，用提示条说没开始成、为什么（CodeRabbit #138；合并卡的第 1 项失败下面会说）
-					why := "出错了"
+					why := "运行出错"
 					if r.Error != nil && r.Error.Message != "" {
 						why = r.Error.Message
 					}
 					summary, _ := pendingMap(card["pending"])["summary"].(string)
-					a.toasts = append(a.toasts, ui.Toast{Title: "没能开始「" + summary + "」", Description: why + "。可以改一下再点「发起」。",
+					a.toasts = append(a.toasts, ui.Toast{Title: "启动失败：" + summary, Description: why + "。请调整后重试。",
 						Type: "error", Timeout: 15 * time.Second})
 				}
 				if action == "confirm" {
@@ -139,12 +139,12 @@ func (a *App) confirmCard(c *ui.Context, m *Message, card plugin.Card) {
 	items := batchOf(card)
 	e, ok := a.reg.Explain(a, p)
 	if len(items) > 1 {
-		e, ok = plugin.Explained{Title: fmt.Sprintf("要做这 %d 件事", len(items)), Subtitle: "按顺序做，前一项没做完，后面的就不做了",
-			Cost: "会操作游戏"}, true
+		e, ok = plugin.Explained{Title: fmt.Sprintf("待执行 %d 项任务", len(items)), Subtitle: "按顺序执行，任一项中断则停止后续",
+			Cost: "按序操作游戏"}, true
 	}
 	if !ok {
 		// 解读不了：只用 CLI 给的一句话，不显示命令名（11-25 review）
-		e = plugin.Explained{Title: p.Summary, Cost: "会操作游戏"}
+		e = plugin.Explained{Title: p.Summary, Cost: "需操作游戏"}
 	}
 	if from, _ := card["from"].(string); from != "" {
 		src := "来自插件「" + from + "」"
@@ -167,7 +167,7 @@ func (a *App) confirmCard(c *ui.Context, m *Message, card plugin.Card) {
 				}
 				ui.Row(c).Gap(6).Padding(4, 0, 0, 0).AlignItems(ui.Center).Children(func() {
 					kit.AttrTag(c, e.Attr)
-					ui.Text(c, "等你确认").FontSize(11.5).FontWeight(600).TextColor(kit.WarnInk).Padding(3, 8).Radius(99).Background(kit.WarnT)
+					ui.Text(c, "待确认").FontSize(11.5).FontWeight(600).TextColor(kit.WarnInk).Padding(3, 8).Radius(99).Background(kit.WarnT)
 				})
 			})
 		})
@@ -177,7 +177,7 @@ func (a *App) confirmCard(c *ui.Context, m *Message, card plugin.Card) {
 			}
 			if a.d.AfterRun != nil {
 				if after := a.d.AfterRun(); after != "" {
-					kit.KV(c, "做完后", after)
+					kit.KV(c, "结束后", after)
 				}
 			}
 			if len(e.Thumbs) > 0 {
@@ -197,13 +197,13 @@ func (a *App) confirmCard(c *ui.Context, m *Message, card plugin.Card) {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, e.Cost).FontSize(kit.FNote).TextColor(kit.Ink3).Shrink(1)
 				ui.Spacer(c)
-				if kit.Secondary(c, "先不").Key("cancel-" + p.ID).Disabled(busy).Clicked() {
+				if kit.Secondary(c, "取消").Key("cancel-" + p.ID).Disabled(busy).Clicked() {
 					a.resolve(m, card, "cancel")
 				}
 				ui.Text(c, "Esc").FontSize(10.5).TextColor(kit.Ink3)
-				start := "开始"
+				start := "确认开始"
 				if len(items) > 1 {
-					start = "全部开始"
+					start = "全部执行"
 				}
 				if kit.Primary(c, start).Key("confirm-" + p.ID).Disabled(busy).Clicked() {
 					a.resolve(m, card, "confirm")

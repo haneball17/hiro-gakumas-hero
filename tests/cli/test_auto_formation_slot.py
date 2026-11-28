@@ -74,7 +74,7 @@ def test_picks_blank_slots_from_last_scan_and_prepares_in_same_job(run_cli, hiro
     assert code == 3, env
     pend = env["data"]["pending"]
     assert pend["args"]["prepare"] is True
-    assert "支援卡编成 2 号" in pend["summary"] and "回忆编成 3 号" in pend["summary"] and "空着" in pend["summary"]
+    assert "支援卡编成 2 号" in pend["summary"] and "回忆编成 3 号" in pend["summary"] and "空位" in pend["summary"]
     per = json.loads((hiro_home / "plans" / "hajime" / f"{KOTONE}.json").read_text(encoding="utf-8"))
     assert per["support"]["set"] == 2 and per["memory"]["set"] == 3
 
@@ -90,7 +90,7 @@ def test_sets_known_but_not_written_prepares_write_only(run_cli, hiro_home, on):
     _formations("hajime", {4: 0}, {5: 0})
     code, env = run_cli("run", "start", "hajime", "--idol", KOTONE_SKIN)
     assert code == 3 and env["data"]["pending"]["args"]["prepare"] is True
-    assert "写进" in env["data"]["pending"]["summary"]
+    assert "写入" in env["data"]["pending"]["summary"]
 
 
 def test_never_scanned_prepares_with_scan_in_job(run_cli, hiro_home, on):
@@ -120,8 +120,8 @@ def test_all_full_overwrites_sets_we_wrote(run_cli, hiro_home, on):
     assert code == 3, env
     pend = env["data"]["pending"]
     assert pend["args"]["prepare"] is True
-    assert "支援卡编成 18 号（都满了，覆盖初星助手之前写过的）" in pend["summary"]
-    assert "回忆编成 9 号（都满了，覆盖初星助手之前写过的）" in pend["summary"]
+    assert "支援卡编成 18 号（复用助手位）" in pend["summary"]
+    assert "回忆编成 9 号（复用助手位）" in pend["summary"]
     per = json.loads((hiro_home / "plans" / "hajime" / f"{KOTONE}.json").read_text(encoding="utf-8"))
     assert per["support"]["set"] == 18 and per["memory"]["set"] == 9
 
@@ -262,7 +262,7 @@ def test_unread_kind_in_snapshot_is_surveyed_not_full(run_cli, hiro_home, on):
     assert code == 3, env
     pend = env["data"]["pending"]
     assert pend["args"]["prepare"] is True
-    assert "回忆编成 2 号" in pend["summary"] and "先读一遍" in pend["summary"] and "支援卡编成位" in pend["summary"]
+    assert "回忆编成 2 号" in pend["summary"] and "先读取" in pend["summary"] and "支援卡编成位" in pend["summary"]
     per = json.loads((hiro_home / "plans" / "hajime" / f"{KOTONE}.json").read_text(encoding="utf-8"))
     assert per["support"]["set"] is None and per["memory"]["set"] == 2
 

@@ -80,7 +80,7 @@ func TestPollingStopsWhenJobEnds(t *testing.T) {
 func TestConfirmStartOpensPanelOnce(t *testing.T) {
 	a, run, _, tt := confirmApp(t, 4102444800)
 	a.reg.Add(&plugin.Plugin{ID: "cockpit", Name: "游戏运行现状", Panel: func(c *ui.Context, _ plugin.Host, _ string) {}})
-	tt.Click("开始")
+	tt.Click("确认开始")
 	run.Drain()
 	if !a.ui.panelOpen || a.ui.panelPlugin != "cockpit" {
 		t.Error("开局后自动打开游戏运行现状")
@@ -135,7 +135,7 @@ func TestJobStateChangePostsOnce(t *testing.T) {
 	}
 	n := 0
 	for _, m := range a.Current().Messages {
-		if strings.Contains(m.Text, "出错停下") {
+		if strings.Contains(m.Text, "运行出错") {
 			n++
 		}
 	}
@@ -257,13 +257,13 @@ func TestJobNoticeTexts(t *testing.T) {
 	cases := []struct {
 		kind, state, status, events, want, not string
 	}{
-		{"hajime", "failed", `"reason":"没打开支援卡选择列表"`, `[]`, "出错停下了：没打开支援卡选择列表", "最后几步"},
-		{"hajime", "failed", ``, `[{"seq":1,"t":1,"type":"log","text":"[2026-11-24 01:31:04,918] [ERROR] [hiro.runtime.play] new 开局要编成号"},{"seq":2,"t":2,"type":"failed","text":"任务出错退出（代码 1），看上面的日志"}]`, "出错停下了：new 开局要编成号", "最后几步"},
+		{"hajime", "failed", `"reason":"没打开支援卡选择列表"`, `[]`, "运行出错：没打开支援卡选择列表", "最后几步"},
+		{"hajime", "failed", ``, `[{"seq":1,"t":1,"type":"log","text":"[2026-11-24 01:31:04,918] [ERROR] [hiro.runtime.play] new 开局要编成号"},{"seq":2,"t":2,"type":"failed","text":"任务出错退出（代码 1），看上面的日志"}]`, "运行出错：new 开局要编成号", "最后几步"},
 		{"hajime", "stopped", ``, `[]`, "已停止", "原因"},
-		{"scan-memories", "done", ``, `[]`, "做完了", "成绩和复盘"},
-		{"scan-idols", "done", ``, `[]`, "扫描都做完了，要开局点侧栏", ""},
-		{"write-formation", "done", `"params":{"scenario":"hajime"}`, `[]`, "点侧栏", ""},
-		{"hajime", "done", ``, `[]`, "成绩和复盘", ""},
+		{"scan-memories", "done", ``, `[]`, "已完成", "成绩与复盘"},
+		{"scan-idols", "done", ``, `[]`, "资料扫描完成，可前往侧栏", ""},
+		{"write-formation", "done", `"params":{"scenario":"hajime"}`, `[]`, "前往「开局」", ""},
+		{"hajime", "done", ``, `[]`, "成绩与复盘", ""},
 	}
 	for _, c := range cases {
 		call := liveCall("running")
@@ -318,7 +318,7 @@ func TestExternalJobNotPostedToChat(t *testing.T) {
 func TestChatJobNoticeGoesToItsThread(t *testing.T) {
 	a, run, call, tt := confirmApp(t, 4102444800)
 	first := a.Current()
-	if err := tt.Click("开始"); err != nil {
+	if err := tt.Click("确认开始"); err != nil {
 		t.Fatal(err)
 	}
 	run.Drain()
@@ -339,7 +339,7 @@ func TestChatJobNoticeGoesToItsThread(t *testing.T) {
 		t.Errorf("通知跑到了别的对话：%+v", other.Messages)
 	}
 	last := first.Messages[len(first.Messages)-1]
-	if !strings.Contains(last.Text, "打完了") {
+	if !strings.Contains(last.Text, "已完成") {
 		t.Errorf("通知没回到开局的对话：%q", last.Text)
 	}
 }
@@ -410,7 +410,7 @@ func TestFailedScanOffersRetry(t *testing.T) {
 	tt := ui.NewTester(a.View, 1280, 800)
 	tt.Frame()
 	n := len(call.calls)
-	if err := tt.Click("再试一次"); err != nil {
+	if err := tt.Click("重试"); err != nil {
 		t.Fatal(err)
 	}
 	run.Drain()
@@ -446,21 +446,21 @@ func TestRetryKeptWhenResubmitFails(t *testing.T) {
 	call.resp["run start scan-idols"] = hiroapi.Result{OK: false, Error: &hiroapi.CliError{Code: "busy", Message: "有别的任务在跑"}}
 	tt := ui.NewTester(a.View, 1280, 800)
 	tt.Frame()
-	if err := tt.Click("再试一次"); err != nil {
+	if err := tt.Click("重试"); err != nil {
 		t.Fatal(err)
 	}
 	run.Drain()
 	tt.Frame()
-	if _, ok := tt.AccessByRole(ui.RoleButton, "再试一次"); !ok {
+	if _, ok := tt.AccessByRole(ui.RoleButton, "重试"); !ok {
 		t.Errorf("重试没发起成，按钮应留着：%q", tt.Texts())
 	}
 	delete(call.resp, "run start scan-idols")
-	if err := tt.Click("再试一次"); err != nil {
+	if err := tt.Click("重试"); err != nil {
 		t.Fatal(err)
 	}
 	run.Drain()
 	tt.Frame()
-	if !tt.HasText("已重新发起「扫描偶像卡」") {
+	if !tt.HasText("已重试：扫描偶像卡") {
 		t.Errorf("发起成功后应变成一行字：%q", tt.Texts())
 	}
 }
@@ -515,7 +515,7 @@ func TestWriteFormationDoneOffersStart(t *testing.T) {
 		}
 		tt := ui.NewTester(a.View, 1280, 800)
 		tt.Frame()
-		if err := tt.Click("用这套编成开局"); err != nil {
+		if err := tt.Click("用此编成开局"); err != nil {
 			t.Fatal(err)
 		}
 		tt.Frame()
@@ -552,10 +552,10 @@ func TestScanDoneHintOnlyWhenNothingQueued(t *testing.T) {
 	run.Drain()
 	done := false
 	for _, m := range a.Current().Messages {
-		if strings.Contains(m.Text, "「扫描支援卡」做完了") {
+		if strings.Contains(m.Text, "「扫描支援卡」已完成") {
 			done = true
 		}
-		if strings.Contains(m.Text, "扫描都做完了") {
+		if strings.Contains(m.Text, "资料扫描完成") {
 			t.Errorf("后面还有排队的扫描，不该提示：%q", m.Text)
 		}
 	}
@@ -699,7 +699,7 @@ func TestPreStartFailureOffersRetry(t *testing.T) {
 		}
 	}
 	c, text := retryAfter(prep, `[{"seq":1,"type":"log","text":"写编成没成功，没有开局"}]`)
-	if c == nil || !strings.Contains(text, "还没开局") {
+	if c == nil || !strings.Contains(text, "尚未开局") {
 		t.Fatalf("开局前准备出错应给重试：%v %q", c, text)
 	}
 	if args := strings.Join(toStrings(c["args"]), " "); !strings.Contains(args, "--prepare") || !strings.Contains(args, "hajime") {

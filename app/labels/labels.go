@@ -9,14 +9,14 @@ import (
 )
 
 var states = map[string]string{
-	"running":  "游玩中",
+	"running":  "运行中",
 	"paused":   "已暂停",
-	"takeover": "你在接手",
-	"stopping": "正在停下",
-	"done":     "完成",
-	"failed":   "出错停下",
+	"takeover": "接管中",
+	"stopping": "停止中",
+	"done":     "已完成",
+	"failed":   "已出错",
 	"stopped":  "已停止",
-	"lost":     "中断（程序重启）",
+	"lost":     "已中断",
 }
 
 var kinds = map[string]string{
@@ -26,15 +26,15 @@ var kinds = map[string]string{
 	"tower":           "偶像之路",
 	"daily":           "日常",
 	"main-task":       "初星课题",
-	"story":           "看初星剧情",
+	"story":           "初星剧情",
 	"contest-unit":    "竞赛编队",
 	"scan-idols":      "扫描偶像卡",
 	"scan-supports":   "扫描支援卡",
 	"scan-memories":   "扫描回忆",
-	"scan-account":    "读首页数值",
+	"scan-account":    "读取首页数值",
 	"check-settings":  "检查游戏设置",
-	"write-formation": "写编成",
-	"fit-window":      "调窗口大小",
+	"write-formation": "写入编成",
+	"fit-window":      "调整窗口大小",
 	"selftest":        "自检",
 }
 
@@ -54,8 +54,8 @@ var pages = map[string]string{
 	"PRODUCE_START_CONFIRM": "开局确认",
 	"PRODUCE_END":           "培育结束",
 	"PRODUCE_LOG":           "培育记录",
-	"CONSULT":               "相談",
-	"STUDY":                 "授業",
+	"CONSULT":               "相谈",
+	"STUDY":                 "授业",
 	"OUTING":                "外出",
 	"EVENT_CHOICE":          "事件选项",
 	"DECK_LIST":             "牌组",
@@ -63,9 +63,9 @@ var pages = map[string]string{
 	"SKILL_CARD_ENHANCE":    "强化卡",
 	"SKILL_CARD_CHANGE_1":   "换卡",
 	"SKILL_CARD_CHANGE_2":   "换卡",
-	"PDRINK_MAX":            "饮料满了",
-	"PDRINK_MAX_CONFIRM":    "饮料满了",
-	"SPECIAL_GUIDANCE":      "特別指導",
+	"PDRINK_MAX":            "饮料已满",
+	"PDRINK_MAX_CONFIRM":    "饮料已满",
+	"SPECIAL_GUIDANCE":      "特别指导",
 	"PITEM_CUSTOMIZE":       "P 道具定制",
 	"PITEM_CUSTOMIZE_DONE":  "P 道具定制",
 	"CUSTOMIZE_RESULT":      "定制结果",
@@ -78,7 +78,7 @@ var pages = map[string]string{
 	"TRANSITION":            "切换中",
 	"GIFT":                  "礼物",
 	"commu":                 "剧情",
-	"unknown":               "没认出的画面",
+	"unknown":               "未知页面",
 	"TOWER_LAYERS":          "偶像之路 · 选层",
 	"TOWER_FORMATION":       "偶像之路 · 编成",
 }
@@ -86,9 +86,9 @@ var pages = map[string]string{
 var actions = map[string]string{
 	"ProduceNext":         "选行动",
 	"ActivateEffect":      "选取",
-	"ExcludeCard":         "不拿",
+	"ExcludeCard":         "跳过",
 	"Reroll":              "刷新候选",
-	"ShopBuy":             "买",
+	"ShopBuy":             "购买",
 	"ShopUpgradeCard":     "强化",
 	"ShopEnd":             "离开商店",
 	"EventSelect":         "选选项",
@@ -105,14 +105,14 @@ var actions = map[string]string{
 	"EnhanceCard":         "强化卡",
 	"Dialog":              "处理弹窗",
 	"SelectQualifyMemory": "选回忆",
-	"DiscardDrink":        "丢饮料",
+	"DiscardDrink":        "丢弃饮料",
 	"PlayCard":            "出牌",
 	"UseDrink":            "喝饮料",
 	"Skip":                "跳过",
 	"Continue":            "继续",
 	"Wait":                "等待",
 	"Recover":             "恢复",
-	"Noop":                "不动",
+	"Noop":                "无操作",
 	"Lesson":              "上课",
 	"Pick":                "选择",
 }
@@ -136,8 +136,8 @@ var timings = map[string]string{
 	"PRODUCE_START_CONFIRM": "开局确认",
 	"PRODUCE_END":           "培育结束",
 	"PRODUCE_LOG":           "培育记录",
-	"CONSULT":               "相談",
-	"STUDY":                 "授業",
+	"CONSULT":               "相谈",
+	"STUDY":                 "授业",
 	"OUTING":                "外出",
 	"EVENT_CHOICE":          "事件选项",
 	"DECK_LIST":             "牌组",
@@ -145,9 +145,9 @@ var timings = map[string]string{
 	"SKILL_CARD_ENHANCE":    "强化卡",
 	"SKILL_CARD_CHANGE_1":   "换卡",
 	"SKILL_CARD_CHANGE_2":   "换卡",
-	"PDRINK_MAX":            "饮料满了",
-	"PDRINK_MAX_CONFIRM":    "饮料满了",
-	"SPECIAL_GUIDANCE":      "特別指導",
+	"PDRINK_MAX":            "饮料已满",
+	"PDRINK_MAX_CONFIRM":    "饮料已满",
+	"SPECIAL_GUIDANCE":      "特别指导",
 	"PITEM_CUSTOMIZE":       "P 道具定制",
 	"PITEM_CUSTOMIZE_DONE":  "P 道具定制",
 	"CUSTOMIZE_RESULT":      "定制结果",
@@ -160,7 +160,7 @@ var timings = map[string]string{
 	"TRANSITION":            "切换中",
 	"GIFT":                  "礼物",
 	"commu":                 "剧情",
-	"unknown":               "没认出的画面",
+	"unknown":               "未知页面",
 	"TOWER_LAYERS":          "偶像之路 · 选层",
 	"TOWER_FORMATION":       "偶像之路 · 编成",
 }
@@ -276,25 +276,25 @@ func Elapsed(start, now float64) string {
 func Clock(t float64) string { return time.Unix(int64(t), 0).Format("15:04") }
 
 var tools = map[string]string{
-	"info_summary": "看了账号概况", "info_supports": "查了支援卡", "info_memories": "查了回忆", "info_idols": "查了偶像卡",
-	"info_affection": "查了好感度", "info_formations": "查了编成位", "info_game_settings": "查了游戏设置",
-	"catalog_search": "搜了资料库", "catalog_get": "查了资料库", "catalog_supports": "查了支援卡资料", "catalog_sync": "同步了资料库",
-	"plan_formation": "出了编成方案", "plan_show": "看了编成方案", "write_formation": "准备写编成", "scan_formations": "准备读编成位",
-	"run_start": "发起任务", "run_status": "看了任务状态", "run_events": "看了对局步骤", "doctor": "检查了环境", "tools": "看了能用的工具",
+	"info_summary": "读取账号概况", "info_supports": "查询支援卡", "info_memories": "查询回忆", "info_idols": "查询偶像卡",
+	"info_affection": "查询好感度", "info_formations": "查询编成位", "info_game_settings": "检查游戏设置",
+	"catalog_search": "搜索资料库", "catalog_get": "查询资料库", "catalog_supports": "查询支援卡资料", "catalog_sync": "同步资料库",
+	"plan_formation": "生成编成方案", "plan_show": "查看编成方案", "write_formation": "准备写入编成", "scan_formations": "准备读取编成位",
+	"run_start": "发起任务", "run_status": "查询任务状态", "run_events": "读取对局步骤", "doctor": "检测运行环境", "tools": "查询可用工具",
 	// G1 第 3 轮（N32）：对话里露出了「choose_idol 等你选」。注册表里给 agent 的工具都要在这里有说法（tests/test_tool_labels.py 查）
-	"choose_idol": "请你选偶像卡", "cancel": "取消了待确认的操作", "pending_list": "看了待确认的操作", "plugins_list": "看了插件",
-	"run_pause": "暂停任务", "run_resume": "继续任务", "run_stop": "停下任务", "run_takeover": "接手任务", "run_report": "看了对局报告",
-	"run_review": "看了对局复盘", "secret_copy": "复制了账号信息", "secret_list": "看了存着的账号",
-	"usage_chat": "查了对话用量", "usage_daily": "查了每天用量", "usage_job": "查了任务用量", "usage_monthly": "查了每月用量", "usage_recent": "查了最近用量",
+	"choose_idol": "选择偶像卡", "cancel": "取消待确认任务", "pending_list": "查询待确认任务", "plugins_list": "查询已装插件",
+	"run_pause": "暂停任务", "run_resume": "继续任务", "run_stop": "停止任务", "run_takeover": "接管任务", "run_report": "查看对局报告",
+	"run_review": "查看对局复盘", "secret_copy": "复制账号信息", "secret_list": "查询已存账号",
+	"usage_chat": "查询对话用量", "usage_daily": "查询每日用量", "usage_job": "查询任务用量", "usage_monthly": "查询每月用量", "usage_recent": "查询近期用量",
 }
 
-// Tool 是 agent 工具名（info_idols…）给玩家看的说法；插件的工具统称「用了插件工具」。
+// Tool 是 agent 工具名（info_idols…）给玩家看的说法；插件的工具统称「调用插件工具」。
 func Tool(name string) string {
 	if v, ok := tools[name]; ok {
 		return v
 	}
 	if strings.HasPrefix(name, "plugin_") {
-		return "用了插件工具"
+		return "调用插件工具"
 	}
 	return name
 }
@@ -355,7 +355,7 @@ func Exam(label string) string {
 				if len(parts) == 2 {
 					switch parts[1] {
 					case "hard":
-						out = "追い込み " + out
+						out = "冲刺 " + out
 					case "sp":
 						out = "SP " + out
 					default:

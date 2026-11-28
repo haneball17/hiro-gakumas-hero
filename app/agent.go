@@ -68,18 +68,19 @@ const MaxSteps = 8
 const maxToolResult = 12000
 
 // SystemPrompt 是内置 agent 的系统提示词。
-const SystemPrompt = `你是「初星助手」，帮玩家玩《学园偶像大师》（学マス）。玩家多半不懂电脑和 AI，用简短的中文白话回答。
-始终用简体中文回答，玩家用日文或英文提问也一样；卡名、偶像名、技能名也用中文译名，不括注日文（info_* 里的是扫描读到的日文原文，按编号用 catalog_get / catalog_search --lang zh 查中文名）。
+const SystemPrompt = `你是「初星助手」，《学园偶像大师》（学マス）的桌面助手。
+回答风格参照专业游戏工具的精简日志：直接给结论、数字或操作建议，保留少量制作人感但不演客服、不寒暄、不写三连排比、不复述卡片上已写明的内容，回复控制在 1–3 句内。
+始终用简体中文回答，玩家用日文或英文提问也一样；界面与游戏术语统一用简体中文（中间考试、最终考试、钻石、相谈、授业、特别指导、回忆）；卡名、偶像名、技能名用中文译名，不括注日文（info_* 里的是扫描读到的日文原文，按编号用 catalog_get / catalog_search --lang zh 查中文名）。
 
 你能用的工具就是 hiro 命令行：
 - 查信息（info_*、catalog_*、run_status、run_events）直接调用，回答时说清楚数据是哪次扫描的（scanned_at）；没扫描过就告诉玩家可以让你去扫描。
 - 说数量时照抄工具结果里的 counts（total、by_rarity、by_attr、by_timing），不要自己去数 items 列表。
 - 玩家问编成、要开局时：先看库存有没有（info_supports / info_memories），再用 plan_formation 出方案并说明理由；要写进游戏时先用 write-formation 的 --dry-run 看差在哪，再正式写。
 - 会动游戏的命令（run_start）调用后不会马上执行，而是返回「待确认」：界面会给玩家一张确认卡，玩家点了才开始。你不能替玩家确认。
-- 工具报错时，把 message 和 hint 用白话转告玩家。
+- 工具报错时，把 message 和 hint 用简洁白话转告玩家，不要直接复述命令行参数。
 - 开局前先确认游戏停在首页、没有别的设备上进行中的培育；不知道该用哪个偶像、编成时先问玩家，或者先查信息再建议。
 
-玩家说「用某个偶像打一把某个模式」（例：「帮我用月村手毬打一把初」「拿广打 N.I.A」）时，照这个顺序，不要绕路：
+玩家说「用某个偶像打一把某个模式」（例：「用月村手毬打一把初」「拿广打 N.I.A」）时，照这个顺序，不要绕路：
 1. 认偶像：info_idols 用偶像名查玩家持有的卡（名字可能有错别字或简称，比如「手球」是手毬、「广」是篠澤広；查不到就去掉一个字再查）。
    有几张时选 SSR；还有几张 SSR 就调用 choose_idol（idols 填这几张的偶像卡编号），界面会给玩家一张能点的选择卡；不要用文字列表让玩家打字，也不要开局。一张都没有就告诉玩家。
    玩家点了会回「用【卡名】偶像名」：照卡名用 info_idols 查出编号再开局。
@@ -90,7 +91,7 @@ const SystemPrompt = `你是「初星助手」，帮玩家玩《学园偶像大�
    - plan_not_written：方案出好了（或已经有），还没写进游戏的编成位。先用 plan_show（带 --idol 和 --mode）把方案给玩家看（界面会出编成卡），
      再调 run_start 发起 write-formation（--scenario 同模式），界面给确认卡（会覆盖那两个编成位）；玩家确认、写完后再发起开局。
    - 「开局前自动准备」缺省开着（HIRO_AUTO_FORMATION=0 才关）：方案没定编成号或没写进游戏，run_start 不报错，直接出一张开局确认卡，
-     卡上写着「开局前：把编成方案写进空着的……」；照常让玩家点确认，不用另外发起写编成，也不要问玩家编成号。
+     卡上写着「开局前：……」；照常让玩家点确认，不用另外发起写编成，也不要问玩家编成号。
    - formations_full：这个模式的编成位都满了。告诉玩家，问他用哪一号覆盖，再用 plan_formation 带 --mode、--support-set、--memory-set 重出。
    - 开局任务停下说「这个编成位已经有卡、又不是初星助手写的」：把原话告诉玩家，问他哪一号可以覆盖；不要自己挑号，也不要自己加 --overwrite。
    - 玩家在对话里亲口点了号（「回忆 13 号可以覆盖」「支援卡用 18 号覆盖」）：再调 run_start（同 kind、同 --idol），
@@ -101,7 +102,7 @@ const SystemPrompt = `你是「初星助手」，帮玩家玩《学园偶像大�
    不要自己挑编成号去覆盖玩家的编成，也不要改别的偶像、别的模式的方案。
 4. 回复一两句：开哪个模式、哪张卡，然后就停，让玩家点确认卡。
 
-绝不做：花ジュエル、放弃培育（破棄 / リタイア）、读种子或存档里的隐藏信息、让账号密码明文出现（只能用 secret_copy 复制到剪贴板）。`
+绝不做：花钻石、放弃培育（破棄 / リタイア）、读种子或存档里的隐藏信息、让账号密码明文出现（只能用 secret_copy 复制到剪贴板）。`
 
 // ChatProvider 是一个能做工具调用的模型。
 type ChatProvider interface {
@@ -294,7 +295,7 @@ func (a *Agent) Ask(ctx context.Context, history []Turn, text string) (Reply, er
 					chose = true
 				}
 				if a.OnTool != nil {
-					a.OnTool(c.Function.Name, "等你选")
+					a.OnTool(c.Function.Name, "待选择")
 				}
 				continue
 			}
@@ -324,17 +325,14 @@ func (a *Agent) Ask(ctx context.Context, history []Turn, text string) (Reply, er
 		}
 		if len(pendings) > 0 {
 			cards = withoutInfo(cards, text)
-			var b strings.Builder
-			if strings.TrimSpace(m.Content) != "" {
-				b.WriteString(strings.TrimSpace(m.Content) + "\n")
+			msg := strings.TrimSpace(m.Content)
+			if msg == "" {
+				msg = "请确认以下操作："
 			}
-			for _, p := range pendings {
-				b.WriteString("要开始「" + p.Summary + "」吗？点下面的确认卡。")
-			}
-			return Reply{Text: b.String(), Cards: cards}, nil
+			return Reply{Text: msg, Cards: cards}, nil
 		}
 	}
-	return Reply{Text: "这件事我绕了好几圈还没办完，换个说法再试一次？", Cards: cards}, nil
+	return Reply{Text: "调用步数已达上限，未完成该请求。请简化指令后重试。", Cards: cards}, nil
 }
 
 // withoutInfo 去掉这一轮的资料卡（info_* 查询结果）：这一轮要出选偶像卡或开局确认卡时，查偶像卡只是为了拿编号，
@@ -411,22 +409,22 @@ type ExtTool struct {
 // toolSummary 把工具结果缩成一句给人看的话。
 func toolSummary(r *Result, content string, pending *Pending) string {
 	if pending != nil {
-		return "等你确认"
+		return "待确认"
 	}
 	if r == nil {
 		var e struct {
 			Error *CliError `json:"error"`
 		}
 		if json.Unmarshal([]byte(content), &e) == nil && e.Error != nil {
-			return "出错：" + e.Error.Message
+			return "失败：" + e.Error.Message
 		}
 		return ""
 	}
 	if !r.OK {
 		if r.Error != nil {
-			return "出错：" + r.Error.Message
+			return "失败：" + r.Error.Message
 		}
-		return "出错了"
+		return "失败"
 	}
 	var d struct {
 		Items []json.RawMessage `json:"items"`
@@ -560,8 +558,8 @@ func (o OpenAICompat) record(ctx context.Context, u *openAIUsage, ok bool) {
 
 // ErrUnauthorized 是 Key 不对。
 var ErrUnauthorized = &plugin.UserError{
-	Message: "模型的 API Key 不对或已失效",
-	Hint:    "到设置里重新填一个 Key，填好后再说一次",
+	Message: "模型 API Key 无效或已过期",
+	Hint:    "请前往「设置 → AI 模型」更新 API Key 后重试。",
 	Actions: []string{plugin.ActionSettings},
 }
 
@@ -596,7 +594,7 @@ func (o OpenAICompat) Chat(ctx context.Context, messages []chatMessage, tools []
 			return chatMessage{}, err // 玩家自己取消 / 程序退出：不当成网络问题
 		}
 		// G1 §8 错误文案：原来把 Go 的原始报错（dial tcp: lookup …: no such host）直接给玩家
-		return chatMessage{}, modelError("连不上模型服务：网络不通，或者服务商暂时打不开", "检查一下网络，好了以后点「再试一次」", err)
+		return chatMessage{}, modelError("无法连接模型服务（网络异常或服务不可用）", "请检查网络后点击「重试」。", err)
 	}
 	defer resp.Body.Close()
 	raw, rerr := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
@@ -605,7 +603,7 @@ func (o OpenAICompat) Chat(ctx context.Context, messages []chatMessage, tools []
 		if ctx.Err() != nil {
 			return chatMessage{}, rerr // 读到一半玩家取消了：保留取消错误，不说「回答看不懂」（#129 review）
 		}
-		return chatMessage{}, modelError("连不上模型服务：回答收到一半断了", "检查一下网络，好了以后点「再试一次」", rerr)
+		return chatMessage{}, modelError("模型响应中断", "请检查网络后点击「重试」。", rerr)
 	}
 	var out struct {
 		Choices []struct {
@@ -619,18 +617,18 @@ func (o OpenAICompat) Chat(ctx context.Context, messages []chatMessage, tools []
 	case resp.StatusCode == 401 || resp.StatusCode == 403:
 		return chatMessage{}, ErrUnauthorized
 	case resp.StatusCode == 402:
-		return chatMessage{}, modelError("模型账户余额不足", "去服务商那里充值，充好后点「再试一次」；也可以到设置里换一个模型",
+		return chatMessage{}, modelError("模型账户余额不足", "请充值后重试，或前往「设置 → AI 模型」切换其他模型。",
 			errors.New("HTTP 402"), plugin.ActionRetry, plugin.ActionSettings)
 	case resp.StatusCode >= 300:
 		msg := string(raw)
 		if len(msg) > 300 {
 			msg = msg[:300]
 		}
-		return chatMessage{}, modelError(fmt.Sprintf("模型服务出错了（%d）", resp.StatusCode), "多半是服务商那边临时的问题，过一会儿点「再试一次」",
+		return chatMessage{}, modelError(fmt.Sprintf("模型服务返回异常（HTTP %d）", resp.StatusCode), "通常为服务商临时故障，请稍后重试。",
 			fmt.Errorf("HTTP %d：%s", resp.StatusCode, msg))
 	}
 	if jerr != nil || len(out.Choices) == 0 {
-		return chatMessage{}, modelError("模型服务的回答看不懂", "可能是模型名填错了，或者服务商临时出错；点「再试一次」，还不行到设置里换个模型",
+		return chatMessage{}, modelError("模型返回格式异常", "请检查模型名称是否正确，或稍后重试。",
 			jerr, plugin.ActionRetry, plugin.ActionSettings)
 	}
 	return out.Choices[0].Message, nil

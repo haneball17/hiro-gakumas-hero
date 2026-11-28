@@ -131,7 +131,7 @@ func TestAgentStopsAtPendingAndNeverConfirms(t *testing.T) {
 	if len(r.Cards) != 1 || r.Cards[0]["type"] != "confirm" {
 		t.Fatalf("cards %v", r.Cards)
 	}
-	if !strings.Contains(r.Text, "领日常奖励") {
+	if r.Text != "好的，我来开。" {
 		t.Fatalf("text %q", r.Text)
 	}
 }

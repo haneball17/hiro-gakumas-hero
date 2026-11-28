@@ -23,8 +23,8 @@ func TestModelErrorsArePlain(t *testing.T) {
 	}{
 		{"key", 401, "", "API Key", []string{plugin.ActionSettings}},
 		{"balance", 402, "", "余额不足", []string{plugin.ActionRetry, plugin.ActionSettings}},
-		{"server", 503, "busy", "模型服务出错了（503）", []string{plugin.ActionRetry}},
-		{"garbage", 200, "not json", "回答看不懂", []string{plugin.ActionRetry, plugin.ActionSettings}},
+		{"server", 503, "busy", "模型服务返回异常（HTTP 503）", []string{plugin.ActionRetry}},
+		{"garbage", 200, "not json", "返回格式异常", []string{plugin.ActionRetry, plugin.ActionSettings}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -48,7 +48,7 @@ func TestModelOfflineIsPlain(t *testing.T) {
 	srv.Close() // 连不上
 	_, err := OpenAICompat{BaseURL: url, Model: "m", Key: "k", Client: http.DefaultClient}.Chat(context.Background(), nil, nil)
 	var ue *plugin.UserError
-	if !errors.As(err, &ue) || !strings.Contains(ue.Message, "连不上模型服务") || strings.Contains(ue.Message, "dial tcp") || ue.Err == nil {
+	if !errors.As(err, &ue) || !strings.Contains(ue.Message, "无法连接模型服务") || strings.Contains(ue.Message, "dial tcp") || ue.Err == nil {
 		t.Fatalf("得到 %#v", err)
 	}
 	if len(ue.Actions) != 1 || ue.Actions[0] != plugin.ActionRetry {

@@ -257,18 +257,18 @@ def _daily_summary(p: dict) -> str:
     if run("shop"):
         shop = {
             # 没有推荐商品时会买一件最便宜的（让「ショップで買い物」完成）：确认时写清楚（CodeRabbit #138）
-            "recommended": "商店买推荐商品（没有推荐时买一件最便宜的，花金币）",
-            "all": "商店能买的都买（花金币）",
-        }.get(o["shop"], "商店不买")
+            "recommended": "金币商店：推荐（无推荐时买最便宜 1 件）",
+            "all": "金币商店：全部",
+        }.get(o["shop"], "金币商店：不买")
         if o["shop_items"]:
-            shop += f"，另外买：{o['shop_items']}"
+            shop += f" + {o['shop_items']}"
         if o["shop_refresh"] == "on":
-            shop += "，用免费刷新再买一轮（不花钻石）"
+            shop += "（含免费刷新）"
         spend.append(shop)
         # 体力商店：和执行端同一套解析（小写、只认 pt / note / retry / regen；CodeRabbit #138）
         keys = [k for k in (x.strip().lower() for x in o["shop_ap"].split(",")) if k in _AP_NAMES]
         if ap := [_AP_NAMES[k] for k in dict.fromkeys(keys)]:
-            spend.append("体力商店买" + "、".join(ap) + "（花体力）")
+            spend.append("体力商店：" + "、".join(ap))
     if run("coin_gacha"):
         from hiro.daily.coin_gacha import plan
 
@@ -276,16 +276,16 @@ def _daily_summary(p: dict) -> str:
         g = o["coin_gacha"]
         got = plan(g)
         if got == "auto":
-            spend.append("硬币扭蛋抽 1 次（花硬币）")
+            spend.append("硬币扭蛋：自动 1 次")
         elif got:
-            spend.append("硬币扭蛋抽" + "、".join(f"{_GACHA_NAMES.get(k, k)} {n} 次" for k, n in got) + "（花硬币）")
+            spend.append("硬币扭蛋：" + "、".join(f"{_GACHA_NAMES.get(k, k)} {n} 次" for k, n in got))
         else:
-            spend.append("硬币扭蛋不抽" if g.strip().lower() in ("", "off") else "硬币扭蛋不抽（次数没写对）")
+            spend.append("硬币扭蛋：不抽" if g.strip().lower() in ("", "off") else "硬币扭蛋：不抽（次数格式无效）")
     if run("contest"):  # 竞赛选哪个对手，确认时也写出来（CodeRabbit #138）
         pick = o["contest_pick"].strip().lower()  # 和执行端一样：1 / 2 / 3 以外都按综合力最低（CodeRabbit #197）
-        spend.append("竞赛挑" + (f"第 {pick} 个对手" if pick in ("1", "2", "3") else "综合力最低的对手"))
+        spend.append("竞赛：" + (f"第 {pick} 位对手" if pick in ("1", "2", "3") else "综合力最低"))
     head = "领日常奖励" + (f"（{'、'.join(DAILY_LABEL.get(i, i) for i in items)}）" if items else "")
-    return head + ("：" + "；".join(spend) if spend else "")
+    return head + (" · " + " / ".join(spend) if spend else "")
 
 
 def _difficulty_argv(p: dict, default_level: str) -> list[str]:
@@ -361,7 +361,7 @@ def _prepare_suffix(p: dict) -> str:
     return f"\n开局前：{p['prepare_note']}" if p.get("prepare") and p.get("prepare_note") else ""
 
 
-_ROUND_NAMES = {"mid1": "中間", "mid2": "中間 2", "final": "最終", "lesson": "练习课",
+_ROUND_NAMES = {"mid1": "中间", "mid2": "中间 2", "final": "最终", "lesson": "练习课",
                 "q1": "选拔 1", "q2": "选拔 2", "q3": "选拔 3", "r1": "R1", "r2": "R2"}  # fmt: skip
 
 
@@ -370,18 +370,18 @@ def _search_suffix(p: dict) -> str:
     if p.get("exam_search") is None:
         return ""
     keys = [k.strip().lower() for k in str(p["exam_search"]).split(",") if k.strip().lower() in _ROUND_NAMES]
-    return f"（搜索出牌：{'、'.join(_ROUND_NAMES[k] for k in keys)}）" if keys else "（全部快速出牌）"
+    return f"（搜索：{'、'.join(_ROUND_NAMES[k] for k in keys)}）" if keys else "（全部快速）"
 
 
 def _produce_summary(name: str, default_level: str):
     def summary(p: dict) -> str:
         level = (p.get("difficulty") or default_level).upper()
-        farm = "（刷回忆：BAD 育成，目标评价 B）" if p.get("farm") == "bad" else ""
+        farm = "（刷回忆 · BAD）" if p.get("farm") == "bad" else ""
         if (p.get("command") or "new") == "resume":
-            return f"接着打进行中的{name}培育{farm}" + _search_suffix(p)
+            return f"继续 {name}{farm}" + _search_suffix(p)
         return (
-            f"开一局{name} {level}"
-            + (f"（{idol_name(p['idol'])}）" if p.get("idol") else "")
+            f"{name} {level}"
+            + (f" · {idol_name(p['idol'])}" if p.get("idol") else "")
             + farm
             + _search_suffix(p)
             + _prepare_suffix(p)
@@ -402,20 +402,17 @@ def _write_formation_argv(p: dict, d: Path) -> list[str]:
 def _write_formation_summary(p: dict) -> str:
     mode = {"hif": "H.I.F", "hajime": "初", "nia": "N.I.A"}.get(p.get("scenario") or "hif", p.get("scenario"))
     if p.get("dry_run"):
-        return f"对照编成方案看 {mode} 的编成差在哪几格（只看，不改）"
-    return f"把编成方案写进游戏（{mode} 的支援卡 / 回忆编成）"
+        return f"对比 {mode} 编成差异"
+    return f"写入 {mode} 游戏编成"
 
 
 def _hif_summary(p: dict) -> str:
     if (p.get("command") or "new") == "resume":
-        return "接着打进行中的 H.I.F 培育" + _search_suffix(p)
+        return "继续 H.I.F 培育" + _search_suffix(p)
     if (p.get("mode") or "qualify") == "main":
-        return "开一局 H.I.F 本战（会用掉一份选拔回忆）" + _search_suffix(p)
+        return "H.I.F 本战" + _search_suffix(p)
     return (
-        "开一局 H.I.F 选拔"
-        + (f"（{idol_name(p['idol'])}）" if p.get("idol") else "")
-        + _search_suffix(p)
-        + _prepare_suffix(p)
+        "H.I.F 选拔" + (f" · {idol_name(p['idol'])}" if p.get("idol") else "") + _search_suffix(p) + _prepare_suffix(p)
     )
 
 
@@ -503,7 +500,7 @@ KINDS: dict[str, Kind] = {
             [_PY, str(REPO / "tools" / "check_settings.py"), "--json", str(d / "out.json")]
             + (["--fix"] if p.get("fix") else [])
         ),
-        lambda p: "把游戏设置改好（快进、跳过演出）" if p.get("fix") else "检查游戏设置（只读，不改开关）",
+        lambda p: "修正游戏设置" if p.get("fix") else "检查游戏设置",
         output="game_settings",
         pausable=False,
     ),
@@ -516,42 +513,42 @@ KINDS: dict[str, Kind] = {
     ),
     "main-task": Kind(
         "main-task",
-        "初星課題：回主页关掉课题完成弹窗（奖励自动到账，记下完成了哪几步），再进课题页读 NEXT（编号、要求、进度）",
+        "初星课题：回主页关闭课题完成弹窗，进入课题页读取下一项进度",
         lambda p, d: [_PY, "-m", "hiro.daily.main_task", "--out", str(d / "out.json")],
-        lambda p: "看初星課題（关完成弹窗、读 NEXT）",
+        lambda p: "执行初星课题",
         pausable=False,
     ),
     "story": Kind(
         "story",
-        "看初星コミュ：N 章里没看过的话逐话再生并跳过（跳过也算看过），直到 --until 或遇到锁着的话",
+        "初星剧情：逐话播放并跳过未读章节，直到 --until 或未解锁章节",
         lambda p, d: (
             [_PY, "-m", "hiro.daily.story", "--out", str(d / "out.json"), "--chapter", str(p.get("chapter") or 1)]
             + (["--until", str(p["until"])] if p.get("until") else [])
         ),
-        lambda p: f"看初星剧情第 {p.get('chapter') or 1} 章" + (f"（到第 {p['until']} 话）" if p.get("until") else ""),
+        lambda p: f"初星剧情 · 第 {p.get('chapter') or 1} 章" + (f"（至第 {p['until']} 话）" if p.get("until") else ""),
         pausable=False,
     ),
     "contest-unit": Kind(
         "contest-unit",
-        "竞赛编队：コンテスト → ユニット編成，用「おまかせ」按现有回忆重排，读出総合力合計（--dry-run 只读不重排）",
+        "竞赛编队：进入竞赛编队自动重排并读取总合力（--dry-run 只读不重排）",
         lambda p, d: (
             [_PY, "-m", "hiro.daily.contest_unit", "--out", str(d / "out.json")]
             + (["--read-only"] if p.get("dry_run") else [])
         ),
-        lambda p: "看竞赛编队总合力" + ("（只读）" if p.get("dry_run") else "（自动编队重排）"),
+        lambda p: "查看竞赛编队总合力" if p.get("dry_run") else "自动竞赛编队",
         pausable=False,
     ),
     "scan-account": Kind(
         "scan-account",
-        "读首页顶栏的 PLv、AP、ジュエル，再进菜单的プロフィール读プロデューサーID（信息库按账号分开，读到新账号就切过去）",
+        "读取首页顶栏的 PLv、AP、钻石与个人资料中的制作人 ID",
         lambda p, d: [_PY, "-m", ACCOUNT_SCAN, "--out", str(d / "out.json")],
-        lambda p: "读首页数值和制作人 ID（会点开菜单里的个人资料）",
+        lambda p: "读取首页数值",
         output="account",
         pausable=False,
     ),
     "collect-all": Kind(
         "collect-all",
-        "一键全收集（只读）：首页数值 → 偶像卡 → 支援卡 → 编成 → 回忆（12 片全读），每步跑完就入库；--only 只做其中几步",
+        "一键全收集（只读）：首页数值 → 偶像卡 → 支援卡 → 编成 → 回忆（12 组全读），每步跑完即入库；--only 只做其中几步",
         lambda p, d: [
             _PY,
             "-m",
@@ -565,15 +562,15 @@ KINDS: dict[str, Kind] = {
     ),
     "scan-idols": Kind(
         "scan-idols",
-        "扫描偶像卡（只读：偶像一览里逐张点开读卡名，最后点「<<」退出，不点決定）",
+        "扫描偶像卡（只读）",
         lambda p, d: [_PY, "-m", "hiro.produce.idol_scan", "--out", str(d / "out.json")],
-        lambda p: "扫描偶像卡（只读，不改选中的偶像）",
+        lambda p: "扫描偶像卡",
         output="idols",
         pausable=False,
     ),
     "scan-supports": Kind(
         "scan-supports",
-        "扫描支援卡（只读：在「選択」列表里滚动，最后点キャンセル）",
+        "扫描支援卡（只读）",
         lambda p, d: [
             _PY,
             str(REPO / "tools" / "support_inventory.py"),
@@ -582,25 +579,21 @@ KINDS: dict[str, Kind] = {
             "--out",
             str(d / "out.json"),
         ],
-        lambda p: "扫描支援卡库存（只读，不改编成）",
+        lambda p: "扫描支援卡",
         output="supports",
         pausable=False,
     ),
     "scan-memories": Kind(
         "scan-memories",
-        "扫描回忆（只读：在「メモリー選択」里逐格读）。设置里开了「回忆按片扫描」时按片（流派 × 模式，12 片）读：缺省增量补扫新回忆，full=True 时全读",
+        "扫描回忆（只读）。开启分组增量扫描时仅补扫新增回忆，full=True 时全量扫描",
         lambda p, d: _memory_scan_argv(p, d),
-        lambda p: (
-            ("全读回忆库存" if p.get("full") else "补扫新回忆") + "（只读，不改编成）"
-            if _slices_on()
-            else "扫描回忆库存（只读，不改编成）"
-        ),
+        lambda p: ("全量扫描回忆" if p.get("full") else "增量补扫回忆") if _slices_on() else "扫描回忆",
         output="memories",
         pausable=False,
     ),
     "scan-formations": Kind(
         "scan-formations",
-        "读编成位现状（只读：编成菜单里翻 1–20 号、读图，不点格子）",
+        "读取编成位现状（只读）",
         lambda p, d: [
             _PY,
             "-m",
@@ -610,9 +603,7 @@ KINDS: dict[str, Kind] = {
             "--out",
             str(d / "out.json"),
         ],
-        lambda p: (
-            f"读 {({'hif': 'H.I.F', 'hajime': '初', 'nia': 'N.I.A'}).get(p.get('scenario') or 'hif')} 的编成位现状（只读，不改编成）"
-        ),
+        lambda p: f"读取 {({'hif': 'H.I.F', 'hajime': '初', 'nia': 'N.I.A'}).get(p.get('scenario') or 'hif')} 编成位",
         output="formations",
         pausable=False,
     ),

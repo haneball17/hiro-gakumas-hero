@@ -149,8 +149,8 @@ def make_plan(home, idol: str, fam: str | None, *, difficulty: str | None = None
     if sup is None and mem is None:
         raise CliError(
             "no_inventory",
-            "还没有支援卡和回忆的库存",
-            "先扫描支援卡和回忆（hiro run start scan-supports / scan-memories）",
+            "尚未扫描支援卡与回忆库存",
+            "请先前往「资料库 → 扫描」扫描支援卡与回忆",
         )
 
     try:
@@ -166,10 +166,10 @@ def make_plan(home, idol: str, fam: str | None, *, difficulty: str | None = None
         )
     except CatalogUnavailable:
         raise CliError(
-            "no_master_data", "没有游戏主数据，算不了编成", "设置 → 环境 → 重新安装（会下载主数据）"
+            "no_master_data", "缺少游戏主数据，无法生成编成方案", "请前往「设置 → 运行环境」重装运行环境"
         ) from None
     except (KeyError, ValueError) as e:
-        raise CliError("bad_idol", f"认不出这张偶像卡：{idol}（{e}）", "用 hiro catalog search 查偶像卡编号") from None
+        raise CliError("bad_idol", f"未识别的偶像卡：{idol}（{e}）", "请在「资料库 → 搜索」核对偶像卡") from None
     if source:
         plan = dict(plan, source=source)
     if fam:
@@ -201,8 +201,8 @@ def _show(a: dict) -> dict:
         if found is None:
             raise CliError(
                 "no_plan",
-                f"{a['idol']} 在 {a['mode']} 还没有编成方案",
-                f"出一份：hiro plan formation --idol {a['idol']} --mode {a['mode']}",
+                f"{a['idol']} 在 {a['mode']} 尚无编成方案",
+                "请在「编成方案」页生成，或直接发起开局自动生成",
             )
         plan, path = found
         return {**summarize(plan), "path": str(path)}
@@ -210,5 +210,5 @@ def _show(a: dict) -> dict:
     try:
         plan = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        raise CliError("no_plan", "还没有编成方案", "先出一份：hiro plan formation --idol <偶像卡编号>") from None
+        raise CliError("no_plan", "尚未生成编成方案", "请前往「编成方案」页生成方案") from None
     return {**summarize(plan), "path": str(path)}

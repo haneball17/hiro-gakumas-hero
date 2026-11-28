@@ -150,7 +150,7 @@ func TestPreview(t *testing.T) {
 	save("1b-choice")
 	app.Current().Messages = keep
 	settle()
-	if err := tt.Click("开始"); err != nil {
+	if err := tt.Click("确认开始"); err != nil {
 		t.Fatal(err)
 	}
 	settle()
@@ -166,6 +166,9 @@ func TestPreview(t *testing.T) {
 	app.OpenPanel("settings", "")
 	settle()
 	save("5-settings")
+	app.OpenPanel("settings", "model")
+	settle()
+	save("5b-settings-model")
 	app.OpenPanel("usage", "")
 	settle()
 	save("6-usage")
@@ -178,4 +181,7 @@ func TestPreview(t *testing.T) {
 	app.Post("", plugin.Card{"type": "usage-job", "jobId": "20261125-071500-aaaa", "usage": usageCard})
 	settle()
 	save("8-usage-card")
+	app.SetMode(shell.ModePages)
+	settle()
+	save("9-pages-home")
 }

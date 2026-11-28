@@ -52,7 +52,7 @@ func TestExplainHajime(t *testing.T) {
 	if !ok {
 		t.Fatal("认不出 run start")
 	}
-	if e.Title != "开一局 初" || !strings.Contains(e.Subtitle, "月村手毬") || !strings.Contains(e.Subtitle, "REGULAR") || e.Attr != "Vo" {
+	if e.Title != "开局 · 初" || !strings.Contains(e.Subtitle, "月村手毬") || !strings.Contains(e.Subtitle, "REGULAR") || e.Attr != "Vo" {
 		t.Errorf("解读 %+v", e)
 	}
 	if e.Art != "/tmp/none.webp" {
@@ -71,7 +71,7 @@ func TestExplainHajime(t *testing.T) {
 	if it := e.Groups[1].Items[1]; it.Name != "仕切り直し+" || it.Tag != "中间" {
 		t.Errorf("回忆 %+v", it)
 	}
-	if !strings.Contains(e.Cost, "会操作游戏") {
+	if !strings.Contains(e.Cost, "将消耗 1 次培育") {
 		t.Errorf("代价 %q", e.Cost)
 	}
 }
@@ -83,7 +83,7 @@ func TestExplainFromArgs(t *testing.T) {
 		"kind": "hajime", "idol": "i_card-skin-ttmr-3-0012", "difficulty": "pro", "support_set": nil, "no_llm": false, "command": nil}}
 	p.Explain(h, pd)
 	e, ok := p.Explain(h, pd)
-	if !ok || e.Title != "开一局 初" || !strings.Contains(e.Subtitle, "月村手毬") || !strings.Contains(e.Subtitle, "PRO") {
+	if !ok || e.Title != "开局 · 初" || !strings.Contains(e.Subtitle, "月村手毬") || !strings.Contains(e.Subtitle, "PRO") {
 		t.Fatalf("按 args 解读 %+v", e)
 	}
 	if _, ok := p.Explain(h, hiroapi.Pending{Command: "run start"}); ok {
@@ -119,15 +119,15 @@ func TestExplainNonProduceKinds(t *testing.T) {
 		args        map[string]any
 		title, cost string
 	}{
-		{map[string]any{"kind": "write-formation", "dry_run": true}, "对照编成方案", "只看画面，不改东西"},
-		{map[string]any{"kind": "write-formation", "scenario": "hajime"}, "把编成方案写进游戏", "会改游戏里的编成"},
-		{map[string]any{"kind": "main-task"}, "做初星课题", "会操作游戏"},
-		{map[string]any{"kind": "check-settings", "fix": true}, "把游戏设置改好", "只动快进、跳过演出那 5 个开关"},
-		{map[string]any{"kind": "story", "chapter": 2}, "看初星剧情", "会操作游戏"},
-		{map[string]any{"kind": "contest-unit", "dry_run": true}, "看竞赛编队总合力", "只看画面，不改东西"},
-		{map[string]any{"kind": "contest-unit"}, "竞赛编队", "会改竞赛编队"},
-		{map[string]any{"kind": "scan-memories"}, "扫描回忆", "只看画面，不改东西"},
-		{map[string]any{"kind": "selftest", "seconds": 5}, "自检", "只看画面，不改东西"},
+		{map[string]any{"kind": "write-formation", "dry_run": true}, "对比编成差异", "仅读取画面，不修改数据"},
+		{map[string]any{"kind": "write-formation", "scenario": "hajime"}, "写入游戏编成", "将修改游戏内编成"},
+		{map[string]any{"kind": "main-task"}, "执行初星课题", "将操作游戏"},
+		{map[string]any{"kind": "check-settings", "fix": true}, "修正游戏设置", "仅调整快进与跳过演出等 5 项开关"},
+		{map[string]any{"kind": "story", "chapter": 2}, "阅读初星剧情", "将操作游戏"},
+		{map[string]any{"kind": "contest-unit", "dry_run": true}, "查看竞赛编队总合力", "仅读取画面，不修改数据"},
+		{map[string]any{"kind": "contest-unit"}, "自动竞赛编队", "将重排竞赛编队"},
+		{map[string]any{"kind": "scan-memories"}, "扫描回忆", "仅读取画面，不修改数据"},
+		{map[string]any{"kind": "selftest", "seconds": 5}, "自检", "仅读取画面，不修改数据"},
 	}
 	for _, c := range cases {
 		e, ok := p.Explain(h, hiroapi.Pending{Command: "run start", Args: c.args})
@@ -139,7 +139,7 @@ func TestExplainNonProduceKinds(t *testing.T) {
 
 func TestExplainOtherKinds(t *testing.T) {
 	h, p := host(), New()
-	if e, ok := p.Explain(h, hiroapi.Pending{Command: "hiro run start hif --command resume"}); !ok || e.Title != "接着打 H.I.F" {
+	if e, ok := p.Explain(h, hiroapi.Pending{Command: "hiro run start hif --command resume"}); !ok || e.Title != "继续 H.I.F" {
 		t.Errorf("续打 %+v", e)
 	}
 	if e, ok := p.Explain(h, hiroapi.Pending{Command: "hiro run start daily"}); !ok || e.Title != "领日常奖励" {
@@ -162,7 +162,7 @@ func TestPanelStartsWithChosenIdol(t *testing.T) {
 	if err := tt.Click("PRO"); err != nil {
 		t.Fatal(err)
 	}
-	if err := tt.Click("发起"); err != nil {
+	if err := tt.Click("开始"); err != nil {
 		t.Fatal(err)
 	}
 	if len(h.RunArgs_) != 1 {
@@ -189,7 +189,7 @@ func TestStartersFromRecentRuns(t *testing.T) {
 	h, p := host(), New()
 	p.Starters(h) // 第一次在后台读最近几局（假宿主同步）
 	st := p.Starters(h)
-	if len(st) < 2 || st[0].Label != "用月村手毬再打一把初" || st[0].Say != "帮我用月村手毬打一把初" || st[0].Art != "/tmp/none.webp" {
+	if len(st) < 2 || st[0].Label != "初 · 月村手毬" || st[0].Say != "用月村手毬打一把初" || st[0].Art != "/tmp/none.webp" {
 		t.Fatalf("引导卡 %+v", st)
 	}
 	found := false
@@ -209,7 +209,7 @@ func TestStartersTowerByName(t *testing.T) {
 	h.Resp["run status"] = okResult(`{"current":null,"recent":[{"id":"j1","kind":"tower","state":"done","started_at":1764000000,"params":{"idol":"篠澤広"}}]}`)
 	p.Starters(h)
 	st := p.Starters(h)
-	if len(st) == 0 || st[0].Label != "用篠澤広再打一把偶像之路" {
+	if len(st) == 0 || st[0].Label != "偶像之路 · 篠澤広" {
 		t.Errorf("偶像之路的再打一把：%+v", st)
 	}
 }
@@ -223,7 +223,7 @@ func TestStartersSkipUnreplayable(t *testing.T) {
 		{"id":"j1","kind":"hajime","state":"done","started_at":1763900000,"params":{"idol":"i_card-skin-ttmr-3-0012","command":"new"}}]}`)
 	p.Starters(h)
 	st := p.Starters(h)
-	if len(st) < 2 || st[0].Label != "用月村手毬再打一把初" || st[0].Page == nil || st[1].Label != "领日常奖励" {
+	if len(st) < 2 || st[0].Label != "初 · 月村手毬" || st[0].Page == nil || st[1].Label != "领日常奖励" {
 		t.Fatalf("刷回忆的局不占名额，下面那局普通的照样出：%+v", st)
 	}
 
@@ -258,7 +258,7 @@ func TestReplayResumeWithoutDifficulty(t *testing.T) {
 		{"id":"j1","kind":"hajime","state":"done","started_at":1763900000,"params":{"idol":"i_card-skin-ttmr-3-0012","command":"new","difficulty":"pro"}}]}`)
 	p.Starters(h)
 	st := p.Starters(h)
-	if len(st) < 2 || st[0].Label != "用月村手毬再打一把初" || st[0].Page == nil {
+	if len(st) < 2 || st[0].Label != "初 · 月村手毬" || st[0].Page == nil {
 		t.Fatalf("缺难度的续打不占名额，更早那局完整的照样出：%+v", st)
 	}
 	ph := plugintest.New(nil)
@@ -420,10 +420,10 @@ func TestExplainOverwriteConsentRow(t *testing.T) {
 	}
 	with := base()
 	with["overwrite"] = "memory=13"
-	if got := rowsOf(with)["点名的编成位"]; !strings.Contains(got, "回忆编成 13 号") || !strings.Contains(got, "换掉") || strings.Contains(got, "支援卡") {
-		t.Errorf("点名的编成位 %q", got)
+	if got := rowsOf(with)["指定覆盖"]; !strings.Contains(got, "回忆编成 13 号") || !strings.Contains(got, "覆盖") || strings.Contains(got, "支援卡") {
+		t.Errorf("指定覆盖 %q", got)
 	}
-	if got, ok := rowsOf(base())["点名的编成位"]; ok {
+	if got, ok := rowsOf(base())["指定覆盖"]; ok {
 		t.Errorf("没点名也出了这一行：%q", got)
 	}
 }
@@ -434,14 +434,14 @@ func TestWriteFormationCardNamesSets(t *testing.T) {
 	pd := hiroapi.Pending{Command: "run start", Plan: planSnap(t, planJSON), Access: "overwrite",
 		Args: map[string]any{"kind": "write-formation", "scenario": "hajime", "support_set": 18, "memory_set": 12}}
 	e, _ := p.Explain(h, pd)
-	if len(e.Rows) != 1 || e.Rows[0][0] != "写进" || e.Rows[0][1] != "支援卡编成 18 号、回忆编成 12 号（原来有卡的位会被换掉）" {
+	if len(e.Rows) != 1 || e.Rows[0][0] != "目标编成位" || e.Rows[0][1] != "支援卡编成 18 号、回忆编成 12 号（将覆盖原有编成）" {
 		t.Errorf("写编成卡的编成号行 %+v", e.Rows)
 	}
 	// 没给编成号：用方案里的；只写回忆
 	pd2 := hiroapi.Pending{Command: "run start", Plan: planSnap(t, `{"idol":{"name":"x"},"support":{"set":9,"own":[],"rental":null},"memory":{"set":8,"chosen":[]}}`),
 		Access: "blank", Args: map[string]any{"kind": "write-formation", "scenario": "hajime", "what": "memory"}}
 	e2, _ := p.Explain(h, pd2)
-	if len(e2.Rows) != 1 || e2.Rows[0][1] != "回忆编成 8 号（都是空着的位）" {
+	if len(e2.Rows) != 1 || e2.Rows[0][1] != "回忆编成 8 号（空位）" {
 		t.Errorf("只写回忆 %+v", e2.Rows)
 	}
 	// 只看差异：不出这一行
@@ -512,7 +512,7 @@ func TestFarmArgs(t *testing.T) {
 	}
 	// 审查 #198 第 8 条：程序不选租借回忆，刷回忆不能新开一局（按钮灰掉，提示先在游戏里开局再接着打）
 	s.farmTarget, s.resume = "p_card-02-act-3_186", false
-	if a, label := s.args(); a != nil || !strings.Contains(label, "接着打") {
+	if a, label := s.args(); a != nil || !strings.Contains(label, "继续当前培育") {
 		t.Errorf("刷回忆新开一局不能发起：%q %q", a, label)
 	}
 	s.resume = true
@@ -582,7 +582,7 @@ func TestArgsHajimeLegend(t *testing.T) {
 	if got := strings.Join(a, " "); got != "run start hajime --command new --exam-search mid1,final,lesson --idol i_card-skin-hski-3-0001 --difficulty legend" {
 		t.Errorf("参数 %q", got)
 	}
-	if say != "开一局 初（篠澤広）" {
+	if say != "开局 · 初（篠澤広）" {
 		t.Errorf("说明 %q", say)
 	}
 	s.resume = true

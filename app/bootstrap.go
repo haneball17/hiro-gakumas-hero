@@ -82,14 +82,14 @@ func PlanBootstrap(e BootEnv) ([]Step, *CliError) {
 	if !e.Exists(filepath.Join(uvDir, uvName)) {
 		p, err := e.LookPath("uv")
 		if err != nil {
-			return nil, &CliError{Code: "uv_missing", Message: "安装包里少了 uv（装 Python 用的工具）", Hint: "重新下载安装包；开发时先跑 bun run fetch-uv"}
+			return nil, &CliError{Code: "uv_missing", Message: "安装包缺少环境构建工具（uv）", Hint: "请重新下载完整安装包"}
 		}
 		uvDir = filepath.Dir(p)
 	}
 	if e.FreeBytes != nil {
 		if free, err := e.FreeBytes(e.Home); err == nil && free < needFree {
-			return nil, &CliError{Code: "disk_full", Message: fmt.Sprintf("磁盘只剩 %.1f GB，装环境要 %d GB 左右", float64(free)/(1<<30), needFree>>30),
-				Hint: "清掉一些大文件（下载、录屏、旧安装包）后点「重新检查」"}
+			return nil, &CliError{Code: "disk_full", Message: fmt.Sprintf("磁盘剩余空间不足（当前 %.1f GB，需约 %d GB）", float64(free)/(1<<30), needFree>>30),
+				Hint: "请清理磁盘空间后点击「重新检查」"}
 		}
 	}
 	var steps []Step
@@ -102,7 +102,7 @@ func PlanBootstrap(e BootEnv) ([]Step, *CliError) {
 		if v := strings.TrimPrefix(strings.TrimSpace(e.Version), "v"); v != "" {
 			spec.Tag = "desktop-v" + v
 		}
-		steps = append(steps, Step{ID: "source", Title: "下载初星助手的程序", Dir: e.Home,
+		steps = append(steps, Step{ID: "source", Title: "下载运行环境核心组件", Dir: e.Home,
 			Run: func(ctx context.Context, say func(string)) error { return FetchSource(ctx, spec, say) }})
 	}
 	// HIRO_SETUP_EXTRAS=play：给玩家装，不装 pytest / ruff / basedpyright 等开发工具（G3 11-26：原来装 .[dev,play]）
@@ -110,14 +110,14 @@ func PlanBootstrap(e BootEnv) ([]Step, *CliError) {
 	if e.MirrorCN {
 		env = append(env, "UV_INDEX_URL="+mirrorIndex, "UV_PYTHON_INSTALL_MIRROR="+mirrorPython)
 	}
-	setup := Step{ID: "setup", Title: "安装 Python、依赖和游戏数据（约 5 分钟）", Dir: src, Env: env,
+	setup := Step{ID: "setup", Title: "安装 Python、依赖与游戏数据（约 5 分钟）", Dir: src, Env: env,
 		Argv: []string{"bash", filepath.Join(src, "scripts", "setup.sh")}}
 	steps = append(steps, setup)
 	if e.GOOS == "windows" {
 		// SIMD 文字识别（Windows 缺省的识别后端）单独成一步：setup.ps1 里的同一项用 -NoSimd 跳过。可选，失败不挡安装，识别退回 RapidOCR；
 		// 脚本只用标准库，装辅助程序 + 模型（GitHub Release ocr-simd-v1）和没有就装的 .NET 10 Runtime，都在 src/.deps 下，不要管理员权限
 		steps[len(steps)-1].Argv = []string{"powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", filepath.Join(src, "scripts", "setup.ps1"), "-NoSimd"}
-		steps = append(steps, Step{ID: "simd", Title: "安装 SIMD 文字识别（可选，约 100 MB；装不上就用 RapidOCR）", Dir: src, Env: env, Optional: true,
+		steps = append(steps, Step{ID: "simd", Title: "安装 SIMD 文字识别（可选，约 100 MB；未安装时使用 RapidOCR）", Dir: src, Env: env, Optional: true,
 			Argv: []string{venvPython(e.Home, e.GOOS), filepath.Join(src, "tools", "assets", "simd_ocr.py")}})
 	}
 	return steps, nil
@@ -222,7 +222,7 @@ func runSteps(ctx context.Context, steps []Step, send func(Progress)) error {
 		// 可选步骤没做成：只提示，接着装后面的（设置 → 运行环境 →「重装运行环境」会再试一次）
 		failed := func(err error) error {
 			if st.Optional && ctx.Err() == nil {
-				send(Progress{Step: st.ID, Line: "⚠ " + st.Title + "没做成（" + err.Error() + "），不影响使用，稍后可以在设置里「重装运行环境」再试"})
+				send(Progress{Step: st.ID, Line: "⚠ " + st.Title + "安装失败（" + err.Error() + "），不影响使用，可稍后在「设置 → 运行环境」重装"})
 				return nil
 			}
 			return err

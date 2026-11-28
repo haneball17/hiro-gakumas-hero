@@ -100,7 +100,7 @@ func New() *plugin.Plugin {
 		Icon:  kit.IcLayers,
 		Tools: []string{"plan formation", "plan show", "write-formation", "scan-formations"},
 		Commands: []plugin.Command{
-			{Name: "编成", Hint: "看开局编成方案、写进游戏"},
+			{Name: "编成", Hint: "生成、对比并写入开局编成"},
 		},
 		Chips: []plugin.Chip{{Label: "/编成", Say: "/编成"}},
 		Cards: map[string]plugin.CardView{
@@ -116,7 +116,7 @@ func New() *plugin.Plugin {
 				kit.Card(c).MaxWidth(620).Children(func() {
 					ui.Text(c, "开局编成方案").FontSize(kit.FSmall).FontWeight(600).TextColor(kit.Ink)
 					view(c, h, &p, true)
-					if kit.Ghost(c, "打开编成页（看理由、写进游戏）›").Key("open-plan").Clicked() {
+					if kit.Ghost(c, "查看详情与写入 ›").Key("open-plan").Clicked() {
 						h.OpenPanel("plan", "")
 					}
 				})
@@ -183,8 +183,8 @@ func view(c *ui.Context, h plugin.Host, p *Summary, compact bool) {
 	// 11-26：编成号没定时开局会失败（「new 开局要编成号」），卡上要先说
 	if p.Support.Set == nil || p.Memory.Set == nil {
 		ui.Row(c).Gap(8).Padding(8, 10).Radius(kit.R8).Background(kit.BadT).Children(func() {
-			ui.Text(c, "编成号未定").FontSize(kit.FNote).FontWeight(600).TextColor(kit.Bad).Shrink(0)
-			ui.Text(c, "还没定存进游戏里的哪个编成位，这样开不了局。到「编成方案」页的「重新出方案」填上编成号（先点「读编成位」看哪些空着），或者在对话里让初星助手带上编成号重出。").
+			ui.Text(c, "未指定编成位").FontSize(kit.FNote).FontWeight(600).TextColor(kit.Bad).Shrink(0)
+			ui.Text(c, "尚未指定游戏内编成位，暂无法直接开局。请先在「编成方案」页指定空位后重出方案。").
 				FontSize(kit.FNote).TextColor(kit.Ink).Wrap().Shrink(1)
 		})
 	}
@@ -356,7 +356,7 @@ func (s *state) setInputs(c *ui.Context, h plugin.Host) {
 		})
 	}
 	if len(s.slots) == 0 {
-		kit.Note(c, "不知道哪些编成位空着：先点下面「写进游戏」里的「读编成位」。")
+		kit.Note(c, "尚无编成位记录，请先点击下方「读取编成位」。")
 	}
 }
 
@@ -374,22 +374,22 @@ func (s *state) panel(c *ui.Context, h plugin.Host) {
 	if s.plan != nil {
 		view(c, h, s.plan, false)
 		if s.plan.Created != "" {
-			kit.Note(c, "出方案时间 "+s.plan.Created)
+			kit.Note(c, "生成时间 "+s.plan.Created)
 		}
 	}
-	kit.Section(c, "重新出方案")
+	kit.Section(c, "生成编成方案")
 	s.pick.Draw(c, h, "plan")
 	idol := s.pick.Chosen.ID
 	if idol == "" && s.plan != nil {
 		idol = s.plan.Idol.ID
 		if idol != "" {
-			kit.Note(c, "没选的话用现在方案的偶像。")
+			kit.Note(c, "未选择时沿用当前方案偶像。")
 		}
 	}
 	ui.Segmented(c, &s.attr, "主属性自动", "Vo", "Da", "Vi")
 	s.setInputs(c, h)
 	ui.Row(c).Gap(8).Children(func() {
-		if kit.Secondary(c, "重新出方案").Disabled(s.busy || idol == "").Clicked() {
+		if kit.Secondary(c, "重新生成").Disabled(s.busy || idol == "").Clicked() {
 			args := []string{"plan", "formation", "--idol", idol}
 			if s.attr > 0 {
 				args = append(args, "--main-attr", []string{"", "Vo", "Da", "Vi"}[s.attr])
@@ -398,7 +398,7 @@ func (s *state) panel(c *ui.Context, h plugin.Host) {
 				if n, err := strconv.Atoi(strings.TrimSpace(x[1])); err == nil && n > 0 {
 					args = append(args, x[0], strconv.Itoa(n))
 				} else if strings.TrimSpace(x[1]) != "" {
-					s.err = "编成号要填数字：" + x[1]
+					s.err = "编成号需填写数字：" + x[1]
 					return
 				}
 			}
@@ -416,7 +416,7 @@ func (s *state) panel(c *ui.Context, h plugin.Host) {
 			})
 		}
 	})
-	kit.Section(c, "写进游戏")
+	kit.Section(c, "写入游戏")
 	names := make([]string, len(scenarios))
 	for i, x := range scenarios {
 		names[i] = x[1]
@@ -424,17 +424,16 @@ func (s *state) panel(c *ui.Context, h plugin.Host) {
 	ui.Segmented(c, &s.scenario, names...)
 	sc := scenarios[s.scenario][0]
 	ui.Row(c).Gap(8).Wrap().Children(func() {
-		if kit.Secondary(c, "读编成位").Clicked() {
-			h.RunArgs("读 "+scenarios[s.scenario][1]+" 的编成位", []string{"run", "start", "scan-formations", "--scenario", sc})
+		if kit.Secondary(c, "读取编成位").Tooltip("仅读取游戏内编成位，不修改数据").Clicked() {
+			h.RunArgs("读取 "+scenarios[s.scenario][1]+" 编成位", []string{"run", "start", "scan-formations", "--scenario", sc})
 		}
-		if kit.Secondary(c, "看差在哪（不改）").Clicked() {
-			h.RunArgs("看 "+scenarios[s.scenario][1]+" 编成差在哪", []string{"run", "start", "write-formation", "--scenario", sc, "--dry-run"})
+		if kit.Secondary(c, "对比差异").Tooltip("仅对比当前方案与游戏编成差异，不修改数据").Clicked() {
+			h.RunArgs("对比 "+scenarios[s.scenario][1]+" 编成差异", []string{"run", "start", "write-formation", "--scenario", sc, "--dry-run"})
 		}
-		if kit.Primary(c, "写进游戏").Clicked() {
-			h.RunArgs("把编成方案写进 "+scenarios[s.scenario][1], []string{"run", "start", "write-formation", "--scenario", sc})
+		if kit.Primary(c, "写入游戏").Tooltip("将当前方案写入指定编成位").Clicked() {
+			h.RunArgs("写入 "+scenarios[s.scenario][1]+" 编成", []string{"run", "start", "write-formation", "--scenario", sc})
 		}
 	})
-	kit.Note(c, "这三个都会操作游戏，点了会在对话里出确认卡。")
 }
 
 func summaryText(ctx context.Context, h plugin.Host) string {

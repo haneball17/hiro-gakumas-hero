@@ -234,7 +234,7 @@ func TestOptionalCommandStepFailureOnlyWarns(t *testing.T) {
 	if err != nil {
 		t.Fatalf("可选步骤失败不该让安装失败：%v", err)
 	}
-	if !strings.Contains(out, "simd:⚠ 装 SIMD没做成") || !strings.Contains(out, "after:fake step output") {
+	if !strings.Contains(out, "simd:⚠ 装 SIMD安装失败") || !strings.Contains(out, "after:fake step output") {
 		t.Fatalf("要提示一句、并继续后面的步骤：\n%s", out)
 	}
 }
@@ -253,7 +253,7 @@ func TestOptionalStepThatCannotStartOrErrorsOnlyWarns(t *testing.T) {
 		{ID: "a", Title: "找不到程序", Argv: []string{filepath.Join(t.TempDir(), "nope")}, Optional: true},
 		{ID: "b", Title: "自己做的", Optional: true, Run: func(context.Context, func(string)) error { return errors.New("网络不通") }},
 	}
-	if err, out := collect(steps); err != nil || !strings.Contains(out, "b:⚠ 自己做的没做成") {
+	if err, out := collect(steps); err != nil || !strings.Contains(out, "b:⚠ 自己做的安装失败") {
 		t.Fatalf("err=%v\n%s", err, out)
 	}
 }

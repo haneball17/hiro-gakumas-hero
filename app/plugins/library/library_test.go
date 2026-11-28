@@ -195,7 +195,7 @@ func TestScanPanelCollectAll(t *testing.T) {
 func TestMemoryInfoCardShowsSliceCoverage(t *testing.T) {
 	tt := cardView(t, plugin.Card{"type": "info", "kind": "memories", "items": []any{map[string]any{"card": "魅惑の視線", "timing": "mid"}},
 		"slices": map[string]any{"done": 3.0, "total": 12.0, "oldest": "2026-11-26 04:00:00", "pending": []any{"logic:hif"}}})
-	if !tt.HasText("按片：12 片里全读过 3 片 · 最旧 11-26 · 待补 1 片") {
+	if !tt.HasText("分组覆盖：已全扫 3/12 组 · 最旧 11-26 · 待补 1 组") {
 		t.Errorf("回忆片覆盖：%q", tt.Texts())
 	}
 }
@@ -276,15 +276,15 @@ func TestGameSettingsFixButton(t *testing.T) {
 	}
 	h, tt := run(`[{"item":"未読早送り","state":"ON","want":"ON"},{"item":"親愛度映像跳过","state":"OFF","want":"ON"}]`)
 	tt.Frame()
-	if err := plugintest.ClickButton(tt, "一键改好"); err != nil {
+	if err := plugintest.ClickButton(tt, "一键修正"); err != nil {
 		t.Fatal(err)
 	}
 	if len(h.RunArgs_) != 1 || strings.Join(h.RunArgs_[0][1:], " ") != "run start check-settings --fix" {
-		t.Errorf("一键改好：%v", h.RunArgs_)
+		t.Errorf("一键修正：%v", h.RunArgs_)
 	}
 	_, tt = run(`[{"item":"未読早送り","state":"OFF","want":"OFF"},{"item":"親愛度映像跳过","state":"ON","want":"ON"}]`)
 	tt.Frame()
-	if _, ok := tt.AccessByRole(ui.RoleButton, "一键改好"); ok {
-		t.Error("都是要的状态，不该给「一键改好」")
+	if _, ok := tt.AccessByRole(ui.RoleButton, "一键修正"); ok {
+		t.Error("都是要的状态，不该给「一键修正」")
 	}
 }

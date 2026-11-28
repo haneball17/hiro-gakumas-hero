@@ -60,7 +60,7 @@ def run(job_dir: Path, only: list[str] | None, *, runner=None, importer=None) ->
         if r.returncode == SLICE_FILTER_EXIT and kind == "memories" and _slices_on() and _filter_reset(out):
             # N43（G2 11-26 Mac rc.7）：按片扫描靠读「ソート・フィルタ」弹窗，Vision 坏了换 RapidOCR 后页签 / 按钮常读不出，
             # 按片扫描停下。回忆这一步改用整表滚动扫描再做一遍（不碰筛选弹窗，RapidOCR 下也扫得完），对话里说明
-            print("一键全收集：按片扫描回忆没成功，改用整表扫描再扫一遍（不动筛选，慢一些）", flush=True)
+            print("一键全收集：分组扫描回忆失败，切换为整表扫描重试", flush=True)
             d2 = job_dir / f"{i}-{kind}-whole"
             d2.mkdir(parents=True, exist_ok=True)
             env = {**os.environ, **k.env, "HIRO_MEMORY_SLICES": "0"}
@@ -95,10 +95,10 @@ def run(job_dir: Path, only: list[str] | None, *, runner=None, importer=None) ->
                     return 1
                 print(f"一键全收集：{label}已入库 {res.get('count')} 条（整表扫描）", flush=True)
         if r.returncode == SLICE_FILTER_EXIT and kind == "memories" and not _filter_reset(out):
-            print("停下：按片扫描回忆时设筛选出错，回忆列表的筛选可能还停在某一片上（没能确认重置）；"
-                  "请在游戏的回忆选择页点「ソート・フィルタ」→「フィルタをリセット」后再扫一次", flush=True)  # fmt: skip
+            print("停下：分组扫描回忆时筛选异常且未能确认重置；"
+                  "请在游戏回忆选择页点击「ソート・フィルタ」→「フィルタをリセット」后重试", flush=True)  # fmt: skip
         if r.returncode != 0:
-            print(f"一键全收集：第 {i} 步（{label}）出错停下（退出码 {r.returncode}），前面几步已经入库", flush=True)
+            print(f"一键全收集：第 {i} 步（{label}）运行出错（退出码 {r.returncode}），已完成步骤已入库", flush=True)
             return r.returncode or 1
     print("一键全收集：完成", flush=True)
     return 0
