@@ -344,6 +344,7 @@ func TestProgressSpeaksDailyJSON(t *testing.T) {
 		`{"task": "activity_funds", "impl": "own", "before": "/Users/a/b.png", "result": "领了活动费（31,188 金币）", "ok": true, "seconds": 22.7, "after": "/Users/a/c.png"}`: "活动费：领了活动费（31,188 金币）",
 		`{"task": "contest", "impl": "own", "ok": false, "error": "ResumeBlocked: 回首页：60s 没完成"}`:                                                                      "竞赛：没做成（回首页：60s 没完成）",
 		`{"task": "mystery", "result": "做了"}`: "做了",
+		`{"task": "shop", "ok": false, "result": "买了おすすめ 2 件", "error": "DangerBlocked: 确认框里有ジュエル"}`: "商店：买了おすすめ 2 件；后面没做完（确认框里有ジュエル）",
 		`{"x": 1}`: "",
 		`{不是 JSON`: "{不是 JSON",
 	} {

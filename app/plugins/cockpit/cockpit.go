@@ -148,7 +148,12 @@ func jsonProgress(text string) (string, bool) {
 	}
 	what := r.Result
 	if r.Error != "" && (r.OK == nil || !*r.OK) {
-		what = "没做成（" + errKind.ReplaceAllString(r.Error, "") + "）"
+		why := errKind.ReplaceAllString(r.Error, "")
+		if r.Result != "" { // 做到一半停下（PartialStop）：已经做了的照样说（#226 CodeRabbit）
+			what = r.Result + "；后面没做完（" + why + "）"
+		} else {
+			what = "没做成（" + why + "）"
+		}
 	}
 	if what == "" {
 		return "", true
