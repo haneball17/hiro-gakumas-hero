@@ -182,12 +182,12 @@ def _game_settings() -> dict:
             "game_settings",
             "游戏快进设置",
             False,
-            f"未开启项：{'、'.join(off)}（{meta['scanned_at'][5:16]} 检查）",
+            f"需调整项：{'、'.join(off)}（{meta['scanned_at'][5:16]} 检查）",
             "游戏停在首页时前往「资料库 → 游戏设置」点击「一键修正」",
         )
     if unknown:
         return _item("game_settings", "游戏快进设置", None, f"未读取项：{'、'.join(unknown)}", "游戏停在首页时重新检查")
-    return _item("game_settings", "游戏快进设置", True, f"5 项均已开启（{meta['scanned_at'][5:16]} 检查）")
+    return _item("game_settings", "游戏快进设置", True, f"5 项均符合要求（{meta['scanned_at'][5:16]} 检查）")
 
 
 def _catalog() -> dict:
