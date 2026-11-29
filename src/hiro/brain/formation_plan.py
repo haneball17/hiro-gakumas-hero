@@ -491,9 +491,11 @@ def holders(root: str | Path, fam: str, what: str, n: int, *, skip: str | None =
     return sorted(out)
 
 
-def _release(root: Path, fam: str, cid: str | None, sets: dict) -> None:
-    """这几个号刚被这张偶像卡的方案写掉：别的偶像卡方案里「写在这个号」的记录作废（下次开局要重写，不会拿别人的编成开局）。
-    11-29：18–20 号轮流给几位偶像用，原来只看自己方案的 written，会以为还在、直接开局。"""
+def release_slots(root: str | Path, fam: str, cid: str | None, sets: dict) -> None:
+    """这几个号要被这张偶像卡的方案写掉：别的偶像卡方案里「写在这个号」的记录作废（下次开局要重写，不会拿别人的编成开局）。
+    11-29：18–20 号轮流给几位偶像用，原来只看自己方案的 written，会以为还在、直接开局。
+    动手改格之前就调（claim_slot），不等整套写完：支援卡写进去、回忆失败 / 中途停下时，别人的记录也已经作废（#227 CodeRabbit）。"""
+    root = Path(root)
     d = root / "plans" / fam
     for f in sorted(d.glob("*.json")) if d.is_dir() else ():
         p = load(f) or {}
@@ -510,6 +512,17 @@ def _release(root: Path, fam: str, cid: str | None, sets: dict) -> None:
         w[fam] = rec
         p["written"] = w
         _write_json(f, p)
+
+
+def claim_slot(root: str | Path, fam: str, cid: str | None, what: str, n: int):
+    """写编成动手改 what n 号的格子之前调（tools/write_formation.py 的 on_write）：别的偶像方案对这个号的记录先作废，
+    再记「这个号初星助手写过」（N63）。返回撤销函数：一格都没改就失败时撤掉这条记录；本来就记着的号返回 None。
+    作废的记录不恢复：真没改动时，那位偶像下次开局重写一遍，核对出卡都对就直接记 written。"""
+    release_slots(root, fam, cid, {what: n})
+    if n in recorded_slots(root, fam, what):
+        return None
+    record_slots(root, fam, {what: n})
+    return lambda: forget_slot(root, fam, what, n)
 
 
 def apply_consent(plan: dict, fam: str, consent: dict) -> tuple[dict, bool]:
@@ -546,7 +559,7 @@ def mark_written(current: str | Path, fam: str, what) -> None:
     _write_json(current, plan)
     record_slots(current.parent, fam, {x: (plan.get(x) or {}).get("set") for x in what})
     cid = (plan.get("idol") or {}).get("idol_card_id")
-    _release(current.parent, fam, cid, {x: (plan.get(x) or {}).get("set") for x in what})
+    release_slots(current.parent, fam, cid, {x: (plan.get(x) or {}).get("set") for x in what})
     if cid and plan.get("version") == PLAN_VERSION:
         key = plan_key_path(current.parent, cid, plan_family(plan) or fam)
         if key.is_file():

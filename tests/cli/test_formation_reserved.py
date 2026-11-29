@@ -155,3 +155,30 @@ def test_mark_written_releases_other_idols_record(hiro_home):
     assert saki["written"]["hajime"]["what"] == ["memory"]  # 回忆在 19 号，琴音写的是 20 号：不受影响
     assert fp.unwritten(saki, "hajime") == ["support"]
     assert sorted(_saved(hiro_home)["written"]["hajime"]["what"]) == ["memory", "support"]
+
+
+def test_partial_write_still_releases_other_idols_record(hiro_home):
+    """#227 CodeRabbit：琴音的支援卡写进 18 号、回忆写到一半失败（mark_written 没跑）：咲季方案里「支援卡写在 18 号」
+    也已作废，下次咲季开局会重写支援卡，不会拿琴音的卡开局。"""
+    from hiro.brain import formation_plan as fp
+
+    _plan(hiro_home, sets=(18, 18), written=("memory", "support"), idol=SAKI, name="咲季")
+    _plan(hiro_home, sets=(18, 19))
+    fp.claim_slot(hiro_home, "hajime", KOTONE, "support", 18)  # 写编成动手改支援卡 18 号的格子
+    # 回忆没写完：没有 claim_slot("memory", 19)、也没有 mark_written
+    saki = _saved(hiro_home, SAKI)
+    assert fp.unwritten(saki, "hajime") == ["support"]  # 回忆 18 号琴音没碰，咲季照旧算写着
+    assert 18 in fp.recorded_slots(hiro_home, "hajime", "support")
+    assert fp.unwritten(_saved(hiro_home), "hajime") == ["support", "memory"]
+
+
+def test_claim_slot_undo_only_for_new_record(hiro_home):
+    from hiro.brain import formation_plan as fp
+
+    hiro_home.mkdir(parents=True, exist_ok=True)
+    undo = fp.claim_slot(hiro_home, "hajime", KOTONE, "memory", 20)
+    assert undo is not None and 20 in fp.recorded_slots(hiro_home, "hajime", "memory")
+    undo()
+    assert 20 not in fp.recorded_slots(hiro_home, "hajime", "memory")
+    fp.record_slots(hiro_home, "hajime", {"memory": 19})
+    assert fp.claim_slot(hiro_home, "hajime", KOTONE, "memory", 19) is None

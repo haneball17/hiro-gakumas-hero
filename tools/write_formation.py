@@ -81,13 +81,10 @@ def main() -> int:
     def on_write(kind: str, number: int):
         """N63（G1 第 5 轮 11-27）：动手写之前就记「这个号初星助手写过」。原来只在全部写完核对通过后（mark_written）才记，
         写到一半停下时，重试会把自己写了一半的编成当成玩家的、拒绝覆盖。返回撤销函数：一格都没改就失败时由写编成调，撤掉这条记录
-        （本来就记着的号不撤，返回 None）。"""
-        from hiro.brain.formation_plan import forget_slot, record_slots, recorded_slots
+        （本来就记着的号不撤，返回 None）。别的偶像方案对这个号的 written 也在这时作废（#227：写了一半停下也不会留着）。"""
+        from hiro.brain.formation_plan import claim_slot
 
-        if number in recorded_slots(plan_path.parent, args.mode, kind):
-            return None
-        record_slots(plan_path.parent, args.mode, {kind: number})
-        return lambda: forget_slot(plan_path.parent, args.mode, kind, number)
+        return claim_slot(plan_path.parent, args.mode, (plan.get("idol") or {}).get("idol_card_id"), kind, number)
 
     try:
         out = formation_menu.run(dev, plan, args.mode, what=what, make_picker=make_picker, read_formation=read_support_formation,
