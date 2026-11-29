@@ -201,9 +201,14 @@ func New() *plugin.Plugin {
 			{Label: "继续当前培育", Run: func(h plugin.Host) {
 				// 带上开局页存的「考试出牌」（选拔、本战两组都带；CodeRabbit #197：原来不带，按启动环境搜索）
 				s.search.load(h)
-				kind := resumeKind(h)
-				argv := append([]string{"run", "start", kind, "--command", "resume"}, s.search.args(examGroups(kind, 0, true))...)
-				h.RunArgs("继续当前培育", argv)
+				// 读最近一局在后台做：点击处理在界面线程，服务没起时 run status 要起命令行进程，同步读会卡住界面（CodeRabbit #241）
+				h.Go(func() func() {
+					kind := resumeKind(h)
+					return func() {
+						argv := append([]string{"run", "start", kind, "--command", "resume"}, s.search.args(examGroups(kind, 0, true))...)
+						h.RunArgs("继续当前培育", argv)
+					}
+				})
 			}},
 			{Label: "领日常奖励", Run: func(h plugin.Host) {
 				h.RunArgs("领日常奖励", s.dailyArgv(h))
