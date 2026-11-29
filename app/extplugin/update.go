@@ -18,17 +18,50 @@ import (
 // ErrLiveJob 是有局在跑时拒绝更新 / 回退（插件可能正被这局用）。
 var ErrLiveJob = errors.New("正在打局，打完再更新")
 
-// checkEvery 是自动检查的间隔（一天最多一次）；checkDelay 是启动后多久查第一次。
+// errLiveChange 是有局在跑时拒绝安装（覆盖同 id 的插件）、卸载。
+var errLiveChange = errors.New("正在打局，打完再安装或卸载插件")
+
+// checkEvery 是自动检查的间隔（一天最多一次）；checkDelay 是启动后多久查第一次；
+// retryAfter 是有插件没查到（断网、GitHub 限流）时多久以后再查（后台每小时看一眼，到点就查）。
 const (
 	checkEvery = 24 * time.Hour
 	checkDelay = time.Minute
+	retryAfter = 30 * time.Minute
 )
 
-func liveJob(h plugin.Host) bool { return h != nil && h.LiveJob() != "" }
+// liveJob 是有局在跑，或点了「开始」、确认卡还在等（局马上要起来）。只能在界面线程调。
+func liveJob(h plugin.Host) bool { return h != nil && (h.LiveJob() != "" || h.Pending()) }
+
+// weakNote 是包没有 GitHub 记的 digest、只按发布里附带的 SHA256SUMS.txt 核对时的提示。
+const weakNote = "这个发布的包没有 GitHub 记的校验值，只按发布里附带的 SHA256SUMS.txt 核对过。"
+
+// preparedInstall 是从 GitHub 下载、校验好、放在 .staging 里等着装进去的插件。
+type preparedInstall struct {
+	stage string
+	man   *Manifest
+	src   Source
+	weak  bool // 包没有 digest，只按 SHA256SUMS.txt 核对
+	// replaces 是 id 一样、已经装着的插件（没有为 nil）：装进去会覆盖它，要先问用户。
+	replaces    *Manifest
+	replacesSrc Source
+}
 
 // InstallFromGitHub 从 GitHub 仓库 owner/repo 的最新 Release 装插件（channel 为 prerelease 时包含预发布）。
-// 和从文件夹装一样：装上以后要用户同意才启用。
+// 和从文件夹装一样：装上以后要用户同意才启用。已经装着 id 一样的插件时不装（要覆盖得在管理插件页确认）。
 func (m *Manager) InstallFromGitHub(ctx context.Context, repo, channel string) (*Manifest, error) {
+	p, err := m.prepareInstall(ctx, repo, channel)
+	if err != nil {
+		return nil, err
+	}
+	if p.replaces != nil {
+		_ = os.RemoveAll(p.stage)
+		return nil, fmt.Errorf("已经装着 id 一样的插件「%s」%s，要覆盖请在管理插件页确认", p.replaces.Name, p.replaces.Version)
+	}
+	return m.finishInstall(p, false)
+}
+
+// prepareInstall 查最新的 Release、下载、校验、解到 .staging（不动装着的插件，不拿 op：下载慢，别让界面线程等）。
+func (m *Manager) prepareInstall(ctx context.Context, repo, channel string) (*preparedInstall, error) {
 	repo, err := normalizeRepo(repo)
 	if err != nil {
 		return nil, err
@@ -36,8 +69,6 @@ func (m *Manager) InstallFromGitHub(ctx context.Context, repo, channel string) (
 	if channel != ChannelPrerelease {
 		channel = ChannelStable
 	}
-	m.op.Lock()
-	defer m.op.Unlock()
 	f := m.fetcher()
 	rel, err := f.latest(ctx, repo, channel)
 	if err != nil {
@@ -50,33 +81,61 @@ func (m *Manager) InstallFromGitHub(ctx context.Context, repo, channel string) (
 	if err := checkRequire(man.Requires.Hiro, m.AppVersion); err != nil {
 		return nil, err
 	}
-	stage, err := m.stage(ctx, f, rel, raw, man)
+	stage, weak, err := m.stage(ctx, f, rel, raw, man)
 	if err != nil {
 		return nil, err
 	}
-	return m.replaceWith(stage, man.ID, Source{Type: "github", Repo: repo, Channel: channel, Release: rel.Tag})
+	p := &preparedInstall{stage: stage, man: man, weak: weak, src: Source{Type: "github", Repo: repo, Channel: channel, Release: rel.Tag}}
+	m.mu.Lock()
+	m.initLocked()
+	if cur := m.installed[man.ID]; cur != nil {
+		p.replaces, p.replacesSrc = cur, m.sources[man.ID]
+	}
+	m.mu.Unlock()
+	return p, nil
 }
 
-// stage 下载、校验、解开到 .staging/<id>-<版本>，记下包里的文件清单。
-func (m *Manager) stage(ctx context.Context, f fetcher, rel *ghRelease, raw []byte, man *Manifest) (string, error) {
-	stage := filepath.Join(m.stagingDir(), man.ID+"-"+man.Version)
-	_ = os.RemoveAll(stage)
-	if err := os.MkdirAll(m.stagingDir(), 0o755); err != nil {
-		return "", err
+// finishInstall 把下载好的插件换进 plugins/<id>（dropData 时连 plugin-data/<id> 一起删）。
+// 下载以后同 id 的插件变了（装上、换了、卸了）就不装，免得覆盖用户没看到的那一个。
+func (m *Manager) finishInstall(p *preparedInstall, dropData bool) (*Manifest, error) {
+	m.op.Lock()
+	defer m.op.Unlock()
+	m.mu.Lock()
+	cur := m.installed[p.man.ID]
+	m.mu.Unlock()
+	if (cur == nil) != (p.replaces == nil) || cur != nil && (cur.Version != p.replaces.Version || cur.Dir != p.replaces.Dir) {
+		_ = os.RemoveAll(p.stage)
+		return nil, errors.New("同 id 的插件在下载的时候变了，没有安装，请重新安装")
 	}
-	inner, err := f.fetchPackage(ctx, rel, raw, stage)
+	return m.replaceWith(p.stage, p.man.ID, p.src, dropData)
+}
+
+// stage 下载、校验、解开到 .staging/<id>-<版本>~<随机串>，记下包里的文件清单。weak 是包只按 SHA256SUMS.txt 核对。
+func (m *Manager) stage(ctx context.Context, f fetcher, rel *ghRelease, raw []byte, man *Manifest) (dir string, weak bool, err error) {
+	if !safeVersion(man.Version) {
+		return "", false, fmt.Errorf("插件版本 %q 里有不能用在目录名里的字符", man.Version)
+	}
+	if err := os.MkdirAll(m.stagingDir(), 0o755); err != nil {
+		return "", false, err
+	}
+	stage, err := os.MkdirTemp(m.stagingDir(), man.ID+"-"+man.Version+"~")
 	if err != nil {
-		return "", err
+		return "", false, err
+	}
+	inner, weak, err := f.fetchPackage(ctx, rel, raw, stage)
+	if err != nil {
+		_ = os.RemoveAll(stage)
+		return "", false, err
 	}
 	if inner.ID != man.ID || inner.Version != man.Version {
 		_ = os.RemoveAll(stage)
-		return "", errors.New("包里的插件 id 或版本和发布里的 plugin.json 不一样")
+		return "", false, errors.New("包里的插件 id 或版本和发布里的 plugin.json 不一样")
 	}
 	if err := writePackageList(stage); err != nil {
 		_ = os.RemoveAll(stage)
-		return "", err
+		return "", false, err
 	}
-	return stage, nil
+	return stage, weak, nil
 }
 
 // Source 是插件的来源记录（没有时 ok=false：老的安装）。
@@ -119,10 +178,11 @@ func (m *Manager) CheckedAt() time.Time {
 // CheckUpdates 查从 GitHub 装、没固定的插件有没有新版本（只读 Release 里那份 plugin.json）。
 // force 为 false 时一天最多查一次（时间记在 updates.json）；管理插件页的「检查更新」用 force。
 // 返回这次查到有新版本的插件数；某个插件查不到时原因记进 updates.json 的 errors，其余照查。
+// 查不到的插件留着上次查到的新版本提示；有查不到的就不算查过（CheckedAt 不动），过 retryAfter 再查。
 func (m *Manager) CheckUpdates(ctx context.Context, force bool) (int, error) {
 	m.mu.Lock()
 	m.initLocked()
-	if !force && !m.updates.CheckedAt.IsZero() && m.now().Sub(m.updates.CheckedAt) < checkEvery {
+	if !force && m.throttledLocked(m.now()) {
 		m.mu.Unlock()
 		return 0, nil
 	}
@@ -168,6 +228,11 @@ func (m *Manager) CheckUpdates(ctx context.Context, force bool) (int, error) {
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	for id := range errs { // 这次没查到：上次查到的提示留着（查的时候用户跳过、固定了的已经从表里拿掉了）
+		if old, ok := m.updates.Plugins[id]; ok {
+			found[id] = old
+		}
+	}
 	for id, u := range found { // 查的时候插件被更新了：别把已经装上的版本当新版本提示
 		if cur := m.installed[id]; cur == nil {
 			delete(found, id)
@@ -175,17 +240,41 @@ func (m *Manager) CheckUpdates(ctx context.Context, force bool) (int, error) {
 			delete(found, id)
 		}
 	}
-	m.updates = updateState{CheckedAt: m.now().UTC(), Plugins: found, Errors: errs}
-	if len(errs) == 0 {
-		m.updates.Errors = nil
+	n := 0
+	for id := range found {
+		if _, kept := errs[id]; !kept {
+			n++
+		}
 	}
+	now := m.now().UTC()
+	st := updateState{CheckedAt: now, Plugins: found}
+	if len(errs) > 0 {
+		st.CheckedAt, st.Errors, st.RetryAt = m.updates.CheckedAt, errs, now.Add(retryAfter)
+	}
+	m.updates = st
 	if official != nil {
 		m.official = official
 	}
 	if err := m.saveUpdatesLocked(); err != nil {
-		return len(found), fmt.Errorf("检查结果没存上：%w", err)
+		return n, fmt.Errorf("检查结果没存上：%w", err)
 	}
-	return len(found), nil
+	return n, nil
+}
+
+// throttledLocked 是自动检查这会儿该不该跳过：上次有插件没查到时到 RetryAt 再查，否则一天一次。
+func (m *Manager) throttledLocked(now time.Time) bool {
+	st := m.updates
+	if !st.RetryAt.IsZero() {
+		return now.Before(st.RetryAt)
+	}
+	return !st.CheckedAt.IsZero() && now.Sub(st.CheckedAt) < checkEvery
+}
+
+// CheckFailures 是上次检查有几个插件没查到。
+func (m *Manager) CheckFailures() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.updates.Errors)
 }
 
 // check 查一个插件：最新的 Release 版本比装着的高、不是跳过的那版，就算有新版本。
@@ -271,11 +360,11 @@ func (m *Manager) StartChecks(wake func()) {
 }
 
 // UpdatePlugin 把插件更新到检查到的最新版（插件更新设计 §6）：有局在跑时拒绝；
-// 下载校验好以后停掉插件、旧目录改名成 .backup/<id>-<旧版本>（只留一个）、新版本换进来，
+// 下载校验好以后停掉插件、旧目录改名成 .backup/<id>-<旧版本>、新版本换进来，换好了才删更早的备份（只留一个），
 // 旧目录里插件运行时写的文件搬过去；同意记录还管得住新清单就直接启用，管不住就等重新同意。
 // 任何一步失败都把旧版本放回去。
 // h 用来看有没有局在跑（下载前、下载后各看一次），要在界面线程调；界面上分成 prepareUpdate（后台下载）
-// 和 finishUpdate（界面线程确认没开局以后再换目录）两步。
+// 和 finishUpdate（界面线程上确认没开局，紧接着在界面线程上换目录，中间不留空）两步。
 func (m *Manager) UpdatePlugin(ctx context.Context, id string, h plugin.Host) (*Manifest, error) {
 	if liveJob(h) {
 		return nil, ErrLiveJob
@@ -295,6 +384,7 @@ func (m *Manager) UpdatePlugin(ctx context.Context, id string, h plugin.Host) (*
 type preparedUpdate struct {
 	id, stage, from string
 	tag             string
+	weak            bool
 }
 
 func (m *Manager) discardUpdate(p *preparedUpdate) {
@@ -303,10 +393,8 @@ func (m *Manager) discardUpdate(p *preparedUpdate) {
 	}
 }
 
-// prepareUpdate 查最新版、下载、校验、解到 .staging（不动装着的插件）。
+// prepareUpdate 查最新版、下载、校验、解到 .staging（不动装着的插件；不拿 op，下载慢，别让界面线程等它）。
 func (m *Manager) prepareUpdate(ctx context.Context, id string) (*preparedUpdate, error) {
-	m.op.Lock()
-	defer m.op.Unlock()
 	m.mu.Lock()
 	m.initLocked()
 	src, cur := m.sources[id], m.installed[id]
@@ -336,14 +424,16 @@ func (m *Manager) prepareUpdate(ctx context.Context, id string) (*preparedUpdate
 	if err := checkRequire(next.Requires.Hiro, appVersion); err != nil {
 		return nil, err
 	}
-	stage, err := m.stage(ctx, f, rel, raw, next)
+	stage, weak, err := m.stage(ctx, f, rel, raw, next)
 	if err != nil {
 		return nil, err
 	}
-	return &preparedUpdate{id: id, stage: stage, from: cur.Version, tag: rel.Tag}, nil
+	return &preparedUpdate{id: id, stage: stage, from: cur.Version, tag: rel.Tag, weak: weak}, nil
 }
 
-// finishUpdate 把下载好的新版本换进去（插件更新设计 §6 第 3–6 步）。
+// finishUpdate 把下载好的新版本换进去（插件更新设计 §6 第 3–6 步）。顺序保证任何时候中断都有路回去：
+// 现在这一版先挪成备份、新版本再换进来，都成了才删更早的备份；挪走以后、换进来之前程序被关掉的，
+// 下次启动时 recoverDirsLocked 把备份放回去。
 func (m *Manager) finishUpdate(p *preparedUpdate) (*Manifest, error) {
 	m.op.Lock()
 	defer m.op.Unlock()
@@ -356,8 +446,13 @@ func (m *Manager) finishUpdate(p *preparedUpdate) (*Manifest, error) {
 		m.discardUpdate(p)
 		return nil, errors.New("插件在下载的时候被换掉或卸载了，没有更新")
 	}
+	if !safeVersion(cur.Version) {
+		m.discardUpdate(p)
+		return nil, fmt.Errorf("现在这一版的版本号 %q 不能用在备份目录名里，没有更新", cur.Version)
+	}
 	dst := filepath.Join(m.dir(), id)
-	backup := filepath.Join(m.backupDir(), id+"-"+cur.Version)
+	name := id + "-" + cur.Version
+	backup := filepath.Join(m.backupDir(), name)
 	fail := func(err error) (*Manifest, error) {
 		_ = os.RemoveAll(stage)
 		m.Load()
@@ -367,17 +462,20 @@ func (m *Manager) finishUpdate(p *preparedUpdate) (*Manifest, error) {
 	if err := carryRuntime(dst, stage, readPackageList(dst), readPackageList(stage)); err != nil {
 		return fail(fmt.Errorf("搬插件自己的文件时出错，没有更新：%w", err))
 	}
-	if err := m.removeBackups(id, false); err != nil {
-		return fail(fmt.Errorf("删不掉旧的备份，没有更新：%w", err))
-	}
 	if err := os.MkdirAll(m.backupDir(), 0o755); err != nil {
 		return fail(err)
+	}
+	// 和现在这一版同版本的旧备份（同一个版本装过两次才会有）内容是重复的，先删掉给新备份腾名字；更早的备份不动
+	if err := os.RemoveAll(backup); err != nil {
+		return fail(fmt.Errorf("旧版本没能挪去备份，没有更新：%w", err))
 	}
 	if err := renameDir(dst, backup); err != nil {
 		return fail(fmt.Errorf("旧版本没能挪去备份，没有更新：%w", err))
 	}
 	if err := renameDir(stage, dst); err != nil {
-		_ = renameDir(backup, dst)
+		if rerr := renameDir(backup, dst); rerr != nil {
+			return fail(fmt.Errorf("新版本没能换进来，旧版本也没能放回（在 .backup/%s，下次启动时自动放回）：%w", name, err))
+		}
 		return fail(fmt.Errorf("新版本没能换进来，已放回旧版本：%w", err))
 	}
 	m.mu.Lock()
@@ -404,6 +502,7 @@ func (m *Manager) finishUpdate(p *preparedUpdate) (*Manifest, error) {
 		m.Load()
 		return nil, fmt.Errorf("来源记录没写上，已放回旧版本：%w", err)
 	}
+	_ = m.removeBackupsExcept(id, false, name) // 换好了：只留刚挪过去的这一版（删不掉的下次更新再删）
 	m.Load()
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -423,6 +522,8 @@ func (m *Manager) stopExt(id string) {
 
 // Rollback 退回备份的上一版：有局在跑时拒绝；停掉插件、对调目录（运行时文件搬回去）、重新载入，
 // 退回后把刚才那个新版本记成「跳过」，不再提示它。更新前的同意记录一起还原。
+// 只换目录、不下载，界面上在界面线程直接调（看没开局和换目录之间不留空）。
+// 现在这一版先挪成 .backup/<id>-<版本>.rollback，上一版换进来以后才删；中途程序被关掉的，下次启动时放回现在这一版。
 func (m *Manager) Rollback(id string, h plugin.Host) (*Manifest, error) {
 	if liveJob(h) {
 		return nil, ErrLiveJob
@@ -440,20 +541,27 @@ func (m *Manager) Rollback(id string, h plugin.Host) (*Manifest, error) {
 	if cur == nil {
 		return nil, fmt.Errorf("没装 %s", id)
 	}
+	if !safeVersion(cur.Version) {
+		return nil, fmt.Errorf("现在这一版的版本号 %q 不能用在目录名里，没有退回", cur.Version)
+	}
 	dst := filepath.Join(m.dir(), id)
 	m.stopExt(id)
 	if err := carryRuntime(dst, bdir, readPackageList(dst), readPackageList(bdir)); err != nil {
 		m.Load()
 		return nil, fmt.Errorf("搬插件自己的文件时出错，没有退回：%w", err)
 	}
-	aside := filepath.Join(m.backupDir(), id+"-"+cur.Version+".rollback")
+	asideName := id + "-" + cur.Version + ".rollback"
+	aside := filepath.Join(m.backupDir(), asideName)
 	_ = os.RemoveAll(aside)
 	if err := renameDir(dst, aside); err != nil {
 		m.Load()
 		return nil, fmt.Errorf("没能挪开现在这一版，没有退回：%w", err)
 	}
 	if err := renameDir(bdir, dst); err != nil {
-		_ = renameDir(aside, dst)
+		if rerr := renameDir(aside, dst); rerr != nil {
+			m.Load()
+			return nil, fmt.Errorf("上一版没能换回来，现在这一版也没能放回（在 .backup/%s，下次启动时自动放回）：%w", asideName, err)
+		}
 		m.Load()
 		return nil, fmt.Errorf("上一版没能换回来，现在这一版照旧：%w", err)
 	}
@@ -559,15 +667,18 @@ func (m *Manager) Official() []Official {
 	return slices.Clone(m.official)
 }
 
+// osRename 是 os.Rename（测试里换成会失败的，造出换目录到一半出错、程序被关掉的情形）。
+var osRename = os.Rename
+
 // renameDir 是 os.Rename；Windows 上插件进程刚退出时文件可能还被占着（杀毒软件也会），失败了退避重试几次。
 func renameDir(from, to string) error {
-	err := os.Rename(from, to)
+	err := osRename(from, to)
 	if runtime.GOOS != "windows" {
 		return err
 	}
 	for i := 0; err != nil && i < 5; i++ {
 		time.Sleep(time.Duration(200*(i+1)) * time.Millisecond)
-		err = os.Rename(from, to)
+		err = osRename(from, to)
 	}
 	return err
 }

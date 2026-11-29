@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -81,11 +82,16 @@ func (m *Manager) Panel(c *ui.Context, h plugin.Host) {
 		ids = slices.DeleteFunc(ids, func(id string) bool { return !m.ShowInList(h, id) })
 	}
 	official := m.Official()
+	// 有局在跑（或马上要开）时，会换掉、删掉插件目录的按钮都禁用；点下去那一刻在界面线程上再看一次，
+	// 紧接着在界面线程上换目录，中间不留空（LiveJob 只能在界面线程读）
 	live := liveJob(h)
-	anyBusy := len(m.busy) > 0 // 后台在装 / 更新时，别的会改插件目录的按钮先禁用（不然界面线程会等它做完）
+	anyBusy := len(m.busy) > 0 // 后台在下载时，别的会改插件目录的按钮先禁用
 
 	ui.Text(c, "外部插件").FontSize(15).FontWeight(650).TextColor(kit.Ink)
 	kit.Note(c, PluginTrustNote)
+	if live {
+		kit.Note(c, "正在打局，打完再安装、更新、退回或卸载插件。")
+	}
 
 	if len(official) > 0 {
 		kit.Section(c, "官方")
@@ -110,20 +116,16 @@ func (m *Manager) Panel(c *ui.Context, h plugin.Host) {
 		}
 	}
 
-	m.githubSection(c, h)
+	m.githubSection(c, h, live, anyBusy)
 
 	kit.Section(c, "从文件夹安装")
 	ui.Row(c).Gap(8).Children(func() {
 		ui.TextInput(c, &m.src).Placeholder("插件目录路径（含 plugin.json）").FontSize(kit.FSmall).Grow(1)
-		if kit.Secondary(c, "安装").Key("install-local").Disabled(strings.TrimSpace(m.src) == "" || anyBusy).Clicked() {
-			if man, err := m.Install(strings.TrimSpace(m.src)); err != nil {
-				m.note = err.Error()
-			} else {
-				m.note = "已安装「" + man.Name + "」，请确认权限后启用。"
-				m.src = ""
-			}
+		if kit.Secondary(c, "安装").Key("install-local").Disabled(strings.TrimSpace(m.src) == "" || anyBusy || live).Clicked() {
+			m.startLocalInstall(h, strings.TrimSpace(m.src))
 		}
 	})
+	m.installConfirmBox(c, h, live, anyBusy)
 	if m.note != "" {
 		kit.Note(c, m.note)
 	}
@@ -167,15 +169,8 @@ func (m *Manager) officialCard(c *ui.Context, h plugin.Host, o Official) {
 		}
 		if man == nil {
 			busy := len(m.busy) > 0
-			if kit.Secondary(c, "安装").Key("official-install-" + o.ID).Disabled(busy).Clicked() {
-				repo := o.Repo
-				m.run(h, busyGitHub, "正在从 GitHub 下载…", func() (string, error) {
-					got, err := m.InstallFromGitHub(context.Background(), repo, ChannelStable)
-					if err != nil {
-						return "", err
-					}
-					return "已安装「" + got.Name + "」" + got.Version + "，请确认权限后启用。", nil
-				})
+			if kit.Secondary(c, "安装").Key("official-install-" + o.ID).Disabled(busy || liveJob(h)).Clicked() {
+				m.startGitHubInstall(h, o.Repo, ChannelStable, nil)
 			}
 		}
 	})
@@ -231,7 +226,7 @@ func (m *Manager) pluginCard(c *ui.Context, h plugin.Host, ci cardInfo, live, an
 		if ci.blocked != "" {
 			ui.Text(c, ci.blocked+"，所以没有启用。").FontSize(kit.FNote).TextColor(kit.Bad).Wrap()
 		}
-		if ci.checkErr != "" && !ci.hasUpd {
+		if ci.checkErr != "" {
 			kit.Note(c, "上次检查更新没查到："+ci.checkErr)
 		}
 		if ci.hasUpd && github && !ci.src.Pinned {
@@ -241,7 +236,7 @@ func (m *Manager) pluginCard(c *ui.Context, h plugin.Host, ci cardInfo, live, an
 			kit.Note(c, busy)
 		}
 		if m.confirmRm == id {
-			m.confirmRemove(c, man)
+			m.confirmRemove(c, h, man, locked || live)
 			return
 		}
 		ui.Row(c).Gap(8).Wrap().Children(func() {
@@ -252,13 +247,12 @@ func (m *Manager) pluginCard(c *ui.Context, h plugin.Host, ci cardInfo, live, an
 				}
 			}
 			if ci.backup != "" && kit.Secondary(c, "退回 "+ci.backup).Key("rollback-"+id).Disabled(live || locked).Clicked() {
-				m.run(h, id, "正在退回 "+ci.backup+"…", func() (string, error) {
-					got, err := m.Rollback(id, nil) // 按钮在打局时禁用；LiveJob 不能在后台读
-					if err != nil {
-						return "", err
-					}
-					return "已退回「" + got.Name + "」" + got.Version + "，之后不再提示 " + man.Version + "。", nil
-				})
+				// 只换目录、不下载：就在界面线程上做，看没开局和换目录之间不留空
+				if got, err := m.Rollback(id, h); err != nil {
+					m.note = err.Error()
+				} else {
+					m.note = "已退回「" + got.Name + "」" + got.Version + "，之后不再提示 " + man.Version + "。"
+				}
 			}
 			if github && ci.src.Pinned && kit.Secondary(c, "取消固定").Key("unpin-"+id).Disabled(locked).Clicked() {
 				if err := m.SetPinned(id, false); err != nil {
@@ -276,17 +270,19 @@ func (m *Manager) pluginCard(c *ui.Context, h plugin.Host, ci cardInfo, live, an
 					}
 				}
 			}
-			if kit.Secondary(c, "卸载").Key("remove-" + id).Disabled(locked).Clicked() {
-				if hasData(m.Home, id) {
+			if kit.Secondary(c, "卸载").Key("remove-" + id).Disabled(locked || live).Clicked() {
+				switch {
+				case liveJob(h):
+					m.note = errLiveChange.Error()
+				case hasData(m.Home, id):
 					m.confirmRm = id
-				} else if err := m.Remove(id); err != nil {
-					m.note = err.Error()
+				default:
+					if err := m.Remove(id); err != nil {
+						m.note = err.Error()
+					}
 				}
 			}
 		})
-		if live && (ci.backup != "" || ci.hasUpd) {
-			kit.Note(c, ErrLiveJob.Error()+"。")
-		}
 	})
 }
 
@@ -332,7 +328,7 @@ func (m *Manager) updateBox(c *ui.Context, h plugin.Host, ci cardInfo, live, bus
 }
 
 // startUpdate 是点了「更新」：后台下载校验，回到界面线程再看一眼有没有开局（LiveJob 只能在界面线程读），
-// 没有就到后台换目录。
+// 没有就紧接着在界面线程上换目录（停插件、搬运行时文件、两次改名，很快），看和换之间不留空。
 func (m *Manager) startUpdate(h plugin.Host, id, version string) {
 	if m.busy == nil {
 		m.busy = map[string]string{}
@@ -365,21 +361,19 @@ func (m *Manager) startUpdate(h plugin.Host, id, version string) {
 				done("", ErrLiveJob)
 				return
 			}
-			m.busy[id] = "正在换成 " + version + "…"
-			h.Go(func() func() {
-				got, err := m.finishUpdate(p)
-				return func() {
-					if err != nil {
-						done("", err)
-						return
-					}
-					if _, _, on := m.State(id); !on {
-						done("已更新到 "+got.Version+"。要的权限有变化，确认后再启用。", nil)
-						return
-					}
-					done("已更新到 "+got.Version+"。", nil)
-				}
-			})
+			got, err := m.finishUpdate(p)
+			if err != nil {
+				done("", err)
+				return
+			}
+			msg := "已更新到 " + got.Version + "。"
+			if _, _, on := m.State(id); !on {
+				msg += "要的权限有变化，确认后再启用。"
+			}
+			if p.weak {
+				msg += weakNote
+			}
+			done(msg, nil)
 		}
 	})
 }
@@ -423,22 +417,26 @@ func hasData(home, id string) bool {
 	return err == nil && len(entries) > 0
 }
 
-// confirmRemove 是卸载时问一句要不要连插件数据一起删。
-func (m *Manager) confirmRemove(c *ui.Context, man *Manifest) {
+// confirmRemove 是卸载时问一句要不要连插件数据一起删。locked 是后台在下载（拿不到 op 时界面线程会卡住）或有局在跑。
+func (m *Manager) confirmRemove(c *ui.Context, h plugin.Host, man *Manifest, locked bool) {
 	id := man.ID
 	kit.Note(c, "「"+man.Name+"」在 plugin-data/"+id+" 里存了自己的数据。要一起删掉吗？")
-	ui.Row(c).Gap(8).Wrap().Children(func() {
-		if kit.Secondary(c, "卸载并删除数据").Key("remove-data-" + id).Clicked() {
-			m.confirmRm = ""
-			if err := m.Uninstall(id, true); err != nil {
-				m.note = err.Error()
-			}
+	uninstall := func(withData bool) {
+		if liveJob(h) {
+			m.note = errLiveChange.Error()
+			return
 		}
-		if kit.Secondary(c, "卸载，保留数据").Key("remove-keep-" + id).Clicked() {
-			m.confirmRm = ""
-			if err := m.Uninstall(id, false); err != nil {
-				m.note = err.Error()
-			}
+		m.confirmRm = ""
+		if err := m.Uninstall(id, withData); err != nil {
+			m.note = err.Error()
+		}
+	}
+	ui.Row(c).Gap(8).Wrap().Children(func() {
+		if kit.Secondary(c, "卸载并删除数据").Key("remove-data-" + id).Disabled(locked).Clicked() {
+			uninstall(true)
+		}
+		if kit.Secondary(c, "卸载，保留数据").Key("remove-keep-" + id).Disabled(locked).Clicked() {
+			uninstall(false)
 		}
 		if kit.Ghost(c, "取消").Key("remove-cancel-" + id).Clicked() {
 			m.confirmRm = ""
@@ -447,23 +445,18 @@ func (m *Manager) confirmRemove(c *ui.Context, man *Manifest) {
 }
 
 // githubSection 是「从 GitHub 安装」和「检查更新」。
-func (m *Manager) githubSection(c *ui.Context, h plugin.Host) {
+func (m *Manager) githubSection(c *ui.Context, h plugin.Host, live, anyBusy bool) {
 	kit.Section(c, "从 GitHub 安装")
 	installing := m.busy[busyGitHub]
 	ui.Row(c).Gap(8).Children(func() {
 		ui.TextInput(c, &m.repo).Placeholder("owner/repo").FontSize(kit.FSmall).Grow(1)
-		if kit.Secondary(c, "安装").Key("install-github").Disabled(strings.TrimSpace(m.repo) == "" || installing != "").Clicked() {
-			repo, channel := strings.TrimSpace(m.repo), ChannelStable
+		if kit.Secondary(c, "安装").Key("install-github").Disabled(strings.TrimSpace(m.repo) == "" || anyBusy || live).Clicked() {
+			channel := ChannelStable
 			if m.pre {
 				channel = ChannelPrerelease
 			}
-			m.run(h, busyGitHub, "正在从 GitHub 下载…", func() (string, error) {
-				got, err := m.InstallFromGitHub(context.Background(), repo, channel)
-				if err != nil {
-					return "", err
-				}
-				return "已安装「" + got.Name + "」" + got.Version + "，请确认权限后启用。", nil
-			}, func() { m.repo = "" }) // 失败时留着填的仓库名，改一改再装
+			// 失败时留着填的仓库名，改一改再装
+			m.startGitHubInstall(h, strings.TrimSpace(m.repo), channel, func() { m.repo = "" })
 		}
 	})
 	ui.Row(c).Key("github-pre").Children(func() {
@@ -477,9 +470,14 @@ func (m *Manager) githubSection(c *ui.Context, h plugin.Host) {
 		if kit.Secondary(c, "检查更新").Key("check-updates").Disabled(checking != "").Clicked() {
 			m.run(h, busyCheck, "正在检查更新…", func() (string, error) {
 				n, err := m.CheckUpdates(context.Background(), true)
+				failed := m.CheckFailures()
 				switch {
 				case err != nil:
 					return "", err
+				case failed > 0 && n > 0:
+					return fmt.Sprintf("有 %d 个插件可以更新，%d 个没查到（过一会儿自动再查）。", n, failed), nil
+				case failed > 0:
+					return fmt.Sprintf("%d 个插件没查到更新（过一会儿自动再查），原因写在插件卡片上。", failed), nil
 				case n == 0:
 					return "从 GitHub 装的插件都是最新版。", nil
 				}
@@ -495,5 +493,183 @@ func (m *Manager) githubSection(c *ui.Context, h plugin.Host) {
 		default:
 			kit.Note(c, "上次检查："+at.In(time.Local).Format("01-02 15:04"))
 		}
+	})
+}
+
+// installConfirm 是「要不要覆盖已装的同 id 插件」在问的东西。
+type installConfirm struct {
+	gh      *preparedInstall // 从 GitHub 装：下载好了，在 .staging 里
+	local   string           // 从文件夹装：文件夹路径
+	what    string           // 新装的是什么（「GitHub me/x 的「名字」0.2.0」）
+	old     *Manifest
+	oldFrom string
+	ok      func() // 装好以后（清掉填的仓库名之类）
+}
+
+// installedNote 是装好以后的提示。
+func installedNote(man *Manifest, weak bool) string {
+	s := "已安装「" + man.Name + "」" + man.Version + "，请确认权限后启用。"
+	if weak {
+		s += weakNote
+	}
+	return s
+}
+
+// sourceLabel 是来源记录写给人看的样子。
+func sourceLabel(s Source) string {
+	switch s.Type {
+	case "github":
+		return "来自 GitHub " + s.Repo
+	case "local":
+		return "来自本机文件夹 " + s.Path
+	}
+	return "来源没有记录"
+}
+
+// dropConfirm 收起覆盖确认（GitHub 下载好的临时目录删掉）。
+func (m *Manager) dropConfirm() {
+	if q := m.confirmIn; q != nil && q.gh != nil {
+		_ = os.RemoveAll(q.gh.stage)
+	}
+	m.confirmIn = nil
+}
+
+// startGitHubInstall 是点了从 GitHub「安装」：后台下载校验；回到界面线程，id 和已装的撞了就先问要不要覆盖，
+// 没撞就看一眼没开局、紧接着在界面线程上换目录。
+func (m *Manager) startGitHubInstall(h plugin.Host, repo, channel string, ok func()) {
+	if liveJob(h) {
+		m.note = errLiveChange.Error()
+		return
+	}
+	if m.busy == nil {
+		m.busy = map[string]string{}
+	}
+	if m.busy[busyGitHub] != "" {
+		return
+	}
+	m.dropConfirm()
+	m.busy[busyGitHub], m.note = "正在从 GitHub 下载…", ""
+	h.Go(func() func() {
+		p, err := m.prepareInstall(context.Background(), repo, channel)
+		return func() {
+			delete(m.busy, busyGitHub)
+			if err != nil {
+				m.note = err.Error()
+				return
+			}
+			if p.replaces != nil {
+				m.dropConfirm()
+				m.confirmIn = &installConfirm{gh: p, what: "GitHub " + p.src.Repo + " 的「" + p.man.Name + "」" + p.man.Version,
+					old: p.replaces, oldFrom: sourceLabel(p.replacesSrc), ok: ok}
+				return
+			}
+			m.finishGitHubInstall(h, p, false, ok)
+		}
+	})
+}
+
+// finishGitHubInstall 在界面线程上：没开局就把下载好的插件换进去。
+func (m *Manager) finishGitHubInstall(h plugin.Host, p *preparedInstall, dropData bool, ok func()) {
+	if liveJob(h) {
+		_ = os.RemoveAll(p.stage)
+		m.note = errLiveChange.Error()
+		return
+	}
+	got, err := m.finishInstall(p, dropData)
+	if err != nil {
+		m.note = err.Error()
+		return
+	}
+	m.note = installedNote(got, p.weak)
+	if ok != nil {
+		ok()
+	}
+}
+
+// startLocalInstall 是点了从文件夹「安装」：id 和已装的撞了、又不是从同一个文件夹装的（重装同一个文件夹是改插件时的常事），先问要不要覆盖。
+func (m *Manager) startLocalInstall(h plugin.Host, src string) {
+	if liveJob(h) {
+		m.note = errLiveChange.Error()
+		return
+	}
+	m.dropConfirm()
+	if man, err := LoadManifest(src); err == nil {
+		m.mu.Lock()
+		old, oldSrc := m.installed[man.ID], m.sources[man.ID]
+		m.mu.Unlock()
+		if old != nil && (oldSrc.Type != "local" || !samePath(oldSrc.Path, src)) {
+			m.confirmIn = &installConfirm{local: src, what: "文件夹里的「" + man.Name + "」" + man.Version, old: old, oldFrom: sourceLabel(oldSrc)}
+			return
+		}
+	}
+	m.finishLocalInstall(h, src, false)
+}
+
+func (m *Manager) finishLocalInstall(h plugin.Host, src string, dropData bool) {
+	if liveJob(h) {
+		m.note = errLiveChange.Error()
+		return
+	}
+	man, err := m.install(src, dropData)
+	if err != nil {
+		m.note = err.Error()
+		return
+	}
+	m.note = "已安装「" + man.Name + "」，请确认权限后启用。"
+	m.src = ""
+}
+
+// samePath 是 src 解开符号链接后是不是来源记录里的那个文件夹。
+func samePath(recorded, src string) bool {
+	real, err := filepath.EvalSymlinks(src)
+	if err != nil {
+		return false
+	}
+	abs, err := filepath.Abs(real)
+	return err == nil && abs == recorded
+}
+
+// installConfirmBox 是「要覆盖已装的同 id 插件吗」：写清被覆盖的版本和来源，插件数据留不留让用户选。
+func (m *Manager) installConfirmBox(c *ui.Context, h plugin.Host, live, busy bool) {
+	q := m.confirmIn
+	if q == nil {
+		return
+	}
+	id := q.old.ID
+	data := hasData(m.Home, id)
+	do := func(dropData bool) {
+		if liveJob(h) {
+			m.note = errLiveChange.Error()
+			return
+		}
+		m.confirmIn = nil
+		if q.gh != nil {
+			m.finishGitHubInstall(h, q.gh, dropData, q.ok)
+		} else {
+			m.finishLocalInstall(h, q.local, dropData)
+		}
+	}
+	ui.Column(c).Key("confirm-install").Gap(6).Padding(10).Radius(kit.R8).Background(kit.Surface2).Children(func() {
+		ui.Text(c, "要覆盖已装的插件吗？").FontSize(kit.FSmall).FontWeight(600).TextColor(kit.WarnInk)
+		ui.Text(c, q.what+"（id 是 "+id+"）会覆盖已装的「"+q.old.Name+"」"+q.old.Version+"（"+q.oldFrom+"）："+
+			"它的同意记录和备份会清掉，新装的要重新同意才启用。").FontSize(kit.FNote).TextColor(kit.Ink2).Wrap()
+		if data {
+			kit.Note(c, "「"+q.old.Name+"」在 plugin-data/"+id+" 里存了自己的数据。留给新装的插件接着用，还是一起删掉？")
+		}
+		ui.Row(c).Gap(8).Wrap().Children(func() {
+			if data {
+				if kit.Secondary(c, "覆盖，保留数据").Key("overwrite-keep").Disabled(live || busy).Clicked() {
+					do(false)
+				}
+				if kit.Secondary(c, "覆盖并删除数据").Key("overwrite-drop").Disabled(live || busy).Clicked() {
+					do(true)
+				}
+			} else if kit.Secondary(c, "覆盖安装").Key("overwrite").Disabled(live || busy).Clicked() {
+				do(false)
+			}
+			if kit.Ghost(c, "不装了").Key("overwrite-cancel").Clicked() {
+				m.dropConfirm()
+			}
+		})
 	})
 }

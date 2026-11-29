@@ -107,7 +107,7 @@ func TestPanelEndToEndInstallUpdateRollback(t *testing.T) {
 	if !disabled(t, tt, "更新到 0.2.0") {
 		t.Fatal("有局在跑时「更新」要禁用")
 	}
-	mustText(t, tt, "正在打局，打完再更新。")
+	mustText(t, tt, "正在打局，打完再安装、更新、退回或卸载插件。")
 	h.Live = ""
 
 	click(t, tt, "更新到 0.2.0")

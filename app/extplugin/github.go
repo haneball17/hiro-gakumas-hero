@@ -13,6 +13,7 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -88,15 +89,52 @@ type fetcher struct {
 	goos, arch string
 }
 
+// httpClient 是下载用的客户端：跳转只许跳到 GitHub 的 https 地址（不许降成 http、不许跳去别的网站），
+// 不然中间人把跳转降成 http，就能把包、SHA256SUMS.txt 和 plugin.json 一起换掉，三者互相对得上。
 func (f fetcher) httpClient() *http.Client {
+	c := &http.Client{Timeout: 2 * time.Minute}
 	if f.client != nil {
-		return f.client
+		cp := *f.client
+		c = &cp
 	}
-	return &http.Client{Timeout: 2 * time.Minute}
+	c.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return errors.New("跳转次数太多")
+		}
+		if !trustedURL(req.URL) {
+			return fmt.Errorf("下载地址跳到了 %s，不是 GitHub 的 https 地址，不下载", req.URL.Redacted())
+		}
+		return nil
+	}
+	return c
 }
 
-func (f fetcher) get(ctx context.Context, url string, limit int64, accept string) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+// trustedURL 是能不能从这个地址下载：https 的 github.com、api.github.com、*.githubusercontent.com；
+// HIRO_GITHUB_API 换了地址（测试用的本机假服务）时，和它同协议同主机的也认。
+func trustedURL(u *url.URL) bool {
+	if u == nil {
+		return false
+	}
+	if u.Scheme == "https" && (u.Port() == "" || u.Port() == "443") {
+		h := strings.ToLower(u.Hostname())
+		if h == "github.com" || h == "api.github.com" || strings.HasSuffix(h, ".githubusercontent.com") {
+			return true
+		}
+	}
+	if v := strings.TrimSpace(os.Getenv("HIRO_GITHUB_API")); v != "" {
+		if base, err := url.Parse(v); err == nil && base.Host != "" && base.Scheme == u.Scheme && base.Host == u.Host {
+			return true
+		}
+	}
+	return false
+}
+
+func (f fetcher) get(ctx context.Context, rawURL string, limit int64, accept string) ([]byte, error) {
+	u, err := url.Parse(rawURL)
+	if err != nil || !trustedURL(u) {
+		return nil, fmt.Errorf("地址 %q 不是 GitHub 的 https 地址，不下载", rawURL)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -181,7 +219,7 @@ func (f fetcher) releaseManifest(ctx context.Context, rel *ghRelease) (man *Mani
 	if strings.TrimPrefix(rel.Tag, "v") != man.Version {
 		return nil, nil, fmt.Errorf("plugin.json 里的版本 %q 和发布标签 %s 对不上", man.Version, rel.Tag)
 	}
-	if _, ok := parseSemver(man.Version); !ok {
+	if _, ok := parseSemver(man.Version); !ok || !safeVersion(man.Version) {
 		return nil, nil, fmt.Errorf("插件版本 %q 不是 1.2.3 这样的写法", man.Version)
 	}
 	return man, raw, nil
@@ -216,10 +254,11 @@ func (f fetcher) pickPackage(rel *ghRelease) (a *ghAsset, platform bool, err err
 	return nil, false, fmt.Errorf("发布 %s 里没有 plugin.zip，也没有这台电脑能用的 plugin-%s-%s.zip", rel.Tag, f.goos, f.arch)
 }
 
-// expectedSHA 是包的 SHA256：先看资源自带的 digest，没有就看 Release 里的 SHA256SUMS.txt；都没有就报错。
-func (f fetcher) expectedSHA(ctx context.Context, rel *ghRelease, a *ghAsset) (string, error) {
+// expectedSHA 是包的 SHA256：先看资源自带的 digest，没有就看 Release 里的 SHA256SUMS.txt（weak 为 true：
+// 校验值和包走同一条下载链路，只防下载坏了，界面上要说一声）；都没有就报错。
+func (f fetcher) expectedSHA(ctx context.Context, rel *ghRelease, a *ghAsset) (sum string, weak bool, err error) {
 	if d, ok := strings.CutPrefix(strings.TrimSpace(a.Digest), "sha256:"); ok && len(d) == 64 {
-		return strings.ToLower(d), nil
+		return strings.ToLower(d), false, nil
 	}
 	for _, name := range []string{"SHA256SUMS.txt", "SHA256SUMS"} {
 		sums := rel.asset(name)
@@ -228,14 +267,14 @@ func (f fetcher) expectedSHA(ctx context.Context, rel *ghRelease, a *ghAsset) (s
 		}
 		b, err := f.get(ctx, sums.URL, maxManifestBytes, "application/octet-stream")
 		if err != nil {
-			return "", fmt.Errorf("下载 %s 失败：%w", name, err)
+			return "", false, fmt.Errorf("下载 %s 失败：%w", name, err)
 		}
 		if h := sumFor(b, a.Name); h != "" {
-			return h, nil
+			return h, true, nil
 		}
-		return "", fmt.Errorf("%s 里没有 %s 的校验值", name, a.Name)
+		return "", false, fmt.Errorf("%s 里没有 %s 的校验值", name, a.Name)
 	}
-	return "", errors.New("这个插件的发布没有校验信息（资源没有 digest，也没有 SHA256SUMS.txt），不能安装")
+	return "", false, errors.New("这个插件的发布没有校验信息（资源没有 digest，也没有 SHA256SUMS.txt），不能安装")
 }
 
 // sumFor 在 sha256sum 格式（「<hex>  <文件名>」，文件名前可以有 *）里找 name 的校验值。
@@ -255,44 +294,40 @@ func sumFor(b []byte, name string) string {
 	return ""
 }
 
-// fetchPackage 下载本平台的包、校验 SHA256、解到 dest（dest 不能已存在），再查包里的 plugin.json 和单独那份一致。
-// 返回包里的清单。
-func (f fetcher) fetchPackage(ctx context.Context, rel *ghRelease, raw []byte, dest string) (*Manifest, error) {
+// fetchPackage 下载本平台的包、校验 SHA256、解到 dest（不存在或是空目录），再查包里的 plugin.json 和单独那份一致。
+// 返回包里的清单；weak 是只按 SHA256SUMS.txt 核对的（资源没有 digest）。出错时 dest 里可能留着半截，调用方删。
+func (f fetcher) fetchPackage(ctx context.Context, rel *ghRelease, raw []byte, dest string) (man *Manifest, weak bool, err error) {
 	a, platform, err := f.pickPackage(rel)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	want, err := f.expectedSHA(ctx, rel, a)
+	want, weak, err := f.expectedSHA(ctx, rel, a)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	b, err := f.get(ctx, a.URL, maxZipBytes, "application/octet-stream")
 	if err != nil {
-		return nil, fmt.Errorf("下载 %s 失败：%w", a.Name, err)
+		return nil, false, fmt.Errorf("下载 %s 失败：%w", a.Name, err)
 	}
 	sum := sha256.Sum256(b)
 	if got := hex.EncodeToString(sum[:]); got != want {
-		return nil, fmt.Errorf("%s 校验不对（下载可能坏了），没有安装", a.Name)
+		return nil, false, fmt.Errorf("%s 校验不对（下载可能坏了），没有安装", a.Name)
 	}
 	if err := unzipTo(b, dest); err != nil {
-		_ = os.RemoveAll(dest)
-		return nil, err
+		return nil, false, err
 	}
 	inner, err := os.ReadFile(filepath.Join(dest, "plugin.json"))
 	if err != nil {
-		_ = os.RemoveAll(dest)
-		return nil, fmt.Errorf("%s 的根上没有 plugin.json", a.Name)
+		return nil, false, fmt.Errorf("%s 的根上没有 plugin.json", a.Name)
 	}
 	if err := sameRelease(raw, inner, platform); err != nil {
-		_ = os.RemoveAll(dest)
-		return nil, fmt.Errorf("%s：%w", a.Name, err)
+		return nil, false, fmt.Errorf("%s：%w", a.Name, err)
 	}
-	man, err := LoadManifest(dest)
+	man, err = LoadManifest(dest)
 	if err != nil {
-		_ = os.RemoveAll(dest)
-		return nil, err
+		return nil, false, err
 	}
-	return man, nil
+	return man, weak, nil
 }
 
 // sameRelease 是包里的清单和 Release 单独那份一样；按平台的包只许 command 不同。

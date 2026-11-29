@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -52,11 +53,13 @@ type UpdateInfo struct {
 	Reapprove bool `json:"reapprove,omitempty"`
 }
 
-// updateState 是 updates.json：上次检查的时间、每个插件的新版本或检查出错的原因。
+// updateState 是 updates.json：上次全部查到的时间、每个插件的新版本或检查出错的原因。
+// 有插件没查到时 CheckedAt 不动，RetryAt 记下什么时候再查。
 type updateState struct {
 	CheckedAt time.Time             `json:"checked_at"`
 	Plugins   map[string]UpdateInfo `json:"plugins"`
 	Errors    map[string]string     `json:"errors,omitempty"`
+	RetryAt   time.Time             `json:"retry_at,omitzero"`
 }
 
 // Official 是官方插件清单（仓库 plugins/official.json）的一项。
@@ -224,27 +227,39 @@ func copyFile(src, dst string) error {
 	return os.WriteFile(dst, b, info.Mode().Perm())
 }
 
-// findBackup 是 id 的备份目录和它的版本（.backup/<id>-<版本>）；没有为 ""。
+// findBackup 是 id 能退回的备份目录和它的版本（.backup/<id>-<版本>，有几份时取版本最高的：
+// 更新到一半时新旧两份备份会并存一会儿）；没有为 ""。退回到一半挪开的 .rollback 不算。
 func (m *Manager) findBackup(id string) (dir, version string) {
 	entries, _ := os.ReadDir(m.backupDir())
 	for _, en := range entries {
-		v, ok := strings.CutPrefix(en.Name(), id+"-")
-		if !en.IsDir() || !ok {
+		name := en.Name()
+		v, ok := strings.CutPrefix(name, id+"-")
+		if !en.IsDir() || !ok || strings.HasSuffix(name, ".rollback") || strings.Contains(name, "~") {
 			continue
 		}
 		if _, ok := parseSemver(v); !ok {
 			continue
 		}
-		dir := filepath.Join(m.backupDir(), en.Name())
-		if man, err := LoadManifest(dir); err == nil && man.ID == id {
-			return dir, v
+		if version != "" {
+			if c, ok := CompareVersions(v, version); !ok || c <= 0 {
+				continue
+			}
+		}
+		d := filepath.Join(m.backupDir(), name)
+		if man, err := LoadManifest(d); err == nil && man.ID == id {
+			dir, version = d, v
 		}
 	}
-	return "", ""
+	return dir, version
 }
 
 // removeBackups 删掉 id 的备份；staging 时连 .staging 下没装完的临时目录一起删。
 func (m *Manager) removeBackups(id string, staging bool) error {
+	return m.removeBackupsExcept(id, staging, "")
+}
+
+// removeBackupsExcept 同 removeBackups，但留着 .backup 下名叫 keep 的那一份（更新成功后只留刚挪过去的那一版）。
+func (m *Manager) removeBackupsExcept(id string, staging bool, keep string) error {
 	var errs []error
 	bases := []string{m.backupDir()}
 	if staging {
@@ -253,6 +268,9 @@ func (m *Manager) removeBackups(id string, staging bool) error {
 	for _, base := range bases {
 		entries, _ := os.ReadDir(base)
 		for _, en := range entries {
+			if en.Name() == keep && base == m.backupDir() {
+				continue
+			}
 			if ownsName(en.Name(), id) {
 				if err := os.RemoveAll(filepath.Join(base, en.Name())); err != nil {
 					errs = append(errs, err)
@@ -263,13 +281,104 @@ func (m *Manager) removeBackups(id string, staging bool) error {
 	return errors.Join(errs...)
 }
 
-// ownsName 是 .backup / .staging 下的这一项是不是 id 的（「<id>-<版本>」，可带后缀 .rollback）；
-// 只看前缀会把 demo 的当成 demo-x 的。
+// ownsName 是 .backup / .staging 下的这一项是不是 id 的（「<id>-<版本>」，备份可带后缀 .rollback，
+// 下载的临时目录带「~随机串」）；只看前缀会把 demo 的当成 demo-x 的。
 func ownsName(name, id string) bool {
 	v, ok := strings.CutPrefix(name, id+"-")
 	if !ok {
 		return false
 	}
-	_, ok = parseSemver(strings.TrimSuffix(v, ".rollback"))
+	v = strings.TrimSuffix(v, ".rollback")
+	if i := strings.IndexByte(v, '~'); i >= 0 {
+		v = v[:i]
+	}
+	_, ok = parseSemver(v)
 	return ok
+}
+
+// versionNameRe 是能拼进目录名的版本号：只许字母、数字和「.」「-」「+」。
+var versionNameRe = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z.+-]{0,63}$`)
+
+// safeVersion 是版本号能不能拼进 .staging / .backup 下的目录名（不许「/」「\」「:」「..」之类）。
+// 不靠 git 标签的规则兜底：HIRO_GITHUB_API 指向别的服务、或从本机文件夹装的插件，版本号什么都可能写。
+func safeVersion(v string) bool {
+	return versionNameRe.MatchString(v) && !strings.Contains(v, "..")
+}
+
+// recoverDirsLocked 把换目录到一半（程序被关掉、断电）不见了的插件目录放回去，返回放回了什么（给界面提示）：
+// plugins/<id> 不在，而
+//   - plugins/.<id>.old 在（安装到一半）：放回它；
+//   - .backup/<id>-<版本>.rollback 在（退回到一半，那是退回前装着的版本）：放回它；
+//   - .backup/<id>-<版本> 在（更新到一半，挪去备份的是更新前装着的版本）：放回版本最高的那份。
+//
+// 只管来源或同意记录里有的插件（卸载到一半的不往回放）。只在程序启动后第一次载入时调（那时没有在换的目录）。
+func (m *Manager) recoverDirsLocked() []string {
+	known := func(id string) bool {
+		_, a := m.sources[id]
+		_, b := m.approvals[id]
+		return a || b
+	}
+	missing := func(id string) bool {
+		_, err := os.Lstat(filepath.Join(m.dir(), id))
+		return os.IsNotExist(err)
+	}
+	var notes []string
+	put := func(from, id, version string) {
+		if renameDir(from, filepath.Join(m.dir(), id)) == nil {
+			notes = append(notes, "「"+id+"」上次换版本没做完，已放回 "+version+"。")
+		}
+	}
+	entries, _ := os.ReadDir(m.dir())
+	for _, en := range entries {
+		id, ok := strings.CutSuffix(strings.TrimPrefix(en.Name(), "."), ".old")
+		if !en.IsDir() || !ok || !strings.HasPrefix(en.Name(), ".") || !idRe.MatchString(id) {
+			continue
+		}
+		old := filepath.Join(m.dir(), en.Name())
+		man, err := LoadManifest(old)
+		switch {
+		case err != nil || man.ID != id:
+		case !missing(id):
+			_ = os.RemoveAll(old) // 新的已经换进去了，只是旧的没来得及删
+		case known(id):
+			put(old, id, man.Version)
+		}
+	}
+	type cand struct {
+		dir, version string
+		rollback     bool
+	}
+	best := map[string]cand{}
+	backups, _ := os.ReadDir(m.backupDir())
+	for _, en := range backups {
+		name := en.Name()
+		if !en.IsDir() || strings.Contains(name, "~") {
+			continue
+		}
+		dir := filepath.Join(m.backupDir(), name)
+		man, err := LoadManifest(dir)
+		if err != nil || !ownsName(name, man.ID) || !missing(man.ID) || !known(man.ID) {
+			continue
+		}
+		c := cand{dir: dir, version: man.Version, rollback: strings.HasSuffix(name, ".rollback")}
+		old, ok := best[man.ID]
+		switch {
+		case !ok, c.rollback && !old.rollback:
+			best[man.ID] = c
+		case old.rollback || c.rollback:
+		default:
+			if v, ok := CompareVersions(c.version, old.version); ok && v > 0 {
+				best[man.ID] = c
+			}
+		}
+	}
+	ids := make([]string, 0, len(best))
+	for id := range best {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		put(best[id].dir, id, best[id].version)
+	}
+	return notes
 }

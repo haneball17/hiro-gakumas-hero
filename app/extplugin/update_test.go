@@ -434,7 +434,14 @@ func TestLegacyApprovalBackfilled(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.Load()
-	if m.Reg.ByID("demo") == nil {
+	if m.Reg.ByID("demo") != nil {
+		t.Fatal("启动以后的载入不补老记录（补记只在程序启动时做）")
+	}
+	// 重启：第一次载入时补上
+	m2 := &Manager{Home: home, Reg: &plugin.Registry{}}
+	t.Cleanup(m2.Close)
+	m2.Load()
+	if m2.Reg.ByID("demo") == nil {
 		t.Fatal("老的同意记录照样启用，不额外弹同意")
 	}
 	var after map[string]Approval

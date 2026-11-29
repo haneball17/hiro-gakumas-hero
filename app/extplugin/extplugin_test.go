@@ -307,9 +307,13 @@ func TestInstallApproveRemove(t *testing.T) {
 
 func TestChangedActsNeedReapproval(t *testing.T) {
 	man := fakeManifest(t)
-	ap := Approval{Acts: []string{"run start daily"}, Tools: true, Context: true}
+	ap := approvalFor(man)
 	if !ap.Covers(man) {
 		t.Fatal("同样的 acts 应该算同意过")
+	}
+	// 没记启动命令的老记录：启动时没补上的一律管不住
+	if (Approval{Acts: man.Acts, Tools: true, Context: true}).Covers(man) {
+		t.Error("老的同意记录（没有 command）不能直接算同意过")
 	}
 	man.Acts = append(man.Acts, "run start hajime")
 	if ap.Covers(man) {

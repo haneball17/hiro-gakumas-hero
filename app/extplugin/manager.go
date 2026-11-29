@@ -56,13 +56,16 @@ type Manager struct {
 	official  []Official
 	busy      map[string]string // 插件 id（或 "github"、"check"）→ 正在做的事（界面上禁用按钮）
 	stop      chan struct{}
+	// loaded 是载入过一次了：老同意记录的补记、换目录到一半的恢复只在程序启动后第一次载入时做。
+	loaded bool
 
 	// 「管理插件」页的表单
 	src       string
 	repo      string
 	pre       bool
 	note      string
-	confirmRm string // 正在问「要不要连数据一起删」的插件
+	confirmRm string          // 正在问「要不要连数据一起删」的插件
+	confirmIn *installConfirm // 正在问「要不要覆盖已装的同 id 插件」
 }
 
 func (m *Manager) dir() string { return filepath.Join(m.Home, "plugins") }
@@ -111,6 +114,15 @@ func (m *Manager) Load() {
 	if m.sources == nil {
 		m.sources = map[string]Source{}
 	}
+	first := !m.loaded
+	m.loaded = true
+	if first {
+		// 程序启动时没有在做的装 / 更新：上次没做完留下的下载临时目录删掉，换目录到一半不见了的插件放回去
+		_ = os.RemoveAll(m.stagingDir())
+		if notes := m.recoverDirsLocked(); len(notes) > 0 {
+			m.note = strings.Join(notes, "")
+		}
+	}
 	eligible := map[string]bool{}
 	entries, _ := os.ReadDir(m.dir())
 	for _, en := range entries {
@@ -126,8 +138,9 @@ func (m *Manager) Load() {
 	}
 	backfilled := false
 	for id, ap := range m.approvals {
-		// 老的同意记录没有启动命令、网页面板：按现在的清单补上，不额外弹同意（插件更新设计 §6 第 5 步）
-		if man := m.installed[id]; man != nil && ap.legacy() && ap.Covers(man) {
+		// 老的同意记录没有启动命令、网页面板：按现在的清单补上，不额外弹同意（插件更新设计 §6 第 5 步）。
+		// 只在启动后第一次载入时补：更新、安装之后的载入再补，就等于把新版本的启动命令当成同意过的了
+		if man := m.installed[id]; first && man != nil && ap.legacy() && ap.coversGrants(man) {
 			full := approvalFor(man)
 			full.Version, full.Tools, full.Context = ap.Version, ap.Tools, ap.Context
 			m.approvals[id] = full
@@ -259,7 +272,10 @@ func (m *Manager) saveApprovals() error {
 
 // Install 从本机文件夹装一个插件：校验清单、先复制到临时目录再校验一遍，没问题才换掉旧版。
 // 装上后（包括同一个 id 换了新包）都要重新同意才启用。
-func (m *Manager) Install(src string) (*Manifest, error) {
+func (m *Manager) Install(src string) (*Manifest, error) { return m.install(src, false) }
+
+// install 同 Install；dropData 时连插件数据目录一起删（覆盖别处装的同 id 插件、用户选了不留数据）。
+func (m *Manager) install(src string, dropData bool) (*Manifest, error) {
 	m.op.Lock()
 	defer m.op.Unlock()
 	real, err := filepath.EvalSymlinks(src)
@@ -301,11 +317,12 @@ func (m *Manager) Install(src string) (*Manifest, error) {
 		_ = os.RemoveAll(stage)
 		return nil, err
 	}
-	return m.replaceWith(stage, man.ID, Source{Type: "local", Path: real})
+	return m.replaceWith(stage, man.ID, Source{Type: "local", Path: real}, dropData)
 }
 
 // replaceWith 把临时目录 stage 换成 plugins/<id>（装新包：同意记录清掉、要重新同意；旧的备份也删掉），记下来源。
-func (m *Manager) replaceWith(stage, id string, src Source) (*Manifest, error) {
+// dropData 时把 plugin-data/<id> 也删掉（不让新装的插件接着用旧插件的数据）。调用方拿着 op。
+func (m *Manager) replaceWith(stage, id string, src Source, dropData bool) (*Manifest, error) {
 	dst := filepath.Join(m.dir(), id)
 	man := &Manifest{ID: id}
 	m.mu.Lock()
@@ -335,6 +352,12 @@ func (m *Manager) replaceWith(stage, id string, src Source) (*Manifest, error) {
 	}
 	_ = os.RemoveAll(old)
 	_ = m.removeBackups(id, true)
+	var dataErr error
+	if dropData && idRe.MatchString(id) {
+		if err := os.RemoveAll(dataDir(m.Home, id)); err != nil {
+			dataErr = fmt.Errorf("已安装，但旧插件的数据没删掉：%w", err)
+		}
+	}
 	src.InstalledAt = m.now().UTC().Format(time.RFC3339)
 	m.mu.Lock()
 	m.initLocked()
@@ -353,7 +376,7 @@ func (m *Manager) replaceWith(stage, id string, src Source) (*Manifest, error) {
 	case srcErr != nil:
 		return got, fmt.Errorf("已安装，但来源记录没写上（之后查不了更新）：%w", srcErr)
 	}
-	return got, nil
+	return got, dataErr
 }
 
 // resolvedPath 是 p 的绝对路径，能解开的符号链接都解开（p 不存在时解开最近的上级）。
@@ -444,8 +467,9 @@ func (m *Manager) Approve(id string) error {
 // Remove 卸载，插件自己的数据（HIRO_HOME/plugin-data/<id>）留着。
 func (m *Manager) Remove(id string) error { return m.Uninstall(id, false) }
 
-// Uninstall 卸载：先删目录（删不了就原样报错，列表里还在，可以再点），再停掉、注销，
-// 去掉同意记录、来源记录、检查结果和备份；withData 时连插件数据目录一起删。
+// Uninstall 卸载：先删备份（不然删目录后程序被关掉，下次启动会把备份当成「换目录到一半」放回去），
+// 再删目录（删不了就原样报错，列表里还在，可以再点），停掉、注销，去掉同意记录、来源记录、检查结果；
+// withData 时连插件数据目录一起删。有没有局在跑由界面在点的时候看（LiveJob 只能在界面线程读）。
 func (m *Manager) Uninstall(id string, withData bool) error {
 	m.op.Lock()
 	defer m.op.Unlock()
@@ -456,8 +480,9 @@ func (m *Manager) Uninstall(id string, withData bool) error {
 		delete(m.exts, id)
 	}
 	m.Reg.Remove(id)
+	backupErr := m.removeBackups(id, true)
 	if err := os.RemoveAll(filepath.Join(m.dir(), id)); err != nil {
-		return fmt.Errorf("删不掉插件目录：%w", err)
+		return errors.Join(fmt.Errorf("删不掉插件目录：%w", err), backupErr)
 	}
 	delete(m.installed, id)
 	delete(m.blocked, id)
@@ -472,7 +497,7 @@ func (m *Manager) Uninstall(id string, withData bool) error {
 		delete(m.updates.Plugins, id)
 		errs = append(errs, m.saveUpdatesLocked())
 	}
-	errs = append(errs, m.removeBackups(id, true))
+	errs = append(errs, backupErr)
 	if withData && idRe.MatchString(id) {
 		if err := os.RemoveAll(dataDir(m.Home, id)); err != nil {
 			errs = append(errs, fmt.Errorf("删不掉插件数据：%w", err))

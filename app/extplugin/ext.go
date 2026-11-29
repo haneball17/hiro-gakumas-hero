@@ -25,7 +25,7 @@ type Approval struct {
 	Tools   bool     `json:"tools"`
 	Context bool     `json:"context"`
 	// Command、Web 是同意时的启动命令和网页面板（「路由=文件」）。老的同意记录没有这两项（Command 为 nil），
-	// 载入时按当前清单补上，不额外弹同意（插件更新设计 §6 第 5 步）。
+	// 程序启动第一次载入时按当时的清单补上，不额外弹同意（插件更新设计 §6 第 5 步）；之后的载入不补。
 	Command []string `json:"command,omitempty"`
 	Web     []string `json:"web,omitempty"`
 }
@@ -40,11 +40,18 @@ func approvalFor(m *Manifest) Approval {
 func (a Approval) legacy() bool { return a.Command == nil }
 
 // Covers 是这份同意还管不管得住这个清单（acts、启动命令、网页面板一样，要的不多于同意的）。
+// 老的同意记录（没记启动命令）一律管不住：程序启动第一次载入时能补的已经补上了，剩下的要重新同意，
+// 免得之后换了启动命令的新版本借着老记录直接启用。
 func (a Approval) Covers(m *Manifest) bool {
-	if strings.Join(a.Acts, "\n") != strings.Join(m.Acts, "\n") {
+	if a.legacy() || !slices.Equal(a.Command, m.Command) || !slices.Equal(a.Web, m.webPanels()) {
 		return false
 	}
-	if !a.legacy() && (!slices.Equal(a.Command, m.Command) || !slices.Equal(a.Web, m.webPanels())) {
+	return a.coversGrants(m)
+}
+
+// coversGrants 只比游戏操作、AI 工具、对话上下文（老记录补启动命令前用）。
+func (a Approval) coversGrants(m *Manifest) bool {
+	if strings.Join(a.Acts, "\n") != strings.Join(m.Acts, "\n") {
 		return false
 	}
 	if len(m.Contributes.Tools) > 0 && !a.Tools {

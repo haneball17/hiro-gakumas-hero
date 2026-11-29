@@ -50,11 +50,25 @@ type fakeGH struct {
 	rels map[string][]*fakeRel
 	hits map[string]int // 路径 → 次数
 	blob map[string][]byte
+	// deny 是路径前缀 → 状态码（造出 403 限流、500 之类）；redir 是路径 → 跳转到的地址。
+	deny  map[string]int
+	redir map[string]string
+}
+
+// setDeny 让以 prefix 开头的请求都返回 status（status 为 0 时去掉）。
+func (g *fakeGH) setDeny(prefix string, status int) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if status == 0 {
+		delete(g.deny, prefix)
+		return
+	}
+	g.deny[prefix] = status
 }
 
 func newFakeGH(t *testing.T) *fakeGH {
 	t.Helper()
-	g := &fakeGH{t: t, rels: map[string][]*fakeRel{}, hits: map[string]int{}, blob: map[string][]byte{}}
+	g := &fakeGH{t: t, rels: map[string][]*fakeRel{}, hits: map[string]int{}, blob: map[string][]byte{}, deny: map[string]int{}, redir: map[string]string{}}
 	g.srv = httptest.NewServer(http.HandlerFunc(g.serve))
 	t.Cleanup(g.srv.Close)
 	t.Setenv("HIRO_GITHUB_API", g.srv.URL)
@@ -182,6 +196,16 @@ func (g *fakeGH) serve(w http.ResponseWriter, req *http.Request) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.hits[req.URL.Path]++
+	for prefix, status := range g.deny {
+		if strings.HasPrefix(req.URL.Path, prefix) {
+			w.WriteHeader(status)
+			return
+		}
+	}
+	if to, ok := g.redir[req.URL.Path]; ok {
+		http.Redirect(w, req, to, http.StatusFound)
+		return
+	}
 	if b, ok := g.blob[g.srv.URL+req.URL.Path]; ok {
 		_, _ = w.Write(b)
 		return
