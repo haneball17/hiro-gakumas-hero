@@ -299,3 +299,32 @@ func TestRollbackApprovalSaveFailureKeepsPrev(t *testing.T) {
 		t.Error("重新同意后启用")
 	}
 }
+
+// 同一轮里一个插件换了渠道、另一个被限流：保留限流的 30 分钟退避，不因为换渠道立刻再查（#239 复审）
+func TestChannelSwitchKeepsRateLimitBackoff(t *testing.T) {
+	g := newFakeGH(t)
+	m := installApproved(t, g)
+	other := demoManifest("0.1.0")
+	other["id"], other["name"] = "demo2", "示例插件二"
+	g.add("me/demo2", rel("v0.1.0", other))
+	if _, err := m.InstallFromGitHub(ctx, "me/demo2", ChannelStable); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Approve("demo2"); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
+	m.Now = func() time.Time { return now }
+	g.setDeny("/repos/me/demo2/", http.StatusForbidden)
+	checkWhile(t, m, func() {
+		if err := m.SetChannel("demo", ChannelPrerelease); err != nil {
+			t.Error(err)
+		}
+	})
+	if want := now.Add(retryAfter); !m.updates.RetryAt.Equal(want) {
+		t.Errorf("还有插件被限流时按 30 分钟退避：RetryAt=%v，要 %v", m.updates.RetryAt, want)
+	}
+	if n := m.CheckFailures(); n != 1 {
+		t.Errorf("被限流的那个要记下：%d", n)
+	}
+}

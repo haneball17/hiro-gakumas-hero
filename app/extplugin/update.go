@@ -283,7 +283,10 @@ func (m *Manager) CheckUpdates(ctx context.Context, force bool) (int, error) {
 		st.CheckedAt, st.Errors, st.RetryAt = m.updates.CheckedAt, errs, now.Add(retryAfter)
 	}
 	if len(stale) > 0 { // 有插件按旧渠道查的：不算查过，下一次自动检查（后台每小时看一眼）就补查
-		st.CheckedAt, st.RetryAt = m.updates.CheckedAt, now
+		st.CheckedAt = m.updates.CheckedAt
+		if len(errs) == 0 { // 同一轮还有别的插件被限流时，保留上面 30 分钟的退避，不立刻再查（#239 复审）
+			st.RetryAt = now
+		}
 	}
 	m.updates = st
 	if official != nil {
