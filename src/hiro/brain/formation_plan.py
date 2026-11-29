@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 from pathlib import Path
 
@@ -458,6 +459,59 @@ def recorded_slots(root: str | Path, fam: str, what: str) -> list[int]:
     return sorted({int(n) for n in rec})
 
 
+RESERVED_SETS = (18, 19, 20)  # 初星助手固定编成位（11-29 用户本人定）
+
+
+def reserved_on(root: str | Path) -> bool:
+    """11-29 用户本人定：开局要写编成时一律写进 18–20 号（初星助手固定编成位），允许覆盖里面原来的卡，不再二次确认；
+    确认卡和对话里写明写进几号、原来的卡会被换掉。支援卡、回忆，「初」/ N.I.A / H.I.F 都一样。
+    缺省开；环境变量 HIRO_FORMATION_RESERVED=0、或初星助手设置里关掉（settings.json 的 formation_any_slot=true），
+    回到原来的做法：挑空位 / 初星助手写过的号，都满了停下问玩家。"""
+    v = os.environ.get("HIRO_FORMATION_RESERVED", "").strip()
+    if v:
+        return v.lower() not in ("0", "off", "false", "no")
+    try:
+        s = json.loads((Path(root) / "settings.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return True
+    return not (isinstance(s, dict) and s.get("formation_any_slot") is True)
+
+
+def holders(root: str | Path, fam: str, what: str, n: int, *, skip: str | None = None) -> list[str]:
+    """plans/<模式>/ 里哪些方案的 written 记着「what 写在 n 号」（返回写入时刻，从早到晚）。skip：不算这张偶像卡自己的方案。"""
+    d = Path(root) / "plans" / fam
+    out = []
+    for f in sorted(d.glob("*.json")) if d.is_dir() else ():
+        p = load(f) or {}
+        if skip and (p.get("idol") or {}).get("idol_card_id") == skip:
+            continue
+        rec = (p.get("written") or {}).get(fam) or {}
+        if what in (rec.get("what") or ()) and rec.get(f"{what}_set") == n:
+            out.append(str(rec.get("at") or ""))
+    return sorted(out)
+
+
+def _release(root: Path, fam: str, cid: str | None, sets: dict) -> None:
+    """这几个号刚被这张偶像卡的方案写掉：别的偶像卡方案里「写在这个号」的记录作废（下次开局要重写，不会拿别人的编成开局）。
+    11-29：18–20 号轮流给几位偶像用，原来只看自己方案的 written，会以为还在、直接开局。"""
+    d = root / "plans" / fam
+    for f in sorted(d.glob("*.json")) if d.is_dir() else ():
+        p = load(f) or {}
+        if cid and (p.get("idol") or {}).get("idol_card_id") == cid:
+            continue
+        w = dict(p.get("written") or {})
+        rec = dict(w.get(fam) or {})
+        gone = [
+            x for x, n in sets.items() if n is not None and x in (rec.get("what") or ()) and rec.get(f"{x}_set") == n
+        ]
+        if not gone:
+            continue
+        rec["what"] = [x for x in rec.get("what") or () if x not in gone]
+        w[fam] = rec
+        p["written"] = w
+        _write_json(f, p)
+
+
 def apply_consent(plan: dict, fam: str, consent: dict) -> tuple[dict, bool]:
     """玩家点名同意覆盖的编成位（--overwrite memory=13）套到方案上（不存盘）：这一样改用这个号；号变了就把这一样从
     written[模式] 里去掉（开局前要重写）。返回 (新方案, 有没有改)。N65：开局检查只在内存里套，玩家点了确认、任务开始后才存盘。"""
@@ -492,6 +546,7 @@ def mark_written(current: str | Path, fam: str, what) -> None:
     _write_json(current, plan)
     record_slots(current.parent, fam, {x: (plan.get(x) or {}).get("set") for x in what})
     cid = (plan.get("idol") or {}).get("idol_card_id")
+    _release(current.parent, fam, cid, {x: (plan.get(x) or {}).get("set") for x in what})
     if cid and plan.get("version") == PLAN_VERSION:
         key = plan_key_path(current.parent, cid, plan_family(plan) or fam)
         if key.is_file():

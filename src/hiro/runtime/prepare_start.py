@@ -6,6 +6,8 @@
 
 1. 方案没定编成号：进编成菜单读这个模式的编成位现状（只读，同 scan-formations），结果写进信息库；
    每样挑空着的最小号写进方案。都满了就停下（不替玩家覆盖已有编成），退出码 4。
+   固定编成位（11-29 用户本人定，formation_plan.reserved_on，缺省开）：不读编成位，直接在 18–20 号里挑
+   （cmd_run.pick_reserved），写的时候允许覆盖原来的卡、不加「只写空位」的闸。
 2. 方案没写进游戏：跑写编成（tools/write_formation.py，写完回读核对，核对通过记 written）。失败就停，不开局。
 3. exec 原来的开局命令。
 """
@@ -157,7 +159,23 @@ def main(argv: list[str] | None = None) -> int:
     rec: dict = {"mode": mode, "picked": {}, "wrote": False}
     what = [w for w in ("support", "memory") if w in opts.what.split(",")]
     missing = [w for w in what if (plan.get(w) or {}).get("set") is None]
-    if missing:
+    reserved = fp.reserved_on(hiro_home())
+    if missing and reserved:
+        from hiro.cli.cmd_run import pick_reserved
+
+        cid = (plan.get("idol") or {}).get("idol_card_id")
+        for w in missing:
+            rec["picked"][w] = pick_reserved(hiro_home(), mode, w, [], idol=cid)
+            plan[w] = dict(plan.get(w) or {}, set=rec["picked"][w])
+        if cid and plan.get("version") == fp.PLAN_VERSION and path == plan_path() and path.parent == hiro_home():
+            fp.save_plan(hiro_home(), plan, mode)
+        else:
+            path.write_text(json.dumps(plan, ensure_ascii=False, indent=1), encoding="utf-8")
+        logger.info(
+            "开局前准备：用初星助手固定编成位 %s（原来的卡会被换掉）",
+            "、".join(f"{LABEL[w]}编成 {n} 号" for w, n in rec["picked"].items()),
+        )
+    elif missing:
         logger.info(
             "开局前准备：方案还没定%s编成号，先读%s的编成位", "、".join(LABEL[w] for w in missing), MODE_NAME[mode]
         )
@@ -210,8 +228,16 @@ def main(argv: list[str] | None = None) -> int:
         # 任务照样按「只写空位」拒绝，报错又让玩家「告诉初星助手可以覆盖哪一号」，绕不出去
         # 同意只对玩家点名的那个号有效：方案里的号变了（重新挑过）就照旧加闸
         agreed = {w for w, n in consent.items() if (plan.get(w) or {}).get("set") == n}
+        # 固定编成位 18–20（11-29 用户本人定）：允许覆盖，不加闸
+        free = {w for w in todo if reserved and (plan.get(w) or {}).get("set") in fp.RESERVED_SETS}
         guard = [w for w in todo
-                 if w not in agreed and not slot_written_by_us(hiro_home(), mode, w, (plan.get(w) or {}).get("set"))]  # fmt: skip
+                 if w not in agreed and w not in free
+                 and not slot_written_by_us(hiro_home(), mode, w, (plan.get(w) or {}).get("set"))]  # fmt: skip
+        if free:
+            logger.info(
+                "开局前准备：写进初星助手固定编成位 %s，原来的卡会被换掉",
+                "、".join(f"{LABEL[w]}编成 {(plan.get(w) or {}).get('set')} 号" for w in todo if w in free),
+            )
         if agreed & set(todo):
             logger.info(
                 "开局前准备：玩家同意覆盖 %s",

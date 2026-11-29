@@ -53,6 +53,9 @@ type Settings struct {
 	RetryHandoff      bool   `json:"retry_handoff"`
 	HifGuides         bool   `json:"hif_guides"`
 	ExamScheduleProbe bool   `json:"exam_schedule_probe"`
+	// FormationAnySlot：关掉了「开局用固定编成位 18–20」（11-29 用户定：缺省开，开局要写编成时写进 18–20 号、允许覆盖、不再确认；
+	// hiro.brain.formation_plan.reserved_on 读）。关掉后回到挑空位、都满了停下问。
+	FormationAnySlot bool `json:"formation_any_slot,omitempty"`
 }
 
 // permLevels 是「操作权限」的四档（11-25 review，参考 dsh）。
@@ -590,6 +593,8 @@ func (s *S) permNote(c *ui.Context) {
 	kit.Note(c, "当前档位：「"+name+"」。可在侧栏底部或 AI 助手输入框左下角随时切换。")
 }
 
+const formationReservedLabel = "开局用固定编成位 18–20"
+
 const (
 	memorySlicesLabel    = "回忆分组增量扫描"
 	scanBeforeStartLabel = "开局前自动补扫回忆"
@@ -1048,7 +1053,7 @@ func (s *S) panel(c *ui.Context, h plugin.Host, route string) {
 	}
 	ui.Row(c).Gap(6).Wrap().Padding(0, 0, 4, 0).Children(func() {
 		for i, t := range tabs {
-			b := ui.Button(c, t.label).Key("settings-tab-" + t.key).FontSize(kit.FNote).Padding(5, 12).Radius(99)
+			b := ui.Button(c, t.label).Key("settings-tab-"+t.key).FontSize(kit.FNote).Padding(5, 12).Radius(99)
 			if i == s.tab {
 				b = b.Background(kit.BrandT).TextColor(kit.WarnInk).Border(kit.Hair, kit.Warn)
 			} else {
@@ -1205,6 +1210,16 @@ func (s *S) produceSection(c *ui.Context) {
 	kit.Note(c, "各场次快速 / 搜索出牌请在「开局」页配置；使用搜索模式建议开启审查日程。")
 	if guides != st.HifGuides || probe != st.ExamScheduleProbe {
 		st.HifGuides, st.ExamScheduleProbe, changed = guides, probe, true
+	}
+
+	kit.Section(c, "编成位")
+	reserved := !st.FormationAnySlot
+	ui.Row(c).Key("formation-reserved").Children(func() {
+		ui.Checkbox(c, &reserved, formationReservedLabel)
+	}).Tooltip("开局要写编成时，支援卡与回忆都写进 18–20 号编成，直接替换其中原有的卡，不再另行确认。")
+	kit.Note(c, "18–20 号留给初星助手。关闭后改为挑选空位，编成都满时暂停并询问。")
+	if reserved == st.FormationAnySlot {
+		st.FormationAnySlot, changed = !reserved, true
 	}
 	if changed {
 		_ = s.d.Save(st, "")

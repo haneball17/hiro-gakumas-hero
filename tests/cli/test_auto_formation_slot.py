@@ -12,6 +12,12 @@ KOTONE, KOTONE_SKIN = "i_card-fktn-3-000", "i_card-skin-fktn-3-000"
 
 
 @pytest.fixture(autouse=True)
+def _old_rule(monkeypatch):
+    """这里测的是原来的挑号做法（挑空位 / 助手写过的号，都满了停下问）；固定编成位 18–20 见 test_formation_reserved.py。"""
+    monkeypatch.setenv("HIRO_FORMATION_RESERVED", "0")
+
+
+@pytest.fixture(autouse=True)
 def _algo_ok(monkeypatch):
     from hiro.cli import cmd_run
 

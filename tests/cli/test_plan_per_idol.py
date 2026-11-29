@@ -66,7 +66,8 @@ def test_plan_formation_per_mode_file_and_guide_mode(run_cli, hiro_home, fake_bu
     assert env["ok"] and env["data"]["path"].endswith(f"plans/hajime/{KOTONE}.json")
 
 
-def test_start_auto_plans_for_new_idol_and_asks_to_write_first(run_cli, hiro_home, fake_build):
+def test_start_auto_plans_for_new_idol_and_asks_to_write_first(run_cli, hiro_home, fake_build, monkeypatch):
+    monkeypatch.setenv("HIRO_FORMATION_RESERVED", "0")  # 原来的做法；固定编成位见 test_formation_reserved.py
     _legacy(hiro_home)  # 现在的方案是给 Luna 的，存在编成 16 / 9
     _inventory(run_cli)
     _code, env = run_cli("run", "start", "hajime", "--idol", KOTONE_SKIN)
@@ -165,9 +166,10 @@ def test_auto_plan_with_one_set_given_only_asks_the_other(run_cli, hiro_home, fa
     assert "info formations" in env["error"]["hint"]
 
 
-def test_explicit_set_beats_inherited_and_only_rest_needs_writing(run_cli, hiro_home, fake_build):
+def test_explicit_set_beats_inherited_and_only_rest_needs_writing(run_cli, hiro_home, fake_build, monkeypatch):
     """CodeRabbit #87：玩家开局给了 --support-set 3（游戏里 3 号编成已经编好），旧方案记的是 16 / 9。
     自动出的方案支援卡用 3、回忆沿用 9；只要求写回忆，写完回忆就能开局，不会去覆盖支援卡 16 号。"""
+    monkeypatch.setenv("HIRO_FORMATION_RESERVED", "0")  # 原来的做法；固定编成位见 test_formation_reserved.py
     from hiro.brain import formation_plan as fp
 
     _legacy(hiro_home, sets=(16, 9))

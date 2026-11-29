@@ -9,6 +9,12 @@ import pytest
 KOTONE = "i_card-fktn-3-000"
 
 
+@pytest.fixture(autouse=True)
+def _old_rule(monkeypatch):
+    """这里测的是原来的挑号做法（挑空位 / 助手写过的号，都满了停下问）；固定编成位 18–20 见 test_formation_reserved.py。"""
+    monkeypatch.setenv("HIRO_FORMATION_RESERVED", "0")
+
+
 @pytest.fixture
 def home(tmp_path, monkeypatch):
     h = tmp_path / "home"
@@ -270,3 +276,31 @@ def test_no_consent_keeps_blank_guard(home, calls):
     _plan(home, sets=(4, 13))
     assert ps.main(["--mode", "hajime", "--", "x"]) == 0
     assert ("blank_only", "support,memory") in calls
+
+
+# 固定编成位 18–20（11-29 用户本人定，缺省开）：不读编成位，直接写 18–20 号，不加「只写空位」的闸
+def test_reserved_no_sets_skips_survey_writes_18(home, calls, tmp_path, monkeypatch):
+    monkeypatch.setenv("HIRO_FORMATION_RESERVED", "1")
+    _plan(home)
+    out = tmp_path / "prepare.json"
+    rc = ps.main(["--mode", "hajime", "--out", str(out), "--", "python", "-m", "hiro.runtime.hajime", "new"])
+    assert rc == 0
+    assert [c[0] for c in calls if c[0] not in ("write_what", "blank_only")] == ["write", "exec"]
+    assert ("blank_only", "") in calls
+    rec = json.loads(out.read_text(encoding="utf-8"))
+    assert rec["picked"] == {"support": 18, "memory": 18} and rec["wrote"] is True
+
+
+def test_reserved_set_with_player_cards_is_not_guarded(home, calls, monkeypatch):
+    """方案里是 19 号（确认卡上已经写明会换掉原来的卡）：初星助手没写过也照写，不要求是空位。"""
+    monkeypatch.setenv("HIRO_FORMATION_RESERVED", "1")
+    _plan(home, sets=(19, 19))
+    assert ps.main(["--mode", "hajime", "--", "python", "-m", "hiro.runtime.hajime", "new"]) == 0
+    assert ("blank_only", "") in calls
+
+
+def test_reserved_still_guards_slot_outside_18_20(home, calls, monkeypatch):
+    monkeypatch.setenv("HIRO_FORMATION_RESERVED", "1")
+    _plan(home, sets=(4, 19))
+    assert ps.main(["--mode", "hajime", "--", "python", "-m", "hiro.runtime.hajime", "new"]) == 0
+    assert ("blank_only", "support") in calls

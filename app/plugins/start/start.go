@@ -371,7 +371,7 @@ func (s *state) explain(h plugin.Host, cat *common.Catalog, p hiroapi.Pending) (
 				e.Groups = pl.groups(h, cat)
 			case pl != nil && r.Flags["prepare"] == "true":
 				// G1-F3（11-26）：方案还没定编成号，开局前在同一个任务里挑空着的编成位写进去；原来这里落到「沿用当前编成」，和上面那句说反了
-				e.Rows = append(e.Rows, [2]string{"编成", "按编成方案（开局前自动选用空位）"})
+				e.Rows = append(e.Rows, [2]string{"编成", "按编成方案（开局前自动选编成位写入）"})
 				e.Groups = pl.groups(h, cat)
 			default:
 				e.Rows = append(e.Rows, [2]string{"编成", "沿用游戏当前编成"})

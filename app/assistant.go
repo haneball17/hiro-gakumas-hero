@@ -107,6 +107,8 @@ type Settings struct {
 	RetryHandoff      bool   `json:"retry_handoff"`
 	HifGuides         bool   `json:"hif_guides"`
 	ExamScheduleProbe bool   `json:"exam_schedule_probe"`
+	// FormationAnySlot：关掉了「开局用固定编成位 18–20」（11-29 用户定缺省开；hiro.brain.formation_plan.reserved_on 读）
+	FormationAnySlot bool `json:"formation_any_slot,omitempty"`
 }
 
 // DefaultDeepSeek 是 DeepSeek 的缺省地址和模型。

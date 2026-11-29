@@ -311,7 +311,8 @@ _MODE_NAME = {"hif": "H.I.F", "hajime": "「初」", "nia": "N.I.A"}
 
 
 def _prepare_in_job(a: dict, home: Path, plan: dict, kind: str, todo: list[str], *, base: dict | None = None) -> bool:
-    """方案没定编成号或没写进游戏时，改成在开局任务里先准备（a["prepare"]，任务由 hiro.runtime.prepare_start 包一层）：
+    """方案没定编成号或没写进游戏时，改成在开局任务里先准备（a["prepare"]，任务由 hiro.runtime.prepare_start 包一层）。
+    缺省走固定编成位 18–20（_prepare_reserved，11-29 用户本人定）；设置里关掉后才走下面原来的做法：
     - 没定编成号：最近一次读的编成位现状（读完后没写过这个模式的编成）里挑空着的最小号；没读过就进游戏先读再挑；
       读过但都满了，报 formations_full 问玩家覆盖哪一个（不替玩家覆盖已有编成）。
     - 编成号定了、没写进去：任务里先写编成（写完回读核对）。
@@ -319,6 +320,8 @@ def _prepare_in_job(a: dict, home: Path, plan: dict, kind: str, todo: list[str],
     from hiro.brain import formation_plan as fp
     from hiro.cli.store import open_store
 
+    if fp.reserved_on(home):
+        return _prepare_reserved(a, home, plan, kind, todo, base=plan if base is None else base)
     label = {"support": "支援卡", "memory": "回忆"}
     base = (
         plan if base is None else base
@@ -416,6 +419,77 @@ def _prepare_in_job(a: dict, home: Path, plan: dict, kind: str, todo: list[str],
     else:
         a.pop("overwrite", None)
     return True
+
+
+def _prepare_reserved(a: dict, home: Path, plan: dict, kind: str, todo: list[str], *, base: dict) -> bool:
+    """11-29 用户本人定的固定编成位（formation_plan.reserved_on）：要写的那几样一律写进 18–20 号，允许覆盖原来的卡，
+    不再停下问、不再读一遍全部编成位；确认卡「开局前」一行写明写进几号、原来的卡会被换掉。
+    方案里的号不在 18–20（以前挑的空位）又没写进游戏的，改挑 18–20；玩家在对话里点名覆盖的号（--overwrite）照用。
+    都写进去了（written 记着）返回 False，照旧往下核对。"""
+    from hiro.brain import formation_plan as fp
+    from hiro.cli.store import open_store
+
+    label = {"support": "支援卡", "memory": "回忆"}
+    left = fp.unwritten(plan, kind, todo)
+    if not left:
+        return False
+    named = {
+        w: n
+        for w, n in parse_overwrite(a.get("overwrite")).items()
+        if (plan.get(w) or {}).get("set") == n and w in left
+    }
+    meta, rows = open_store().latest("formations")
+    fresh = (
+        [r for r in rows if r.get("mode") == kind]
+        if meta is not None and not _wrote_formation_since(meta.get("scanned_at"), kind)
+        else []
+    )
+    picked = {
+        w: pick_reserved(home, kind, w, fresh, idol=(plan.get("idol") or {}).get("idol_card_id"))
+        for w in left
+        if w not in named and (plan.get(w) or {}).get("set") not in fp.RESERVED_SETS
+    }
+    for w, n in picked.items():
+        plan[w] = dict(plan.get(w) or {}, set=n)
+    if picked:
+        fp.save_plan(home, dict(base, **{w: dict(base.get(w) or {}, set=n) for w, n in picked.items()}), kind)
+    if "memory" in left:
+        from hiro.cli import paths
+
+        _check_memory_freshness(paths.plan_path(home), home)
+
+    def where(w: str) -> str:
+        n = (plan.get(w) or {}).get("set")
+        blank = any(r.get("kind") == w and r.get("set") == n and r.get("filled") == 0 for r in fresh)
+        return f"{label[w]}编成 {n} 号" + ("（空位）" if blank else "")
+
+    a["prepare"] = True
+    a["prepare_what"] = ",".join(todo)
+    a["prepare_note"] = (
+        "写入" + "、".join(where(w) for w in left)
+        + "；18–20 号是初星助手的固定编成位，原来的卡会被换掉，写后自动核对"
+    )  # fmt: skip
+    if named:
+        a["overwrite"] = ",".join(f"{w}={n}" for w, n in sorted(named.items()))
+    else:
+        a.pop("overwrite", None)
+    return True
+
+
+def pick_reserved(home: Path, kind: str, what: str, rows: list, *, idol: str | None = None) -> int:
+    """在固定编成位 18–20 里挑一个号写 what：读数里空着的 > 初星助手写过、现在没有别的偶像方案占着的 >
+    玩家自己的（允许覆盖）> 别的偶像方案占着的里最早写的；同档挑小号。rows：最近一次可信的编成位读数（可以是空的）。"""
+    from hiro.brain import formation_plan as fp
+
+    def rank(n: int) -> tuple:
+        if any(r.get("kind") == what and r.get("set") == n and r.get("filled") == 0 for r in rows):
+            return (0, "", n)
+        held = fp.holders(home, kind, what, n, skip=idol)
+        if held:
+            return (3, held[-1], n)
+        return (1 if slot_written_by_us(home, kind, what, n) else 2, "", n)
+
+    return min(fp.RESERVED_SETS, key=rank)
 
 
 def own_full_slots(home: Path, kind: str, what: str, rows: list) -> list[int]:
