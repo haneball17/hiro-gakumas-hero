@@ -219,6 +219,9 @@ func progress(v *plugin.JobView) string {
 
 func (s *state) runCard(c *ui.Context, h plugin.Host, id string) {
 	v := h.Job(id)
+	if v == nil { // 宿主还没开始盯这个任务：当空任务画（CodeRabbit #221）
+		v = &plugin.JobView{}
+	}
 	steps := v.Steps()
 	ui.Column(c).MaxWidth(640).Radius(kit.R16).Background(kit.CardBg).Border(kit.Hair, kit.LineStr).Clip().Children(func() {
 		head := ui.ButtonBase(c).Key("run-head-"+id).Label(title(v, id)).Justify(ui.Start).AlignItems(ui.Center).Gap(10).Padding(10, 12).
@@ -453,6 +456,9 @@ func stepRow(c *ui.Context, e plugin.JobEvent, now bool) {
 
 func (s *state) pinned(c *ui.Context, h plugin.Host, id string) {
 	v := h.Job(id)
+	if v == nil { // 宿主还没开始盯这个任务：当空任务画（CodeRabbit #221）
+		v = &plugin.JobView{}
+	}
 	steps := v.Steps()
 	b := ui.ButtonBase(c).Key("pinned-"+id).Label(title(v, id)).Justify(ui.Start).AlignItems(ui.Center).Gap(12).Padding(10, 12).
 		Radius(kit.R16-2).Background(kit.CardBg).Border(kit.Hair, kit.LineStr).Shadow(0, 4, 16, 0, ui.RGBA(120, 60, 10, 0.06))
@@ -609,6 +615,12 @@ func (s *state) context(ctx context.Context, h plugin.Host) string {
 	var b strings.Builder
 	if id := h.LiveJob(); id != "" {
 		v := h.Job(id)
+		if v == nil { // 宿主还没开始盯这个任务：当空任务画（CodeRabbit #221）
+			v = &plugin.JobView{}
+		}
+		if v == nil { // 宿主还没开始盯这个任务：当空任务画（CodeRabbit #221）
+			v = &plugin.JobView{}
+		}
 		b.WriteString("正在跑：" + title(v, id) + "（" + labels.StateOf(kindOf(v), v.State) + "，" + stats(h, v) + "）\n")
 		st := v.Steps()
 		if n := len(st); n > 0 {

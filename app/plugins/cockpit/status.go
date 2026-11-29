@@ -84,6 +84,10 @@ func bigCard(c *ui.Context) ui.Element {
 
 func (s *state) jobWide(c *ui.Context, h plugin.Host, id string) {
 	v := h.Job(id)
+	if v == nil { // 宿主还没开始盯这个任务（CodeRabbit #221）：先占个位，下一轮轮询就有了
+		kit.Note(c, "正在读取任务…")
+		return
+	}
 	bigCard(c).Children(func() {
 		ui.Row(c).Gap(16).AlignItems(ui.Center).Padding(16, 20).BorderColor(kit.Line).BorderWidth(0, 0, kit.Hair, 0).Children(func() {
 			titleBlock(c, v, id, 18)
@@ -98,6 +102,10 @@ func (s *state) jobWide(c *ui.Context, h plugin.Host, id string) {
 
 func (s *state) jobNarrow(c *ui.Context, h plugin.Host, id string) {
 	v := h.Job(id)
+	if v == nil { // 宿主还没开始盯这个任务（CodeRabbit #221）：先占个位，下一轮轮询就有了
+		kit.Note(c, "正在读取任务…")
+		return
+	}
 	ui.Column(c).Gap(14).Children(func() {
 		titleBlock(c, v, id, 15)
 		ui.Column(c).AlignItems(ui.Center).Children(func() { jobFrame(c, h, v, PanelFrameWidth) })
@@ -132,6 +140,9 @@ func stateOf(v *plugin.JobView) string {
 
 // details 是画面右边（窄版在画面下面）那一列：阶段条、现在 / 结果、几个数、成绩、过程。
 func (s *state) details(c *ui.Context, h plugin.Host, v *plugin.JobView, id string, wide bool) {
+	if v == nil {
+		return
+	}
 	_, detail := splitTitle(title(v, id))
 	if st, _ := stagePlan(detail); st != nil {
 		stageBar(c, v, st, wide)

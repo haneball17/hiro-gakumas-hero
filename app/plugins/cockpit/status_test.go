@@ -1,6 +1,7 @@
 package cockpit
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -288,5 +289,37 @@ func TestEndedPlayJobShowsEndTime(t *testing.T) {
 	}
 	if !got["步数"] || !got["结束"] {
 		t.Errorf("要有步数和结束：%v", jobTiles(h, v))
+	}
+}
+
+// nilJobHost 是还没读到任务时 Job 返回 nil 的宿主（CodeRabbit #221：打开运行状态页时任务详情还没加载）
+type nilJobHost struct{ *plugintest.Host }
+
+func (nilJobHost) Job(string) *plugin.JobView { return nil }
+
+func TestPageAndPanelSurviveNilJob(t *testing.T) {
+	h := nilJobHost{liveHost()}
+	p := New()
+	for _, view := range []func(c *ui.Context){
+		func(c *ui.Context) { p.Page(c, h, "job:j7") },
+		func(c *ui.Context) { p.Panel(c, h, "job:j7") },
+	} {
+		tt := ui.NewTester(view, 1000, 900)
+		tt.Frame()
+		if !tt.HasText("正在读取任务…") {
+			t.Errorf("没数据时要写正在读取：%q", tt.Texts())
+		}
+	}
+}
+
+func TestChatCardsSurviveNilJob(t *testing.T) {
+	h := nilJobHost{liveHost()}
+	p := New()
+	for _, typ := range []string{"run", "run-pinned"} {
+		tt := ui.NewTester(func(c *ui.Context) { p.Cards[typ](c, h, plugin.Card{"type": typ, "jobId": "j7"}) }, 760, 400)
+		tt.Frame() // 不 panic 就行
+	}
+	if p.Context(context.Background(), h) == "" {
+		t.Error("上下文不该为空")
 	}
 }
