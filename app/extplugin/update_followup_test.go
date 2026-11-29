@@ -117,6 +117,64 @@ func TestCheckRespectsChoicesMadeDuringCheck(t *testing.T) {
 	}
 }
 
+// 检查的时候换了渠道：旧渠道没查到的原因不记、不算查过，下一次自动检查就按新渠道补查。
+func TestCheckChannelSwitchDuringCheck(t *testing.T) {
+	g := newFakeGH(t)
+	m := installApproved(t, g)
+	now := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
+	m.Now = func() time.Time { return now }
+	if n, err := m.CheckUpdates(ctx, true); err != nil || n != 0 {
+		t.Fatalf("先查一次（没有新版本）：%d %v", n, err)
+	}
+	checked := m.CheckedAt()
+
+	// 限流时换了渠道：旧渠道的失败不记，卡片上不显示，也不按 30 分钟重查
+	now = now.Add(time.Hour)
+	g.setDeny("/repos/", http.StatusForbidden)
+	checkWhile(t, m, func() {
+		if err := m.SetChannel("demo", ChannelPrerelease); err != nil {
+			t.Error(err)
+		}
+	})
+	g.setDeny("/repos/", 0)
+	if n := m.CheckFailures(); n != 0 {
+		t.Errorf("旧渠道没查到的原因不算：%d", n)
+	}
+	if !m.CheckedAt().Equal(checked) {
+		t.Errorf("按旧渠道查的不算查过：%v → %v", checked, m.CheckedAt())
+	}
+
+	// 查到了旧渠道的结果也一样：结果丢掉，检查时间不动
+	if err := m.SetChannel("demo", ChannelStable); err != nil {
+		t.Fatal(err)
+	}
+	g.add("me/demo", &fakeRel{Tag: "v0.2.0-rc.1", Pre: true, Manifest: demoManifest("0.2.0-rc.1"), Body: "预发布", Files: map[string]string{"main.txt": "rc"}})
+	now = now.Add(time.Hour)
+	if n := checkWhile(t, m, func() {
+		if err := m.SetChannel("demo", ChannelPrerelease); err != nil {
+			t.Error(err)
+		}
+	}); n != 0 {
+		t.Errorf("旧渠道的结果不算：%d", n)
+	}
+	if !m.CheckedAt().Equal(checked) {
+		t.Errorf("结果丢掉了不算查过：%v → %v", checked, m.CheckedAt())
+	}
+
+	// 下一次自动检查（不用等一天）按新渠道补查
+	before := g.count("/repos/")
+	now = now.Add(time.Hour)
+	if n, err := m.CheckUpdates(ctx, false); err != nil || n != 1 || g.count("/repos/") == before {
+		t.Fatalf("下一次自动检查要按新渠道补查：%d %v", n, err)
+	}
+	if u, ok := m.PendingUpdate("demo"); !ok || u.Version != "0.2.0-rc.1" {
+		t.Errorf("新渠道查到预发布：%+v %v", u, ok)
+	}
+	if !m.CheckedAt().Equal(now) {
+		t.Errorf("补查完记检查时间：%v", m.CheckedAt())
+	}
+}
+
 // 后台自动查和手动查排队：第二次要等第一次写完结果才开始。
 func TestCheckUpdatesSerialized(t *testing.T) {
 	g := newFakeGH(t)

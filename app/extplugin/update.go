@@ -180,7 +180,8 @@ func (m *Manager) CheckedAt() time.Time {
 // 返回这次查到有新版本的插件数；某个插件查不到时原因记进 updates.json 的 errors，其余照查。
 // 查不到的插件留着上次查到的新版本提示；有查不到的就不算查过（CheckedAt 不动），过 retryAfter 再查。
 // 后台自动查和手动查排队（一次只查一个，免得慢的那次拿旧结果盖掉新的）；查的时候用户固定、跳过、
-// 换渠道或卸载了的插件，写结果时按那一刻的来源记录过一遍，不把用户刚做的选择盖掉。
+// 换渠道或卸载了的插件，写结果时按那一刻的来源记录过一遍，不把用户刚做的选择盖掉；换了渠道的插件
+// 这次的结果和失败原因都不要，也不算查过，下一次自动检查按新渠道补查。
 func (m *Manager) CheckUpdates(ctx context.Context, force bool) (int, error) {
 	m.check.Lock()
 	defer m.check.Unlock()
@@ -239,8 +240,16 @@ func (m *Manager) CheckUpdates(ctx context.Context, force bool) (int, error) {
 		src, ok := m.sources[id]
 		return ok && m.installed[id] != nil && src.Type == "github" && !src.Pinned
 	}
+	// stale 是查的时候换了渠道的插件：这次是按旧渠道查的，结果（查到的、没查到的）都不算，
+	// 也不算查过（CheckedAt 不动），下一次自动检查按新渠道补查
+	stale := map[string]bool{}
+	for _, j := range jobs {
+		if checkable(j.id) && m.sources[j.id].Channel != channel[j.id] {
+			stale[j.id] = true
+		}
+	}
 	for id := range errs {
-		if !checkable(id) {
+		if !checkable(id) || stale[id] {
 			delete(errs, id)
 			continue
 		}
@@ -252,7 +261,7 @@ func (m *Manager) CheckUpdates(ctx context.Context, force bool) (int, error) {
 		src, cur := m.sources[id], m.installed[id]
 		switch {
 		case !checkable(id):
-		case src.Channel != channel[id]: // 查的时候换了渠道：这是旧渠道的结果，下次按新渠道查
+		case stale[id]: // 查的时候换了渠道：这是旧渠道的结果，下次按新渠道查
 		case src.Skip != "" && src.Skip == u.Version: // 查的时候跳过了这一版
 		default:
 			// 查的时候插件被更新了：别把已经装上的版本当新版本提示
@@ -272,6 +281,9 @@ func (m *Manager) CheckUpdates(ctx context.Context, force bool) (int, error) {
 	st := updateState{CheckedAt: now, Plugins: found}
 	if len(errs) > 0 {
 		st.CheckedAt, st.Errors, st.RetryAt = m.updates.CheckedAt, errs, now.Add(retryAfter)
+	}
+	if len(stale) > 0 { // 有插件按旧渠道查的：不算查过，下一次自动检查（后台每小时看一眼）就补查
+		st.CheckedAt, st.RetryAt = m.updates.CheckedAt, now
 	}
 	m.updates = st
 	if official != nil {
