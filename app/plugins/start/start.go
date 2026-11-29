@@ -201,7 +201,8 @@ func New() *plugin.Plugin {
 			{Label: "继续当前培育", Run: func(h plugin.Host) {
 				// 带上开局页存的「考试出牌」（选拔、本战两组都带；CodeRabbit #197：原来不带，按启动环境搜索）
 				s.search.load(h)
-				argv := append([]string{"run", "start", "hif", "--command", "resume"}, s.search.args(examGroups("hif", 0, true))...)
+				kind := resumeKind(h)
+				argv := append([]string{"run", "start", kind, "--command", "resume"}, s.search.args(examGroups(kind, 0, true))...)
 				h.RunArgs("继续当前培育", argv)
 			}},
 			{Label: "领日常奖励", Run: func(h plugin.Host) {
@@ -760,6 +761,25 @@ func (s *state) args() ([]string, string) {
 		a = append(a, "--difficulty", m.diffs[min(s.diff, len(m.diffs)-1)])
 	}
 	return a, "开局 · " + m.name + "（" + s.pick.Chosen.Name + "）"
+}
+
+// resumeKind：「继续当前培育」接的是哪种培育——最近一局培育任务（H.I.F / 初 / N.I.A）的模式；读不到或没有时按 H.I.F。
+// N88（11-29 Mac G2）：原来写死 hif，游戏里进行中的是 N.I.A 时也弹「继续 H.I.F」，按了会用 H.I.F 的逻辑接 N.I.A。
+func resumeKind(h plugin.Host) string {
+	var st struct {
+		Recent []plugin.Job `json:"recent"`
+	}
+	if h.Call(context.Background(), []string{"run", "status"}).Decode(&st) != nil {
+		return "hif"
+	}
+	sort.SliceStable(st.Recent, func(i, j int) bool { return st.Recent[i].StartedAt > st.Recent[j].StartedAt })
+	for _, j := range st.Recent {
+		switch j.Kind {
+		case "hif", "hajime", "nia":
+			return j.Kind
+		}
+	}
+	return "hif"
 }
 
 // ---- 上下文 ----

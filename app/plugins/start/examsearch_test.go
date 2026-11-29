@@ -115,3 +115,34 @@ func TestResumeChipCarriesExamSearch(t *testing.T) {
 		t.Errorf("参数 %q", got)
 	}
 }
+
+// N88（11-29 Mac G2）：游戏里进行中的是 N.I.A，首页「继续当前培育」却写死 hif、弹「继续 H.I.F」。按最近一局培育任务的模式续跑。
+func TestResumeChipFollowsLastProduceKind(t *testing.T) {
+	cases := []struct {
+		name, status, want string
+	}{
+		{"最近一局 N.I.A", `{"current":null,"recent":[` +
+			`{"id":"a","kind":"hajime","started_at":100},{"id":"b","kind":"daily","started_at":300},{"id":"c","kind":"nia","started_at":200}]}`,
+			"run start nia --command resume"},
+		{"最近一局初", `{"current":null,"recent":[{"id":"a","kind":"hajime","started_at":100},{"id":"b","kind":"scan-memories","started_at":200}]}`,
+			"run start hajime --command resume"},
+		{"没有培育任务", `{"current":null,"recent":[{"id":"b","kind":"daily","started_at":200}]}`, "run start hif --command resume"},
+		{"读不到状态", ``, "run start hif --command resume"},
+	}
+	for _, c := range cases {
+		resp := map[string]string{}
+		if c.status != "" {
+			resp["run status"] = c.status
+		}
+		h := plugintest.New(resp)
+		h.HomeDir = t.TempDir()
+		for _, ch := range New().Chips {
+			if ch.Label == "继续当前培育" {
+				ch.Run(h)
+			}
+		}
+		if len(h.RunArgs_) != 1 || !strings.HasPrefix(strings.Join(h.RunArgs_[0][1:], " "), c.want) { // [0] 是标签
+			t.Errorf("%s：%v，要以 %q 开头", c.name, h.RunArgs_, c.want)
+		}
+	}
+}
