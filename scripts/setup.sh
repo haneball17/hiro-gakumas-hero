@@ -63,6 +63,8 @@ else
   if [ "$rc" != 0 ]; then
     [ "$rc" = 3 ] || echo "  数据包没装上，改用 fetch_master.py（整库约 38 MB；不行再下载 YAML 本地构建，约 216 MB / 2 分钟）…"
     if "$PY" vendor/gakumas-player/scripts/fetch_master.py; then
+      # 安装版：fetch_master.py 下到的是源码目录，HIRO_HOME/master 里的旧指针要挪开，程序才读刚下载的这份（开发环境不动）
+      "$PY" -m hiro.state.master_update --use-source-data || echo "  ⚠ 可在设置页「游戏数据」里再点一次更新"
       "$PY" -m hiro.state.master_db || echo "  ⚠ 主数据库没生成成功：卡名 / 效果查不到，可稍后重跑本脚本"
     else
       echo "  ⚠ 模拟器主数据没装好（网络？）：可稍后重跑本脚本；没有时主数据查不到、模拟相关决策退回社区规则"

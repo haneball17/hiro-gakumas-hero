@@ -2,7 +2,7 @@
 
 数据包（tools/assets/pack_master.py 打，CI 发到 GitHub Release master-<提交 12 位>）：
 - manifest.json：schema、commit、snapshot、tables（{表名: {sha256, rows, bytes, gz_bytes, asset}}）、
-  full（整库 catalog.sqlite.gz，#209 那个文件）、requires.hiro；
+  full（整库 master-<提交 12 位>.sqlite.gz，#209 那个文件）、requires.hiro；
 - t.<表名>.<sha16>.jsonl.gz：一张表的全部记录（格式和哈希见 gakumas_exam.tables）；
 - 固定 Release master-latest 里的 master-latest.json：{"commit", "manifest_url", "published_at"}。
   只用它的 commit：清单地址按下载地址和提交号自己拼（manifest_url 只给人看），不跟着指针去别的主机。
@@ -18,7 +18,9 @@
     last-check.json       上次检查的结果（一天最多查一次用）
     local-hashes.json     旧库（没记表哈希）当场算出来的各表哈希，按库文件的路径、大小、修改时间缓存
     <提交>/.hiro-data-update  这个版本目录是更新建的（清理旧版本只删带它的，使用者自己放的快照不动）
-新版本在自己的目录里组装、校验、生成 game.db，全部成功才替换 current.json；任何一步失败删掉半成品，当前版本原样可用。
+    <提交>.repair/        当前指针正引用 <提交>/、又要重装同一版（本机库坏了、--full）时换用的目录；再修一次换回 <提交>/
+新版本在当前指针没引用的目录里组装、校验、生成 game.db，全部成功才替换 current.json；任何一步失败删掉半成品，当前版本原样可用。
+按表更新时从本机旧库拷过来的表坏了（记录解压不了、哈希对不上），清掉这次的半成品、自动改下整库重试一次。
 """
 
 from __future__ import annotations
@@ -67,6 +69,7 @@ CHECK_INTERVAL_S = 24 * 3600  # 自动检查一天最多一次
 EMPTY_SHA = hashlib.sha256(b"").hexdigest()
 NEEDS_APP = "这次游戏数据要新版初星助手：到设置 →「版本与更新」先更新程序"
 MARKER = ".hiro-data-update"  # 版本目录里有它 = 更新建的，清理时可以删
+REPAIR_SUFFIX = ".repair"  # 同一版重装时换用的目录名后缀（<提交>.repair），见 _target_dir
 
 _HEX40 = re.compile(r"[0-9a-f]{40}")
 _HEX64 = re.compile(r"[0-9a-f]{64}")
@@ -79,6 +82,15 @@ class UpdateError(Exception):
     def __init__(self, code: str, message: str, hint: str = ""):
         super().__init__(message)
         self.code, self.message, self.hint = code, message, hint
+
+
+class _ReuseFailed(UpdateError):
+    """按表更新时，从本机旧库拷过来的表（没变的那些）坏了：读不出、记录解压不了、哈希和清单对不上。
+    下载的文件没问题，_update_locked 接住后清掉半成品、改下整库重试（#230 复审）。"""
+
+    def __init__(self, table: str, why: object):
+        super().__init__("verify", f"本机旧数据里的表 {table} 坏了：{why}", "改下整库")
+        self.table = table
 
 
 def base_url() -> str:
@@ -539,15 +551,25 @@ def _check_table_file(sha: str) -> Callable[[Path], str | None]:
     return check
 
 
-def _verify_all(db: sqlite3.Connection, mf: dict) -> None:
+def _verify_all(db: sqlite3.Connection, mf: dict, reused: frozenset[str] = frozenset()) -> None:
+    """逐表复算哈希和清单比。reused：从本机旧库拷过来的表，它们出错时抛 _ReuseFailed（调用方改下整库）。"""
     want = {t: e["sha256"] for t, e in mf["tables"].items()}
     names = table_names(db)
     if set(names) != set(want):
         extra, missing = sorted(set(names) - set(want)), sorted(set(want) - set(names))
+        if lost := sorted(set(missing) & reused):
+            raise _ReuseFailed(lost[0], "一条记录都没有")
         raise UpdateError("verify", f"组装出来的表和清单不一致（多 {extra[:5]}，少 {missing[:5]}）")
     for t in names:
-        got = table_digest(db, t)[0]
+        try:
+            got = table_digest(db, t)[0]
+        except zlib.error as e:
+            if t in reused:
+                raise _ReuseFailed(t, f"记录解压不了（{e}）") from e
+            raise
         if got != want[t]:
+            if t in reused:
+                raise _ReuseFailed(t, f"哈希不对 {got[:12]} ≠ {want[t][:12]}")
             raise UpdateError("verify", f"表 {t} 组装后哈希不对：{got[:12]} ≠ {want[t][:12]}")
 
 
@@ -594,6 +616,7 @@ def _assemble_tables(mf: dict, pl: dict, old: Path | None, dst: Path, dl: Path, 
             raise
 
     say({"stage": "assemble", "text": "组装主数据"})
+    reused = frozenset(set(tables) - set(files))
     dst.unlink(missing_ok=True)
     db = sqlite3.connect(dst.resolve().as_uri(), uri=True)  # uri=True：ATTACH 才认 ?mode=ro
     try:
@@ -610,16 +633,26 @@ def _assemble_tables(mf: dict, pl: dict, old: Path | None, dst: Path, dl: Path, 
             else:
                 if old is None:
                     raise UpdateError("assemble", f"表 {t} 没下载、本机也没有")
-                db.execute("INSERT INTO records SELECT * FROM old.records WHERE table_name=?", (t,))
+                try:
+                    db.execute("INSERT INTO records SELECT * FROM old.records WHERE table_name=?", (t,))
+                except sqlite3.OperationalError:
+                    raise  # 磁盘满、被锁这类不是旧库坏了
+                except sqlite3.DatabaseError as e:
+                    raise _ReuseFailed(t, f"读不出（{e}）") from e
         db.commit()
         if old is not None:
             db.execute("DETACH DATABASE old")
-        _rebuild_cards(db)
+        try:
+            _rebuild_cards(db)
+        except (zlib.error, ValueError, KeyError) as e:
+            if "ProduceCard" in reused:
+                raise _ReuseFailed("ProduceCard", f"记录解压不了（{e}）") from e
+            raise
         db.execute("INSERT INTO metadata VALUES(?,?)", ("snapshot", json.dumps(mf["snapshot"])))
         write_hashes(db, {t: e["sha256"] for t, e in tables.items()})
         db.commit()
         say({"stage": "verify", "text": "逐表校验"})
-        _verify_all(db, mf)
+        _verify_all(db, mf, reused)
     finally:
         db.close()
 
@@ -663,22 +696,54 @@ def _assemble_full(mf: dict, dst: Path, dl: Path, say: Progress) -> None:
         db.close()
 
 
-def _switch(root: Path, commit: str, mf_sha: str, previous: str | None) -> None:
+def _version_commit(name: str) -> str | None:
+    """版本目录名 → 提交号：<提交> 或同一版重装时换用的 <提交>.repair；别的名字返回 None。"""
+    base = name.removesuffix(REPAIR_SUFFIX)
+    return base if is_commit(base) else None
+
+
+def _pointer_dirs(root: Path) -> set[str]:
+    """root/current.json 现在引用的版本目录名（catalog.sqlite 和 game.db 所在的目录）。"""
+    cur = master_dir.read_pointer(root)
+    if cur is None:
+        return set()
+    out = set()
+    for rel in (cur.get("database") or f"{cur['commit']}/catalog.sqlite", cur.get("game_db")):
+        parts = Path(str(rel)).parts if rel else ()
+        if len(parts) >= 2:
+            out.add(parts[0])
+    return out
+
+
+def _target_dir(root: Path, commit: str) -> Path:
+    """新版本在哪组装：缺省 root/<提交>；当前指针正引用它（同一版重装：本机库坏了、--full）就换 root/<提交>.repair，
+    再修一次换回来。正在用的目录在新库校验通过、切指针之前一个字节都不动。"""
+    live = _pointer_dirs(root)
+    for name in (commit, commit + REPAIR_SUFFIX):
+        if name not in live:
+            return root / name
+    raise UpdateError("failed", "当前指针同时引用了这一版的两个目录，没有地方组装", "删掉 current.json 后重试")
+
+
+def _switch(root: Path, dirname: str, commit: str, mf_sha: str, previous: str | None) -> None:
     ptr = {
         "commit": commit,
-        "database": f"{commit}/catalog.sqlite",
-        "game_db": f"{commit}/game.db",
+        "database": f"{dirname}/catalog.sqlite",
+        "game_db": f"{dirname}/game.db",
         "manifest_sha256": mf_sha,
         "previous": previous,
     }
     _write_json_atomic(root / "current.json", ptr)
+    with contextlib.suppress(OSError):
+        (root / master_dir.STALE_POINTER).unlink(missing_ok=True)  # 安装脚本退回时挪开的旧指针，有新指针就不用留了
 
 
 def _cleanup(root: Path, keep: set[str]) -> list[str]:
-    """删掉当前版和上一版以外、由更新建的版本目录（带 MARKER 的）。使用者自己放进来的快照（比如对账旧对局用的）不动。"""
+    """删掉 keep（当前版和上一版的目录名）以外、由更新建的版本目录（带 MARKER 的）。
+    使用者自己放进来的快照（比如对账旧对局用的）不动。"""
     removed = []
     for d in root.iterdir():
-        if d.is_dir() and is_commit(d.name) and d.name not in keep and (d / MARKER).is_file():
+        if d.is_dir() and _version_commit(d.name) and d.name not in keep and (d / MARKER).is_file():
             shutil.rmtree(d, ignore_errors=True)
             removed.append(d.name)
     return removed
@@ -769,7 +834,7 @@ def _update_locked(root: Path, loc, commit: str | None, full: bool, say: Progres
         commit, url = str(lt["commit"]), str(lt["manifest_url"])
     old_cat = master_dir.catalog_path(loc.dir)
     old_commit = _snapshot_commit(old_cat) if old_cat else None
-    if old_commit == commit and loc.dir == root:
+    if old_commit == commit and loc.dir == root and not full:  # --full：库读得出提交号、表或 game.db 却坏了时用来修
         return {"updated": False, "from": old_commit, "to": commit, "message": "已经是最新的游戏数据"}
     mf = load_manifest(url)
     if mf.get("commit") != commit:
@@ -777,7 +842,9 @@ def _update_locked(root: Path, loc, commit: str | None, full: bool, say: Progres
     if block := blocked_reason(mf):
         raise UpdateError(block["code"], block["message"], block.get("hint", ""))
 
-    target = root / commit
+    cur = master_dir.read_pointer(root) if loc.dir == root else None
+    repair = cur is not None and cur.get("commit") == commit  # 同一版重装：在另一个目录组装，校验完再切指针
+    target = _target_dir(root, commit)
     created = not target.exists()
     target.mkdir(parents=True, exist_ok=True)
     if created:
@@ -787,7 +854,7 @@ def _update_locked(root: Path, loc, commit: str | None, full: bool, say: Progres
     dl = target / ".download"
     t0 = time.time()
     try:
-        if _usable(cat, mf):
+        if not full and _usable(cat, mf):
             pl = {"mode": "reuse", "changed": [], "download_bytes": 0, "total_tables": len(mf["tables"])}
             say({"stage": "assemble", "text": "本机已有这一版，直接用"})
         else:
@@ -795,14 +862,21 @@ def _update_locked(root: Path, loc, commit: str | None, full: bool, say: Progres
             # --full 不读本机库；本机库坏了（读不出各表哈希）时不用 --full 也自动整库下载修好
             have, broken = (None, False) if full else readable_hashes(old_cat)
             pl = plan(mf, have, full=full or broken)
-            say({"stage": "plan", "mode": pl["mode"], "changed": len(pl["changed"]), "total": pl["total_tables"],
-                 "download_bytes": pl["download_bytes"],
-                 "text": f"要下载 {str(len(pl['changed'])) + ' 张表' if pl['mode'] == 'tables' else '整库'}"
-                         f"（约 {pl['download_bytes'] / (1 << 20):.1f} MB）"})  # fmt: skip
+            _say_plan(say, pl)
             if pl["mode"] == "full":
                 _assemble_full(mf, building, dl, say)
             else:
-                _assemble_tables(mf, pl, old_cat, building, dl, say)
+                try:
+                    _assemble_tables(mf, pl, old_cat, building, dl, say)
+                except _ReuseFailed as e:
+                    # 下载的表都对，是本机旧库里没变的表坏了：清掉这次的半成品，改下整库再来一次（不用使用者手敲 --full）
+                    logger.warning("%s，改下整库重试", e.message)
+                    building.unlink(missing_ok=True)
+                    shutil.rmtree(dl, ignore_errors=True)
+                    pl = plan(mf, None, full=True)
+                    pl["retried_full"] = True
+                    _say_plan(say, pl, "本机旧数据有坏的表，改下整库")
+                    _assemble_full(mf, building, dl, say)
             building.replace(cat)
         shutil.rmtree(dl, ignore_errors=True)
         mf_bytes = json.dumps({k: v for k, v in mf.items() if k != "_url"}, ensure_ascii=False, indent=2).encode()
@@ -813,8 +887,11 @@ def _update_locked(root: Path, loc, commit: str | None, full: bool, say: Progres
         _smoke_open(target, commit)
         if (job := live_job()) is not None:  # 下载期间开了局：先不切，下次直接用组装好的
             raise UpdateError("job_running", "正在打局，打完再更新", job.get("summary", ""))
-        previous = old_commit if old_cat is not None and old_cat.parent.parent == root else None
-        _switch(root, commit, hashlib.sha256(mf_bytes + b"\n").hexdigest(), previous)
+        if repair:  # 同一版重装：上一版还是原来记的那个
+            previous = cur.get("previous") if cur else None
+        else:
+            previous = old_commit if old_cat is not None and old_cat.parent.parent == root else None
+        _switch(root, target.name, commit, hashlib.sha256(mf_bytes + b"\n").hexdigest(), previous)
     except BaseException as e:
         for p in (building, target / "game.building", target / "game.db.building"):
             p.unlink(missing_ok=True)
@@ -827,7 +904,8 @@ def _update_locked(root: Path, loc, commit: str | None, full: bool, say: Progres
             raise UpdateError("failed", f"更新没完成：{e}", "当前数据照常可用，稍后重试") from e
         raise
 
-    removed = _cleanup(root, {commit, *([previous] if previous else [])})
+    keep = {target.name, *([previous, previous + REPAIR_SUFFIX] if previous else [])}
+    removed = _cleanup(root, keep)  # 同一版重装时，换下来的坏目录也在这里删
     master_dir.apply_env()  # 本进程之后再读引擎（资料库同步等）用新目录
     after = _after_update(say)
     return {
@@ -837,6 +915,8 @@ def _update_locked(root: Path, loc, commit: str | None, full: bool, say: Progres
         "short": commit[:7],
         "committed_at": mf.get("committed_at"),
         "mode": pl["mode"],
+        "retried_full": bool(pl.get("retried_full")),
+        "repaired": repair,
         "changed_tables": len(pl["changed"]),
         "total_tables": pl["total_tables"],
         "download_bytes": pl["download_bytes"],
@@ -844,6 +924,13 @@ def _update_locked(root: Path, loc, commit: str | None, full: bool, say: Progres
         "removed_versions": removed,
         **after,
     }
+
+
+def _say_plan(say: Progress, pl: dict, why: str = "") -> None:
+    what = f"{len(pl['changed'])} 张表" if pl["mode"] == "tables" else "整库"
+    text = f"{why + '：' if why else ''}要下载 {what}（约 {pl['download_bytes'] / (1 << 20):.1f} MB）"
+    say({"stage": "plan", "mode": pl["mode"], "changed": len(pl["changed"]), "total": pl["total_tables"],
+         "download_bytes": pl["download_bytes"], "text": text})  # fmt: skip
 
 
 def _after_update(say: Progress) -> dict:
@@ -879,10 +966,25 @@ def _restart_service() -> bool:
 
 def main(argv: list[str] | None = None) -> int:
     """安装脚本第 4 步用：python -m hiro.state.master_update [--full]，进度写成白话。
-    退出码：0 更新好了（或已是最新）；1 失败（安装脚本改走 fetch_master.py）；3 开发环境（不在这里更新）。"""
+    退出码：0 更新好了（或已是最新）；1 失败（安装脚本改走 fetch_master.py）；3 开发环境（不在这里更新）。
+
+    python -m hiro.state.master_update --use-source-data：退回 fetch_master.py 成功之后调，安装版改读刚下载到源码目录的数据
+    （见 master_dir.retire_home_pointer）。退出码 0 = 挪好了或不用挪，1 = 挪不动。"""
     import sys
 
     argv = sys.argv[1:] if argv is None else argv
+    if "--use-source-data" in argv:
+        try:
+            moved = master_dir.retire_home_pointer()
+        except OSError as e:
+            print(f"  ⚠ 安装版还会读 HIRO_HOME/master 里的旧数据（current.json 挪不动：{e}）", flush=True)
+            return 1
+        if moved is not None:
+            print(
+                f"  安装版改读刚下载的数据；原来的指针挪成 {moved.name}，以后在设置页更新游戏数据会重新启用 HIRO_HOME/master",
+                flush=True,
+            )
+        return 0
 
     def say(ev: dict) -> None:
         if (

@@ -72,6 +72,9 @@ if ($NoData) {
         if ($LASTEXITCODE) {
             Write-Host "  ⚠ 模拟器主数据没装好（网络？）：可稍后重跑本脚本；没有时主数据查不到、模拟相关决策退回社区规则"
         } else {
+            # 安装版：fetch_master.py 下到的是源码目录，HIRO_HOME\master 里的旧指针要挪开，程序才读刚下载的这份（开发环境不动）
+            & $Py -m hiro.state.master_update --use-source-data
+            if ($LASTEXITCODE) { Write-Host "  ⚠ 可在设置页「游戏数据」里再点一次更新" }
             & $Py -m hiro.state.master_db
             if ($LASTEXITCODE) { Write-Host "  ⚠ 主数据库没生成成功：卡名 / 效果查不到，可稍后重跑本脚本" }
         }
