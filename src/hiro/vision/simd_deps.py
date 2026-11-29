@@ -2,7 +2,7 @@
 
 依赖目录 deps：HIRO_SIMD_DEPS，缺省仓库根的 .deps。里面放：
 - simd-ocr/HiroSimdOcr.dll：辅助程序（tools/build-simd-ocr.ps1 编出来的跨平台 .NET 程序集）；
-- SimdPaddleOCR/models/{medium_det.onnx, medium_rec.onnx, rec_keys.txt}：PP-OCRv6 medium 模型；
+- SimdPaddleOCR/models/{small_det.onnx, small_rec.onnx, rec_keys.txt}：PP-OCRv6 small 模型；
 - dotnet/：安装脚本在用户目录下装的 .NET 10 Runtime（系统里没有 .NET 10 时才用，不改系统 PATH）。
 """
 
@@ -16,7 +16,7 @@ from pathlib import Path
 
 HELPER = Path("simd-ocr/HiroSimdOcr.dll")
 MODELS = Path("SimdPaddleOCR/models")
-MODEL_FILES = ("medium_det.onnx", "medium_rec.onnx", "rec_keys.txt")
+MODEL_FILES = ("small_det.onnx", "small_rec.onnx", "rec_keys.txt")
 RUNTIME = "Microsoft.NETCore.App 10."  # dotnet --list-runtimes 里 .NET 10 Runtime 那行的开头
 
 

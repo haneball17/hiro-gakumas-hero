@@ -1,13 +1,13 @@
-"""把本机已有的 SIMD OCR 依赖打成发 Release ocr-simd-v1 用的 zip，打印 SHA256（不上传，发布是手动的）。
+"""把本机已有的 SIMD OCR 依赖打成发 Release ocr-simd-v2 用的 zip，打印 SHA256（不上传，发布是手动的）。
 
-usage: python tools/assets/pack_simd_ocr.py [--deps .deps] [--out ocr-simd-v1.zip]
+usage: python tools/assets/pack_simd_ocr.py [--deps .deps] [--out ocr-simd-v2.zip]
 
 zip 里放：
 - simd-ocr/：辅助程序（tools/build-simd-ocr.ps1 编出来的 .NET 程序集；不带 .pdb 和 Mac / Linux 的 apphost 可执行文件，只留 dotnet 直接跑的 .dll / .json）；
-- SimdPaddleOCR/models/：PP-OCRv6 medium 的 medium_det.onnx、medium_rec.onnx 和 rec_keys.txt（不带 small / 旧版模型）；
+- SimdPaddleOCR/models/：PP-OCRv6 small 的 small_det.onnx、small_rec.onnx 和 rec_keys.txt（不带 medium / 旧版模型）；
 - NOTICE.txt 和各上游的许可证文件（SimdPaddleOCR、SimdOnnx 和 PaddleOCR 模型都是 Apache-2.0）。
 打包是确定的（固定时间戳、固定顺序）：同样的内容每次打出来的 SHA256 一样，可以先打一次把 SHA256 填进 tools/assets/simd_ocr.py。
-发布：gh release create ocr-simd-v1 <zip> --latest=false，再把 SHA256 填进 simd_ocr.py 的 SHA256 常量。
+发布：gh release create ocr-simd-v2 <zip> --latest=false，再把 SHA256 填进 simd_ocr.py 的 SHA256 常量。
 """
 
 from __future__ import annotations
@@ -28,10 +28,10 @@ LICENSES = (  # (deps 下的相对路径, zip 里的名字)
     ("SimdPaddleOCR/THIRD-PARTY-NOTICES.md", "THIRD-PARTY-NOTICES.SimdPaddleOCR.md"),
     ("SimdOnnx/LICENSE", "LICENSE.SimdOnnx"),
 )
-NOTICE = """初星助手 SIMD OCR 资产（Release ocr-simd-v1）
+NOTICE = """初星助手 SIMD OCR 资产（Release ocr-simd-v2）
 
 simd-ocr/：HiroSimdOcr 辅助程序（本仓库 tools/simd-ocr，AGPL-3.0），引用 Sdcb.SimdPaddleOCR（Apache-2.0）和 Sdcb.SimdOnnx（Apache-2.0）编译。
-SimdPaddleOCR/models/：PaddleOCR PP-OCRv6 medium 检测 / 识别模型的 ONNX 转换，来自 sdcb/SimdPaddleOCR（Apache-2.0）；PaddleOCR 本身是 Apache-2.0。
+SimdPaddleOCR/models/：PaddleOCR PP-OCRv6 small 检测 / 识别模型的 ONNX 转换，来自 sdcb/SimdPaddleOCR（Apache-2.0）；PaddleOCR 本身是 Apache-2.0。
 上游许可证见同目录的 LICENSE.* 与 THIRD-PARTY-NOTICES.*。
 """
 EPOCH = (2026, 11, 26, 0, 0, 0)  # 固定时间戳：打包可重复

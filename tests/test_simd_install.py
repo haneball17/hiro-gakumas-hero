@@ -36,7 +36,7 @@ def pack_tool():
 
 
 def make_deps(root: Path, *, apphost=True, extra_models=True) -> Path:
-    """模拟本机编好的 .deps：辅助程序（含 .pdb 和 apphost）、models（含不打包的 small / 旧模型）。"""
+    """模拟本机编好的 .deps：辅助程序（含 .pdb 和 apphost）、models（含不打包的 medium / 旧模型）。"""
     helper = root / "simd-ocr"
     helper.mkdir(parents=True)
     for name in ("HiroSimdOcr.dll", "HiroSimdOcr.deps.json", "HiroSimdOcr.runtimeconfig.json", "HiroSimdOcr.pdb"):
@@ -45,8 +45,8 @@ def make_deps(root: Path, *, apphost=True, extra_models=True) -> Path:
         (helper / "HiroSimdOcr").write_bytes(b"mach-o")
     models = root / "SimdPaddleOCR/models"
     models.mkdir(parents=True)
-    for name in ("medium_det.onnx", "medium_rec.onnx", "rec_keys.txt") + (
-        ("small_det.onnx", "cls.onnx") if extra_models else ()
+    for name in ("small_det.onnx", "small_rec.onnx", "rec_keys.txt") + (
+        ("medium_det.onnx", "cls.onnx") if extra_models else ()
     ):
         (models / name).write_bytes(("model-" + name).encode())
     (root / "SimdPaddleOCR/LICENSE").write_text("Apache License 2.0")
@@ -82,8 +82,8 @@ def _no_sleep(tool, monkeypatch):
 def packed(tmp_path, pack_tool, server):
     """打好的资产放进 http.server，返回 (url, sha)。"""
     www, base = server
-    sha = pack_tool.pack(make_deps(tmp_path / "src-deps"), www / "ocr-simd-v1.zip")
-    return base + "/ocr-simd-v1.zip", sha
+    sha = pack_tool.pack(make_deps(tmp_path / "src-deps"), www / "ocr-simd-v2.zip")
+    return base + "/ocr-simd-v2.zip", sha
 
 
 # ---------------------------------------------------------------- 打包
@@ -99,8 +99,8 @@ def test_pack_is_reproducible_and_leaves_out_what_windows_cannot_use(tmp_path, p
         "simd-ocr/HiroSimdOcr.dll",
         "simd-ocr/HiroSimdOcr.deps.json",
         "simd-ocr/HiroSimdOcr.runtimeconfig.json",
-        "SimdPaddleOCR/models/medium_det.onnx",
-        "SimdPaddleOCR/models/medium_rec.onnx",
+        "SimdPaddleOCR/models/small_det.onnx",
+        "SimdPaddleOCR/models/small_rec.onnx",
         "SimdPaddleOCR/models/rec_keys.txt",
         "LICENSE.SimdPaddleOCR",
         "NOTICE.txt",
@@ -109,8 +109,8 @@ def test_pack_is_reproducible_and_leaves_out_what_windows_cannot_use(tmp_path, p
 
 def test_pack_refuses_when_deps_are_incomplete(tmp_path, pack_tool):
     deps = make_deps(tmp_path / "d")
-    (deps / "SimdPaddleOCR/models/medium_rec.onnx").unlink()
-    with pytest.raises(SystemExit, match=r"medium_rec\.onnx"):
+    (deps / "SimdPaddleOCR/models/small_rec.onnx").unlink()
+    with pytest.raises(SystemExit, match=r"small_rec\.onnx"):
         pack_tool.pack(deps, tmp_path / "a.zip")
 
 
@@ -118,8 +118,8 @@ def test_pack_refuses_when_deps_are_incomplete(tmp_path, pack_tool):
 
 
 def test_release_constants_are_pinned_or_explicitly_pending(tool):
-    assert tool.URL.startswith("https://github.com/matto49/hiro-gakumas-hero/releases/download/ocr-simd-v1/")
-    assert tool.URL.endswith("/" + tool.ASSET) and tool.ASSET == "ocr-simd-v1.zip"
+    assert tool.URL.startswith("https://github.com/matto49/hiro-gakumas-hero/releases/download/ocr-simd-v2/")
+    assert tool.URL.endswith("/" + tool.ASSET) and tool.ASSET == "ocr-simd-v2.zip"
     assert tool.pinned(tool.SHA256) or tool.SHA256 == "PENDING-fill-after-release"  # 发资产后要填
 
 
@@ -134,10 +134,10 @@ def test_fetch_installs_verifies_and_is_idempotent(tool, tmp_path, packed):
     deps = tmp_path / "deps"
     assert tool.fetch_asset(deps, url=url, sha=sha) is True
     assert tool.simd_deps.missing_files(deps) == []
-    assert (deps / "SimdPaddleOCR/models/medium_det.onnx").read_bytes() == b"model-medium_det.onnx"
+    assert (deps / "SimdPaddleOCR/models/small_det.onnx").read_bytes() == b"model-small_det.onnx"
     assert (deps / tool.STAMP).read_text().strip() == sha
     assert (deps / "simd-ocr/NOTICE.txt").is_file() and (deps / "simd-ocr/LICENSE.SimdPaddleOCR").is_file()
-    assert not (deps / "SimdPaddleOCR/models/small_det.onnx").exists()
+    assert not (deps / "SimdPaddleOCR/models/medium_det.onnx").exists()
     assert list(deps.glob("simd-*")) == [deps / "simd-ocr"], "临时目录要清掉"
     assert tool.fetch_asset(deps, url="http://127.0.0.1:9/never", sha=sha) is False  # 已是这个版本：不下载
 
@@ -145,15 +145,15 @@ def test_fetch_installs_verifies_and_is_idempotent(tool, tmp_path, packed):
 def test_fetch_replaces_another_version_but_not_a_hand_built_install(tool, tmp_path, packed):
     url, sha = packed
     deps = make_deps(tmp_path / "deps")  # 开发者自己编的：没有 stamp
-    (deps / "SimdPaddleOCR/models/medium_det.onnx").write_bytes(b"mine")
+    (deps / "SimdPaddleOCR/models/small_det.onnx").write_bytes(b"mine")
     assert tool.fetch_asset(deps, url=url, sha=sha) is False
-    assert (deps / "SimdPaddleOCR/models/medium_det.onnx").read_bytes() == b"mine"
+    assert (deps / "SimdPaddleOCR/models/small_det.onnx").read_bytes() == b"mine"
     assert tool.fetch_asset(deps, url=url, sha=sha, force=True) is True  # --force 才换
-    assert (deps / "SimdPaddleOCR/models/medium_det.onnx").read_bytes() == b"model-medium_det.onnx"
+    assert (deps / "SimdPaddleOCR/models/small_det.onnx").read_bytes() == b"model-small_det.onnx"
     (deps / tool.STAMP).write_text("old-version\n")  # 另一个版本的资产
-    (deps / "SimdPaddleOCR/models/medium_det.onnx").write_bytes(b"old")
+    (deps / "SimdPaddleOCR/models/small_det.onnx").write_bytes(b"old")
     assert tool.fetch_asset(deps, url=url, sha=sha) is True
-    assert (deps / "SimdPaddleOCR/models/medium_det.onnx").read_bytes() == b"model-medium_det.onnx"
+    assert (deps / "SimdPaddleOCR/models/small_det.onnx").read_bytes() == b"model-small_det.onnx"
 
 
 def _fail_swap_into(monkeypatch, dirname):
@@ -172,14 +172,12 @@ def _old_install(tool, deps):
     """装好了的旧版本（另一个版本的资产）：内容和新资产不同，方便看有没有被换掉。"""
     make_deps(deps)
     (deps / "simd-ocr/HiroSimdOcr.dll").write_bytes(b"OLD-helper")
-    (deps / "SimdPaddleOCR/models/medium_det.onnx").write_bytes(b"OLD-model")
+    (deps / "SimdPaddleOCR/models/small_det.onnx").write_bytes(b"OLD-model")
     (deps / tool.STAMP).write_text("old-version\n")
 
 
 def _state(deps):
-    return (deps / "simd-ocr/HiroSimdOcr.dll").read_bytes(), (
-        deps / "SimdPaddleOCR/models/medium_det.onnx"
-    ).read_bytes()
+    return (deps / "simd-ocr/HiroSimdOcr.dll").read_bytes(), (deps / "SimdPaddleOCR/models/small_det.onnx").read_bytes()
 
 
 @pytest.mark.parametrize("failing", ["simd-ocr", "SimdPaddleOCR"])
@@ -197,7 +195,7 @@ def test_two_dirs_are_updated_together_or_rolled_back(tool, tmp_path, packed, mo
     assert (deps / tool.STAMP).read_text().strip() == "old-version"
     assert not any(p.name.startswith("simd-") and p.name != "simd-ocr" for p in deps.iterdir()), "临时目录要清掉"
     assert tool.fetch_asset(deps, url=url, sha=sha) is True  # 问题解决后下次能正常装好
-    assert _state(deps) == (b"HiroSimdOcr.dll", b"model-medium_det.onnx")
+    assert _state(deps) == (b"HiroSimdOcr.dll", b"model-small_det.onnx")
     assert (deps / tool.STAMP).read_text().strip() == sha
 
 
@@ -240,10 +238,10 @@ def test_fetch_rejects_wrong_sha_and_keeps_existing_files(tool, tmp_path, packed
     url, _sha = packed
     deps = make_deps(tmp_path / "deps")
     (deps / tool.STAMP).write_text("old-version\n")
-    before = (deps / "SimdPaddleOCR/models/medium_det.onnx").read_bytes()
+    before = (deps / "SimdPaddleOCR/models/small_det.onnx").read_bytes()
     with pytest.raises(tool.InstallError, match="校验不对"):
         tool.fetch_asset(deps, url=url, sha="0" * 64)
-    assert (deps / "SimdPaddleOCR/models/medium_det.onnx").read_bytes() == before
+    assert (deps / "SimdPaddleOCR/models/small_det.onnx").read_bytes() == before
     assert not any(p.name.startswith("simd-") and p.name != "simd-ocr" for p in deps.iterdir())
 
 

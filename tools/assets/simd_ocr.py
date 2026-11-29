@@ -1,10 +1,10 @@
-"""装缺省的文字识别后端 SIMD PaddleOCR（PP-OCRv6 medium）：辅助程序、模型、.NET 10 Runtime（Windows 和 macOS）。
+"""装缺省的文字识别后端 SIMD PaddleOCR（PP-OCRv6 small）：辅助程序、模型、.NET 10 Runtime（Windows 和 macOS）。
 
 usage: python tools/assets/simd_ocr.py [--deps DIR] [--no-dotnet] [--force]
 
 Windows 和 macOS 上做事（11-26 起 Mac 也缺省用 SIMD：Apple Vision 在 macOS 27.2.1 里每个进程只能读一次；其他系统用 RapidOCR）。装的东西都在依赖目录 deps 下
 （HIRO_SIMD_DEPS，缺省仓库根的 .deps），不要管理员权限、不改系统 PATH：
-1. 辅助程序 + 模型：本仓库 GitHub Release ocr-simd-v1 的一个 zip（tools/assets/pack_simd_ocr.py 打的），下载、校验 SHA256、解压到
+1. 辅助程序 + 模型：本仓库 GitHub Release ocr-simd-v2 的一个 zip（tools/assets/pack_simd_ocr.py 打的），下载、校验 SHA256、解压到
    deps/simd-ocr 和 deps/SimdPaddleOCR/models；已经装好且是同一个版本就不重复下载。
 2. .NET 10 Runtime：系统里已有就用系统的；没有就先从本仓库 Release dotnet-runtime-<版本>（微软官方包原样镜像，钉 SHA512）下好解到 deps/dotnet，
    镜像下不到再用微软官方的 dotnet-install.ps1 / .sh 装（运行时 hiro.vision.simd_deps 给辅助进程设 DOTNET_ROOT）。
@@ -32,11 +32,13 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-TAG = "ocr-simd-v1"
-ASSET = "ocr-simd-v1.zip"
+TAG = "ocr-simd-v2"
+ASSET = "ocr-simd-v2.zip"
 URL = f"https://github.com/matto49/hiro-gakumas-hero/releases/download/{TAG}/{ASSET}"
 # 资产还没发布：发了 Release 之后，把 pack_simd_ocr.py 打印的 SHA256 填到这里（填之前下载会直接跳过，识别用 RapidOCR）
-SHA256 = "0812bc5457e23c24bf30b6b0a8ca356fec95763fc6f5e6f322471b189edc5c8f"  # Release ocr-simd-v1（11-26 发）
+SHA256 = (
+    "cb00487fbdfe669a50b783e6b2bb3a736f7b6c5cb0d8df409fc6c2e86949fbc0"  # Release ocr-simd-v2（PP-OCRv6 small，25.5 MB）
+)
 DOTNET_INSTALL_URL = "https://dot.net/v1/dotnet-install.ps1"
 DOTNET_INSTALL_SH_URL = "https://dot.net/v1/dotnet-install.sh"  # macOS
 DOTNET_CHANNEL = "10.0"

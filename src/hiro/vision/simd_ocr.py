@@ -1,4 +1,4 @@
-"""本机 SIMD PaddleOCR 辅助进程（.NET 10，PP-OCRv6 medium）。
+"""本机 SIMD PaddleOCR 辅助进程（.NET 10，PP-OCRv6 small）。
 
 HIRO_OCR=simd 时用。辅助进程挂掉（自己崩溃、读超时被关掉）后，下一次识别会自动重新拉起，再试一次。"""
 

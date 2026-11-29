@@ -3,8 +3,13 @@ using Sdcb.SimdPaddleOCR;
 
 if (args.Length != 1) throw new ArgumentException("Expected the official SimdPaddleOCR models directory.");
 var model = args[0];
-var detPath = Path.Combine(model, "medium_det.onnx");
-var recPath = Path.Combine(model, "medium_rec.onnx");
+var detPath = Path.Combine(model, "small_det.onnx");
+var recPath = Path.Combine(model, "small_rec.onnx");
+if (!File.Exists(detPath) || !File.Exists(recPath))
+{
+    detPath = Path.Combine(model, "medium_det.onnx");
+    recPath = Path.Combine(model, "medium_rec.onnx");
+}
 var dictPath = Path.Combine(model, "rec_keys.txt");
 var options = new PaddleOcrOptions
 {

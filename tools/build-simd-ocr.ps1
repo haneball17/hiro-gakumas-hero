@@ -3,7 +3,7 @@ $root = Split-Path $PSScriptRoot -Parent
 $deps = if ($env:HIRO_SIMD_DEPS) { $env:HIRO_SIMD_DEPS } else { Join-Path $root '.deps' }
 $ocr = Join-Path $deps 'SimdPaddleOCR'
 $onnx = Join-Path $deps 'SimdOnnx'
-if (-not (Test-Path -LiteralPath (Join-Path $ocr 'models\medium_rec.onnx')) -or
+if (-not (Test-Path -LiteralPath (Join-Path $ocr 'models\small_rec.onnx')) -or
     -not (Test-Path -LiteralPath (Join-Path $onnx 'src\Sdcb.SimdOnnx\Sdcb.SimdOnnx.Sources.props'))) {
     throw '请先准备 SimdPaddleOCR 和对应版本的 SimdOnnx。版本和目录见 docs/assets.md。'
 }
