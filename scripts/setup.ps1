@@ -74,7 +74,7 @@ if ($NoData) {
         } else {
             # 安装版：fetch_master.py 下到的是源码目录，HIRO_HOME\master 里的旧指针要挪开，程序才读刚下载的这份（开发环境不动）
             & $Py -m hiro.state.master_update --use-source-data
-            if ($LASTEXITCODE) { Write-Host "  ⚠ 可在设置页「游戏数据」里再点一次更新" }
+            if ($LASTEXITCODE) { Write-Host "  ⚠ 没能切到刚下载的这份数据（可能另一个更新正在进行）：装好后到设置页「游戏数据」看一下版本" }
             & $Py -m hiro.state.master_db
             if ($LASTEXITCODE) { Write-Host "  ⚠ 主数据库没生成成功：卡名 / 效果查不到，可稍后重跑本脚本" }
         }

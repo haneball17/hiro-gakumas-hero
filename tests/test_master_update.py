@@ -343,6 +343,21 @@ def test_corrupt_reused_table_retries_full(env, table, payload):
     assert json.loads((env["data"] / "current.json").read_text(encoding="utf-8"))["commit"] == c3
 
 
+def test_old_catalog_without_records_table_retries_full(env):
+    """旧库 metadata 完好、records 表没了：不报「no such table」，同样改下整库（#238 复审）。"""
+    import sqlite3
+
+    publish(env["www"], env["src"], C1)
+    master_update.update()
+    old = env["data"] / C1 / "catalog.sqlite"
+    with sqlite3.connect(old) as db:
+        db.execute("DROP TABLE records")
+    publish(env["www"], env["src"], C2)
+    r = master_update.update()
+    assert r["updated"] and r["to"] == C2 and r["mode"] == "full" and r["retried_full"] is True
+    assert _records(env["data"] / C2 / "catalog.sqlite") == _records(env["src"] / C2 / "catalog.sqlite")
+
+
 def test_downloaded_table_failure_does_not_retry_full(env, monkeypatch):
     """坏的是下载下来的表（不是本机拷的）：照旧失败，不改下整库。"""
     publish(env["www"], env["src"], C1)

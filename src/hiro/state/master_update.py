@@ -624,6 +624,13 @@ def _assemble_tables(mf: dict, pl: dict, old: Path | None, dst: Path, dl: Path, 
         db.executescript(_SCHEMA_SQL)
         if old is not None:
             db.execute("ATTACH DATABASE ? AS old", (_ro_uri(old),))
+            if (
+                reused
+                and not db.execute("SELECT 1 FROM old.sqlite_master WHERE type='table' AND name='records'").fetchone()
+            ):
+                # 旧库的 metadata 还在、records 表没了：查表时是 OperationalError（会被当成磁盘满那类直接抛出），
+                # 这里先认出来，按「本机旧库坏了」改下整库（#238 复审）
+                raise _ReuseFailed("records", "旧库里没有 records 表")
         for t in sorted(tables):
             if t in files:
                 rows = []
