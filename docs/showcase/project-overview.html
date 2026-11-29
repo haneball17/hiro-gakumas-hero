@@ -1,0 +1,241 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<!-- show-me: slug=project-overview | topic=数字小广项目介绍 | updated=2026-11-29 | facts=README.md;AGENTS.md;docs/assets.md;docs/hif-playbook.md;docs/plugins.md;src/hiro/plugins.py | summary=用途、H.I.F 赛程、自动化流程、实机验证与上手入口 -->
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>数字小广 · 项目介绍</title>
+<style>
+  :root {
+    color-scheme: light;
+    --paper: #f7f5ef;
+    --white: #fffdfa;
+    --ink: #231830;
+    --muted: #5e5367;
+    --line: #ded6df;
+    --violet: #5d3887;
+    --lavender: #eee5f8;
+    --lime: #e9f4ae;
+    --night: #251b33;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    background: var(--paper);
+    color: var(--ink);
+    font: 16px/1.7 "Segoe UI", "Microsoft YaHei UI", "PingFang SC", sans-serif;
+  }
+  a { color: var(--violet); text-underline-offset: .25em; }
+  a:focus-visible { outline: 2px solid currentColor; outline-offset: 5px; }
+  h1, h2, h3, p { margin: 0; }
+  code { font-family: Consolas, "SFMono-Regular", monospace; overflow-wrap: anywhere; }
+  .wrap { max-width: 1216px; margin-inline: auto; padding-inline: 32px; }
+  header .wrap {
+    display: flex; justify-content: space-between; align-items: center;
+    gap: 12px 28px; flex-wrap: wrap; padding-block: 18px;
+  }
+  .brand { font-size: 14px; font-weight: 700; color: var(--ink); text-decoration: none; }
+  .brand::before {
+    content: ""; display: inline-block; width: 11px; height: 11px;
+    background: var(--violet); border-radius: 3px; transform: rotate(-15deg); margin-right: 9px;
+  }
+  nav { display: flex; flex-wrap: wrap; gap: 8px 22px; }
+  nav a { color: var(--muted); font-size: 14px; text-decoration: none; }
+  nav a:hover { text-decoration: underline; }
+  .hero {
+    background: var(--night); color: #faf5ff; border-radius: 26px;
+    padding: clamp(30px, 5vw, 68px); display: grid;
+    grid-template-columns: 1.15fr 1fr; align-items: center; gap: 36px;
+  }
+  .hero h1 { font-size: clamp(46px, 7vw, 94px); line-height: 1.08; letter-spacing: -.065em; }
+  .hero .subtitle { margin-top: 13px; color: #dfcee9; font-size: clamp(17px, 2vw, 23px); }
+  .hero .lede { color: #e2d8e8; max-width: 34em; margin-top: 17px; }
+  .hero a {
+    display: inline-block; margin-top: 24px; border-radius: 9px; padding: 9px 15px;
+    background: var(--lime); color: var(--night); font-weight: 700; text-decoration: none;
+  }
+  .route {
+    margin: 0; padding: 24px; border: 1px solid #685778; border-radius: 18px;
+    background: #322642;
+  }
+  .route figcaption { color: #f2e7fa; font-size: 15px; font-weight: 700; }
+  .rounds { list-style: none; padding: 0; margin: 13px 0 0; display: grid; gap: 8px; }
+  .rounds li {
+    display: grid; grid-template-columns: auto 1fr; align-items: baseline; gap: 9px 12px;
+    padding: 8px 12px; border-radius: 7px; background: #443452;
+  }
+  .rounds strong { color: var(--lime); font-size: 13px; white-space: nowrap; }
+  .rounds span { color: #f3eaf8; font-size: 14px; }
+  section { margin-top: clamp(46px, 6vw, 78px); scroll-margin-top: 20px; }
+  h2 { font-size: clamp(27px, 3.6vw, 42px); line-height: 1.24; letter-spacing: -.04em; }
+  .intro { color: var(--muted); margin-top: 9px; max-width: 56em; }
+  .flow {
+    list-style: none; margin: 23px 0 0; padding: 0; display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 22px;
+  }
+  .flow li {
+    position: relative; background: var(--white); border: 1px solid var(--line);
+    border-radius: 13px; padding: 16px 17px;
+  }
+  .flow li:not(:last-child)::after {
+    content: "→"; position: absolute; right: -20px; top: calc(50% - .85em);
+    color: var(--violet); font-weight: 700;
+  }
+  .flow b { display: block; font-size: 18px; }
+  .flow code { color: var(--violet); font-size: 13px; }
+  .flow p { color: var(--muted); margin-top: 5px; font-size: 14px; }
+  .trace {
+    margin-top: 14px; border-radius: 11px; background: var(--lavender);
+    padding: 13px 17px; display: flex; gap: 5px 14px; flex-wrap: wrap;
+  }
+  .trace b { color: var(--violet); }
+  .two {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 15px; margin-top: 18px;
+  }
+  .card { border: 1px solid var(--line); background: var(--white); padding: 20px; border-radius: 13px; }
+  h3 { font-size: 19px; line-height: 1.4; }
+  .card p { margin-top: 8px; }
+  .card p, .card li { color: var(--muted); }
+  .card ul { padding-left: 1.25em; margin-bottom: 0; }
+  .card li + li { margin-top: 6px; }
+  .results {
+    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0;
+    background: var(--lavender); border-radius: 14px; margin-top: 20px;
+  }
+  .results article { padding: 19px 22px; }
+  .results article + article { border-left: 1px solid #d9cbe5; }
+  .result { display: block; font-size: 29px; font-weight: 750; color: var(--violet); line-height: 1.3; margin-block: 6px; }
+  .results p { color: var(--muted); font-size: 14px; }
+  details { border-bottom: 1px solid var(--line); padding: 12px 0; }
+  summary { cursor: pointer; color: var(--violet); font-weight: 700; }
+  details p { color: var(--muted); margin-top: 7px; max-width: 64em; }
+  footer { margin-top: 42px; border-top: 1px solid var(--line); padding-block: 20px 30px; color: var(--muted); font-size: 14px; }
+  .sources { display: flex; flex-wrap: wrap; gap: 5px 17px; margin-top: 9px; }
+  @media (max-width: 820px) {
+    .hero { grid-template-columns: 1fr; gap: 24px; }
+    .flow { grid-template-columns: 1fr; gap: 20px; }
+    .flow li:not(:last-child)::after { content: "↓"; right: auto; left: 21px; top: auto; bottom: -23px; }
+  }
+  @media (max-width: 600px) {
+    .wrap { padding-inline: 16px; }
+    .hero { padding: 25px 20px; border-radius: 18px; }
+    .route { padding: 14px; }
+    .two, .results { grid-template-columns: 1fr; }
+    .results article + article { border-left: 0; border-top: 1px solid #d9cbe5; }
+  }
+  @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+</style>
+</head>
+<body id="top">
+<header>
+  <div class="wrap">
+    <a class="brand" href="#top">hiro-gakumas-hero</a>
+    <nav aria-label="页面导航">
+      <a href="#how">运行原理</a>
+      <a href="#evidence">实机验证</a>
+      <a href="#start">如何上手</a>
+    </nav>
+  </div>
+</header>
+<main class="wrap">
+  <div class="hero">
+    <div>
+      <h1>数字小广</h1>
+      <p class="subtitle">《学园偶像大师》自动游玩研究项目</p>
+      <p class="lede">以篠澤広的 H.I.F 培育为主线。程序从截图认出当前局面，自己安排培育、选卡和打考试，结束后生成可逐回合查看的复盘。</p>
+      <a href="#how">看程序怎样打一局 ↓</a>
+    </div>
+    <figure class="route">
+      <figcaption>H.I.F 一局怎么走</figcaption>
+      <ol class="rounds">
+        <li><strong>选拔三场</strong><span>过线，做出带进本战的回忆</span></li>
+        <li><strong>本战 R1</strong><span>用培育完成的牌组打第一轮</span></li>
+        <li><strong>轮间</strong><span>调整牌组、买饮料和回复体力</span></li>
+        <li><strong>本战 R2</strong><span>打第二轮，以两轮合计排名</span></li>
+      </ol>
+    </figure>
+  </div>
+
+  <section id="how" aria-labelledby="how-title">
+    <h2 id="how-title">从一张截图到下一步操作</h2>
+    <p class="intro">开源默认实战用画面可见信息和本局记账。读不到的字段留空，搜索时对未知牌序进行采样。</p>
+    <ol class="flow">
+      <li><b>识别画面</b><code>hiro.vision</code><p>OCR、卡面和图标识别产出 <code>Observation</code>。</p></li>
+      <li><b>更新状态</b><code>hiro.state</code><p>用纯函数合并观测与既有状态，核对手牌、回合和资源。</p></li>
+      <li><b>选择动作</b><code>hiro.brain / hiro.search</code><p>按培育页面或考试局面生成 <code>Decision</code>。</p></li>
+      <li><b>检查并执行</b><code>hiro.runtime / hiro.devices</code><p>检查动作是否安全，点击或滑动，等画面稳定后继续识别。</p></li>
+    </ol>
+    <p class="trace"><b>逐步复盘</b><span>每步记录截图、观测、状态、决策和执行结果，可离线回放，也能把人工标注用于回归验证。</span></p>
+    <div class="two">
+      <article class="card">
+        <h3>考试怎么出牌</h3>
+        <p>H.I.F 本战在模拟局面与画面对得上、Rust 搜索可用时走 GNRPA。无法搜索时退到 UINet，随后还有社区规则。</p>
+      </article>
+      <article class="card">
+        <h3>培育怎么选</h3>
+        <p>社区规则和模拟评估选卡、饮料与轮间资源。部分决定拿不准时，LLM 可在给定候选中选择，输出无效时回到规则。</p>
+      </article>
+      <article class="card">
+        <h3>哪些操作会被拦截</h3>
+        <p>运行时拦截消费付费货币、丢弃培育和覆盖另一台设备的培育进度。再挑战最多 3 次，只用免费次数或再挑战券。</p>
+      </article>
+      <article class="card">
+        <h3>哪些模块能换</h3>
+        <p>素材、考试局面、考试决策、额外观测和培育决策有插件接口。运行时统一负责点击和安全检查。</p>
+      </article>
+    </div>
+  </section>
+
+  <section id="evidence" aria-labelledby="evidence-title">
+    <h2 id="evidence-title">在哪些平台跑过</h2>
+    <p class="intro">以下是仓库 README 记录的 H.I.F 实机成绩。</p>
+    <div class="results">
+      <article><h3>Windows + MuMu 12</h3><span class="result">3 / 22</span><p>22 局中 3 次本战夺冠，使用画面推算局面。</p></article>
+      <article><h3>Windows DMM</h3><span class="result">最好第 2</span><p>11 月 17–18 日记录两次第 2、一次第 3，其中一局从选拔打到本战。</p></article>
+      <article><h3>macOS + PlayCover</h3><span class="result">早期 6 冠</span><p>这批历史成绩使用了考试存档。现行开源默认路径使用画面，macOS 后端要求带 MaaTools 的 PlayCover 分支。</p></article>
+    </div>
+    <details>
+      <summary>其他模式的实机记录</summary>
+      <p>「初」REGULAR 曾在最終考试拿第 1，评价 A。N.I.A PRO 曾三场试镜都选到最高档，评价 S+。偶像之路曾连续四层首次尝试就拿到三星（16–19 层）。这些模式仍在补齐页面处理，遇到未知页面可能停下来交给人。</p>
+    </details>
+    <details>
+      <summary>ADB 真机和雷电模拟器</summary>
+      <p>仓库有 ADB 接入和离线测试。项目文档仍将安卓设备和雷电标为未实机打完一局。</p>
+    </details>
+  </section>
+
+  <section id="start" aria-labelledby="start-title">
+    <h2 id="start-title">从哪里开始</h2>
+    <div class="two">
+      <article class="card">
+        <h3>玩一局</h3>
+        <p>可以用 Windows 或 macOS 桌面端「初星助手」。从源码跑时，Windows 用 <code>scripts/setup.ps1</code>，macOS 用 <code>scripts/setup.sh</code>。</p>
+        <p>开跑前让游戏停在首页，检查 AP、支援卡与回忆编成，并确认其他设备上没有进行中的培育。</p>
+        <p><a href="../../README.md">README 的快速开始</a></p>
+      </article>
+      <article class="card">
+        <h3>读代码或改策略</h3>
+        <ul>
+          <li><code>src/hiro/</code> 包含运行时、识别、状态、策略和设备后端。</li>
+          <li><code>vendor/gakumas-player/</code> 提供考试模拟引擎。</li>
+          <li><code>app/</code> 是桌面应用，<code>tools/viewer/</code> 和 <code>tools/audit/</code> 用于复盘审计。</li>
+        </ul>
+        <p><a href="../plugins.md">插件接口与示例</a></p>
+      </article>
+    </div>
+  </section>
+
+  <footer>
+    <p>非官方个人研究项目 · 游戏识别素材的权利属于游戏权利人</p>
+    <div class="sources" aria-label="仓库资料">
+      <a href="../../README.md">README</a>
+      <a href="../../AGENTS.md">运行与安全规则</a>
+      <a href="../hif-playbook.md">H.I.F 决策手册</a>
+      <a href="../assets.md">识别素材说明</a>
+      <a href="../contracts.md">数据契约</a>
+    </div>
+  </footer>
+</main>
+</body>
+</html>
