@@ -359,3 +359,16 @@ func TestProgressSpeaksDailyJSON(t *testing.T) {
 		t.Errorf("认不出的 JSON 应跳过、显示上一条：%q", got)
 	}
 }
+
+// N78（11-29 G1r7）：开局前准备读编成位时，对局卡一直写「正在连接游戏…」，用户以为卡死。要显示最近一条进度日志。
+func TestRunCardShowsPrestartProgress(t *testing.T) {
+	h := plugintest.New(nil)
+	h.Jobs["j1"] = &plugin.JobView{State: "running", Job: &plugin.Job{ID: "j1", Kind: "hajime", State: "running"}, Events: []plugin.JobEvent{
+		{Type: "log", Text: "[2026-11-29 13:00:58,560] [INFO] [hiro.produce.formation_survey] 编成位：memory 编成 7：4 格有东西"},
+	}}
+	s := &state{busy: map[string]bool{}, review: map[string]string{}, reviewE: map[string]string{}}
+	tt := ui.NewTester(func(c *ui.Context) { s.runCard(c, h, "j1") }, 800, 600)
+	if !tt.HasText("编成位：memory 编成 7：4 格有东西") || tt.HasText("正在连接游戏…") {
+		t.Errorf("开局前准备要显示进度：%q", tt.Texts())
+	}
+}

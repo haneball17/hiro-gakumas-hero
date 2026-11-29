@@ -233,8 +233,8 @@ func (s *state) runCard(c *ui.Context, h plugin.Host, id string) {
 				switch {
 				case !plays(v):
 					msg = progress(v)
-				case v.Live():
-					msg = "正在连接游戏…"
+				case v.Live(): // 开局前准备（读编成位、写编成）这段也有进度日志：显示最近一条，没有才说在连游戏（N78）
+					msg = progress(v)
 				}
 				ui.Text(c, msg).FontSize(kit.FNote).TextColor(kit.Ink3).Padding(8, 6)
 				return
@@ -427,10 +427,7 @@ func (s *state) pinned(c *ui.Context, h plugin.Host, id string) {
 				ui.Text(c, title(v, id)).FontSize(kit.FSmall).FontWeight(600).TextColor(kit.Ink)
 				ui.Text(c, stats(h, v)).FontSize(kit.FNote).TextColor(kit.Ink3)
 			})
-			last := "正在连接游戏…"
-			if !plays(v) {
-				last = progress(v)
-			}
+			last := progress(v) // 对局还没有步骤时（开局前准备）也显示最近一条进度，不固定写「正在连接游戏」（N78）
 			if n := len(steps); n > 0 {
 				last = labels.Page(steps[n-1].Page) + " · " + labels.Reason(steps[n-1].Text)
 			}
