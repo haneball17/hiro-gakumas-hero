@@ -292,3 +292,23 @@ def test_collect_all_step_dirs_are_not_shots(home):
     (d / "1-idols" / "out.json").write_text("{}", encoding="utf-8")
     storage.delete(home, ["20261127-100000-aaaa"], "shots")
     assert (d / "1-idols" / "out.json").exists() and not (d / "frames").exists()
+
+
+def test_cap_keeps_latest_failed_job_frames(home, monkeypatch):
+    """N90（11-29 Mac G2）：运行环境（src 1.4 GB）也算进总占用，缺省 2 GB 时每局结束的自动清理都把截图删光，
+    连刚出错停下、按「出错留画面」该留着的那局也删了（停机帧日志说存了、文件不在，没法查）。最近一局出错停下的截图不自动删。"""
+    _job(home, "20261120-100000-a", ended=time.time(), frames=10, state="failed")
+    _job(home, "20261121-100000-b", ended=time.time(), frames=10)
+    _job(home, "20261122-100000-c", ended=time.time(), frames=10, state="failed")
+    (home / "src").mkdir()
+    (home / "src" / "big.bin").write_bytes(b"z" * 100_000)  # 运行环境：删不掉的占用
+    (home / "settings.json").write_text(json.dumps({"storage_cap": "1"}), encoding="utf-8")
+    monkeypatch.setattr(storage, "GB", 20000)
+    storage.prune(home)
+    assert (home / "jobs/20261122-100000-c/frames").exists()  # 最近一局出错的留着
+    assert not (home / "jobs/20261120-100000-a/frames").exists()  # 更早出错的照删
+    assert not (home / "jobs/20261121-100000-b/frames").exists()
+    # 设成出错也不留画面时照删
+    (home / "settings.json").write_text(json.dumps({"storage_cap": "1", "error_shots_off": True}), encoding="utf-8")
+    storage.prune(home)
+    assert not (home / "jobs/20261122-100000-c/frames").exists()

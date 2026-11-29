@@ -367,9 +367,15 @@ def prune(home: Path, now: float | None = None) -> dict:
                 continue
     if p["cap_gb"]:
         total = usage(home)["total"]
+        # 「出错留画面」时最近一局出错停下的截图不自动删（N90：运行环境也算进总占用，缺省 2 GB 时每次都删光，
+        # 停机帧日志说存了、文件已经没了）
+        failed = [j for j in jobs if j.state == "failed"] if p["keep_error"] else []
+        keep = failed[-1].id if failed else None
         for j in jobs:  # 旧的在前
             if total <= p["cap_gb"] * GB:
                 break
+            if j.id == keep:
+                continue
             got = _drop_frames(j)
             total -= got
             freed += got
