@@ -346,6 +346,7 @@ func TestProgressSpeaksDailyJSON(t *testing.T) {
 		`{"task": "mystery", "result": "做了"}`: "做了",
 		`{"task": "shop", "ok": false, "result": "买了おすすめ 2 件", "error": "DangerBlocked: 确认框里有ジュエル"}`: "商店：买了おすすめ 2 件；后面没做完（确认框里有ジュエル）",
 		`{"x": 1}`: "",
+		`{"task": "shop", "result": {"count": 1}}`: "", // 是 JSON 但字段类型对不上：不露原文（#226 CodeRabbit）
 		`{不是 JSON`: "{不是 JSON",
 	} {
 		if got := tidyProgress(in); got != want {
@@ -365,11 +366,11 @@ func TestProgressSpeaksDailyJSON(t *testing.T) {
 func TestRunCardShowsPrestartProgress(t *testing.T) {
 	h := plugintest.New(nil)
 	h.Jobs["j1"] = &plugin.JobView{State: "running", Job: &plugin.Job{ID: "j1", Kind: "hajime", State: "running"}, Events: []plugin.JobEvent{
-		{Type: "log", Text: "[2026-11-29 13:00:58,560] [INFO] [hiro.produce.formation_survey] 编成位：memory 编成 7：4 格有东西"},
+		{Type: "log", Text: "[2026-11-29 13:00:58,560] [INFO] [hiro.produce.formation_survey] 编成位：回忆编成 7：4 格有东西"},
 	}}
 	s := &state{busy: map[string]bool{}, review: map[string]string{}, reviewE: map[string]string{}}
 	tt := ui.NewTester(func(c *ui.Context) { s.runCard(c, h, "j1") }, 800, 600)
-	if !tt.HasText("编成位：memory 编成 7：4 格有东西") || tt.HasText("正在连接游戏…") {
+	if !tt.HasText("编成位：回忆编成 7：4 格有东西") || tt.HasText("正在连接游戏…") {
 		t.Errorf("开局前准备要显示进度：%q", tt.Texts())
 	}
 }
