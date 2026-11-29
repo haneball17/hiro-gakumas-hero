@@ -746,10 +746,18 @@ func (s *S) ocrLine(c *ui.Context) {
 
 // behindLine：程序和界面版本不一致时（装了新安装包，HIRO_HOME/src 还是旧的），说清楚并给「更新运行环境」（G5）。
 func (s *S) behindLine(c *ui.Context, h plugin.Host) {
-	if s.boot.Behind == "" || s.d.BootUpgrade == nil {
+	if s.d.BootUpgrade == nil {
 		return
 	}
-	ui.Text(c, s.boot.Behind).FontSize(kit.FSmall).TextColor(kit.WarnInk).Wrap()
+	text := s.boot.Behind
+	if text == "" && s.d.Runtime != nil && s.d.Runtime().Source == "local" && s.d.AppUpdate != nil && s.d.AppUpdate.Version() != "" {
+		// 本机代码（tools/desktop/local-update.sh）：平时不算「不一致」，但要给换回发布版的入口（#224 评审第 4 条）
+		text = "运行环境是本机代码：可以换成和界面同版本（" + s.d.AppUpdate.Version() + "）的发布版。"
+	}
+	if text == "" {
+		return
+	}
+	ui.Text(c, text).FontSize(kit.FSmall).TextColor(kit.WarnInk).Wrap()
 	live := h.LiveJob() != "" || h.Pending() // 点了「开始」、任务还没起来的那一小段也算（#204 CodeRabbit）
 	label := "更新运行环境"
 	if s.booting {

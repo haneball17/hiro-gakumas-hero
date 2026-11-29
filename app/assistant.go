@@ -117,6 +117,8 @@ type Settings struct {
 	ErrorShotsOff bool   `json:"error_shots_off,omitempty"`
 	LogDays       string `json:"log_days,omitempty"`
 	StorageCap    string `json:"storage_cap,omitempty"`
+	// BetaUpdates：「检查更新」也看测试版（设置插件的同名字段，update.go）；两边字段要对上，convert 经 JSON 往返
+	BetaUpdates bool `json:"beta_updates,omitempty"`
 }
 
 // DefaultDeepSeek 是 DeepSeek 的缺省地址和模型。

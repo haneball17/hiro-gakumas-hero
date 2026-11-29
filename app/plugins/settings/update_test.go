@@ -19,16 +19,25 @@ type fakeUpdater struct {
 	installed int
 	relaunch  int
 	installEr error
+	onInstall func()
+	onCheck   func(beta bool)
 }
 
 func (u *fakeUpdater) Enabled() bool   { return u.enabled }
 func (u *fakeUpdater) Version() string { return "0.1.1-rc.14" }
 func (u *fakeUpdater) Check(_ context.Context, beta bool) (*AppRelease, error) {
 	u.betaSeen = append(u.betaSeen, beta)
-	return u.rel, u.err
+	rel, err := u.rel, u.err
+	if u.onCheck != nil {
+		u.onCheck(beta)
+	}
+	return rel, err
 }
 func (u *fakeUpdater) Install(_ context.Context, p func(int64, int64)) error {
 	u.installed++
+	if u.onInstall != nil {
+		u.onInstall()
+	}
 	if p != nil {
 		p(5, 10)
 	}
@@ -164,7 +173,7 @@ func TestFooterAutoChecksOnce(t *testing.T) {
 	if err := tt.Click("有新版本 0.1.2（点击更新）"); err != nil {
 		t.Fatal(err)
 	}
-	if h.Panel != [2]string{"settings", ""} {
+	if h.Panel != [2]string{"settings", "env"} {
 		t.Errorf("没打开设置：%v", h.Panel)
 	}
 }
@@ -209,5 +218,101 @@ func TestResumesRuntimeUpgradeFromLocalCode(t *testing.T) {
 	s.Recheck(plugintest.New(nil))
 	if upgrades != 0 {
 		t.Errorf("没自更新过不该换掉本机代码：%d", upgrades)
+	}
+}
+
+// #224 评审第 2 条：下载期间开了任务，装好后不重启（会停掉任务），给「现在重启」
+func TestInstalledWhileJobStartedWaitsForRelaunch(t *testing.T) {
+	f := &fake{secrets: map[string]string{}, ready: true, s: Settings{Provider: "none", WizardDone: true}}
+	u := &fakeUpdater{enabled: true, rel: &AppRelease{Version: "0.1.2"}}
+	marked := 0
+	h, s := updHost(f, u, &marked)
+	u.onInstall = func() { h.Live = "j9" } // 下载途中玩家开了一局
+	p := s.Plugin()
+	tt := ui.NewTester(plugintest.PanelView(func(c *ui.Context) { p.Panel(c, h, "env") }), 560, 3000)
+	tt.Frame()
+	_ = plugintest.ClickButton(tt, "检查更新")
+	tt.Frame()
+	tt.Frame()
+	_ = plugintest.ClickButton(tt, "下载并重启")
+	tt.Frame()
+	tt.Frame()
+	if u.installed != 1 || marked != 1 || u.relaunch != 0 {
+		t.Fatalf("装 %d、标记 %d、重启 %d：有任务时不该重启", u.installed, marked, u.relaunch)
+	}
+	if !tt.HasText("新版 0.1.2 已下载好，重启后生效") {
+		t.Errorf("没说新版已装好：%q", tt.Texts())
+	}
+	h.Live = ""
+	tt.Frame()
+	if err := plugintest.ClickButton(tt, "现在重启"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if u.relaunch != 1 {
+		t.Errorf("任务结束后点「现在重启」要重启：%d", u.relaunch)
+	}
+}
+
+// #224 评审第 10 条：检查途中改了「接收测试版」，旧结果不算，按新设置再查
+func TestBetaToggledDuringCheckRechecks(t *testing.T) {
+	f := &fake{secrets: map[string]string{}, ready: true, s: Settings{Provider: "none", WizardDone: true, BetaUpdates: true}}
+	u := &fakeUpdater{enabled: true, rel: &AppRelease{Version: "0.1.2-rc.1"}}
+	marked := 0
+	h, s := updHost(f, u, &marked)
+	u.onCheck = func(beta bool) {
+		if beta {
+			f.s.BetaUpdates = false // 查测试版的途中玩家取消了勾选
+			u.rel = nil
+		}
+	}
+	s.checkUpdate(h)
+	if len(u.betaSeen) != 2 || u.betaSeen[1] {
+		t.Fatalf("应按正式版再查一次：%v", u.betaSeen)
+	}
+	if s.upd.found != nil {
+		t.Errorf("取消测试版后不该留着测试版结果：%+v", s.upd.found)
+	}
+}
+
+// #224 评审第 3 条：用不上的升级标记也要取走，免得以后把本机代码悄悄换回发布版
+func TestUnneededUpgradeMarkIsCleared(t *testing.T) {
+	f := &fake{secrets: map[string]string{}, ready: true, s: Settings{Provider: "none", WizardDone: true}}
+	d := f.deps()
+	d.BootStatus = func(context.Context) BootStatus { return BootStatus{Ready: true} } // 已经同版本
+	upgrades := 0
+	d.BootUpgrade = func(context.Context, func(string)) error { upgrades++; return nil }
+	d.Runtime = func() RuntimeInfo { return RuntimeInfo{Source: "tag", Ref: "desktop-v0.1.2"} }
+	flag := true
+	d.TakeRuntimeUpgrade = func() bool { was := flag; flag = false; return was }
+	s := New(d)
+	s.Recheck(plugintest.New(nil))
+	if upgrades != 0 || flag {
+		t.Errorf("同版本时不升级，但标记要取走：升级 %d 次、标记还在=%v", upgrades, flag)
+	}
+}
+
+// #224 评审第 4 条：本机代码时「运行环境」给换回发布版的按钮（自动换回失败后能手动再试）
+func TestLocalRuntimeOffersUpgradeButton(t *testing.T) {
+	f := &fake{secrets: map[string]string{}, ready: true, s: Settings{Provider: "none", WizardDone: true}}
+	u := &fakeUpdater{enabled: true}
+	marked := 0
+	h, s := updHost(f, u, &marked)
+	s.d.Runtime = func() RuntimeInfo { return RuntimeInfo{Source: "local", Ref: "feat_x"} }
+	upgrades := 0
+	s.d.BootUpgrade = func(context.Context, func(string)) error { upgrades++; return nil }
+	p := s.Plugin()
+	tt := ui.NewTester(plugintest.PanelView(func(c *ui.Context) { p.Panel(c, h, "env") }), 560, 3000)
+	tt.Frame()
+	tt.Frame()
+	if !tt.HasText("运行环境是本机代码：可以换成和界面同版本（0.1.1-rc.14）的发布版。") {
+		t.Fatalf("没给本机代码的说明：%q", tt.Texts())
+	}
+	if err := plugintest.ClickButton(tt, "更新运行环境"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if upgrades != 1 {
+		t.Errorf("点了要更新运行环境：%d", upgrades)
 	}
 }

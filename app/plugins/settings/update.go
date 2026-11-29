@@ -57,6 +57,8 @@ type updState struct {
 	done       int64
 	total      int64
 	installErr string
+	// ready：新版已经下载装好，但下载期间开了任务，没重启（重启会停掉任务；#224 评审第 2 条）
+	ready bool
 }
 
 // versionLine 是「界面 0.1.1-rc.14 · 程序 0.1.1-rc.14」这一行；本机换的代码写分支和提交。
@@ -129,6 +131,8 @@ func (s *S) updateSection(c *ui.Context, h plugin.Host) {
 	switch {
 	case s.upd.installing:
 		ui.Text(c, installProgress(s.upd.done, s.upd.total)).FontSize(kit.FSmall).TextColor(kit.Ink2)
+	case s.upd.ready:
+		s.readyBlock(c, h)
 	case s.upd.found != nil:
 		s.foundBlock(c, h)
 	case s.upd.checking:
@@ -144,7 +148,7 @@ func (s *S) updateSection(c *ui.Context, h plugin.Host) {
 	if s.upd.installErr != "" {
 		ui.Text(c, "更新失败："+s.upd.installErr+"（当前版本不受影响）").FontSize(kit.FSmall).TextColor(kit.Bad).Wrap()
 	}
-	if s.upd.found == nil && !s.upd.installing {
+	if s.upd.found == nil && !s.upd.installing && !s.upd.ready {
 		if kit.Secondary(c, "检查更新").Key("check-update").Disabled(s.upd.checking).Clicked() {
 			s.checkUpdate(h)
 		}
@@ -176,6 +180,24 @@ func (s *S) foundBlock(c *ui.Context, h plugin.Host) {
 	})
 }
 
+// readyBlock：新版装好了、等重启（下载期间开了任务）。任务结束后点「现在重启」；不点的话关掉助手、下次打开也是新版。
+func (s *S) readyBlock(c *ui.Context, h plugin.Host) {
+	ui.Column(c).Gap(8).Padding(12, 14).Radius(kit.R12).Background(kit.WarnT).Border(kit.Hair, kit.Warn).Children(func() {
+		v := ""
+		if s.upd.found != nil {
+			v = " " + s.upd.found.Version
+		}
+		ui.Text(c, "新版"+v+" 已下载好，重启后生效").FontSize(kit.FBody).FontWeight(650).TextColor(kit.WarnInk)
+		busy := h.LiveJob() != "" || h.Pending()
+		if kit.Primary(c, "现在重启").Key("relaunch-update").Disabled(busy).Clicked() && s.d.AppUpdate != nil {
+			s.d.AppUpdate.Relaunch()
+		}
+		if busy {
+			kit.Note(c, "任务运行中：结束后再点「现在重启」；也可以等任务结束后关掉初星助手，下次打开就是新版。")
+		}
+	})
+}
+
 // checkUpdate 在后台查一次新版本。
 func (s *S) checkUpdate(h plugin.Host) {
 	u := s.d.AppUpdate
@@ -190,6 +212,10 @@ func (s *S) checkUpdate(h plugin.Host) {
 		rel, err := u.Check(ctx, beta)
 		return func() {
 			s.upd.checking, s.upd.at = false, h.Now()
+			if s.d.Settings().BetaUpdates != beta { // 检查途中改了「接收测试版」：这次结果不算，按新的再查（#224 评审第 10 条）
+				s.checkUpdate(h)
+				return
+			}
 			switch {
 			case err != nil:
 				s.upd.err = err.Error()
@@ -222,6 +248,10 @@ func (s *S) installUpdate(h plugin.Host) {
 			if s.d.MarkRuntimeUpgrade != nil {
 				s.d.MarkRuntimeUpgrade()
 			}
+			if h.LiveJob() != "" || h.Pending() { // 下载期间开了任务：不重启（会停掉任务），等玩家点「现在重启」
+				s.upd.ready = true
+				return
+			}
 			u.Relaunch()
 		}
 	})
@@ -253,7 +283,7 @@ func (s *S) updateFooter(c *ui.Context, h plugin.Host) {
 		ui.Icon(c, kit.IcArrowUp).FontSize(12).TextColor(kit.Brand)
 		ui.Text(c, text).FontSize(kit.FNote).FontWeight(600).TextColor(kit.WarnInk).MaxLines(1).Ellipsis("…")
 	}).Clicked() {
-		h.OpenPanel("settings", "")
+		h.OpenPanel("settings", "env") // 「版本与更新」在「运行环境」标签页
 	}
 }
 
@@ -263,11 +293,15 @@ func (s *S) resumeRuntimeUpgrade(h plugin.Host) {
 	if s.d.TakeRuntimeUpgrade == nil || s.boot == nil || s.booting || s.d.BootUpgrade == nil {
 		return
 	}
+	if h.LiveJob() != "" || h.Pending() {
+		return // 标记留着，任务结束后下次 Recheck 再接着
+	}
 	local := s.d.Runtime != nil && s.d.Runtime().Source == "local" // 本机代码：换回和新界面同版本的发布版
-	if s.boot.Behind == "" && !local {
+	if !s.d.TakeRuntimeUpgrade() {
 		return
 	}
-	if h.LiveJob() != "" || h.Pending() || !s.d.TakeRuntimeUpgrade() {
+	// 标记一律取走：用不上的（运行环境本来就同版本）留着，以后换了本机代码会被它悄悄换回发布版（#224 评审第 3 条）
+	if s.boot.Behind == "" && !local {
 		return
 	}
 	s.upgradeEnv(h)

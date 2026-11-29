@@ -27,6 +27,11 @@ while [ $# -gt 0 ]; do
 done
 say() { printf '· %s\n' "$*"; }
 die() { printf '✗ %s\n' "$*" >&2; exit 1; }
+# 参数转成绝对路径：第 5 步会 cd 到仓库，相对路径会落到仓库里（#224 评审第 7 条）
+abspath() { case "$1" in /*) printf '%s' "$1" ;; *) printf '%s/%s' "$(cd "$(dirname "$1")" 2>/dev/null && pwd)" "$(basename "$1")" ;; esac; }
+[ -n "$APP" ] && APP=$(abspath "$APP")
+[ -n "$HOME_DIR" ] && HOME_DIR=$(abspath "$HOME_DIR")
+[ -n "$LAUNCH" ] && LAUNCH=$(abspath "$LAUNCH")
 
 [ "$(uname)" = Darwin ] || die "这个脚本只管 Mac（Windows 以后另写）"
 [ -n "$APP" ] && [ -n "$HOME_DIR" ] || die "要给 --app 和 --home（--help 看用法）"
@@ -44,9 +49,21 @@ service_pid() {
 }
 SPID=$(service_pid)
 if [ -n "$SPID" ] && kill -0 "$SPID" 2>/dev/null; then
+  # 查不到（超时、报错、ok 不是 true）就是 unknown：门禁不能因为查询失败而放行（#224 评审第 5 条）
   STATE=$(HIRO_HOME="$HOME_DIR" PYTHONPATH="$SRC/src" "$PY" -m hiro.cli.main run status 2>/dev/null \
-    | "$PY" -c 'import json,sys; d=json.load(sys.stdin).get("data") or {}; c=d.get("current") or {}; print(c.get("state") or "")' 2>/dev/null || true)
+    | "$PY" -c 'import json,sys
+try:
+    env = json.load(sys.stdin)
+except ValueError:
+    print("unknown"); raise SystemExit
+if env.get("ok") is not True:
+    print("unknown"); raise SystemExit
+c = (env.get("data") or {}).get("current") or {}
+print(c.get("state") or "")' 2>/dev/null || echo unknown)
   case "$STATE" in
+    unknown)
+      [ "$FORCE" = 1 ] || die "后台服务在跑，但查不到有没有任务（run status 失败）：确认没任务在跑后加 --force 再换"
+      say "查不到任务状态，--force：照样换" ;;
     running|paused|takeover|stopping)
       [ "$FORCE" = 1 ] || die "有任务在跑（${STATE}）：等它跑完再换，或者加 --force（会停掉任务）"
       say "有任务在跑（${STATE}），--force：照样换" ;;
@@ -95,7 +112,8 @@ ls -dt "$APP".bak-* 2>/dev/null | tail -n +3 | while IFS= read -r old; do rm -rf
 # 5. 换 Python 程序：仓库跟踪的文件 + 没被忽略的新文件拷进 src（.venv、游戏数据、缓存都不动；删掉的文件不删）
 cd "$REPO"
 LIST=$(mktemp)
-{ git ls-files --recurse-submodules; git ls-files -o --exclude-standard; } | grep -v '^app/' | sort -u > "$LIST"
+{ git ls-files --recurse-submodules; git ls-files -o --exclude-standard; } | grep -v '^app/' | sort -u \
+  | while IFS= read -r f; do [ -e "$f" ] && printf '%s\n' "$f"; done > "$LIST"  # 工作区删了没暂存的不拷（#224 评审第 6 条）
 DEPS_CHANGED=0
 cmp -s "$REPO/pyproject.toml" "$SRC/pyproject.toml" || DEPS_CHANGED=1
 say "拷 Python 程序进 ${SRC}（$(wc -l < "$LIST" | tr -d ' ') 个文件）…"
@@ -119,13 +137,15 @@ if prev.get("source") != "local":
 json.dump(info, open(path, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
 PYEOF
 
+rm -f "$HOME_DIR/upgrade-runtime-after-relaunch"  # 应用内更新留下的标记（app/appupdate.go）：不清会把本机代码换回发布版
+
 # 6. 打开
 if [ -n "$LAUNCH" ]; then
   say "用 $LAUNCH 打开…"
   "$LAUNCH" >/dev/null
 else
   say "打开…"
-  open -n --env "HIRO_HOME=$HOME_DIR" "$APP"
+  open -n --env "HIRO_HOME=$HOME_DIR" "$APP" --args "--hiro-home=$HOME_DIR"
 fi
 echo "✓ 换好了：界面 $(cd "$REPO/app" && "$PY" -c 'import json; print(json.load(open("mygo.json"))["version"])') 本机打包，程序 $BRANCH · ${COMMIT:0:7}"
 [ "$DEPS_CHANGED" = 1 ] && echo "! pyproject.toml 变了（依赖可能变了）：在设置 → 运行环境点「重装运行环境」装一遍依赖"

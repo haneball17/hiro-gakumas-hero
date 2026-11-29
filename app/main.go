@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -26,6 +27,9 @@ const restartServiceFlag = "--restart-service"
 func main() {
 	fixPath()
 	for _, a := range os.Args[1:] {
+		if v, ok := strings.CutPrefix(a, hiroHomeFlag); ok && v != "" {
+			_ = os.Setenv("HIRO_HOME", v) // 应用内更新重启时带过来的（appupdate.go relaunchArgs）
+		}
 		if a == restartServiceFlag {
 			shutdownService(5 * time.Second) // 旧窗口留下的普通权限服务：关掉，之后按需拉起本进程权限的
 		}

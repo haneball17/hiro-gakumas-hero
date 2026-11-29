@@ -46,7 +46,18 @@ func (u *mygoUpdater) Install(ctx context.Context, progress func(done, total int
 	return up.Install(ctx, progress)
 }
 
-func (u *mygoUpdater) Relaunch() { mygo.App.Relaunch() }
+func (u *mygoUpdater) Relaunch() { mygo.App.Relaunch(relaunchArgs()...) }
+
+// hiroHomeFlag 是重启时带 HIRO_HOME 的参数：mac 上 mygo 经 open 重开，启动时的环境变量带不过去，
+// 自定义了 HIRO_HOME（验收环境、local-update.sh 打开的）不带上就会落到默认目录（#224 评审第 9 条）。
+const hiroHomeFlag = "--hiro-home="
+
+func relaunchArgs() []string {
+	if v := os.Getenv("HIRO_HOME"); v != "" {
+		return []string{hiroHomeFlag + v}
+	}
+	return nil
+}
 
 type updateErr string
 
