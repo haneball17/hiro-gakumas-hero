@@ -1945,13 +1945,19 @@ class HifCore:
         """换卡阶段 2：牌组一屏放不下时往下滑读整副（card_ops.scan_dialog_deck，拼完滑回顶部），整副交给决策。
         决策 da6c8e5：第十八、十九局对话框只读到一屏 12 张（牌组 22 张），只能在可见的牌里选。返回是否用了多屏整副。
         拼接不可信时不替换（保留这一屏），在 page_fields 标 deck_complete=False / deck_screens，决策据此当「张数不可信」。"""
-        from hiro.produce.card_ops import CHANGE2_CARD_AREA, scan_dialog_deck
+        from hiro.produce.card_ops import CHANGE2_CARD_AREA, change2_layout, scan_dialog_deck
 
         pf = self.s.state.page_fields
         if not pf.get("cards"):
             return False
+        if region is None:
+            # 外出等事件里的换卡卡格从 y≈398 起（change2_layout），授業セレクトチェンジ从 y≈640 起；判不了就按授業样式
+            try:
+                region = change2_layout(device.screenshot())["area"]
+            except Exception:  # noqa: BLE001
+                region = CHANGE2_CARD_AREA
         try:
-            scan = scan_dialog_deck(region or CHANGE2_CARD_AREA, expected=self._deck_size())
+            scan = scan_dialog_deck(region, expected=self._deck_size())
         except Exception as e:  # 扫描出错：用这一屏
             logger.warning("%s 整副扫描出错：%r", page, e)
             return False

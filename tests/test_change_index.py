@@ -275,3 +275,94 @@ def test_stage2_guessed_cell_end_to_end_with_real_frames(monkeypatch):
     dev.screenshot = lambda: picked if dev.clicks else img
     assert card_ops.change_stage2(None, 0, card_id=HINATA) is True
     assert dev.clicks[0] == (82 + 59, 933 + 59) and card_ops.CHANGE_CANCEL_TAP not in dev.clicks
+
+
+# 11-29 Mac N.I.A おでかけ：外出事件里的换卡页没有「+ ▶ 换入卡」那一排、没有「キャンセル」，卡格从 y≈398 起。
+# 执行侧用授業换卡的区域（y≥623）只读到后 5 格，决策要换的「可愛い仕草」（第一行第 4 格）读不到 → 点空白当取消 → 连转 3 次停机。
+OUTING = FIX / "nia-outing-change2-20261129.jpg"
+KAWAII = "p_card-02-act-0_009"  # 可愛い仕草
+
+
+def _outing():
+    import pytest
+
+    if not OUTING.exists():
+        pytest.skip("没有 N.I.A 外出换卡截图")
+    return cv2.imread(str(OUTING))
+
+
+def test_change2_layout_tells_event_from_lesson_style():
+    import pytest
+
+    img = _outing()
+    lay = card_ops.change2_layout(img)
+    assert lay["event"] is True and lay["area"] == card_ops.CHANGE2_EVENT_CARD_AREA
+    others = [
+        p
+        for p in (MZ3, FIX / "main19-eieio-three.jpg", Path(__file__).parent / "fixtures/deck/change2-kaa.png")
+        if p.exists()
+    ]
+    if not others:
+        pytest.skip("没有授業换卡截图")
+    for p in others:
+        lay = card_ops.change2_layout(cv2.imread(str(p)))
+        assert lay["event"] is False and lay["area"] == card_ops.CHANGE2_CARD_AREA, p.name
+
+
+def test_change2_layout_selected_lesson_frame_is_not_event():
+    """授業样式选中一张卡后，详情框缩略图的类别字母落在 y≈395 / 527（review #N84）：只有 1 个、不在卡格列上，不算事件样式。"""
+    import pytest
+
+    cc = Path(__file__).parent / "fixtures/change_confirm"
+    frames = [
+        p
+        for p in (FIX / "mainz3-hinata-picked.jpg", cc / "m20-after-change-tap.jpg", cc / "m20-late-confirm.jpg")
+        if p.exists()
+    ]
+    if not frames:
+        pytest.skip("没有授業换卡选中后的截图")
+    for p in frames:
+        assert card_ops.change2_layout(cv2.imread(str(p)))["event"] is False, p.name
+
+
+def test_outing_change2_reads_first_row():
+    img = _outing()
+    cards = read_card_dialog(img, card_ops.change2_layout(img)["area"])["cards"]
+    assert len(cards) == 13
+    assert (cards[3]["row"], cards[3]["col"], cards[3]["card_id"], cards[3]["upgrade"]) == (0, 3, KAWAII, 0)
+    target, _ = card_ops.pick_change_target(cards, 0, KAWAII, remove_index=3, remove_upgrade=0)
+    assert target is not None and target["index"] == 3
+
+
+def test_stage2_outing_picks_target_and_never_taps_missing_cancel(monkeypatch):
+    import numpy as np
+
+    img = _outing()
+    dev = _stage2_stub(monkeypatch, img, {"card_id": KAWAII, "upgrade": 0})
+    blank = np.zeros_like(img)
+    dev.screenshot = lambda: img if len(dev.clicks) < 2 else blank  # 点了「チェンジ」以后对话框关掉
+    assert card_ops.change_stage2(None, 0, card_id=KAWAII, remove_index=3, remove_upgrade=0) is True
+    cell = read_card_dialog(img, card_ops.CHANGE2_EVENT_CARD_AREA)["cards"][3]
+    assert dev.clicks[0] == tuple(cell["center"]) and card_ops.CHANGE_CANCEL_TAP not in dev.clicks
+    # 事件样式的「チェンジ」居中（模板固定位置在授業样式的右下，找不到）：要在底部整行找到并点它（review #N84）
+    x, y = dev.clicks[1]
+    assert 1100 <= y <= 1250 and 200 <= x <= 330
+
+
+def test_tap_change2_confirm_finds_centered_button_only_in_event_layout(monkeypatch):
+    from types import SimpleNamespace as NS
+
+    img = _outing()
+    dev = NS(clicks=[])
+    dev.click = lambda *a: dev.clicks.append(a)
+    monkeypatch.setattr(card_ops, "device", dev)
+    assert card_ops._tap_change2_confirm(img, False) is False and not dev.clicks  # 固定位置（右下）没有按钮
+    assert card_ops._tap_change2_confirm(img, True) is True and len(dev.clicks) == 1
+
+
+def test_stage2_outing_unresolved_does_not_tap_blank(monkeypatch):
+    """事件样式认不出要换的卡：不去点「キャンセル」的位置（那里是空白），写清楚交回主循环。"""
+    img = _outing()
+    dev = _stage2_stub(monkeypatch, img, None)
+    assert card_ops.change_stage2(None, 0, card_id="p_card-02-men-0_039") is False  # 距離感の基本：牌组里没有
+    assert card_ops.CHANGE_CANCEL_TAP not in dev.clicks

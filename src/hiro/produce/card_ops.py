@@ -22,6 +22,23 @@ CHANGE_STAGE_TIMEOUT = 15.0  # 单个阶段最多等多久（含入场动画）
 CHANGE_POLL = 0.5
 CHANGE_LETTER_THRESHOLD = 0.65  # 与 KAA 阶段 1 相同
 CHANGE2_CARD_AREA = (66, 623, 641, 1106)  # KAA DialogCardChange2.BoxCardArea（x1, y1, x2, y2）
+# 外出等事件里的换卡（11-29 Mac N.I.A おでかけ）：没有「+ ▶ 换入卡」那一排、也没有「キャンセル」，详情框在顶部（同相談删卡），
+# 卡格从 y≈398 起。用上面的区域只读到第 3 行以后，第一行要换的「可愛い仕草」读不到 → 点空白当取消 → 同一决策连转 3 次停机。
+CHANGE2_EVENT_CARD_AREA = (66, 380, 641, 1106)
+CHANGE2_EVENT_ROW_Y = 600  # 卡格第一行类别字母的 y：事件样式 498、KAA 样式 738
+CHANGE2_MARK_XS = (
+    132,
+    279,
+    425,
+    572,
+)  # 卡格 4 列类别字母的 x（两种样式相同）；授業样式选中卡后详情框缩略图的字母在 x 101 / 125，不算
+CHANGE2_MARK_X_TOL = 8
+CHANGE2_BUTTON_ROW = (
+    0,
+    1100,
+    720,
+    150,
+)  # 底部按钮行（x, y, w, h）：事件样式只有居中的「チェンジ」，模板固定位置（授業样式右下）找不到
 CHANGE_CANCEL_TAP = (211, 1160)  # 阶段 2 左下「キャンセル」（KAA 参考图 dialog_card_change_2.png）
 CHANGE1_MARK_X = (213, 352, 491)  # 阶段 1 三张候选的角标 x（参考图实测，列距 139）
 CHANGE1_COL_TOL = 40
@@ -292,6 +309,37 @@ def _change_run():
     return _change_run.run
 
 
+def change2_layout(img) -> dict:
+    """换卡阶段 2 是哪种样式 → {event, area, detail_box}。event=True：外出等事件里的换卡（详情框在顶部、卡格从 y≈398 起、
+    没有「キャンセル」）；否则是授業セレクトチェンジ的样式（KAA 参考图：顶部「+ ▶ 换入卡」，卡格从 y≈640 起）。
+    按卡格第一行类别字母的位置判断（KAA 样式 y≈380–600 之间是详情框和提示字，没有卡格）。"""
+    from hiro.vision.deck import CHANGE2_DETAIL_BOX, DETAIL_BOX, _marks
+
+    # 要 y < 600 处有一行至少 2 个、x 对得上卡格列的字母：授業样式选中一张卡后，详情框里那张卡的缩略图也带字母（y≈395 / 527），
+    # 只有 1 个、x 不在卡格列上（mainz3-hinata-picked、m20-after-change-tap、m20-late-confirm），不能据此判成事件样式
+    grid = [
+        (x, y)
+        for x, y in _marks(img, CHANGE2_EVENT_CARD_AREA)
+        if y < CHANGE2_EVENT_ROW_Y and any(abs(x - cx) <= CHANGE2_MARK_X_TOL for cx in CHANGE2_MARK_XS)
+    ]
+    if len(grid) >= 2:
+        return {"event": True, "area": CHANGE2_EVENT_CARD_AREA, "detail_box": DETAIL_BOX}
+    return {"event": False, "area": CHANGE2_CARD_AREA, "detail_box": CHANGE2_DETAIL_BOX}
+
+
+def _tap_change2_confirm(img, event: bool) -> bool:
+    """点阶段 2 的「チェンジ」。授業样式按模板固定位置（右下）找；事件样式在底部整行找（居中，x≈248 处的图标）。返回是否点了。"""
+    from hiro.vision.ui_templates import tap, tpl
+
+    if not event:
+        return tap("InProduce.DialogCardChange2.ButtonConfirm", img, device.click)
+    hits = tpl("InProduce.DialogCardChange2.ButtonConfirm").find_all(img, region=CHANGE2_BUTTON_ROW)
+    if not hits:
+        return False
+    device.click(*max(hits, key=lambda m: m.score).center)
+    return True
+
+
 def _mark_card_name(img, mark) -> str:
     """阶段 1 候选：角标在卡格左下，往上取卡面认名字（只用于日志）。"""
     from hiro import master
@@ -356,7 +404,7 @@ def change_stage2(self, index: int = 0, card_id: str | None = None, cancel: bool
     换一张非保护卡（或停下报警）。calib 帧 stage2-cancel 会记录取消后的第一帧，用来确认。
     """
     from hiro.vision.deck import read_card_dialog
-    from hiro.vision.ui_templates import tap, tpl
+    from hiro.vision.ui_templates import tpl
 
     global LAST_CHANGED
     LAST_CHANGED = None
@@ -366,12 +414,15 @@ def change_stage2(self, index: int = 0, card_id: str | None = None, cancel: bool
     run = _change_run()
     deadline = time.monotonic() + CHANGE_STAGE_TIMEOUT
     dialog = {"cards": []}
+    layout = {"event": False, "area": CHANGE2_CARD_AREA}
     while time.monotonic() < deadline:
         img = device.screenshot()
-        dialog = read_card_dialog(img, CHANGE2_CARD_AREA)
+        layout = change2_layout(img)
+        dialog = read_card_dialog(img, layout["area"])
         if dialog["cards"]:
             break
         _sleep(CHANGE_POLL)
+    area = layout["area"]
     run.snap(img, "stage2-deck")
     target, why = (None, "决策判定不换") if cancel else pick_change_target(dialog["cards"], index, card_id, remove_index=remove_index,
                                                                          remove_upgrade=remove_upgrade)  # fmt: skip
@@ -388,20 +439,20 @@ def change_stage2(self, index: int = 0, card_id: str | None = None, cancel: bool
         # 牌组一屏放不下、目标不在这一屏（决策按整副选的）：往下、再往上翻屏找同 card_id + 强化次数的那张
         from hiro.vision.deck import dialog_scroll
 
-        if dialog_scroll(img, CHANGE2_CARD_AREA)["scrollable"]:
+        if dialog_scroll(img, area)["scrollable"]:
             swipe = lambda x1, y1, x2, y2: device.swipe(x1, y1, x2, y2, duration=CARD_OP_SWIPE_DURATION)  # noqa: E731
             for down in (True, False):
                 seen = None
                 for _ in range(CARD_OP_MAX_SCREENS):
-                    _dialog_swipe(CHANGE2_CARD_AREA, down, swipe)
+                    _dialog_swipe(area, down, swipe)
                     _sleep(CARD_OP_SCROLL_SETTLE)
                     img = device.screenshot()
-                    dialog = read_card_dialog(img, CHANGE2_CARD_AREA)
+                    dialog = read_card_dialog(img, area)
                     target, why = pick_change_target(dialog["cards"], index, card_id, remove_upgrade=remove_upgrade)
                     if target is not None or any(c.get("card_id") == card_id for c in dialog["cards"]):
                         break
                     ids = [(c.get("card_id"), c.get("upgrade")) for c in dialog["cards"]]
-                    if ids == seen or (not down and dialog_scroll(img, CHANGE2_CARD_AREA).get("at_top")):
+                    if ids == seen or (not down and dialog_scroll(img, area).get("at_top")):
                         break  # 到底（画面没变）/ 到顶
                     seen = ids
                 if target is not None:
@@ -418,6 +469,15 @@ def change_stage2(self, index: int = 0, card_id: str | None = None, cancel: bool
     if target is None:
         if card_id and not cancel:
             _STAGE2_CANCELS[key] = _STAGE2_CANCELS.get(key, 0) + 1
+        if layout["event"]:
+            # 事件样式没有「キャンセル」：点那里是空白，只会绕回同一个决策（11-29 N.I.A 连转 3 次停机）。不点，写清楚交回主循环
+            logger.warning(
+                "换卡阶段 2（外出等事件的换卡，没有「キャンセル」）：%s，不换（卡格 %s）",
+                why,
+                [c.get("name") for c in dialog["cards"]],
+            )
+            run.snap(img, "stage2-event-unresolved")
+            return False
         logger.warning(
             "换卡阶段 2：%s，不换，点「キャンセル」（卡格 %s）", why, [c.get("name") for c in dialog["cards"]]
         )
@@ -429,8 +489,8 @@ def change_stage2(self, index: int = 0, card_id: str | None = None, cancel: bool
     _sleep(CHANGE_POLL)
     from hiro.vision.deck import CHANGE2_DETAIL_BOX
 
-    picked = read_card_dialog(device.screenshot(), CHANGE2_CARD_AREA, expect=target["card_id"] if target.get("guessed") else None,
-                              detail_box=CHANGE2_DETAIL_BOX)  # fmt: skip
+    picked = read_card_dialog(device.screenshot(), area, expect=target["card_id"] if target.get("guessed") else None,
+                              detail_box=layout.get("detail_box", CHANGE2_DETAIL_BOX))  # fmt: skip
     run.snap(device.screenshot(), "stage2-picked")
     sel = picked.get("selected_card") or {}
     chosen, chosen_up = sel.get("card_id"), sel.get("upgrade")
@@ -441,7 +501,8 @@ def change_stage2(self, index: int = 0, card_id: str | None = None, cancel: bool
             chosen,
             target["card_id"],
         )
-        device.click(*CHANGE_CANCEL_TAP)
+        if not layout["event"]:
+            device.click(*CHANGE_CANCEL_TAP)
         return False
     if chosen and (
         chosen != target["card_id"]
@@ -449,7 +510,8 @@ def change_stage2(self, index: int = 0, card_id: str | None = None, cancel: bool
     ):
         logger.warning("换卡阶段 2：选中的是 %s（强化 %s），不是要换的 %s（强化 %s），点「キャンセル」", chosen, chosen_up, target["card_id"],
                        target.get("upgrade"))  # fmt: skip
-        device.click(*CHANGE_CANCEL_TAP)
+        if not layout["event"]:
+            device.click(*CHANGE_CANCEL_TAP)
         return False
     logger.info(
         "换卡阶段 2：换出「%s」（%s，强化 %s，%s）", target.get("name"), target["card_id"], target.get("upgrade"), why
@@ -461,7 +523,7 @@ def change_stage2(self, index: int = 0, card_id: str | None = None, cancel: bool
         img = device.screenshot()
         if confirm_change_dialog(img, run):
             gone = 0
-        elif tap("InProduce.DialogCardChange2.ButtonConfirm", img, device.click):
+        elif _tap_change2_confirm(img, layout["event"]):
             logger.info("换卡阶段 2：已点「チェンジ」")
             gone = 0
         elif tpl("InProduce.DialogCardChange2.Title").exists(img):
