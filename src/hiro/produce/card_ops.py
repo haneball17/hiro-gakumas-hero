@@ -476,7 +476,7 @@ def change_stage2(self, index: int = 0, card_id: str | None = None, cancel: bool
                 why,
                 [c.get("name") for c in dialog["cards"]],
             )
-            run.snap(img, "stage2-event-unresolved")
+            run.snap(device.screenshot(), "stage2-event-unresolved")
             return False
         logger.warning(
             "换卡阶段 2：%s，不换，点「キャンセル」（卡格 %s）", why, [c.get("name") for c in dialog["cards"]]
@@ -493,6 +493,10 @@ def change_stage2(self, index: int = 0, card_id: str | None = None, cancel: bool
                               detail_box=layout.get("detail_box", CHANGE2_DETAIL_BOX))  # fmt: skip
     run.snap(device.screenshot(), "stage2-picked")
     sel = picked.get("selected_card") or {}
+    if picked.get("agree") is False:
+        # 卡格和详情栏对不上时 selected_card 是 None，下面两道核对会都跳过、直接点「チェンジ」（CodeRabbit #236）：
+        # 以详情栏为准（read_card_dialog 的约定），和目标不一致就不换
+        sel = picked.get("detail") or {"card_id": "?"}
     chosen, chosen_up = sel.get("card_id"), sel.get("upgrade")
     if target.get("guessed") and chosen != target["card_id"]:
         logger.warning(

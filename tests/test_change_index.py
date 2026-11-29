@@ -7,6 +7,7 @@ from hiro.produce import card_ops
 from hiro.vision.deck import read_card_dialog
 
 import cv2
+import pytest
 
 FIX = Path(__file__).parent / "fixtures/change_index"
 EIEIO = "p_card-02-men-1_031"
@@ -366,3 +367,24 @@ def test_stage2_outing_unresolved_does_not_tap_blank(monkeypatch):
     dev = _stage2_stub(monkeypatch, img, None)
     assert card_ops.change_stage2(None, 0, card_id="p_card-02-men-0_039") is False  # 距離感の基本：牌组里没有
     assert card_ops.CHANGE_CANCEL_TAP not in dev.clicks
+
+
+@pytest.mark.parametrize("detail_id, ok", [("p_card-02-men-0_039", False), (KAWAII, True)])
+def test_stage2_conflicting_pick_follows_detail(monkeypatch, detail_id, ok):
+    """点了目标格后卡格和详情栏对不上（agree=False、selected_card=None）：以详情栏为准，不是目标就不点「チェンジ」（CodeRabbit #236）。"""
+    import hiro.vision.deck as vd
+
+    import numpy as np
+
+    img = _outing()
+    dev = _stage2_stub(monkeypatch, img, None)
+    stub = vd.read_card_dialog
+    conflict = {"selected_card": None, "agree": False, "detail": {"card_id": detail_id, "upgrade": 0}}
+    monkeypatch.setattr(
+        vd, "read_card_dialog", lambda im, region, **kw: {**stub(im, region, **kw), **(conflict if dev.clicks else {})}
+    )
+    blank = np.zeros_like(img)
+    dev.screenshot = lambda: img if len(dev.clicks) < 2 else blank
+    assert card_ops.change_stage2(None, 0, card_id=KAWAII, remove_index=3, remove_upgrade=0) is ok
+    assert card_ops.CHANGE_CANCEL_TAP not in dev.clicks  # 事件样式没有「キャンセル」
+    assert len(dev.clicks) == (2 if ok else 1)  # 不一致：只点了格子，没点「チェンジ」
