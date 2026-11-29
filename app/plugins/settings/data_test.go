@@ -251,3 +251,38 @@ func TestDataStartupCheckAndFooterHint(t *testing.T) {
 		t.Errorf("只查一次，不自动下载：%v", h.Calls)
 	}
 }
+
+// 新数据要新程序（或开发环境）时更新不了：侧栏底部不提示；打局中挡住的照样提示（打完就能更新）。
+func TestDataFooterHiddenWhenBlocked(t *testing.T) {
+	dataJobRunning := strings.Replace(dataNew, `"can_update":true,"blocked":null`,
+		`"can_update":false,"blocked":{"code":"job_running","message":"正在打局，打完再更新"}`, 1)
+	dataDev := strings.Replace(dataNew, `"can_update":true,"blocked":null`,
+		`"can_update":false,"blocked":{"code":"dev_mode","message":"开发环境的主数据跟着代码钉的版本走，不在这里更新"}`, 1)
+	for _, tc := range []struct {
+		name, check string
+		want        bool
+	}{
+		{"needs_app", dataNeedsApp, false},
+		{"dev_mode", dataDev, false},
+		{"job_running", dataJobRunning, true},
+		{"can_update", dataNew, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fake{secrets: map[string]string{}, ready: true}
+			f.s = Settings{Provider: "deepseek", Model: "deepseek-chat", HasKey: true, WizardDone: true}
+			h := plugintest.New(map[string]string{"doctor": `{"items":[]}`, "doctor --probe": `{"items":[]}`, "data check": tc.check})
+			s := New(f.deps())
+			p := s.Plugin()
+			tt := ui.NewTester(func(c *ui.Context) {
+				if !s.Gate(c, h) {
+					ui.Column(c).Children(func() { p.Footer(c, h) })
+				}
+			}, 232, 200)
+			tt.Frame()
+			tt.Frame()
+			if got := tt.HasText("有新的游戏数据"); got != tc.want {
+				t.Errorf("侧栏底部提示 = %v，要 %v：%q", got, tc.want, tt.Texts())
+			}
+		})
+	}
+}

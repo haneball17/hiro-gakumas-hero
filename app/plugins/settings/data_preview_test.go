@@ -28,7 +28,9 @@ func TestPreviewDataBlock(t *testing.T) {
 		}},
 		{"job", dataNew, func(_ *S, h *plugintest.Host) { h.Live = "job-1" }},
 		{"needs-app", dataNeedsApp, nil},
-		{"failed", dataNew, func(s *S, _ *plugintest.Host) { s.data.failed = "t.IdolCard.jsonl.gz：内容哈希不对（检查网络后重试）" }},
+		{"failed", dataNew, func(s *S, _ *plugintest.Host) {
+			s.data.failed = "t.IdolCard.jsonl.gz：内容哈希不对（检查网络后重试）"
+		}},
 		{"done", dataLatest, func(s *S, _ *plugintest.Host) { s.data.done = "已更新到 edc305a" }},
 	}
 	for _, tc := range cases {

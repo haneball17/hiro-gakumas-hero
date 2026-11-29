@@ -13,6 +13,10 @@
     python tools/assets/pack_master.py --commit <40位> --out dist/ --existing-manifest old-manifest.json
     # 最新版本指针（固定 Release master-latest 里的 master-latest.json）
     python tools/assets/pack_master.py --commit <40位> --latest dist/master-latest.json --manifest-url <url>
+    # 这一版的 Release 发到哪一步了（CI 用）：打印 new / supplement / done
+    python tools/assets/pack_master.py --release-state manifest.json --assets assets.json
+
+发布时 manifest.json 最后单独上传：清单在，就说明它列的文件先传过了；release_state 还会逐个核对文件在不在、大小对不对。
 """
 
 from __future__ import annotations
@@ -163,6 +167,30 @@ def pack(
     return meta
 
 
+def release_state(manifest: dict | None, assets: dict[str, int]) -> str:
+    """Release 里已有的清单（没有为 None）和文件（{文件名: 字节数}）→ 这一版发到哪一步了：
+    - new：没有清单，或清单里的整库文件不在 / 大小不对（上次传到一半）：从 YAML 重新建库、全部重传，清单最后传；
+    - supplement：整库在，按表文件缺了、大小不对，或表格式 / 版本要求和代码不一致：用已发的整库补传按表文件和新清单；
+    - done：清单列的每个文件都在、大小对得上，表格式和版本要求也和代码一致。"""
+    if not manifest:
+        return "new"
+    full = manifest.get("full") or {"asset": manifest.get("file"), "bytes": manifest.get("bytes")}
+    if not full.get("asset") or assets.get(str(full["asset"])) != full.get("bytes"):
+        return "new"
+    tables = manifest.get("tables")
+    if (
+        not isinstance(tables, dict)
+        or not tables
+        or manifest.get("tables_format") != TABLE_FORMAT
+        or (manifest.get("requires") or {}).get("hiro") != requires_hiro()
+    ):
+        return "supplement"
+    for e in tables.values():
+        if not isinstance(e, dict) or assets.get(str(e.get("asset"))) != e.get("gz_bytes"):
+            return "supplement"
+    return "done"
+
+
 def write_latest(commit: str, out: Path, manifest_url: str, published_at: str | None = None) -> dict:
     ptr = {
         "commit": commit,
@@ -187,7 +215,19 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--committed-at", default=None, help="上游提交时间（ISO 8601），写进 manifest")
     ap.add_argument("--latest", help="写最新版本指针 master-latest.json 到这个路径（要同时给 --manifest-url）")
     ap.add_argument("--manifest-url", help="最新版本 manifest.json 的下载地址")
+    ap.add_argument(
+        "--release-state", metavar="MANIFEST", help="Release 里已有的 manifest.json（文件不存在 = 没有清单）"
+    )
+    ap.add_argument("--assets", help="Release 里已有的文件 {文件名: 字节数}（JSON 文件，和 --release-state 一起用）")
     args = ap.parse_args(argv)
+    if args.release_state:
+        if not args.assets:
+            ap.error("--release-state 要同时给 --assets")
+        mf_path = Path(args.release_state)
+        manifest = json.loads(mf_path.read_text(encoding="utf-8")) if mf_path.is_file() else None
+        assets = json.loads(Path(args.assets).read_text(encoding="utf-8")) or {}
+        print(release_state(manifest, assets))
+        return 0
     master_root = Path(args.master_root)
     commit = resolve_commit(args.commit, master_root)
     if args.latest:

@@ -206,9 +206,9 @@ def test_fresh_install_then_partial_update_matches_source(env, monkeypatch):
     downloaded: list[str] = []
     real = master_update._download
 
-    def counting(url, dst, timeout=120):
+    def counting(url, dst, timeout=120, max_bytes=None):
         downloaded.append(url.rsplit("/", 1)[1])
-        real(url, dst, timeout)
+        real(url, dst, timeout, max_bytes)
 
     monkeypatch.setattr(master_update, "_download", counting)
     r = master_update.update()
@@ -312,6 +312,7 @@ def test_migration_uses_repo_data_as_current(env, monkeypatch, tmp_path):
     monkeypatch.delenv("GAKUMAS_MASTER_DIR")
     monkeypatch.setattr(master_dir, "install_mode", lambda: True)
     monkeypatch.setattr(master_dir, "repo_master_dir", lambda: repo_master)
+    monkeypatch.setenv("HIRO_APP_VERSION", "99.0.0")  # 安装版由初星助手传版本；读不出版本会被拒绝
     assert master_dir.locate().dir == repo_master  # 还没更新过：照旧读源码目录
     publish(env["www"], env["src"], C2)
     r = master_update.update()
@@ -551,15 +552,19 @@ def test_system_version(monkeypatch, tmp_path):
     monkeypatch.setenv("HIRO_APP_VERSION", "v0.1.1-rc.15")
     assert version.system_version() == "0.1.1-rc.15"
     monkeypatch.delenv("HIRO_APP_VERSION")
+    monkeypatch.setattr(master_dir, "install_mode", lambda: False)
+    assert version.system_version() is None  # 开发环境：不拦
     monkeypatch.setattr(master_dir, "install_mode", lambda: True)
     monkeypatch.setattr(master_dir, "source_root", lambda: tmp_path)
-    assert version.system_version() is None
+    # 安装版读不出版本（文件缺了 / 装的是分支）：按不满足，版本要求不失效
+    assert version.system_version() == version.UNKNOWN
+    assert not version.satisfies(version.system_version(), ">=0.0.1")
     (tmp_path / ".hiro-source.json").write_text(
         json.dumps({"source": "tag", "ref": "desktop-v0.1.1-rc.16"}), encoding="utf-8"
     )
     assert version.system_version() == "0.1.1-rc.16"
     (tmp_path / ".hiro-source.json").write_text(json.dumps({"source": "main", "ref": "main"}), encoding="utf-8")
-    assert version.system_version() is None
+    assert version.system_version() == version.UNKNOWN
 
 
 # ------------------------------------------------------------------ 命令行
@@ -587,3 +592,280 @@ def test_cli_update_denied_in_agent_sandbox(monkeypatch):
     monkeypatch.setenv("HIRO_AGENT_SANDBOX", "1")
     code, out = main.run(["data", "update"])
     assert code == 1 and out["error"]["code"] == "agent_readonly"
+
+
+# ------------------------------------------------------------------ 清单校验、下载、锁、清理（审阅补的）
+
+
+def _mf_path(env, commit: str) -> Path:
+    return env["www"] / f"master-{commit[:12]}" / "manifest.json"
+
+
+def _edit_manifest(env, commit: str, fn) -> None:
+    p = _mf_path(env, commit)
+    mf = json.loads(p.read_text(encoding="utf-8"))
+    fn(mf)
+    p.write_text(json.dumps(mf), encoding="utf-8")
+
+
+def _set_table(t: str, **kw):
+    return lambda mf: mf["tables"][t].update(kw)
+
+
+def _set_snapshot_commit(mf):
+    mf["snapshot"]["commit"] = C2
+
+
+def _rename_table(mf):
+    mf["tables"]["../Produce"] = mf["tables"].pop("Produce")
+
+
+def _set_commit(mf):
+    mf["commit"] = "G" * 40
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        _set_table("Produce", asset="../../../../escaped.gz"),
+        _set_table("Produce", asset="t.Produce.0123456789abcdef.jsonl.gz"),  # 和哈希对不上
+        _set_table("Produce", gz_bytes=None),
+        lambda mf: mf["full"].update(asset="../../escaped.gz"),
+        lambda mf: mf["full"].update(sha256="x"),
+        _rename_table,
+        _set_snapshot_commit,  # snapshot 和清单的提交号不一致：引擎会打不开
+        _set_commit,
+    ],
+    ids=[
+        "table-escape",
+        "table-name-hash",
+        "table-size",
+        "full-escape",
+        "full-sha",
+        "table-name",
+        "snapshot",
+        "commit",
+    ],
+)
+@pytest.mark.parametrize("full", [False, True])
+def test_bad_manifest_rejected_before_download(env, monkeypatch, mutate, full):
+    publish(env["www"], env["src"], C1)
+    _edit_manifest(env, C1, mutate)
+    _no_download(monkeypatch)
+    with pytest.raises(master_update.UpdateError) as e:
+        master_update.update(full=full)
+    assert e.value.code == "bad_manifest"
+    assert not (env["data"] / "current.json").exists() and not (env["data"] / C1).exists()
+    assert not list(env["tmp"].rglob("escaped.gz"))
+
+
+def test_latest_pointer_commit_must_be_hex_and_manifest_url_is_ignored(env, monkeypatch):
+    publish(env["www"], env["src"], C1)
+    latest = env["www"] / "master-latest" / "master-latest.json"
+    ptr = json.loads(latest.read_text(encoding="utf-8"))
+    latest.write_text(json.dumps({**ptr, "commit": "../" * 13 + "a"}), encoding="utf-8")
+    with pytest.raises(master_update.UpdateError) as e:
+        master_update.update()
+    assert e.value.code == "bad_manifest"
+    with pytest.raises(master_update.UpdateError) as e:
+        master_update.update(commit="Z" * 40)
+    assert e.value.code == "bad_args"
+    # 指针里的 manifest_url 指到别处也不跟：清单地址按下载地址和提交号自己拼
+    latest.write_text(json.dumps({**ptr, "manifest_url": "file:///nowhere/evil/manifest.json"}), encoding="utf-8")
+    assert master_update.load_latest()["manifest_url"] == master_update.manifest_url_for(C1)
+    assert master_update.update()["to"] == C1
+
+
+def test_download_larger_than_manifest_aborts(env):
+    meta = publish(env["www"], env["src"], C1)
+    asset = env["www"] / f"master-{C1[:12]}" / meta["tables"]["IdolCard"]["asset"]
+    asset.write_bytes(asset.read_bytes() + b"\0" * 4096)
+    with pytest.raises(master_update.UpdateError) as e:
+        master_update.update()
+    assert e.value.code == "download" and "下载中止" in e.value.message
+    assert not (env["data"] / C1).exists() and not (env["data"] / "current.json").exists()
+
+
+def test_fetch_verified_retries_once(tmp_path, monkeypatch):
+    calls: list[int] = []
+
+    def flaky(url, dst, timeout=120, max_bytes=None):
+        calls.append(1)
+        dst.write_bytes(b"bad" if len(calls) == 1 else b"good")
+
+    monkeypatch.setattr(master_update, "_download", flaky)
+    dst = tmp_path / "x.gz"
+    master_update._fetch_verified("u", dst, lambda p: None if p.read_bytes() == b"good" else "不对")
+    assert len(calls) == 2 and dst.read_bytes() == b"good"
+    # 两次都不对：失败，不留文件
+    calls.clear()
+    with pytest.raises(master_update.UpdateError) as e:
+        master_update._fetch_verified("u", dst, lambda p: "内容哈希不对")
+    assert len(calls) == 2 and e.value.code == "download" and "内容哈希不对" in e.value.message
+    assert not dst.exists()
+
+
+def test_full_mode_bad_hash_fails_and_cleans(env):
+    meta = publish(env["www"], env["src"], C1)
+    gz = env["www"] / f"master-{C1[:12]}" / meta["full"]["asset"]
+    gz.write_bytes(b"\x1f\x8b" + b"x" * 10)
+    with pytest.raises(master_update.UpdateError) as e:
+        master_update.update(full=True)
+    assert e.value.code == "download" and "压缩包哈希不对" in e.value.message
+    assert not (env["data"] / C1).exists() and not (env["data"] / "current.json").exists()
+
+
+def test_busy_when_another_update_holds_lock(env, monkeypatch):
+    from hiro.cli.lock import FileLock
+
+    publish(env["www"], env["src"], C1)
+    env["data"].mkdir(parents=True, exist_ok=True)
+    lk = FileLock(env["data"] / "update.lock")
+    assert lk.acquire(blocking=False)
+    try:
+        _no_download(monkeypatch)
+        with pytest.raises(master_update.UpdateError) as e:
+            master_update.update()
+        assert e.value.code == "busy"
+    finally:
+        lk.release()
+
+
+def test_job_started_during_update_keeps_built_version(env, monkeypatch):
+    """下载期间开了局：不切换，组装好的版本目录留着；打完再更新时直接用，不再下载。"""
+    publish(env["www"], env["src"], C1)
+    calls = {"n": 0}
+
+    def job_after_first_call():
+        calls["n"] += 1
+        return None if calls["n"] == 1 else {"id": "j", "summary": "H.I.F 培育"}
+
+    monkeypatch.setattr(master_update, "live_job", job_after_first_call)
+    with pytest.raises(master_update.UpdateError) as e:
+        master_update.update()
+    assert e.value.code == "job_running"
+    assert not (env["data"] / "current.json").exists()
+    assert (env["data"] / C1 / "catalog.sqlite").is_file() and (env["data"] / C1 / master_update.MARKER).is_file()
+    monkeypatch.setattr(master_update, "live_job", lambda: None)
+    _no_download(monkeypatch)
+    r = master_update.update()
+    assert r["updated"] and r["mode"] == "reuse" and r["to"] == C1
+
+
+def test_cleanup_keeps_snapshots_it_did_not_create(env):
+    """使用者自己放在 GAKUMAS_MASTER_DIR 里的快照（对账旧对局用的）不删，只删更新建的旧版本。"""
+    mine = env["data"] / ("4" * 40)
+    make_catalog(mine / "catalog.sqlite", "4" * 40, base_tables())
+    (env["data"] / "source-files.json").parent.mkdir(parents=True, exist_ok=True)
+    (env["data"] / "source-files.json").write_text("{}", encoding="utf-8")
+    c3 = "3" * 40
+    t3 = new_tables()
+    t3["IdolCard"].append({"id": "i_card-c", "name": "c"})
+    make_catalog(env["src"] / c3 / "catalog.sqlite", c3, t3)
+    for c in (C1, C2, c3):
+        publish(env["www"], env["src"], c)
+        master_update.update()
+    left = sorted(p.name for p in env["data"].iterdir() if p.is_dir())
+    assert left == sorted([C2, c3, mine.name])
+    assert (mine / "catalog.sqlite").is_file() and (env["data"] / "source-files.json").is_file()
+
+
+def test_engine_must_open_new_catalog_before_switch(env, monkeypatch):
+    """逐表哈希都对、库里的提交号却不对（引擎会报 Catalog/pointer version mismatch）：不切换。"""
+    publish(env["www"], env["src"], C1)
+    real = master_update._assemble_tables
+
+    def broken_snapshot(mf, pl, old, dst, dl, say):
+        real(mf, pl, old, dst, dl, say)
+        db = sqlite3.connect(dst)
+        db.execute("UPDATE metadata SET value=? WHERE key='snapshot'", (json.dumps({"commit": C2}),))
+        db.commit()
+        db.close()
+
+    monkeypatch.setattr(master_update, "_assemble_tables", broken_snapshot)
+    with pytest.raises(master_update.UpdateError) as e:
+        master_update.update()
+    assert e.value.code == "verify" and "引擎打不开新库" in e.value.message
+    assert not (env["data"] / "current.json").exists() and not (env["data"] / C1).exists()
+    assert os.environ["GAKUMAS_MASTER_DIR"] == str(env["data"])  # 试开时改的环境变量还原了
+
+
+def test_local_hashes_of_old_db_are_cached(env, monkeypatch):
+    cat = make_catalog(env["tmp"] / "old" / C1 / "catalog.sqlite", C1, base_tables())  # 旧库：没记表哈希
+    n = {"compute": 0}
+    real = master_update.compute_all
+
+    def counting(db):
+        n["compute"] += 1
+        return real(db)
+
+    monkeypatch.setattr(master_update, "compute_all", counting)
+    first = master_update.local_hashes(cat)
+    assert master_update.local_hashes(cat) == first and n["compute"] == 1
+    assert (env["home"] / "master" / "local-hashes.json").is_file()
+    # 库文件变了（大小 / 修改时间）就重算
+    db = sqlite3.connect(cat)
+    db.execute("INSERT INTO metadata VALUES('x','y')")
+    db.commit()
+    db.close()
+    os.utime(cat, ns=(1, 1))
+    master_update.local_hashes(cat)
+    assert n["compute"] == 2
+    # 库里记着哈希的不算、不缓存
+    new = make_catalog(env["tmp"] / "new" / C1 / "catalog.sqlite", C1, base_tables(), hashes=True)
+    master_update.local_hashes(new)
+    assert n["compute"] == 2
+
+
+def test_check_cache_depends_on_app_version_and_schedule(env, monkeypatch):
+    publish(env["www"], env["src"], C1)
+    monkeypatch.setenv("HIRO_APP_VERSION", "0.1.1-rc.9")
+    r = master_update.check()
+    assert r["blocked"]["code"] == "needs_app"
+    assert master_update.check(cached=True)["cached"] is True
+    # 程序更新了：不用「要新程序」的旧结论
+    monkeypatch.setenv("HIRO_APP_VERSION", "9.0.0")
+    r = master_update.check(cached=True)
+    assert r["cached"] is False and r["can_update"] is True
+    # 日程依赖的表变了（程序更新带来的）：同样重查
+    monkeypatch.setattr(master_update, "program_tables", lambda: {"Produce": "f" * 64})
+    r = master_update.check(cached=True)
+    assert r["cached"] is False and r["blocked"]["code"] == "needs_app"
+
+
+def test_check_app_version_against_requirement(tmp_path):
+    mygo = tmp_path / "mygo.json"
+    mygo.write_text(json.dumps({"version": "0.0.1"}), encoding="utf-8")
+    assert version.check_app(mygo) is not None and version.main(["--check-app", str(mygo)]) == 1
+    mygo.write_text(json.dumps({"version": "99.0.0"}), encoding="utf-8")
+    assert version.check_app(mygo) is None and version.main(["--check-app", str(mygo)]) == 0
+    assert version.check_app(tmp_path / "missing.json") is not None
+    # 发版时（desktop-v* 标签）CI 要跑这条核对
+    wf = (ROOT / ".github" / "workflows" / "desktop.yml").read_text(encoding="utf-8")
+    assert "python3 -m hiro.version --check-app app/mygo.json" in wf
+
+
+def test_release_state(tmp_path):
+    out = tmp_path / "dist"
+    make_catalog(tmp_path / "m" / C1 / "catalog.sqlite", C1, base_tables())
+    mf = pack_master.pack(C1, out, master_root=tmp_path / "m")
+    files = {p.name: p.stat().st_size for p in out.iterdir() if p.name != "manifest.json"}
+    assert pack_master.release_state(None, {}) == "new"
+    assert pack_master.release_state(mf, {**files, "manifest.json": 1}) == "done"
+    # 整库没传完：从头来
+    assert pack_master.release_state(mf, {k: v for k, v in files.items() if k != mf["full"]["asset"]}) == "new"
+    assert pack_master.release_state(mf, {**files, mf["full"]["asset"]: 3}) == "new"
+    # 按表文件缺一个 / 大小不对：补传
+    one = mf["tables"]["Produce"]["asset"]
+    assert pack_master.release_state(mf, {k: v for k, v in files.items() if k != one}) == "supplement"
+    assert pack_master.release_state(mf, {**files, one: 1}) == "supplement"
+    # 只有 #209 整库字段（没有按表文件）、版本要求变了：补传
+    old = {k: mf[k] for k in ("schema", "commit", "file", "sha256", "bytes")}
+    assert pack_master.release_state(old, files) == "supplement"
+    assert pack_master.release_state({**mf, "requires": {"hiro": ">=0.0.1"}}, files) == "supplement"
+    # 命令行
+    (tmp_path / "assets.json").write_text(json.dumps(files), encoding="utf-8")
+    assert (
+        pack_master.main(["--release-state", str(out / "manifest.json"), "--assets", str(tmp_path / "assets.json")])
+        == 0
+    )

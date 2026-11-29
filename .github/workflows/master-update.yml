@@ -6,6 +6,8 @@
 # 主数据版本合入 main（或手动触发）时 publish-prebuilt 发数据包 Release master-<提交 12 位>：整库 catalog.sqlite.gz（#209）、
 # 每张表一个 t.<表名>.<sha16>.jsonl.gz、manifest.json（初星助手按表更新用，hiro data update），再更新固定 Release master-latest
 # 里的 master-latest.json 指针。已发过整库、还没有按表文件的 Release（比如 master-928da0de7285）只补传按表文件和新 manifest。
+# manifest.json 总是最后单独上传；「发到哪一步」由 pack_master.py --release-state 逐个核对清单里的文件在不在、大小对不对，
+# 上次传到一半（runner 挂了、被限流）时重跑会接着补，指针只在核对通过后才更新。
 #
 # 两份主数据各跑一遍是因为：CI 平时不下载主数据，依赖主数据的用例在 test.yml 里都跳过；
 # 带着主数据跑时有几条用例本来就不过（要本机 Rust 引擎等），只比「升级后新增的失败」，不被这些挡住。
@@ -58,27 +60,18 @@ jobs:
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           mkdir -p "$RUNNER_TEMP/old"
-          if ! gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            state=new
-          elif ! gh release download "$tag" -R "$GITHUB_REPOSITORY" -p manifest.json -D "$RUNNER_TEMP/old" --clobber; then
-            echo "Release $tag 里没有 manifest.json，不知道整库是哪一份，先人工处理"; exit 1
-          elif python - "$RUNNER_TEMP/old/manifest.json" <<'EOF'
-          import json
-          import sys
-
-          sys.path[:0] = ["vendor/gakumas-player", "src"]
-          from gakumas_exam.tables import TABLE_FORMAT
-          from hiro.version import MASTER_REQUIRES_HIRO
-
-          m = json.load(open(sys.argv[1], encoding="utf-8"))
-          ok = m.get("tables") and m.get("tables_format") == TABLE_FORMAT and (m.get("requires") or {}).get("hiro") == MASTER_REQUIRES_HIRO
-          sys.exit(0 if ok else 1)
-          EOF
-          then
-            state=done
+          echo '{}' > "$RUNNER_TEMP/old/assets.json"
+          if gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            gh release view "$tag" -R "$GITHUB_REPOSITORY" --json assets \
+              --jq '[.assets[] | {(.name): .size}] | add // {}' > "$RUNNER_TEMP/old/assets.json"
+            if jq -e 'has("manifest.json")' "$RUNNER_TEMP/old/assets.json" >/dev/null; then
+              gh release download "$tag" -R "$GITHUB_REPOSITORY" -p manifest.json -D "$RUNNER_TEMP/old" --clobber
+            fi
           else
-            state=supplement
+            echo "exists=false" >> "$GITHUB_OUTPUT"
           fi
+          state=$(python tools/assets/pack_master.py --release-state "$RUNNER_TEMP/old/manifest.json" --assets "$RUNNER_TEMP/old/assets.json")
           echo "数据包 $tag：$state"
           echo "state=$state" >> "$GITHUB_OUTPUT"
       - name: 构建主数据（新版本：从 YAML 建库）
@@ -109,23 +102,22 @@ jobs:
           if [ "$STATE" = supplement ]; then extra=(--existing-manifest "$RUNNER_TEMP/old/manifest.json"); fi
           python tools/assets/pack_master.py --commit "$COMMIT" --out "$RUNNER_TEMP/master-dist" --committed-at "$committed_at" "${extra[@]}"
           echo "共 $(find "$RUNNER_TEMP/master-dist" -type f | wc -l) 个文件"
-      - name: 发布 master-<commit12>
-        if: steps.check.outputs.state == 'new'
+      - name: 上传（manifest.json 最后单独传）
+        if: steps.check.outputs.state != 'done'
         env:
           GH_TOKEN: ${{ github.token }}
           COMMIT: ${{ steps.check.outputs.commit }}
           TAG: ${{ steps.check.outputs.tag }}
+          EXISTS: ${{ steps.check.outputs.exists }}
         run: |
-          gh release create "$TAG" -R "$GITHUB_REPOSITORY" --latest=false \
-            --title "模拟器主数据预构建包（gakumasu-diff ${COMMIT:0:7}）" \
-            --notes "由 vertesan/gakumasu-diff@${COMMIT} 构建：catalog.sqlite.gz（整库，约 38 MB，安装脚本免 YAML 快速下载）、t.*.jsonl.gz（每张表一个，初星助手按表更新只下载变了的）、manifest.json（清单与 SHA256）。" \
-            "$RUNNER_TEMP/master-dist/"*
-      - name: 补传按表文件和新 manifest
-        if: steps.check.outputs.state == 'supplement'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.check.outputs.tag }}
-        run: gh release upload "$TAG" -R "$GITHUB_REPOSITORY" --clobber "$RUNNER_TEMP/master-dist/"*
+          if [ "$EXISTS" != true ]; then
+            gh release create "$TAG" -R "$GITHUB_REPOSITORY" --latest=false \
+              --title "模拟器主数据预构建包（gakumasu-diff ${COMMIT:0:7}）" \
+              --notes "由 vertesan/gakumasu-diff@${COMMIT} 构建：catalog.sqlite.gz（整库，约 38 MB，安装脚本免 YAML 快速下载）、t.*.jsonl.gz（每张表一个，初星助手按表更新只下载变了的）、manifest.json（清单与 SHA256）。"
+          fi
+          find "$RUNNER_TEMP/master-dist" -maxdepth 1 -type f ! -name manifest.json -print0 \
+            | xargs -0 gh release upload "$TAG" -R "$GITHUB_REPOSITORY" --clobber
+          gh release upload "$TAG" -R "$GITHUB_REPOSITORY" --clobber "$RUNNER_TEMP/master-dist/manifest.json"
       - name: 更新最新版本指针 master-latest
         # 手动在别的分支上触发时只发 Release，不动指针
         if: github.ref == 'refs/heads/main'
@@ -134,6 +126,13 @@ jobs:
           COMMIT: ${{ steps.check.outputs.commit }}
           TAG: ${{ steps.check.outputs.tag }}
         run: |
+          # 指针只指向核对过的 Release：清单列的文件都在、大小对得上
+          mkdir -p "$RUNNER_TEMP/now"
+          gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json assets \
+            --jq '[.assets[] | {(.name): .size}] | add // {}' > "$RUNNER_TEMP/now/assets.json"
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p manifest.json -D "$RUNNER_TEMP/now" --clobber
+          state=$(python tools/assets/pack_master.py --release-state "$RUNNER_TEMP/now/manifest.json" --assets "$RUNNER_TEMP/now/assets.json")
+          if [ "$state" != done ]; then echo "Release $TAG 核对没过（$state），不更新指针"; exit 1; fi
           url="https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/manifest.json"
           python tools/assets/pack_master.py --commit "$COMMIT" --latest "$RUNNER_TEMP/latest/master-latest.json" --manifest-url "$url"
           if ! gh release view master-latest -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then

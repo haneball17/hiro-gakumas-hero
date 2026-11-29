@@ -5,6 +5,10 @@
   full（整库 catalog.sqlite.gz，#209 那个文件）、requires.hiro；
 - t.<表名>.<sha16>.jsonl.gz：一张表的全部记录（格式和哈希见 gakumas_exam.tables）；
 - 固定 Release master-latest 里的 master-latest.json：{"commit", "manifest_url", "published_at"}。
+  只用它的 commit：清单地址按下载地址和提交号自己拼（manifest_url 只给人看），不跟着指针去别的主机。
+
+清单里的提交号、表名、文件名都先按固定格式校验（提交号 40 位十六进制、按表文件 t.<表名>.<哈希前 16 位>.jsonl.gz、
+整库 master-<提交 12 位>.sqlite.gz），对不上整份拒绝，不拼进本机路径；下载超过清单写的大小就中止。
 
 下载地址缺省是本仓库的 GitHub Release，环境变量 HIRO_MASTER_URL 可以换（本机 HTTP 服务、以后的镜像；file:// 也行）。
 
@@ -12,6 +16,8 @@
     current.json          {"commit", "database", "game_db", "manifest_sha256", "previous"}
     <提交>/catalog.sqlite  <提交>/game.db  <提交>/manifest.json
     last-check.json       上次检查的结果（一天最多查一次用）
+    local-hashes.json     旧库（没记表哈希）当场算出来的各表哈希，按库文件的路径、大小、修改时间缓存
+    <提交>/.hiro-data-update  这个版本目录是更新建的（清理旧版本只删带它的，使用者自己放的快照不动）
 新版本在自己的目录里组装、校验、生成 game.db，全部成功才替换 current.json；任何一步失败删掉半成品，当前版本原样可用。
 """
 
@@ -22,6 +28,7 @@ import gzip
 import hashlib
 import json
 import os
+import re
 import shutil
 import sqlite3
 import time
@@ -38,8 +45,10 @@ from hiro.state import master_dir
 # 引擎目录由 hiro.sim 在运行时加进 sys.path，静态检查找不到
 from gakumas_exam.tables import (  # pyright: ignore[reportMissingImports]
     TABLE_FORMAT,
+    compute_all,
     decode_line,
     digest_lines,
+    stored_hashes,
     table_digest,
     table_hashes,
     table_names,
@@ -54,6 +63,11 @@ FULL_RATIO = 0.5  # 要下载的表合计超过整库压缩包的这个比例，
 CHECK_INTERVAL_S = 24 * 3600  # 自动检查一天最多一次
 EMPTY_SHA = hashlib.sha256(b"").hexdigest()
 NEEDS_APP = "这次游戏数据要新版初星助手：到设置 →「版本与更新」先更新程序"
+MARKER = ".hiro-data-update"  # 版本目录里有它 = 更新建的，清理时可以删
+
+_HEX40 = re.compile(r"[0-9a-f]{40}")
+_HEX64 = re.compile(r"[0-9a-f]{64}")
+_TABLE = re.compile(r"[A-Za-z0-9_]+")
 
 Progress = Callable[[dict], None]
 
@@ -99,23 +113,35 @@ def fetch_json(url: str, timeout: float = 20) -> dict:
     return data
 
 
-def _download(url: str, dst: Path, timeout: float = 120) -> None:
+class _Oversize(Exception):
+    """下载的内容比清单写的大（中止，不写完）。"""
+
+
+def _download(url: str, dst: Path, timeout: float = 120, max_bytes: int | None = None) -> None:
     part = dst.with_name(dst.name + ".part")
     try:
         with _open(url, timeout) as r, part.open("wb") as f:
-            shutil.copyfileobj(r, f, length=1 << 20)
+            got = 0
+            while chunk := r.read(1 << 20):
+                got += len(chunk)
+                if max_bytes is not None and got > max_bytes:
+                    raise _Oversize(f"比清单写的 {max_bytes} 字节大")
+                f.write(chunk)
         part.replace(dst)
     except BaseException:
         part.unlink(missing_ok=True)
         raise
 
 
-def _fetch_verified(url: str, dst: Path, check: Callable[[Path], str | None]) -> None:
-    """下载并校验（check 返回错误说明或 None）；网络错误或校验不对重试一次，再不对就失败。"""
+def _fetch_verified(url: str, dst: Path, check: Callable[[Path], str | None], max_bytes: int | None = None) -> None:
+    """下载并校验（check 返回错误说明或 None）；网络错误、超出大小或校验不对重试一次，再不对就失败。"""
     last = ""
     for _ in range(2):
         try:
-            _download(url, dst)
+            _download(url, dst, max_bytes=max_bytes)
+        except _Oversize as e:
+            last = f"下载中止：{e}"
+            continue
         except (urllib.error.URLError, OSError) as e:
             last = f"下载失败：{e}"
             continue
@@ -130,13 +156,57 @@ def _fetch_verified(url: str, dst: Path, check: Callable[[Path], str | None]) ->
 # ------------------------------------------------------------------ 清单
 
 
+def is_commit(value: object) -> bool:
+    """40 位小写十六进制提交号（会拼进本机路径，别的写法一律不认）。"""
+    return isinstance(value, str) and _HEX40.fullmatch(value) is not None
+
+
 def load_latest(base: str | None = None) -> dict:
     lt = fetch_json(latest_url(base))
-    commit = str(lt.get("commit") or "")
-    if len(commit) != 40:
-        raise UpdateError("bad_manifest", "最新版本指针里没有提交号")
-    lt.setdefault("manifest_url", manifest_url_for(commit, base))
+    commit = lt.get("commit")
+    if not is_commit(commit):
+        raise UpdateError("bad_manifest", "最新版本指针里的提交号不对")
+    # 清单地址自己按下载地址拼，不跟着指针里的 manifest_url 去别处
+    lt["manifest_url"] = manifest_url_for(str(commit), base)
     return lt
+
+
+def _bad(why: str) -> UpdateError:
+    return UpdateError("bad_manifest", f"数据包清单不对：{why}", "等发布流程修好后再试")
+
+
+def _size(v: object) -> int | None:
+    return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else None
+
+
+def _validate_manifest(mf: dict) -> None:
+    """提交号、表名、文件名、哈希、大小都按固定格式查一遍：文件名会拼进本机路径，提交号会当目录名。"""
+    commit = mf.get("commit")
+    if not is_commit(commit):
+        raise _bad("提交号不是 40 位十六进制")
+    commit = str(commit)
+    snap = mf.get("snapshot")
+    if not isinstance(snap, dict) or snap.get("commit") != commit:
+        raise _bad("snapshot 里的提交号和清单不一致")
+    for t, e in mf["tables"].items():
+        if not isinstance(t, str) or _TABLE.fullmatch(t) is None:
+            raise _bad(f"表名 {t!r} 不对")
+        if not isinstance(e, dict):
+            raise _bad(f"表 {t} 的条目不对")
+        sha = e.get("sha256")
+        if not isinstance(sha, str) or _HEX64.fullmatch(sha) is None:
+            raise _bad(f"表 {t} 的哈希不对")
+        if e.get("asset") != f"t.{t}.{sha[:16]}.jsonl.gz":
+            raise _bad(f"表 {t} 的文件名 {e.get('asset')!r} 不对")
+        if _size(e.get("gz_bytes")) is None:
+            raise _bad(f"表 {t} 没写文件大小")
+    full = mf["full"]
+    if full.get("asset") != f"master-{commit[:12]}.sqlite.gz":
+        raise _bad(f"整库文件名 {full.get('asset')!r} 不对")
+    if not isinstance(full.get("sha256"), str) or _HEX64.fullmatch(full["sha256"]) is None:
+        raise _bad("整库的哈希不对")
+    if not _size(full.get("bytes")):
+        raise _bad("整库没写文件大小")
 
 
 def load_manifest(url: str) -> dict:
@@ -147,6 +217,7 @@ def load_manifest(url: str) -> dict:
         raise UpdateError("bad_manifest", "这一版数据包还没有按表文件", "等发布流程补传后再试")
     if int(mf.get("tables_format") or TABLE_FORMAT) != TABLE_FORMAT:
         raise UpdateError("bad_manifest", "数据包的表格式和本机程序不一致", NEEDS_APP)
+    _validate_manifest(mf)
     mf["_url"] = url
     return mf
 
@@ -269,14 +340,33 @@ def blocked_reason(mf: dict, *, check_job: bool = True) -> dict | None:
     return None
 
 
+def _hash_cache_path() -> Path:
+    from hiro.cli.home import hiro_home
+
+    return hiro_home() / "master" / "local-hashes.json"
+
+
 def local_hashes(cat: Path | None) -> dict[str, str] | None:
+    """本机库的各表哈希。库里记着就直接用；旧库没记时当场算（全库约 6 秒），算完按库文件的路径、大小、修改时间缓存，
+    下次检查不再重算（不写回库里：开发环境的库有整库哈希校验）。"""
     if cat is None:
         return None
+    st = cat.stat()
+    key = {"path": str(cat.resolve()), "size": st.st_size, "mtime_ns": st.st_mtime_ns}
     db = _ro(cat)
     try:
-        return table_hashes(db)
+        stored = stored_hashes(db)
+        if stored is not None:
+            return stored
+        cached = _read_json(_hash_cache_path())
+        if cached and cached.get("key") == key and isinstance(cached.get("hashes"), dict):
+            return cached["hashes"]
+        got = compute_all(db)
     finally:
         db.close()
+    with contextlib.suppress(OSError):
+        _write_json_atomic(_hash_cache_path(), {"key": key, "hashes": got})
+    return got
 
 
 def plan(mf: dict, have: dict[str, str] | None, *, full: bool = False) -> dict:
@@ -306,14 +396,27 @@ def _last_check_path() -> Path:
     return hiro_home() / "master" / "last-check.json"
 
 
+def _check_key(st: dict) -> dict:
+    """缓存的检查结果只在这几样都没变时用：当前数据版本、程序版本、日程依赖的表（程序更新后要重新判断）。"""
+    from hiro import version
+
+    tables = json.dumps(program_tables(), sort_keys=True).encode()
+    return {
+        "for_commit": st["commit"],
+        "for_app": version.system_version(),
+        "for_schedule": hashlib.sha256(tables).hexdigest(),
+    }
+
+
 def check(*, cached: bool = False, base: str | None = None) -> dict:
     """有没有新版本、要变几张表、下载多少字节、能不能更新。不下载表数据。cached=True 时一天内查过就用上次的结果。"""
     st = status()
+    key = _check_key(st)
     last = _read_json(_last_check_path()) if cached else None
     if (
         last
         and time.time() - float(last.get("checked_at") or 0) < CHECK_INTERVAL_S
-        and last.get("for_commit") == st["commit"]
+        and all(last.get(k) == v for k, v in key.items())
     ):
         res = dict(last["result"])
         res["current"] = st
@@ -341,9 +444,7 @@ def check(*, cached: bool = False, base: str | None = None) -> dict:
     res["checked_at"] = time.time()
     try:
         cache = {k: v for k, v in res.items() if k != "current"}
-        _write_json_atomic(
-            _last_check_path(), {"checked_at": res["checked_at"], "for_commit": st["commit"], "result": cache}
-        )
+        _write_json_atomic(_last_check_path(), {"checked_at": res["checked_at"], **key, "result": cache})
     except OSError:
         pass
     res["cached"] = False
@@ -435,6 +536,14 @@ def _verify_all(db: sqlite3.Connection, mf: dict) -> None:
             raise UpdateError("verify", f"表 {t} 组装后哈希不对：{got[:12]} ≠ {want[t][:12]}")
 
 
+def _inside(directory: Path, name: str) -> Path:
+    """directory 下的文件 name；名字带路径、跑出目录就拒绝（清单已按格式校验过，这里再兜一次）。"""
+    p = directory / name
+    if p.resolve().parent != directory.resolve():
+        raise _bad(f"文件名 {name!r} 不对")
+    return p
+
+
 def _assemble_tables(mf: dict, pl: dict, old: Path | None, dst: Path, dl: Path, say: Progress) -> None:
     tables = mf["tables"]
     changed = pl["changed"]
@@ -443,8 +552,8 @@ def _assemble_tables(mf: dict, pl: dict, old: Path | None, dst: Path, dl: Path, 
 
     def one(t: str) -> str:
         e = tables[t]
-        p = dl / e["asset"]
-        _fetch_verified(asset_url(mf["_url"], e["asset"]), p, _check_table_file(e["sha256"]))
+        p = _inside(dl, e["asset"])
+        _fetch_verified(asset_url(mf["_url"], e["asset"]), p, _check_table_file(e["sha256"]), max_bytes=e["gz_bytes"])
         files[t] = p
         return t
 
@@ -503,7 +612,7 @@ def _assemble_tables(mf: dict, pl: dict, old: Path | None, dst: Path, dl: Path, 
 def _assemble_full(mf: dict, dst: Path, dl: Path, say: Progress) -> None:
     full = mf["full"]
     dl.mkdir(parents=True, exist_ok=True)
-    gz = dl / str(full["asset"])
+    gz = _inside(dl, str(full["asset"]))
 
     def check(p: Path) -> str | None:
         h = hashlib.sha256()
@@ -520,7 +629,7 @@ def _assemble_full(mf: dict, dst: Path, dl: Path, say: Progress) -> None:
             "text": f"下载整库（约 {int(full.get('bytes') or 0) / (1 << 20):.1f} MB）",
         }
     )
-    _fetch_verified(asset_url(mf["_url"], str(full["asset"])), gz, check)
+    _fetch_verified(asset_url(mf["_url"], str(full["asset"])), gz, check, max_bytes=int(full["bytes"]))
     say({"stage": "download", "done": 1, "total": 1, "text": "下载整库完成"})
     say({"stage": "assemble", "text": "解压主数据"})
     with gzip.open(gz, "rb") as src, dst.open("wb") as out:
@@ -551,13 +660,46 @@ def _switch(root: Path, commit: str, mf_sha: str, previous: str | None) -> None:
 
 
 def _cleanup(root: Path, keep: set[str]) -> list[str]:
-    """删掉当前版和上一版以外的版本目录。"""
+    """删掉当前版和上一版以外、由更新建的版本目录（带 MARKER 的）。使用者自己放进来的快照（比如对账旧对局用的）不动。"""
     removed = []
     for d in root.iterdir():
-        if d.is_dir() and len(d.name) == 40 and d.name not in keep:
+        if d.is_dir() and is_commit(d.name) and d.name not in keep and (d / MARKER).is_file():
             shutil.rmtree(d, ignore_errors=True)
             removed.append(d.name)
     return removed
+
+
+def _smoke_open(target: Path, commit: str) -> None:
+    """切换前用引擎真的打开一次新库（和以后读它的路一样：current.json → catalog.sqlite → 提交号对得上），
+    再核一遍日程依赖的表。打不开就不切。临时指针放在 target/.smoke，用完删掉。"""
+    from gakumas_exam.catalog import Catalog  # pyright: ignore[reportMissingImports]
+    from gakumas_exam.errors import Unsupported  # pyright: ignore[reportMissingImports]
+
+    stage = target / ".smoke"
+    stage.mkdir(exist_ok=True)
+    _write_json_atomic(stage / "current.json", {"commit": commit, "database": "../catalog.sqlite"})
+    saved = {k: os.environ.get(k) for k in ("GAKUMAS_MASTER_DIR", "GAKUMAS_MASTER_COMMIT")}
+    os.environ["GAKUMAS_MASTER_DIR"] = str(stage.resolve())
+    os.environ.pop("GAKUMAS_MASTER_COMMIT", None)
+    try:
+        cat = Catalog()
+        try:
+            want = program_tables()
+            got = cat.table_hashes(list(want))
+        finally:
+            cat.db.close()
+        bad = sorted(t for t in want if got.get(t) != want[t])
+        if bad:
+            raise UpdateError("verify", f"新库里日程用到的表 {bad[0]} 和程序记的不一致")
+    except (Unsupported, sqlite3.Error, OSError, ValueError, KeyError, TypeError) as e:
+        raise UpdateError("verify", f"引擎打不开新库：{e}", "当前数据照常可用，稍后重试") from e
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        shutil.rmtree(stage, ignore_errors=True)
 
 
 def _usable(cat: Path, mf: dict) -> bool:
@@ -587,8 +729,8 @@ def update(
     if loc.writable is None:
         e = _dev_block()
         raise UpdateError(e["code"], e["message"], e["hint"])
-    if commit and len(commit) != 40:
-        raise UpdateError("bad_args", "--commit 要 40 位提交号")
+    if commit and not is_commit(commit):
+        raise UpdateError("bad_args", "--commit 要 40 位小写十六进制提交号")
     ensure_home()
     root = loc.writable
     root.mkdir(parents=True, exist_ok=True)
@@ -623,6 +765,8 @@ def _update_locked(root: Path, loc, commit: str | None, full: bool, say: Progres
     target = root / commit
     created = not target.exists()
     target.mkdir(parents=True, exist_ok=True)
+    if created:
+        (target / MARKER).write_text("由 hiro data update 建，可以删\n", encoding="utf-8")
     cat = target / "catalog.sqlite"
     building = target / "catalog.sqlite.building"
     dl = target / ".download"
@@ -648,6 +792,8 @@ def _update_locked(root: Path, loc, commit: str | None, full: bool, say: Progres
         (target / "manifest.json").write_bytes(mf_bytes + b"\n")
         say({"stage": "game_db", "text": "重建主数据库"})
         master_db.build(cat, target / "game.db")
+        say({"stage": "verify", "text": "用引擎打开新库试一次"})
+        _smoke_open(target, commit)
         if (job := live_job()) is not None:  # 下载期间开了局：先不切，下次直接用组装好的
             raise UpdateError("job_running", "正在打局，打完再更新", job.get("summary", ""))
         previous = old_commit if old_cat is not None and old_cat.parent.parent == root else None

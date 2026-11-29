@@ -31,6 +31,10 @@ jobs:
         with:
           go-version-file: app/go.mod
           cache-dependency-path: app/go.sum
+      - name: 版本满足游戏数据的版本要求（发版时查：不满足的安装包会拒绝自己的数据更新）
+        if: startsWith(github.ref, 'refs/tags/desktop-v')
+        working-directory: .
+        run: PYTHONPATH=src python3 -m hiro.version --check-app app/mygo.json
       - run: go vet ./...
       - run: go test ./...
 

@@ -237,11 +237,20 @@ func (s *S) dataSection(c *ui.Context, h plugin.Host) {
 	}
 }
 
-// dataFooter 是侧栏底部的一行提示：有新的游戏数据时出现，点了打开运行环境页。
+// footerWorthy 是侧栏底部该不该提示：有新数据、而且现在能更新或打完局就能更新。
+// 要新程序、开发环境这类在这里更新不了的不提示（点进去也没有「更新」，提示一直清不掉）。
+func (ck *dataCheck) footerWorthy() bool {
+	if ck == nil || !ck.UpdateAvailable {
+		return false
+	}
+	return ck.CanUpdate || (ck.Blocked != nil && ck.Blocked.Code == "job_running")
+}
+
+// dataFooter 是侧栏底部的一行提示：有新的游戏数据（而且能更新）时出现，点了打开运行环境页。
 func (s *S) dataFooter(c *ui.Context, h plugin.Host) {
 	s.autoCheckData(h)
 	ck := s.data.check
-	if ck == nil || !ck.UpdateAvailable || s.data.updating {
+	if !ck.footerWorthy() || s.data.updating {
 		return
 	}
 	text := "有新的游戏数据"
