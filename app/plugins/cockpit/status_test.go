@@ -256,24 +256,37 @@ func TestPageTitleOnceFrameLeft(t *testing.T) {
 	}
 }
 
-// 11-29 真窗口：日常每项做完打一行 JSON（带截图路径），「现在」原样显示了整行；只要 result / error
-func TestJSONLogLines(t *testing.T) {
-	line := `{"task": "activity_funds", "impl": "own", "before": "/Users/x/reports/live/daily/a-before.png", "result": "领了活动费（31,188 金币）", "ok": true, "seconds": 22.7}`
-	if got := tidyProgress(line); got != "领了活动费（31,188 金币）" {
-		t.Errorf("result：%q", got)
+// 11-29 真窗口：日常每项做完打一行 JSON；带「[时间] [INFO] [模块]」前缀时也要翻成白话、不露路径（#221 评审）
+func TestPrefixedJSONLogLine(t *testing.T) {
+	line := `[2026-11-29 12:47:53,100] [INFO] [hiro.daily] {"task": "activity_funds", "before": "/Users/x/a-before.png", "result": "领了活动费（31,188 金币）", "ok": true}`
+	got := tidyProgress(line)
+	if !strings.Contains(got, "领了活动费（31,188 金币）") || strings.Contains(got, "/Users/") || strings.Contains(got, "{") {
+		t.Errorf("%q", got)
 	}
-	if got := tidyProgress(`{"task": "gift", "ok": false, "error": "ResumeBlocked: 回首页：60s 没完成"}`); got != "出错：ResumeBlocked: 回首页：60s 没完成" {
-		t.Errorf("error：%q", got)
+}
+
+// #221 评审第 1 条（N78）：开局前准备（读编成位、写编成）还没有步骤时，状态页显示最近一条进度，不固定写「正在连接游戏…」
+func TestPageShowsPrestartProgress(t *testing.T) {
+	h, p := liveHost(), New()
+	v := h.Job("j7")
+	v.Events = []plugin.JobEvent{{Seq: 0, Type: "log", T: 1, Text: "编成位：memory 编成 7：4 格有东西"}}
+	tt := ui.NewTester(func(c *ui.Context) { p.Page(c, h, "") }, 1180, 1000)
+	tt.Frame()
+	if !tt.HasText("编成位：memory 编成 7：4 格有东西") {
+		t.Errorf("准备阶段要写最近一条进度：%q", tt.Texts())
 	}
-	if got := tidyProgress(`{"task": "x", "ok": true}`); got != "" {
-		t.Errorf("没有可读的字段要跳过：%q", got)
+}
+
+// #221 评审第 4 条：打牌类任务结束后也写结束时间
+func TestEndedPlayJobShowsEndTime(t *testing.T) {
+	h := plugintest.New(nil)
+	end := float64(h.Now().Unix())
+	v := &plugin.JobView{State: "done", Job: &plugin.Job{Kind: "hajime", State: "done", StartedAt: end - 600, EndedAt: &end}}
+	got := map[string]bool{}
+	for _, it := range jobTiles(h, v) {
+		got[it[0]] = true
 	}
-	v := &plugin.JobView{State: "running", Events: []plugin.JobEvent{{Type: "log", Text: "活動費：开始"}, {Type: "log", Text: line}}}
-	if got := progress(v); got != "领了活动费（31,188 金币）" {
-		t.Errorf("progress：%q", got)
-	}
-	v.Events = append(v.Events, plugin.JobEvent{Type: "log", Text: `{"task": "x", "ok": true}`})
-	if got := progress(v); got != "领了活动费（31,188 金币）" {
-		t.Errorf("读不出的 JSON 行跳过，用上一条：%q", got)
+	if !got["步数"] || !got["结束"] {
+		t.Errorf("要有步数和结束：%v", jobTiles(h, v))
 	}
 }

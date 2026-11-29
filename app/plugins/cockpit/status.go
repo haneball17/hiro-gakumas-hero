@@ -456,8 +456,12 @@ func nowBlock(c *ui.Context, v *plugin.JobView, wide bool) {
 			return
 		}
 		steps := v.Steps()
-		if len(steps) == 0 {
-			ui.Text(c, "正在连接游戏…").FontSize(15).FontWeight(600).TextColor(kit.Ink)
+		if len(steps) == 0 { // 开局前准备（读编成位、写编成）：写最近一条进度，没有日志时才是「正在连接游戏…」（N78）
+			main, note := progressParts(progress(v))
+			ui.Text(c, main).FontSize(15).FontWeight(600).TextColor(kit.Ink).Wrap()
+			if note != "" {
+				ui.Text(c, note).FontSize(kit.FNote).TextColor(kit.Ink3).Wrap()
+			}
 			return
 		}
 		e := steps[len(steps)-1]
@@ -525,10 +529,10 @@ func jobTiles(h plugin.Host, v *plugin.JobView) [][2]string {
 	if v != nil && v.Job != nil && v.Job.StartedAt > 0 {
 		out = append(out, [2]string{"开始", labels.Clock(v.Job.StartedAt)})
 	}
-	switch {
-	case plays(v):
+	if plays(v) {
 		out = append(out, [2]string{"步数", fmt.Sprint(len(v.Steps()))})
-	case v != nil && v.Job != nil && v.Job.EndedAt != nil:
+	}
+	if v != nil && v.Job != nil && v.Job.EndedAt != nil && !v.Live() {
 		out = append(out, [2]string{"结束", labels.Clock(*v.Job.EndedAt)})
 	}
 	return out

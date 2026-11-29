@@ -170,11 +170,6 @@ step = {"seq": 1, "observation": {"page": {"name": "SELFTEST"}},
         "decision": {"action": {"kind": "Wait"}, "reason": "自检：不碰游戏", "source": "rule", "decider": "selftest"},
         "notes": []}
 open(os.path.join(trace, "steps.jsonl"), "a", encoding="utf-8").write(json.dumps(step, ensure_ascii=False) + "\n")
-live = os.environ.get("HIRO_LIVE_DIR")  # 设备层的实时画面（hiro.devices.base.live_tap）：自检不连游戏，照样写一张
-if live:
-    os.makedirs(live, exist_ok=True)
-    open(os.path.join(live, "live-0000000000001-0.jpg"), "wb").write(open(os.path.join(trace, "frames", "00001.jpg"), "rb").read())
-    open(os.path.join(live, "live.jsonl"), "a").write(json.dumps({"t": time.time() + 1, "file": "live-0000000000001-0.jpg"}) + "\n")
 n = max(1, int(float(sys.argv[1]) * 5))
 i = 0
 while i < n:
@@ -183,6 +178,11 @@ while i < n:
     i += 1
     print(f"selftest {i}", flush=True)
     time.sleep(0.2)
+live = os.environ.get("HIRO_LIVE_DIR")  # 设备层的实时画面（hiro.devices.base.live_tap）：自检不连游戏，退出前一刻写一张（测收尾补发最后一帧）
+if live:
+    os.makedirs(live, exist_ok=True)
+    open(os.path.join(live, "live-0000000000001-0.jpg"), "wb").write(open(os.path.join(trace, "frames", "00001.jpg"), "rb").read())
+    open(os.path.join(live, "live.jsonl"), "a").write(json.dumps({"t": time.time() + 1, "file": "live-0000000000001-0.jpg"}) + "\n")
 """
 
 
@@ -950,7 +950,7 @@ class Job:
                 ev = step_event(rec, self.trace)
                 self.emit("step", ev.pop("text"), **ev)
 
-    def _read_frames(self) -> None:
+    def _read_frames(self, *, force: bool = False) -> None:
         """任务目录里的画面，最新一张发成 frame 事件（游戏运行现状的实时画面），最多 FRAME_EVERY 秒一条：
         frames/frames.jsonl 是初 / N.I.A 自己存的（画面变了才存，带页面名）；live/live.jsonl 是设备层按时存的（所有任务都有）。"""
         for name in ("frames", "live"):
@@ -963,7 +963,7 @@ class Job:
             if pend is None or float(rec.get("t") or 0) >= float(pend.get("t") or 0):
                 self._frame_pending = rec
         rec = self._frame_pending
-        if rec is None or time.time() - self._frame_at < FRAME_EVERY:
+        if rec is None or (not force and time.time() - self._frame_at < FRAME_EVERY):
             return
         path = Path(rec["path"])
         if path.is_file():
@@ -974,7 +974,8 @@ class Job:
     def _tail_trace(self) -> None:
         while self.proc and self.proc.poll() is None:
             self._read_steps()
-            self._read_frames()
+            with self._tail_lock:  # 收尾时 _pump 也会读画面
+                self._read_frames()
             time.sleep(TRACE_POLL)
 
     def _pump(self) -> None:
@@ -997,6 +998,8 @@ class Job:
                 awake.release()
         center_dmm_window()
         self._read_steps()  # 最后几步
+        with self._tail_lock:  # 最后一帧（出错现场）：不等节流，补读后直接发（#221 评审）
+            self._read_frames(force=True)
         self.flag.unlink(missing_ok=True)
         self.exit_code, self.ended_at = code, time.time()
         if self._on_exit:  # 扫描结果入库等收尾：在结束事件之前做完，跟事件流的客户端看到结束时信息库已经更新

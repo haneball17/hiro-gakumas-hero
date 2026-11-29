@@ -131,3 +131,12 @@ def test_live_frames_become_frame_events(run_cli, service):
     frames = [e for e in env["data"]["events"] if e["type"] == "frame"]
     assert frames, env["data"]["events"]
     assert frames[-1]["frame"].replace("\\", "/").endswith("/live/live-0000000000001-0.jpg")
+
+
+def test_short_job_still_sends_its_last_frame(run_cli, service):
+    """任务退出时补读画面、不等节流（#221 评审）：自检在退出前一刻才写画面，跟读线程来不及读，只能靠收尾补发。"""
+    _, env = start(run_cli, "selftest", "--seconds", "1")
+    job = env["data"]["job"]["id"]
+    wait_state(run_cli, {"done"})
+    _, env = run_cli("run", "events", "--job", job)
+    assert any(e["type"] == "frame" for e in env["data"]["events"]), env["data"]["events"]

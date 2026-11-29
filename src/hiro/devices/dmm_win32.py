@@ -178,10 +178,11 @@ class Win32:
 
 
 class DmmWin32Device:
+    """设备统一接口：DMM 版学マス（Windows，自己调 Win32）。"""
+
     # 截图时窗口最小化了就还原（任务要用）。只看一眼画面的（hiro game screen，游戏运行现状页没任务时）设 False：
     # 不动玩家的窗口，最小化时直接报「游戏窗口最小化了」（11-29 复审）
     restore_minimized = True
-    """设备统一接口：DMM 版学マス（Windows，自己调 Win32）。"""
 
     name = "dmm-win32"
 
