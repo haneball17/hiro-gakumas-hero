@@ -64,6 +64,8 @@ type Settings struct {
 	ErrorShotsOff bool   `json:"error_shots_off,omitempty"`
 	LogDays       string `json:"log_days,omitempty"`
 	StorageCap    string `json:"storage_cap,omitempty"`
+	// BetaUpdates：「检查更新」也看测试版（rc，GitHub 上的预发布）；缺省只收正式版（update.go）
+	BetaUpdates bool `json:"beta_updates,omitempty"`
 }
 
 // permLevels 是「操作权限」的四档（11-25 review，参考 dsh）。
@@ -117,6 +119,14 @@ type Deps struct {
 	RelaunchAdmin func() error
 	// Quit 关掉初星助手（「跑完关助手」用；关窗口时后台服务一起关）。nil = 不能关。
 	Quit func()
+	// AppUpdate 是界面本身的更新（mygo 签名自动更新，update.go）；nil 时设置页只写版本。
+	AppUpdate AppUpdater
+	// Runtime 读 Python 程序是哪来的（HIRO_HOME/src/.hiro-source.json）；nil 时不写「程序」版本。
+	Runtime func() RuntimeInfo
+	// MarkRuntimeUpgrade 在界面自己更新、重启之前记一笔；TakeRuntimeUpgrade 在下次打开时取走（有就返回 true），
+	// 取到了且运行环境和界面不一致，就自动「更新运行环境」。
+	MarkRuntimeUpgrade func()
+	TakeRuntimeUpgrade func() bool
 }
 
 var providerName = map[string]string{
@@ -182,6 +192,10 @@ type S struct {
 	tab       int
 	lastRoute string
 	storage   storageState // 「存储空间」页
+
+	// 程序更新（update.go）
+	upd    updState
+	opened time.Time
 }
 
 type doctorItem struct {
@@ -283,6 +297,7 @@ func (s *S) deviceContext() string {
 }
 
 func (s *S) footer(c *ui.Context, h plugin.Host) {
+	s.updateFooter(c, h)
 	if s.deviceOK == nil && !s.probing && s.probedAt.IsZero() && h.LiveJob() == "" {
 		s.Probe(h)
 	}
@@ -435,7 +450,10 @@ func (s *S) closeGameAfter(h plugin.Host, v *plugin.JobView) {
 func (s *S) Recheck(h plugin.Host) {
 	h.Go(func() func() {
 		st := s.d.BootStatus(context.Background())
-		return func() { s.boot, s.bootKnown = &st, true }
+		return func() {
+			s.boot, s.bootKnown = &st, true
+			s.resumeRuntimeUpgrade(h) // 界面刚自己更新过：接着把运行环境换成同版本
+		}
 	})
 }
 
@@ -1109,7 +1127,9 @@ func (s *S) panel(c *ui.Context, h plugin.Host, route string) {
 			s.d.StationPanel(c, h)
 		}
 	case 3:
-		ui.Text(c, "运行环境").FontSize(15).FontWeight(650).TextColor(kit.Ink)
+		ui.Text(c, "版本与更新").FontSize(15).FontWeight(650).TextColor(kit.Ink)
+		s.updateSection(c, h)
+		ui.Text(c, "运行环境").FontSize(15).FontWeight(650).TextColor(kit.Ink).Padding(10, 0, 0, 0)
 		if s.boot == nil {
 			s.boot = &BootStatus{}
 			s.Recheck(h)

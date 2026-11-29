@@ -57,7 +57,7 @@ func main() {
 	boot := &Bootstrap{Home: home, Hiro: hiro}
 	mygo.App.WhenReady(func() {
 		runner := &lateRunner{}
-		app := buildApp(appDeps{Home: home, Call: hiro.Call, Hiro: hiro, Assistant: assistant, Bootstrap: boot, Run: runner, Web: web, Quit: mygo.App.Quit})
+		app := buildApp(appDeps{Home: home, Call: hiro.Call, Hiro: hiro, Assistant: assistant, Bootstrap: boot, Run: runner, Web: web, Quit: mygo.App.Quit, Updater: &mygoUpdater{}})
 		win := mygo.NewWindow(mygo.WindowOptions{
 			Title:     AppName,
 			Width:     1280,

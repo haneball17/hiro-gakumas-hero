@@ -34,6 +34,12 @@ func loadSourceInfo(src string) (sourceInfo, bool) {
 	return si, true
 }
 
+// sourceIsLocal：HIRO_HOME/src 是本机换进去的代码（tools/desktop/local-update.sh 写 source=local）。
+func sourceIsLocal(home string) bool {
+	si, ok := loadSourceInfo(filepath.Join(home, "src"))
+	return ok && si.Source == "local"
+}
+
 // SourceBehind：装的源码是按某个版本标签下的（source=tag），而且不是这个安装包的版本 → 要换。
 // have 是装着的版本（去掉 desktop-v 前缀），want 是要下的标签。main（版本还没发时的退路）、ref（HIRO_REPO_REF）、
 // 以前 git clone 的旧安装（没有 .hiro-source.json）、没有版本号的开发构建都不提示。
@@ -278,6 +284,11 @@ func (b *Bootstrap) Upgrade(ctx context.Context, send func(Progress)) error {
 	}
 	e := b.env(ctx, true)
 	_, want, behind := SourceBehind(b.Home, e.Version)
+	if !behind && sourceIsLocal(b.Home) && e.Version != "" {
+		// 本机换进去的代码（tools/desktop/local-update.sh）：界面自己更新到发布版后要换回同版本的程序（11-29）。
+		// 平时不提示（behindText 只认 tag），只有设置页自动接着更新、或者玩家明确点了才走到这里
+		behind, want = true, "desktop-v"+strings.TrimPrefix(strings.TrimSpace(e.Version), "v")
+	}
 	if !behind {
 		return errNotBehind
 	}

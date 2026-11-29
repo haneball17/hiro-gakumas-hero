@@ -36,6 +36,8 @@ type appDeps struct {
 	Web *webPanels
 	// Quit 关掉整个程序（「跑完关助手」）；nil：测试里不接，侧栏不出这个开关。
 	Quit func()
+	// Updater 是界面本身的更新（mygo 自动更新）；nil：测试里不接，设置页只写版本。
+	Updater settings.AppUpdater
 }
 
 // buildApp 注册内置插件，搭出主界面。
@@ -249,6 +251,10 @@ func settingsDeps(d appDeps, cache *settingsCache) settings.Deps {
 			}
 			return d.Hiro.SetSecret(ctx, name, value)
 		},
-		RelaunchAdmin: relaunchAdmin,
+		RelaunchAdmin:      relaunchAdmin,
+		AppUpdate:          d.Updater,
+		Runtime:            runtimeInfo(d.Home),
+		MarkRuntimeUpgrade: markRuntimeUpgrade(d.Home),
+		TakeRuntimeUpgrade: takeRuntimeUpgrade(d.Home),
 	}
 }

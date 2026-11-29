@@ -2,6 +2,9 @@
 # macOS 通用版磁盘镜像在 macOS runner 上打（dmg 要 macOS）。安装包由这里的 CI 从源码构建，
 # 安装包目前没有代码签名；以后拿到证书也只签这里产出的文件（见 docs/code-signing-policy.md）。
 # 推 desktop-v* 标签时把安装包和 SHA256SUMS.txt 传到同名 Release；手动触发只留 Actions 产物。
+# 应用内更新（mygo 签名自动更新，app/mygo.json 的 updates）：标签构建用仓库密钥 MYGO_UPDATER_PRIVATE_KEY 签名，
+# 多出 <slug>-<版本>-<平台>.tar.gz、update-<平台>.json（和以后的 .delta），跟安装包一起传到 Release；
+# 私钥备份在 Bitwarden「hiro-gakumas-hero mygo update key」。设计：docs/ryugi/specs/2026-11-29-desktop-update-design.md
 name: desktop
 on:
   push:
@@ -62,16 +65,32 @@ jobs:
         run: sudo apt-get update -qq && sudo apt-get install -y -qq nsis
       - name: 随安装包带的 uv
         run: go run ./scripts/fetchuv ${{ matrix.uv }}
+      - name: 标签构建要有更新签名密钥
+        if: startsWith(github.ref, 'refs/tags/desktop-v')
+        env:
+          KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
+        run: |
+          if [ -z "$KEY" ]; then
+            echo "::error::缺仓库密钥 MYGO_UPDATER_PRIVATE_KEY：发出去的包不能应用内更新（私钥备份在 Bitwarden）"
+            exit 1
+          fi
       - name: 构建
         # makensis 按 locale 读安装脚本：没设 UTF-8 时读不了中文名
+        # 只有标签构建签名（PR / 手动触发不带私钥，只出安装包）；GH_TOKEN 给 mygo 找已发布的版本做增量更新包
         env:
           LC_ALL: en_US.UTF-8
           LANG: en_US.UTF-8
+          GH_TOKEN: ${{ github.token }}
+          MYGO_UPDATER_PRIVATE_KEY: ${{ startsWith(github.ref, 'refs/tags/desktop-v') && secrets.MYGO_UPDATER_PRIVATE_KEY || '' }}
         run: go tool mygo build -platform ${{ matrix.platform }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: desktop-${{ matrix.name }}
-          path: app/${{ matrix.out }}
+          path: |
+            app/${{ matrix.out }}
+            app/build/${{ matrix.name }}/*.tar.gz
+            app/build/${{ matrix.name }}/*.delta
+            app/build/${{ matrix.name }}/update-*.json
           if-no-files-found: error
 
   release:
