@@ -164,9 +164,11 @@ def test_plan_uses_whole_list_when_slices_switch_off(st, monkeypatch):
     """开关关着时出方案照旧用整表快照，即使资料库里有片数据。"""
     from hiro.cli import cmd_plan
 
+    # 先存整表、再存分片：时间戳精确到秒，反过来存时一旦跨过秒边界，整表比分片「新」，按设计就用整表，
+    # 下面断言 source == "slices" 会时好时坏（CI 上见过）
+    st.save_snapshot("memories", [{"x": 1}], "scan:old", complete=True, raw={"entries": [_e("old")], "complete": True})
     for k in msl.slices_for_plan("sense"):
         st.save_slice(k, [_e(k)], mode="full", complete=True)
-    st.save_snapshot("memories", [{"x": 1}], "scan:old", complete=True, raw={"entries": [_e("old")], "complete": True})
     monkeypatch.delenv("HIRO_MEMORY_SLICES", raising=False)
     monkeypatch.setattr(msl, "enabled", lambda: False)
     assert [e["card"]["card_id"] for e in cmd_plan.memory_inventory(st, "sense")["entries"]] == ["old"]
