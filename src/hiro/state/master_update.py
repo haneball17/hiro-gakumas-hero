@@ -27,6 +27,7 @@ import contextlib
 import gzip
 import hashlib
 import json
+import logging
 import os
 import re
 import shutil
@@ -54,6 +55,8 @@ from gakumas_exam.tables import (  # pyright: ignore[reportMissingImports]
     table_names,
     write_hashes,
 )
+
+logger = logging.getLogger(__name__)
 
 SCHEMA = "hiro.master.v1"
 DEFAULT_BASE = "https://github.com/matto49/hiro-gakumas-hero/releases/download"
@@ -369,6 +372,16 @@ def local_hashes(cat: Path | None) -> dict[str, str] | None:
     return got
 
 
+def readable_hashes(cat: Path | None) -> tuple[dict[str, str] | None, bool]:
+    """(本机各表哈希, 本机库是不是坏了)。库读不出（不是 sqlite、表结构坏了、读盘出错）时按「全都变了」处理、整库下载修好，
+    界面上的「更新」就能修，不用手敲 --full（#230 复审）。"""
+    try:
+        return local_hashes(cat), False
+    except (sqlite3.Error, OSError) as e:
+        logger.warning("本机游戏数据库读不出（%s），按整库下载处理：%r", cat, e)
+        return None, True
+
+
 def plan(mf: dict, have: dict[str, str] | None, *, full: bool = False) -> dict:
     """要下载什么：{"mode": "tables" / "full", "changed": [表名], "removed": [表名], "download_bytes"}。"""
     tables = mf["tables"]
@@ -433,7 +446,9 @@ def check(*, cached: bool = False, base: str | None = None) -> dict:
     else:
         mf = load_manifest(str(lt["manifest_url"]))
         res["latest"]["committed_at"] = mf.get("committed_at")
-        res["plan"] = plan(mf, local_hashes(Path(st["catalog"])) if st["catalog"] else None)
+        have, broken = readable_hashes(Path(st["catalog"])) if st["catalog"] else (None, False)
+        res["plan"] = plan(mf, have, full=broken)
+        res["plan"]["local_broken"] = broken
         res["plan"].pop("removed", None)
         res["plan"]["changed_count"] = len(res["plan"].pop("changed"))
         res["requires"] = mf.get("requires") or {}
@@ -777,8 +792,9 @@ def _update_locked(root: Path, loc, commit: str | None, full: bool, say: Progres
             say({"stage": "assemble", "text": "本机已有这一版，直接用"})
         else:
             say({"stage": "plan", "text": "比对本机数据"})
-            # --full 不读本机库：本机库坏了（读不出各表哈希）时还能靠整库下载修好
-            pl = plan(mf, None if full else local_hashes(old_cat), full=full)
+            # --full 不读本机库；本机库坏了（读不出各表哈希）时不用 --full 也自动整库下载修好
+            have, broken = (None, False) if full else readable_hashes(old_cat)
+            pl = plan(mf, have, full=full or broken)
             say({"stage": "plan", "mode": pl["mode"], "changed": len(pl["changed"]), "total": pl["total_tables"],
                  "download_bytes": pl["download_bytes"],
                  "text": f"要下载 {str(len(pl['changed'])) + ' 张表' if pl['mode'] == 'tables' else '整库'}"

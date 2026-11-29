@@ -181,7 +181,7 @@ func (s *S) dataSection(c *ui.Context, h plugin.Host) {
 	}
 	ui.Row(c).Key("data-row").Gap(8).AlignItems(ui.Center).Children(func() {
 		ui.Text(c, "游戏数据："+cur).FontSize(kit.FSmall).TextColor(kit.Ink)
-		label := "检查更新"
+		label := "检查数据更新" // 和上面「版本与更新」的「检查更新」分开（同一页两个同名按钮分不清）
 		if d.checking {
 			label = "检查中…"
 		}

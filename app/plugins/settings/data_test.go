@@ -50,7 +50,7 @@ func disabled(t *testing.T, tt *ui.Tester, name string) bool {
 
 func TestDataBlockUpToDate(t *testing.T) {
 	tt, h, _ := dataPanel(t, dataLatest, nil)
-	if !tt.HasText("游戏数据：edc305a（2026-11-16）") || disabled(t, tt, "检查更新") {
+	if !tt.HasText("游戏数据：edc305a（2026-11-16）") || disabled(t, tt, "检查数据更新") {
 		t.Fatalf("平时：一行版本 +「检查更新」：%q", tt.Texts())
 	}
 	if _, ok := tt.AccessByRole(ui.RoleButton, "更新"); ok || tt.HasText("有新数据") {
@@ -121,7 +121,7 @@ func TestDataBlockUpdating(t *testing.T) {
 		t.Fatalf("%v %q", err, tt.Texts())
 	}
 	tt.Frame()
-	if !tt.HasText("准备更新…") || !disabled(t, tt, "更新中…") || !disabled(t, tt, "检查更新") {
+	if !tt.HasText("准备更新…") || !disabled(t, tt, "更新中…") || !disabled(t, tt, "检查数据更新") {
 		t.Fatalf("更新中：按钮禁用：%q", tt.Texts())
 	}
 	work := queued[0]
@@ -330,7 +330,7 @@ func TestDataUpdateDisabledWhileChecking(t *testing.T) {
 	if disabled(t, tt, "更新") {
 		t.Fatalf("查完有新数据：「更新」能点：%q", tt.Texts())
 	}
-	if err := plugintest.ClickButton(tt, "检查更新"); err != nil {
+	if err := plugintest.ClickButton(tt, "检查数据更新"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
@@ -375,8 +375,14 @@ func TestUpgradeEnvDisabledWhileDataUpdating(t *testing.T) {
 	if upgraded != 0 {
 		t.Fatal("游戏数据更新中不能更新运行环境")
 	}
+	if !tt.HasText("重装运行环境") || !disabled(t, tt, "重装运行环境") {
+		t.Fatal("游戏数据更新中「重装运行环境」也要禁用")
+	}
 	run()
 	tt.Frame()
+	if !tt.HasText("重装运行环境") || disabled(t, tt, "重装运行环境") {
+		t.Errorf("游戏数据更新完：「重装运行环境」恢复")
+	}
 	if disabled(t, tt, "更新运行环境") || tt.HasText("游戏数据正在更新，完成后再更新运行环境。") {
 		t.Errorf("游戏数据更新完：「更新运行环境」恢复：%q", tt.Texts())
 	}

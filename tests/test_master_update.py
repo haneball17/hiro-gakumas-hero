@@ -250,9 +250,21 @@ def test_full_mode_ignores_corrupt_local_catalog(env):
     master_update.update()
     publish(env["www"], env["src"], C2)
     (env["data"] / C1 / "catalog.sqlite").write_bytes(b"not a sqlite database" * 64)
-    with pytest.raises(master_update.UpdateError):
-        master_update.update()
     r = master_update.update(full=True)
+    assert r["updated"] and r["to"] == C2 and r["mode"] == "full"
+    assert _records(env["data"] / C2 / "catalog.sqlite") == _records(env["src"] / C2 / "catalog.sqlite")
+
+
+def test_corrupt_local_catalog_check_and_update_fall_back_to_full(env):
+    """本机库坏了：检查不报错、计划整库下载；界面的「更新」（不带 --full）也自动整库下载修好（#230 复审）。"""
+    publish(env["www"], env["src"], C1)
+    master_update.update()
+    publish(env["www"], env["src"], C2)
+    (env["data"] / C1 / "catalog.sqlite").write_bytes(b"not a sqlite database" * 64)
+    res = master_update.check()
+    assert res["update_available"] and res["can_update"]
+    assert res["plan"]["mode"] == "full" and res["plan"]["local_broken"] is True
+    r = master_update.update()
     assert r["updated"] and r["to"] == C2 and r["mode"] == "full"
     assert _records(env["data"] / C2 / "catalog.sqlite") == _records(env["src"] / C2 / "catalog.sqlite")
 

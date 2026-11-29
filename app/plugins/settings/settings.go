@@ -1158,7 +1158,9 @@ func (s *S) panel(c *ui.Context, h plugin.Host, route string) {
 			s.Recheck(h)
 		}
 		s.envSection(c, h)
-		if s.boot.Ready && kit.Secondary(c, "重装运行环境").Key("reinstall").Disabled(s.booting).Clicked() {
+		// 游戏数据正在更新时也不能重装：重装会换掉 .venv，还会撞上 hiro data update 的锁（#230 复审）
+		reBusy := s.booting || s.data.updating
+		if s.boot.Ready && kit.Secondary(c, "重装运行环境").Key("reinstall").Disabled(reBusy).Clicked() && !reBusy {
 			if err := s.d.BootReset(); err == nil {
 				s.boot.Ready = false
 				s.installEnv(h)
