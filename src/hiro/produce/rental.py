@@ -48,8 +48,13 @@ SWIPE_BACK = (360, 640, 360, 1000, 0.8)  # 往上翻（看更靠前的行），�
 TOP_MAX_SWIPES = 30
 
 
+def _row_keys(rows: list[dict]) -> list[tuple]:
+    """用「玩家名 + 卡身份」识别这一屏：玩家名小字 OCR 全读成 None 时也能区分不同屏（11-29 Mac G1r7）。"""
+    return [(r.get("player"), _card_sig(r)) for r in rows]
+
+
 def _players() -> list:
-    return [r.get("player") for r in _rows()["rows"]]
+    return _row_keys(_rows()["rows"])
 
 
 def _to_top():
@@ -181,22 +186,45 @@ def fallback_scorer(ok):
     return score
 
 
+def _env_int(name: str, default: int, *, minimum: int = 0) -> int:
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        return max(minimum, int(raw))
+    except ValueError:
+        return default
+
+
 # 社区推荐一张都没有时退回「对应类型等级最高」（用户 11-23 定，默认开）；HIRO_RENTAL_FALLBACK=0 关掉，照旧停下
 FALLBACK_ON = os.environ.get("HIRO_RENTAL_FALLBACK", "1") != "0"
 
 SEEK_MAX_SWIPES = 40  # 回去找那一行：往上 + 往下一共最多滑这么多次
-RENTAL_REFRESHES = 2  # 两页都没有合适的卡时最多刷新租借列表几次（刷新免费）
+RENTAL_REFRESHES = _env_int(
+    "HIRO_RENTAL_REFRESHES", 10, minimum=0
+)  # 两页都没有合适的卡时最多刷新租借列表几次（刷新免费）
+REFRESH_COOLDOWN_WAITS = (3.0, 5.0)  # 刷新按钮冷却时短暂等待后再试，避免首次列表未变就立刻放弃
+
+_LAST_FAILURE: dict | None = None
+
+
+def last_failure() -> dict | None:
+    """最近一次 pick_rental / _pick_once 失败的诊断信息（供 opening.py 区分「刷新完仍无可用卡」和「回找丢行」）。"""
+    return dict(_LAST_FAILURE) if _LAST_FAILURE is not None else None
 
 
 def pick_rental(attr: str = WANT_ATTR, tries: int = 3, scorer=None, fallback=None) -> bool:
     """挑一张；决定后租借格标「プラン不一致」就记下卡名、重开列表换下一张（第十七局：勾选没生效，租到了别的方案的卡）。
     scorer：按编成价值打分（有方案时）；None = 主属性、等级最高。"""
+    global _LAST_FAILURE
+    _LAST_FAILURE = None
     exclude: set = set()
     for _ in range(tries):
         name = _pick_once(attr, exclude, scorer, fallback=fallback)
         if name is None:
             return False
         if not rental_mismatch():
+            _LAST_FAILURE = None
             return True
         logger.warning("租借：「%s」是プラン不一致，换一张", name)
         exclude.add(name)
@@ -224,110 +252,160 @@ def _seek(match, scorer=None, exclude=None, max_swipes: int = SEEK_MAX_SWIPES):
                 return row, lst, seen_best, seen_players
             players = [r.get("player") for r in lst["rows"]]
             seen_players += [p for p in players if p not in seen_players]
+            keys = _row_keys(lst["rows"])
             if (
                 scorer is not None
                 and (hit := scored_best(lst["rows"], scorer, exclude)) is not None
                 and (seen_best is None or hit[1] > seen_best[1])
             ):
                 seen_best = (hit[0], hit[1])
-            still = still + 1 if players == last else 0
+            still = still + 1 if keys == last else 0
             if still >= 2:
                 break
-            last = players
+            last = keys
             device.swipe(*swipe)
             _sleep(1.2)
             swipes += 1
     return None, lst, seen_best, seen_players
 
 
-def _pick_once(attr: str, exclude: set, scorer=None, refreshes: int = RENTAL_REFRESHES, fallback=None) -> str | None:
+def _try_refresh(ctrl: dict, pager: dict, pages: int, detail_pager: bool) -> bool:
+    """点击刷新按钮换一批租借列表；若首次未变（可能在冷却），按 REFRESH_COOLDOWN_WAITS 短暂等待后再试。"""
+    refresh = ctrl.get("refresh")
+    if not refresh:
+        return False
+    if pages > 1 and not detail_pager:
+        _goto_page(1, pager)
+    _to_top()
+    before = _row_keys(_rows()["rows"])
+    for attempt, wait_s in enumerate((0.0, *REFRESH_COOLDOWN_WAITS)):
+        if wait_s > 0:
+            progress(f"租借：刷新按钮冷却中，等待 {wait_s:.0f}s 后重试（第 {attempt + 1} 次）")
+            _sleep(wait_s)
+        device.click(*refresh)
+        _sleep(2.5)
+        after = _row_keys(_rows()["rows"])
+        if after and after != before:
+            return True
+    return False
+
+
+def _pick_once(
+    attr: str,
+    exclude: set,
+    scorer=None,
+    refreshes: int | None = None,
+    fallback=None,
+    *,
+    _record_failure: bool = True,
+) -> str | None:
     """两页都从顶滑到底，记下最好的一张（页、滑动次数、玩家名），回去点它。返回选中的卡名。
     没有 scorer 时遇到满级（Lv60）主属性卡立刻选；有 scorer 时要看完全部再挑价值最高的。
     fallback(attr) → bool：社区推荐打分一张都打不上时（刷新也用完），退回租这种类型里等级最高的一张（用户 11-23 定）；None = 不退，取消。"""
-    device.click(*RENTAL_SLOT)
-    _sleep(2.5)
-    _ensure_plan_fit()
-    first = _rows()
-    ctrl, pager = first.get("controls") or {}, first.get("pager") or {}
-    pages = pager.get("pages") or 1
-    best = None  # (level, breaks, page, screen, player)
-    page1_top = None
-    for page in range(1, pages + 1):
-        if page > 1:
-            _goto_page(page, pager)
-            _to_top()
-            if _players() == page1_top:
-                # 「1/2」是上面卡片详情区的翻页，不是列表的（11-17 Mac p15：翻过去列表行一模一样，又从头扫了一遍）
-                logger.info("租借：翻到第 %d 页后列表没变（翻页是详情区的），不再扫", page)
-                break
-        elif page1_top is None:
-            page1_top = _players()
-        last_players = None
-        for screen in range(MAX_SCREENS):
-            progress(f"租借：第 {page} 页第 {screen + 1} 屏")  # 两页翻完约 55s，每屏报一次进展（D38）
-            lst = _rows()
-            rows = lst["rows"]
-            players = [r.get("player") for r in rows]
-            if players == last_players:
-                break  # 到底了
-            last_players = players
-            if scorer is not None:
-                hit = scored_best(rows, scorer, exclude)
-                if hit is not None:
-                    row, value = hit
-                    c = row["card"]
-                    key = (value, c.get("level") or 0, c.get("breaks") or 0)
-                    if best is None or key > best[:3]:
-                        best = (*key, page, screen, row.get("player"), _card_sig(row))
-                        logger.info(
-                            "租借：目前最好 %s（%s Lv%s，编成价值 %.0f，玩家 %s）",
-                            c.get("name"),
-                            c.get("attr"),
-                            c.get("level"),
-                            value,
-                            row.get("player"),
-                        )
-            else:
-                row = best_row(rows, attr, exclude)
-                if row is not None:
-                    c = row["card"]
-                    if (c.get("level") or 0) >= TOP_LEVEL:
-                        _tap_and_decide(row, ctrl)
-                        return c.get("name")
-                    key = (0.0, c.get("level") or 0, c.get("breaks") or 0)
-                    if best is None or key > best[:3]:
-                        best = (*key, page, screen, row.get("player"), _card_sig(row))
-            device.swipe(*SWIPE)
-            _sleep(1.2)
-    if best is None:
-        refresh = ctrl.get("refresh")
-        if refreshes > 0 and refresh:
-            # 租借列表会换一批（11-16 Mac 实机：上一轮有 Da Lv60，这一轮两页都没有主属性卡就停了）：点刷新（免费）换一批再找
+    global _LAST_FAILURE
+    max_refreshes = RENTAL_REFRESHES if refreshes is None else max(0, refreshes)
+    refreshes_done = 0
+    best = None  # (value, level, breaks, page, screen, player, sig)
+    ctrl: dict = {}
+    pager: dict = {}
+    pages = 1
+    detail_pager = False
+
+    while True:
+        device.click(*RENTAL_SLOT)
+        _sleep(2.5)
+        _ensure_plan_fit()
+        first = _rows()
+        ctrl, pager = first.get("controls") or {}, first.get("pager") or {}
+        pages = pager.get("pages") or 1
+        detail_pager = False
+        best = None
+        page1_top = None
+        for page in range(1, pages + 1):
+            if page > 1:
+                _goto_page(page, pager)
+                _to_top()
+                if _row_keys(_rows()["rows"]) == page1_top:
+                    # 「1/2」是上面卡片详情区的翻页，不是列表的（11-17 Mac p15：翻过去列表行一模一样，又从头扫了一遍）
+                    detail_pager = True
+                    logger.info("租借：翻到第 %d 页后列表没变（翻页是详情区的），不再扫", page)
+                    break
+            elif page1_top is None:
+                page1_top = _row_keys(_rows()["rows"])
+            last_keys = None
+            for screen in range(MAX_SCREENS):
+                progress(f"租借：第 {page} 页第 {screen + 1} 屏")  # 两页翻完约 55s，每屏报一次进展（D38）
+                lst = _rows()
+                rows = lst["rows"]
+                keys = _row_keys(rows)
+                if keys == last_keys:
+                    break  # 到底了
+                last_keys = keys
+                if scorer is not None:
+                    hit = scored_best(rows, scorer, exclude)
+                    if hit is not None:
+                        row, value = hit
+                        c = row["card"]
+                        key = (value, c.get("level") or 0, c.get("breaks") or 0)
+                        if best is None or key > best[:3]:
+                            best = (*key, page, screen, row.get("player"), _card_sig(row))
+                            logger.info(
+                                "租借：目前最好 %s（%s Lv%s，编成价值 %.0f，玩家 %s）",
+                                c.get("name"),
+                                c.get("attr"),
+                                c.get("level"),
+                                value,
+                                row.get("player"),
+                            )
+                else:
+                    row = best_row(rows, attr, exclude)
+                    if row is not None:
+                        c = row["card"]
+                        if (c.get("level") or 0) >= TOP_LEVEL:
+                            _tap_and_decide(row, ctrl)
+                            return c.get("name")
+                        key = (0.0, c.get("level") or 0, c.get("breaks") or 0)
+                        if best is None or key > best[:3]:
+                            best = (*key, page, screen, row.get("player"), _card_sig(row))
+                device.swipe(*SWIPE)
+                _sleep(1.2)
+        if best is not None:
+            break
+        if refreshes_done < max_refreshes and ctrl.get("refresh"):
+            next_num = refreshes_done + 1
             logger.warning(
-                "租借：两页都没读到%s，刷新租借列表再找（还剩 %d 次）",
+                "租借：两页都没读到%s，第 %d/%d 次刷新租借列表再找",
                 f" {attr} 卡" if scorer is None else "能补成 4-2 的卡",
-                refreshes,
+                next_num,
+                max_refreshes,
             )
-            if pages > 1:
-                _goto_page(1, pager)
-            _to_top()
-            before = [r.get("player") for r in _rows()["rows"]]
-            device.click(*refresh)
-            _sleep(2.5)
-            if [r.get("player") for r in _rows()["rows"]] != before:
+            progress(f"租借：刷新列表（第 {next_num}/{max_refreshes} 次）")
+            if _try_refresh(ctrl, pager, pages, detail_pager):
+                refreshes_done = next_num
                 device.click(*(ctrl.get("cancel") or (220, 1157)))
                 _sleep(1.5)
-                return _pick_once(attr, exclude, scorer, refreshes - 1, fallback)
-            logger.warning("租借：点了刷新列表没变（可能在冷却），不再刷新")
+                continue
+            logger.warning("租借：第 %d/%d 次刷新后列表仍未变化（冷却或无更多候选），停止刷新", next_num, max_refreshes)
         device.click(*(ctrl.get("cancel") or (220, 1157)))
         if scorer is not None and fallback is not None and FALLBACK_ON:
-            logger.warning("租借：两页都没读到能补成 4-2 的卡（社区推荐打分全打不上），退回租对应类型里等级最高的一张")
+            logger.warning("租借：已刷新 %d 次仍未读到能补成 4-2 的卡，退回租对应类型里等级最高的一张", refreshes_done)
             _sleep(1.5)
-            return _pick_once(attr, exclude, fallback_scorer(fallback), 0, None)
-        logger.warning("租借：两页都没读到%s，取消", f" {attr} 卡" if scorer is None else "能补成 4-2 的卡")
+            picked = _pick_once(
+                attr, exclude, fallback_scorer(fallback), refreshes=0, fallback=None, _record_failure=False
+            )
+            if picked is not None:
+                return picked
+        logger.warning(
+            "租借：刷新 %d 次后仍未读到%s，取消",
+            refreshes_done,
+            f" {attr} 卡" if scorer is None else "能补成 4-2 的卡",
+        )
+        if _record_failure:
+            _LAST_FAILURE = {"reason": "no_card", "refreshes": refreshes_done, "max_refreshes": max_refreshes}
         return None
+
     _, _, _, page, screen, player, sig = best
-    if pages > 1:
+    if pages > 1 and not detail_pager:
         _goto_page(page, pager)
     # 回到那一行：滑动有惯性，滑同样次数不一定回到同一屏（11-16 Mac 实机）；从顶滑同样屏数也可能回不到（p15：从底部回不到顶）。
     # 从当前位置先往上、再往下逐屏找，看到就点（_seek）；整条列表都没找到，才退回这一趟看到的最好一行，按它自己的玩家 / 卡去找
@@ -346,6 +424,8 @@ def _pick_once(attr: str, exclude: set, scorer=None, refreshes: int = RENTAL_REF
     if row is None:
         logger.warning("租借：回到最佳行时没找到（玩家 %s，卡 %s），取消", player, sig)
         device.click(*(ctrl.get("cancel") or (220, 1157)))
+        if _record_failure:
+            _LAST_FAILURE = {"reason": "refind_failed", "refreshes": refreshes_done, "max_refreshes": max_refreshes}
         return None
     _tap_and_decide(row, ctrl)
     return row["card"].get("name")

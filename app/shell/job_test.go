@@ -722,6 +722,60 @@ func TestPreStartFailureOffersRetry(t *testing.T) {
 	}
 }
 
+// N79（G1 第 7 轮 11-29）：开局第 2 步租借支援卡失败（刷新 10 次仍无可用卡或未选中），游戏未进培育未扣体力，给「重试」且保留问号文案。
+func TestRentalFailureOffersRetryWithoutPrepareNote(t *testing.T) {
+	runCase := func(params, reason, events string, evErr bool) (plugin.Card, string) {
+		call := liveCall("running")
+		call.resp["run events"] = ok(`{"state":"running","events":[]}`)
+		a, run := newTestApp(newMem(), call, nil, viewReg())
+		a.NewThread()
+		ownJob(a, "j7")
+		a.PollJobs()
+		run.Drain()
+		call.resp["run status"] = ok(`{"current":null,"recent":[{"id":"j7","kind":"hajime","state":"failed","summary":"开一局初","started_at":1,"params":` + params + `,"exit_code":3,"reason":"` + reason + `"}]}`)
+		if evErr {
+			call.resp["run events"] = hiroapi.Result{OK: false, Error: &hiroapi.CliError{Code: "service_down", Message: "读不到"}}
+		} else {
+			call.resp["run events"] = ok(`{"state":"failed","events":` + events + `}`)
+		}
+		for i := 0; i < 3; i++ {
+			a.PollJobs()
+			run.Drain()
+		}
+		var text string
+		for _, m := range a.Current().Messages {
+			text = m.Text
+			for _, c := range m.Cards {
+				if c["type"] == "retry" {
+					return c, text
+				}
+			}
+		}
+		return nil, text
+	}
+	why := "刷新租借列表 10 次后仍未找到可用支援卡（目标：Da），未消耗体力已停下。是否先去游戏里关注带目标支援卡的好友后再重试？"
+	afterPrep := `[{"seq":1,"type":"log","text":"开局前准备做完，开局"},{"seq":2,"type":"log","text":"支援卡编成核对通过"}]`
+	c, text := runCase(`{"idol":"i_card-x","prepare":true}`, why, afterPrep, false)
+	if c == nil {
+		t.Fatalf("租借阶段停下应给重试：%q", text)
+	}
+	if strings.Contains(text, "停在开局前写编成") {
+		t.Errorf("租借失败不应附加写编成文案：%q", text)
+	}
+	if strings.HasSuffix(text, "？。") {
+		t.Errorf("问号后不应多加句号：%q", text)
+	}
+	if c2, _ := runCase(`{"idol":"i_card-x"}`, why, `[{"seq":1,"type":"log","text":"支援卡编成核对通过"}]`, false); c2 == nil {
+		t.Error("不带 prepare 的开局停在租借阶段也应给重试")
+	}
+	if c3, _ := runCase(`{"idol":"i_card-x"}`, why, `[{"seq":1,"type":"step","text":"レッスン","step":1}]`, false); c3 != nil {
+		t.Errorf("已有对局步骤不该给重试：%v", c3)
+	}
+	if c4, _ := runCase(`{"idol":"i_card-x"}`, why, afterPrep, true); c4 != nil {
+		t.Errorf("未读到终态事件不该给重试：%v", c4)
+	}
+}
+
 // N41（G2 11-26）：一键全收集第 3 步出错，「再试一次」从第 3 步接着做，不再从首页数值重扫。
 func TestCollectAllRetryResumesFromFailedStep(t *testing.T) {
 	ev := []plugin.JobEvent{{Type: "log", Text: "一键全收集：第 1/5 步 首页数值"}, {Type: "log", Text: "一键全收集：第 2/5 步 偶像卡"},

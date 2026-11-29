@@ -224,19 +224,24 @@ func (a *App) notify(id, before string, v *plugin.JobView) {
 		}
 	case "failed":
 		// 11-25 review：原因直接写出来（原来只说「在最后几步里」，可对局卡只画步骤，原因在日志里）
-		if why := v.FailReason(); why != "" {
-			text = "「" + name + "」运行出错：" + why + "。"
+		why := v.FailReason()
+		if why != "" {
+			text = "「" + name + "」运行出错：" + why
+			if !strings.HasSuffix(text, "。") && !strings.HasSuffix(text, "？") && !strings.HasSuffix(text, "?") {
+				text += "。"
+			}
 		} else {
 			text = "「" + name + "」运行出错（无详细原因），可在「运行状态」查看最后画面。"
 		}
 		// G1-F2（11-26）：扫描这类任务出错后只有一句话，没有下一步；给「重试」（照样走权限 / 确认）。培育类不给，免得误开新一局——
-		// 但停在开局前准备（写编成）、游戏还没开局的，重试不会多用一次培育（N61，G1 第 5 轮 11-27：只能在对话里自己打「再试一次」）
+		// 但停在开局前准备（写编成）或开局第 2 步租借格、游戏还没开局的，重试不会多用一次培育（N61 / N79）
 		// 只认任务结束后读到的完整事件（v.Final）：读事件失败、手里只有准备阶段的旧日志时不判断，不给重试（#194 CodeRabbit）
 		preStart := v.Job != nil && v.Final && produceKind(kind) && failedBeforeStart(v.Job.Params, v.Events) && retryHelps(v.Job.ExitCode)
+		rentalFail := v.Job != nil && v.Final && produceKind(kind) && !preStart && failedAtRental(why, v.Events) && retryHelps(v.Job.ExitCode)
 		if preStart {
 			text += "游戏尚未开局（停在开局前写编成），可点击「重试」。"
 		}
-		if v.Job != nil && kind != "" && (!produceKind(kind) || preStart) {
+		if v.Job != nil && kind != "" && (!produceKind(kind) || preStart || rentalFail) {
 			params := v.Job.Params
 			if kind == "collect-all" {
 				params = resumeCollectAll(params, v.Events)
@@ -292,6 +297,25 @@ func failedBeforeStart(params map[string]any, events []plugin.JobEvent) bool {
 		}
 	}
 	return true
+}
+
+// failedAtRental：停在开局第 2 步租借支援卡（游戏尚未进入培育、未消耗体力，N79），允许直接给「重试」。
+func failedAtRental(reason string, events []plugin.JobEvent) bool {
+	if len(events) == 0 || !isRentalFailureReason(reason) {
+		return false
+	}
+	for _, e := range events {
+		if e.Type == "step" {
+			return false
+		}
+	}
+	return true
+}
+
+func isRentalFailureReason(reason string) bool {
+	return strings.Contains(reason, "未找到可用支援卡") ||
+		strings.Contains(reason, "租借格未选中目标卡") ||
+		strings.Contains(reason, "租借格挑不到合适的卡")
 }
 
 // retryHelps：开局前准备这几种停法照原样重试也没用，不提示重试（#194 review）——2 没有方案、4 编成位都满了（要玩家说覆盖哪一号）、

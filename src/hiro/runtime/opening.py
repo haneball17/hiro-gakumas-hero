@@ -355,6 +355,25 @@ def _next_enabled(f, name: str):
     return find_enabled(name, f.img)
 
 
+def _rental_blocked_reason(set_no: int, plan: dict | None, rental_attr: str | None, main_attr: str | None) -> str:
+    from hiro.produce import rental
+
+    info = rental.last_failure() or {}
+    if info.get("reason") == "refind_failed":
+        return f"支援卡编成 {set_no} 的租借格未选中目标卡，未消耗体力已停下，可重试"
+    target = ((plan or {}).get("support") or {}).get("rental") or {}
+    want = target.get("name") or target.get("attr") or rental_attr or main_attr or "合适属性"
+    tried = int(info.get("refreshes") or 0)
+    if tried > 0:
+        return (
+            f"刷新租借列表 {tried} 次后仍未找到可用支援卡（目标：{want}），未消耗体力已停下。"
+            "是否先去游戏里关注带目标支援卡的好友后再重试？"
+        )
+    return (
+        f"租借列表中未找到可用支援卡（目标：{want}），未消耗体力已停下。是否先去游戏里关注带目标支援卡的好友后再重试？"
+    )
+
+
 def step2(
     rt, *, set_no: int | None, plan: dict | None = None, rental_attr: str | None = None, main_attr: str | None = None
 ) -> None:
@@ -383,7 +402,7 @@ def step2(
         # 租借（hiro.produce.rental）走「当前设备」门面 hiro.devices.active（平台模块 feat_matto_handlers）：run_hif 在新主循环里
         # active.use(rt) 后它点的就是带拦截的 rt.device
         if not formation_steps.rental_pick(plan, rental_attr, main_attr):
-            raise ResumeBlocked(f"支援卡编成 {set_no} 的租借格挑不到合适的卡，停下（不让おまかせ确认第一张）")
+            raise ResumeBlocked(_rental_blocked_reason(set_no, plan, rental_attr, main_attr))
 
     def next_step(f):
         if nav.find(f, "Produce.TextStepIndicator3") is not None:
