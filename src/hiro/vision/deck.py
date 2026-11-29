@@ -822,6 +822,13 @@ def memory_effect_popup(img: MatLike) -> bool:
     hsv = cv2.cvtColor(img[y1:y2, x1:x2], cv2.COLOR_BGR2HSV)
     if float(((hsv[..., 1] < 25) & (hsv[..., 2] > 235)).mean()) < HUD_WHITE_MIN:
         return True
+    return memory_label(img, ocr_boxes)
+
+
+def memory_label(img: MatLike, ocr_boxes=None) -> bool:
+    """卡上方有橙色「メモリー効果」标签（只看标签本身；memory_effect_popup 另把「没有培育 HUD」也算上，相談买卡演出也满足）。"""
+    if ocr_boxes is None:
+        from hiro.vision.ocr import ocr_boxes
     x1, y1, x2, y2 = MEMORY_LABEL
     return any("メモリー" in t and "効果" in t for t, _, _ in ocr_boxes(img[y1:y2, x1:x2]))
 
@@ -871,7 +878,9 @@ def read_acquire_popup(img: MatLike, art: bool = True) -> dict | None:
     text = "".join(t for t, _ in boxes)
     item = _item_from_name(text)
     if item is None:
-        return None
+        item = _item_from_art(img, text)
+        if item is None:
+            return None
     item["text"] = text
     if item["kind"] == "card":
         item["memory_effect"] = memory_effect_popup(img)
@@ -887,6 +896,35 @@ def read_acquire_popup(img: MatLike, art: bool = True) -> dict | None:
         item["art_card_id"] = art._id if art else None
         item["agree"] = (art._id == item["card_id"]) if art else None
     return item
+
+
+ART_NAME_SIMILAR = 0.5  # 卡名没对上、按卡图认卡时，卡图那张的卡名和 OCR 文字至少这么像（difflib 比例）才认
+
+
+def _item_from_art(img: MatLike, text: str) -> dict | None:
+    """名称栏卡名精确 / 差一字都没对上时按中间缩略图认卡（11-29 Mac N.I.A，SIMD OCR 把「輝くキミへ+」读成「輝<キ三ヘ+」，
+    错两个字，获得页认不出 → N.I.A 采样停下）。卡图认出的卡要么画面上有「メモリー効果」标签，要么卡名和 OCR 文字够像，才认；
+    强化次数按 OCR 文字里的「+」个数。认不出返回 None。只在名称没对上时走（首次加载卡图库 1–2 秒）。"""
+    from difflib import SequenceMatcher
+
+    from hiro import master
+    from hiro.vision import card_db
+
+    ax1, ay1, ax2, ay2 = ACQUIRE_ART
+    try:
+        asset = card_db.match(img[ay1:ay2, ax1:ax2])
+    except Exception:  # noqa: BLE001  卡图库不在（没装素材）时按认不出处理
+        return None
+    card = master.card_by_asset(asset) if asset else None
+    if card is None:
+        return None
+    norm = text.replace(" ", "").replace("＋", "+").rstrip("+")
+    similar = SequenceMatcher(None, norm, card.name).ratio() >= ART_NAME_SIMILAR
+    # 只认标签本身：「没有培育 HUD」那条相談买卡的演出也满足（test_consult_recognized_without_review_criteria）
+    if not (similar or memory_label(img)):
+        return None
+    return {"kind": "card", "card_id": card._id, "name": card.name, "upgrade": text.count("+") + text.count("＋"),
+            "art_card_id": card._id, "agree": True, "by_art": True}  # fmt: skip
 
 
 # ---------------------------------------------------------------- 换卡第 1 步（SKILL_CARD_CHANGE_1）：换进哪张
