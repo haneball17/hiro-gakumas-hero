@@ -194,9 +194,10 @@ class Manager:
             job.pause("用户接手：自动操作停在检查点，不再点击", "takeover")
         elif action == "resume":
             job.resume()
-        elif action == "stop":
+        elif action == "stop" and job.request_stop():
+            # 先在这里标成停止中、再起线程发信号：原来顺序反过来，进程退得快时 _pump 已写 stopped，
+            # 这一行又把它盖回 stopping，任务一直停在「停止中」（CI 上 test_second_job_is_busy 时好时坏就是它）
             threading.Thread(target=job.stop, daemon=True).start()
-            job.state = "stopping"
         return {"ok": True, "data": {"job": job.describe()}}
 
 

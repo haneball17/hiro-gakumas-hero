@@ -736,6 +736,10 @@ class Job:
         self.started_at, self.ended_at, self.exit_code = time.time(), None, None
         self.reason: str | None = None  # 出错原因（failed 时）
         self._lock = threading.Lock()
+        # 结束收尾（_pump 写最终状态）和停止 / 暂停 / 继续改状态互斥：任务已经结束后，状态不能再被改回 stopping / paused
+        # （原来 control("stop") 先起线程再写 stopping，进程退得快时 _pump 已写 stopped，又被盖回 stopping，一直停在「停止中」）
+        self._end_lock = threading.Lock()
+        self._ended = False
         self._seq = 0
         self._events = self.dir / "events.jsonl"
         self._on_exit = on_exit
@@ -957,6 +961,13 @@ class Job:
             except Exception as e:  # noqa: BLE001 收尾出错不影响任务状态
                 self.emit("import_failed", f"收尾出错：{e}")
         # 先写结束事件、再改状态：客户端读到结束状态时，结束事件（含失败原因）一定已经在事件流里
+        with self._end_lock:
+            self._finish(code, tail, recent)
+        self._save()
+
+    def _finish(self, code: int, tail: list[str], recent) -> None:
+        """写结束事件和最终状态（拿着 _end_lock 调）。"""
+        self._ended = True
         if self.state == "stopping":
             self.emit("stopped", "已停止")
             self.state = "stopped"
@@ -974,31 +985,44 @@ class Job:
             text = f"出错停下：{self.reason}" if self.reason else f"任务出错退出（代码 {code}），看上面的日志"
             self.emit("failed", text, exit_code=code, reason=self.reason)
             self.state = "failed"
-        self._save()
 
     def pause(self, why: str, state: str) -> None:
-        self.flag.write_text(f"{int(time.time())} {why}\n", encoding="utf-8")
-        self.state = state
+        with self._end_lock:
+            if self._ended:  # 已经结束了：不再改成暂停 / 接手
+                return
+            self.flag.write_text(f"{int(time.time())} {why}\n", encoding="utf-8")
+            self.state = state
         self.emit(state, why)
         self._save()
 
     def resume(self) -> None:
-        self.flag.unlink(missing_ok=True)
-        self.state = "running"
+        with self._end_lock:
+            self.flag.unlink(missing_ok=True)
+            if self._ended:
+                return
+            self.state = "running"
         self.emit("running", "继续自动打")
         self._save()
 
+    def request_stop(self) -> bool:
+        """标成停止中（同步，给接口立刻回状态用）；任务已经结束返回 False。真正发信号、等退出在 stop() 里。"""
+        with self._end_lock:
+            if self._ended or not self.proc or self.proc.poll() is not None:
+                return False
+            self.state = "stopping"
+            return True
+
     def stop(self) -> None:
-        if not self.proc or self.proc.poll() is not None:
+        proc = self.proc
+        if proc is None or not self.request_stop():
             return
-        self.state = "stopping"
         self.flag.unlink(missing_ok=True)
         # 结束整个进程组 / 进程树：一键全收集、开局前补扫多套了一层进程，只结束直接子进程时下一层还会接着点游戏（终审 I1）
-        _signal_tree(self.proc, kill=False)
+        _signal_tree(proc, kill=False)
         try:
-            self.proc.wait(STOP_GRACE)
+            proc.wait(STOP_GRACE)
         except subprocess.TimeoutExpired:
-            _signal_tree(self.proc, kill=True)
+            _signal_tree(proc, kill=True)
 
 
 def _collect_all_summary(only: str | None) -> str:

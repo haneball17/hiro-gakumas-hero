@@ -103,3 +103,20 @@ def test_trace_steps_become_step_events(run_cli, service):
     s = steps[0]
     assert s["page"] == "SELFTEST" and s["action"] == "Wait" and s["source"] == "rule"
     assert s["text"] == "自检：不碰游戏" and s["frame"].endswith("00001.jpg")
+
+
+def test_finished_job_state_is_not_overwritten(hiro_home):
+    """进程退得快、_pump 已经写了最终状态以后，停止 / 暂停 / 继续都不能把状态改回去
+    （原来 control("stop") 先起线程再写 stopping，任务一直停在「停止中」，CI 上这几条测试时好时坏）。"""
+    from hiro.cli.jobs import KINDS, Job
+
+    job = Job(hiro_home, KINDS["selftest"], {})
+    job.proc = type("P", (), {"poll": lambda self: None})()  # 假装进程还在
+    job.state = "stopping"
+    with job._end_lock:
+        job._finish(-15, [], [])
+    assert job.state == "stopped"
+    assert job.request_stop() is False and job.state == "stopped"
+    job.pause("用户暂停", "paused")
+    job.resume()
+    assert job.state == "stopped"
