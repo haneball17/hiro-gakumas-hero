@@ -28,7 +28,7 @@
 模拟器主数据换了提交（`fetch_master.py` 换版本）时自动重建。2026-11-25 核对：原 `game.db` 的表和列都在、行数不少，抽查的行字段值一致；
 只少 `PhotoLookEffectorCharacter` 一张表（hiro 不用）。`HIRO_MASTER_DB` 指向一份已有的库时原样用、不重建。
 
-主数据换版本的 PR（例如自动升级 CI 推的 `fix_bot_master_<提交>`）合入后，工作流 `master-update` 发这一版的数据包
+主数据换版本的 PR（例如自动升级 CI 推的 `fix_bot_master_<提交>`）合入后，在 Actions 页从 main 手动触发工作流 `master-update` 发这一版的数据包（合入本身不会自动发布）
 （Release `master-<提交12位>` 里除了整库，还有每张表一个 `t.<表名>.<sha16>.jsonl.gz` 和 `manifest.json`），再更新 Release
 `master-latest` 里的 `master-latest.json`。数据放在哪、怎么更新分两种（2026-11-29 起，设计稿 `docs/ryugi/specs/2026-11-26-master-data-update-design.md`）：
 

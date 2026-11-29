@@ -771,11 +771,15 @@ func (s *S) behindLine(c *ui.Context, h plugin.Host) {
 	if s.booting {
 		label = "更新中…"
 	}
-	if kit.Primary(c, label).Key("upgrade-env").Disabled(s.booting || live).Clicked() {
+	// 游戏数据正在更新时也不能点：升级会换掉源码和 .venv，还会撞上 hiro data update 的锁（#230 评审）
+	busy := s.booting || live || s.data.updating
+	if kit.Primary(c, label).Key("upgrade-env").Disabled(busy).Clicked() && !busy {
 		s.upgradeEnv(h)
 	}
 	if live {
 		kit.Note(c, "当前有任务运行中，请结束后再更新。")
+	} else if s.data.updating {
+		kit.Note(c, "游戏数据正在更新，完成后再更新运行环境。")
 	}
 }
 

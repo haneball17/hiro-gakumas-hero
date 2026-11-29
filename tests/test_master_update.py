@@ -244,6 +244,19 @@ def test_full_mode_equals_tables_mode(env, tmp_path, monkeypatch):
     assert _records(other / C1 / "catalog.sqlite") == full
 
 
+def test_full_mode_ignores_corrupt_local_catalog(env):
+    """本机库坏了（读不出各表哈希）：按表更新失败，--full 不读本机库、整库下载照样能修好（#230 评审 ④）。"""
+    publish(env["www"], env["src"], C1)
+    master_update.update()
+    publish(env["www"], env["src"], C2)
+    (env["data"] / C1 / "catalog.sqlite").write_bytes(b"not a sqlite database" * 64)
+    with pytest.raises(master_update.UpdateError):
+        master_update.update()
+    r = master_update.update(full=True)
+    assert r["updated"] and r["to"] == C2 and r["mode"] == "full"
+    assert _records(env["data"] / C2 / "catalog.sqlite") == _records(env["src"] / C2 / "catalog.sqlite")
+
+
 def test_bad_table_hash_fails_and_keeps_current(env):
     publish(env["www"], env["src"], C1)
     master_update.update()
@@ -843,6 +856,25 @@ def test_check_app_version_against_requirement(tmp_path):
     # 发版时（desktop-v* 标签）CI 要跑这条核对
     wf = (ROOT / ".github" / "workflows" / "desktop.yml").read_text(encoding="utf-8")
     assert "python3 -m hiro.version --check-app app/mygo.json" in wf
+
+
+def test_master_update_workflow_publishes_only_on_manual_dispatch():
+    """合入 main 不能自动发数据包：没有 push 触发，publish-prebuilt 只在手动触发时跑；
+    写 master-latest 指针前要和 main 当前钉的 DEFAULT_COMMIT 比（#230 评审 ①⑤）。"""
+    wf = (ROOT / ".github" / "workflows" / "master-update.yml").read_text(encoding="utf-8")
+    on = wf.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
+    triggers = {
+        ln.strip().rstrip(":")
+        for ln in on.splitlines()
+        if ln.startswith("  ") and not ln.startswith("   ") and not ln.strip().startswith("#")
+    }
+    assert triggers == {"schedule", "workflow_dispatch"}
+    job = wf.split("\n  publish-prebuilt:\n", 1)[1].split("\n  bump:\n", 1)[0]
+    ifs = [ln.strip() for ln in job.splitlines() if ln.startswith("    if:")]
+    assert ifs == ["if: github.event_name == 'workflow_dispatch'"]
+    pointer = job.split("更新最新版本指针 master-latest", 1)[1]
+    assert "git show FETCH_HEAD:vendor/gakumas-player/scripts/fetch_master.py" in pointer
+    assert pointer.index('[ "$main_commit" != "$COMMIT" ]') < pointer.index("gh release upload master-latest")
 
 
 def test_release_state(tmp_path):

@@ -286,3 +286,98 @@ func TestDataFooterHiddenWhenBlocked(t *testing.T) {
 		})
 	}
 }
+
+// deferPanel 打开运行环境页，后台任务排队、由 run 手动跑（看「在途」时的界面）。
+func deferPanel(t *testing.T, d func(*Deps)) (*ui.Tester, *plugintest.Host, *[]func() func(), func()) {
+	t.Helper()
+	f := &fake{secrets: map[string]string{}, ready: true}
+	f.s = Settings{Provider: "deepseek", WizardDone: true}
+	h := plugintest.New(map[string]string{"doctor": `{"items":[]}`, "data check": dataNew})
+	var queued []func() func()
+	hh := &deferHost{Host: h, q: &queued}
+	run := func() {
+		for len(queued) > 0 {
+			w := queued[0]
+			queued = queued[1:]
+			if a := w(); a != nil {
+				a()
+			}
+		}
+	}
+	deps := f.deps()
+	if d != nil {
+		d(&deps)
+	}
+	p := New(deps).Plugin()
+	tt := ui.NewTester(plugintest.PanelView(func(c *ui.Context) { p.Panel(c, hh, "env") }), 640, 2600)
+	for i := 0; i < 3; i++ {
+		tt.Frame()
+		run()
+	}
+	tt.Frame()
+	return tt, h, &queued, run
+}
+
+// #230 评审 ⑦：「检查更新」在途时「更新」不能点，查完才能点。
+func TestDataUpdateDisabledWhileChecking(t *testing.T) {
+	updated := 0
+	tt, _, queued, run := deferPanel(t, func(d *Deps) {
+		d.DataUpdate = func(context.Context, func(string)) hiroapi.Result {
+			updated++
+			return hiroapi.Result{OK: true, Data: []byte(`{"updated":true,"short":"edc305a"}`)}
+		}
+	})
+	if disabled(t, tt, "更新") {
+		t.Fatalf("查完有新数据：「更新」能点：%q", tt.Texts())
+	}
+	if err := plugintest.ClickButton(tt, "检查更新"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if len(*queued) == 0 || !disabled(t, tt, "更新") || !disabled(t, tt, "检查中…") {
+		t.Fatalf("检查在途：「更新」禁用：%q", tt.Texts())
+	}
+	_ = plugintest.ClickButton(tt, "更新")
+	tt.Frame()
+	if updated != 0 || len(*queued) != 1 {
+		t.Fatalf("检查在途时点「更新」不该开始更新：updated=%d queued=%d", updated, len(*queued))
+	}
+	run()
+	tt.Frame()
+	if disabled(t, tt, "更新") {
+		t.Errorf("查完后「更新」又能点：%q", tt.Texts())
+	}
+}
+
+// #230 评审 ③：游戏数据更新中，「更新运行环境」不能点，写原因；更新完恢复。
+func TestUpgradeEnvDisabledWhileDataUpdating(t *testing.T) {
+	upgraded := 0
+	behind := "程序还是 0.1.1-rc.9 版，界面已经是 0.1.1 版"
+	tt, _, _, run := deferPanel(t, func(d *Deps) {
+		d.BootStatus = func(context.Context) BootStatus { return BootStatus{Ready: true, Behind: behind} }
+		d.BootUpgrade = func(context.Context, func(string)) error { upgraded++; return nil }
+		d.DataUpdate = func(context.Context, func(string)) hiroapi.Result {
+			return hiroapi.Result{OK: true, Data: []byte(`{"updated":true,"short":"edc305a"}`)}
+		}
+	})
+	if !tt.HasText(behind) || disabled(t, tt, "更新运行环境") {
+		t.Fatalf("平时「更新运行环境」能点：%q", tt.Texts())
+	}
+	if err := plugintest.ClickButton(tt, "更新"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !disabled(t, tt, "更新中…") || !disabled(t, tt, "更新运行环境") || !tt.HasText("游戏数据正在更新，完成后再更新运行环境。") {
+		t.Fatalf("游戏数据更新中：「更新运行环境」禁用、写原因：%q", tt.Texts())
+	}
+	_ = plugintest.ClickButton(tt, "更新运行环境")
+	tt.Frame()
+	if upgraded != 0 {
+		t.Fatal("游戏数据更新中不能更新运行环境")
+	}
+	run()
+	tt.Frame()
+	if disabled(t, tt, "更新运行环境") || tt.HasText("游戏数据正在更新，完成后再更新运行环境。") {
+		t.Errorf("游戏数据更新完：「更新运行环境」恢复：%q", tt.Texts())
+	}
+}

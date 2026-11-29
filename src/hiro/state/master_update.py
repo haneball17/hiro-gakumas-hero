@@ -777,7 +777,8 @@ def _update_locked(root: Path, loc, commit: str | None, full: bool, say: Progres
             say({"stage": "assemble", "text": "本机已有这一版，直接用"})
         else:
             say({"stage": "plan", "text": "比对本机数据"})
-            pl = plan(mf, local_hashes(old_cat), full=full)
+            # --full 不读本机库：本机库坏了（读不出各表哈希）时还能靠整库下载修好
+            pl = plan(mf, None if full else local_hashes(old_cat), full=full)
             say({"stage": "plan", "mode": pl["mode"], "changed": len(pl["changed"]), "total": pl["total_tables"],
                  "download_bytes": pl["download_bytes"],
                  "text": f"要下载 {str(len(pl['changed'])) + ' 张表' if pl['mode'] == 'tables' else '整库'}"

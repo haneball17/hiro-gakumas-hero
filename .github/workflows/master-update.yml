@@ -3,9 +3,12 @@
 # 日程依赖的表（各日程 master_tables 记的 Produce / ProduceSetting / ProduceStepOpenLesson）变了时 PR 开成草稿、写明要人核对；
 # 日程只按这几张表的内容哈希校验（gakumas_exam.tables），其余表换版本不用改日程。
 #
-# 主数据版本合入 main（或手动触发）时 publish-prebuilt 发数据包 Release master-<提交 12 位>：整库 catalog.sqlite.gz（#209）、
-# 每张表一个 t.<表名>.<sha16>.jsonl.gz、manifest.json（初星助手按表更新用，hiro data update），再更新固定 Release master-latest
-# 里的 master-latest.json 指针。已发过整库、还没有按表文件的 Release（比如 master-928da0de7285）只补传按表文件和新 manifest。
+# 发数据包（publish-prebuilt）只在手动触发（Actions 页 Run workflow）时跑，合入 main 不会自动发任何东西：
+# 第一次发（给 master-928da0de7285 补传按表文件）要等使用者点头后手动触发；之后每次主数据升级 PR 合入，也手动从 main 触发一次。
+# 它发数据包 Release master-<提交 12 位>：整库 catalog.sqlite.gz（#209）、每张表一个 t.<表名>.<sha16>.jsonl.gz、
+# manifest.json（初星助手按表更新用，hiro data update），再更新固定 Release master-latest 里的 master-latest.json 指针。
+# 已发过整库、还没有按表文件的 Release（比如 master-928da0de7285）只补传按表文件和新 manifest。
+# 指针只在本次发布的提交等于 main 当前钉的 DEFAULT_COMMIT 时才写：重跑旧提交的任务只补 Release，不会把指针指回旧版本。
 # manifest.json 总是最后单独上传；「发到哪一步」由 pack_master.py --release-state 逐个核对清单里的文件在不在、大小对不对，
 # 上次传到一半（runner 挂了、被限流）时重跑会接着补，指针只在核对通过后才更新。
 #
@@ -15,14 +18,7 @@
 # 仓库设置里要打开 Actions → General →「Allow GitHub Actions to create and approve pull requests」才能开 PR。
 name: master-update
 on:
-  push:
-    branches: ["main"]
-    paths:
-      - "vendor/gakumas-player/scripts/fetch_master.py"
-      - "vendor/gakumas-player/scripts/build-master.py"
-      - "vendor/gakumas-player/gakumas_exam/tables.py"
-      - "tools/assets/pack_master.py"
-      - "src/hiro/version.py"
+  # 不设 push 触发：合入 main 不跑这个工作流（发数据包要手动触发，见文件头）
   schedule:
     - cron: "30 3 * * *"  # UTC 03:30（北京时间 11:30）；上游多在 UTC 02:05 前后提交
   workflow_dispatch:
@@ -40,8 +36,9 @@ concurrency:
 
 jobs:
   publish-prebuilt:
-    # 发数据包：没发过就构建并发布；发过整库但没有按表文件（或表格式 / 版本要求变了）就补传；最后在 main 上更新 master-latest 指针
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    # 发数据包：没发过就构建并发布；发过整库但没有按表文件（或表格式 / 版本要求变了）就补传；最后在 main 上更新 master-latest 指针。
+    # 只有手动触发才跑（定时任务只开升级 PR，不发布）
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -126,13 +123,20 @@ jobs:
           COMMIT: ${{ steps.check.outputs.commit }}
           TAG: ${{ steps.check.outputs.tag }}
         run: |
+          # 只在本次发布的提交就是 main 现在钉的版本时写指针：重跑旧提交的任务（检出的还是旧提交）不能把指针指回旧版本
+          git fetch -q --depth=1 origin main
+          main_commit=$(git show FETCH_HEAD:vendor/gakumas-player/scripts/fetch_master.py | grep -oP '^DEFAULT_COMMIT = "\K[0-9a-f]{40}' || true)
+          if [ "$main_commit" != "$COMMIT" ]; then
+            echo "main 现在钉的是 ${main_commit:-（读不到）}，本次发布的是 $COMMIT，不更新指针（Release $TAG 已发好）"
+            exit 0
+          fi
           # 指针只指向核对过的 Release：清单列的文件都在、大小对得上
           mkdir -p "$RUNNER_TEMP/now"
           gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json assets \
             --jq '[.assets[] | {(.name): .size}] | add // {}' > "$RUNNER_TEMP/now/assets.json"
           gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p manifest.json -D "$RUNNER_TEMP/now" --clobber
           state=$(python tools/assets/pack_master.py --release-state "$RUNNER_TEMP/now/manifest.json" --assets "$RUNNER_TEMP/now/assets.json")
-          if [ "$state" != done ]; then echo "Release $TAG 核对没过（$state），不更新指针"; exit 1; fi
+          if [ "$state" != "done" ]; then echo "Release $TAG 核对没过（$state），不更新指针"; exit 1; fi
           url="https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/manifest.json"
           python tools/assets/pack_master.py --commit "$COMMIT" --latest "$RUNNER_TEMP/latest/master-latest.json" --manifest-url "$url"
           if ! gh release view master-latest -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
@@ -273,7 +277,7 @@ jobs:
             cat "$RUNNER_TEMP/tables.md"
             echo
             echo "这个 PR 由工作流 master-update 自动开，用 GITHUB_TOKEN 开的 PR 不会触发 test 等工作流；要跑完整 CI，关掉再打开 PR 或推一个提交。"
-            echo "合入后工作流会发这一版的数据包，初星助手在「设置 → 运行环境」里检查更新；开发环境跑一次 \`python vendor/gakumas-player/scripts/fetch_master.py\`，game.db 会自动重建。"
+            echo "合入后到 Actions 页手动触发一次 master-update（从 main）发这一版的数据包，初星助手在「设置 → 运行环境」里检查更新；开发环境跑一次 \`python vendor/gakumas-player/scripts/fetch_master.py\`，game.db 会自动重建。"
           } > "$RUNNER_TEMP/body.md"
           draft=""
           if [ "$SCHEDULE_OK" != true ]; then draft="--draft"; fi

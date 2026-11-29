@@ -215,3 +215,4 @@ P1 版本体系还没做；P3 程序更新换成了 PR #224 的最小版（mygo 
 5. **界面**：设置页「运行环境」里加「游戏数据」一块（上文第 6 节）；启动后台查一次、一天最多一次，时间记在 `HIRO_HOME/master/last-check.json`。
 6. **初星助手调 `hiro` 命令时带 `HIRO_APP_VERSION=<mygo.App.Version()>`**（`app/hiro.go` 组环境的地方），给第 3 条用。
 7. **第一次在 GitHub 上真的发数据包**（手动触发工作流给 928da0d 补传按表文件）算「第一次对外发布新种类的东西」，合入后请示再做。实现阶段的端到端用本机 HTTP 服务。
+8. **发布只能手动触发**（11-29 评审 blocker）：`master-update.yml` 去掉 push 触发，`publish-prebuilt` 只在 `workflow_dispatch` 时跑，合入本 PR（以及以后的主数据升级 PR）都不会自动写任何 Release。第一次发布要等使用者点头后，在 Actions 页从 main 手动触发；以后每次升级 PR 合入后也是手动触发一次。写 `master-latest` 指针前取 main 当前 `fetch_master.py` 的 `DEFAULT_COMMIT`，和本次发布的提交不同（重跑旧提交的任务）就只补 Release、不动指针，免得把指针指回旧版本。

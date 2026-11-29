@@ -229,7 +229,8 @@ func (s *S) dataSection(c *ui.Context, h plugin.Host) {
 	}
 	// 打局状态按宿主现在看到的算（检查时记下的「正在打局」可能已经过时）；真正更新时 hiro 还会再查一次
 	live := h.LiveJob() != "" || h.Pending()
-	if kit.Primary(c, "更新").Key("data-update").Disabled(live).Clicked() && !live {
+	// 「检查更新」在途时也不能点：否则更新完的补查被跳过，旧的检查结果回来后会和「已更新到」同时显示（#230 评审）
+	if kit.Primary(c, "更新").Key("data-update").Disabled(live || d.checking).Clicked() && !live && !d.checking {
 		s.updateData(h)
 	}
 	if live {
