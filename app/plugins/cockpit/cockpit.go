@@ -618,9 +618,6 @@ func (s *state) context(ctx context.Context, h plugin.Host) string {
 		if v == nil { // 宿主还没开始盯这个任务：当空任务画（CodeRabbit #221）
 			v = &plugin.JobView{}
 		}
-		if v == nil { // 宿主还没开始盯这个任务：当空任务画（CodeRabbit #221）
-			v = &plugin.JobView{}
-		}
 		b.WriteString("正在跑：" + title(v, id) + "（" + labels.StateOf(kindOf(v), v.State) + "，" + stats(h, v) + "）\n")
 		st := v.Steps()
 		if n := len(st); n > 0 {
