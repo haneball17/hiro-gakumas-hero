@@ -59,7 +59,9 @@ except ValueError:
 if env.get("ok") is not True:
     print("unknown"); raise SystemExit
 c = (env.get("data") or {}).get("current") or {}
-print(c.get("state") or "")' 2>/dev/null || echo unknown)
+print(c.get("state") or "")' 2>/dev/null) || STATE=unknown
+  # pipefail 下 run status 失败时解析段已打过一次 unknown，管道又失败：只认最后一行，别拼成两行漏过门禁
+  STATE=$(printf '%s\n' "$STATE" | tail -n 1)
   case "$STATE" in
     unknown)
       [ "$FORCE" = 1 ] || die "后台服务在跑，但查不到有没有任务（run status 失败）：确认没任务在跑后加 --force 再换"
@@ -113,7 +115,7 @@ ls -dt "$APP".bak-* 2>/dev/null | tail -n +3 | while IFS= read -r old; do rm -rf
 cd "$REPO"
 LIST=$(mktemp)
 { git ls-files --recurse-submodules; git ls-files -o --exclude-standard; } | grep -v '^app/' | sort -u \
-  | while IFS= read -r f; do [ -e "$f" ] && printf '%s\n' "$f"; done > "$LIST"  # 工作区删了没暂存的不拷（#224 评审第 6 条）
+  | while IFS= read -r f; do if [ -e "$f" ]; then printf '%s\n' "$f"; fi; done > "$LIST"  # 工作区删了没暂存的不拷（#224 评审第 6 条）
 DEPS_CHANGED=0
 cmp -s "$REPO/pyproject.toml" "$SRC/pyproject.toml" || DEPS_CHANGED=1
 say "拷 Python 程序进 ${SRC}（$(wc -l < "$LIST" | tr -d ' ') 个文件）…"

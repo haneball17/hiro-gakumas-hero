@@ -283,6 +283,7 @@ func (s *S) updateFooter(c *ui.Context, h plugin.Host) {
 		ui.Icon(c, kit.IcArrowUp).FontSize(12).TextColor(kit.Brand)
 		ui.Text(c, text).FontSize(kit.FNote).FontWeight(600).TextColor(kit.WarnInk).MaxLines(1).Ellipsis("…")
 	}).Clicked() {
+		s.lastRoute = ""               // 设置页已开着、路由还是 env 但被切到别的标签时，也要切回「运行环境」（#224 评审）
 		h.OpenPanel("settings", "env") // 「版本与更新」在「运行环境」标签页
 	}
 }

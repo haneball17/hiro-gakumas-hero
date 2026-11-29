@@ -316,3 +316,33 @@ func TestLocalRuntimeOffersUpgradeButton(t *testing.T) {
 		t.Errorf("点了要更新运行环境：%d", upgrades)
 	}
 }
+
+// 设置页开着、路由还是 env 但玩家切到了别的标签：再点侧栏「有新版本」也要切回「运行环境」（#224 评审）
+func TestFooterClickReturnsToEnvTab(t *testing.T) {
+	old := UpdateCheckDelay
+	UpdateCheckDelay = 0
+	defer func() { UpdateCheckDelay = old }()
+	f := &fake{secrets: map[string]string{}, ready: true, s: Settings{Provider: "none", WizardDone: true}}
+	u := &fakeUpdater{enabled: true, rel: &AppRelease{Version: "0.1.2"}}
+	marked := 0
+	h, s := updHost(f, u, &marked)
+	p := s.Plugin()
+	panel := ui.NewTester(func(c *ui.Context) { s.panel(c, h, "env") }, 900, 700)
+	panel.Frame()
+	if s.tab != 3 {
+		t.Fatalf("env 路由该在运行环境标签：%d", s.tab)
+	}
+	s.tab = 1 // 玩家在页内切到「AI 模型」
+	foot := ui.NewTester(func(c *ui.Context) { p.Footer(c, h) }, 300, 400)
+	for i := 0; i < 3; i++ {
+		foot.Frame()
+		h.At = h.At.Add(time.Second)
+	}
+	if err := foot.Click("有新版本 0.1.2（点击更新）"); err != nil {
+		t.Fatal(err)
+	}
+	panel.Frame()
+	if s.tab != 3 {
+		t.Errorf("点了更新提示没切回运行环境：%d", s.tab)
+	}
+}

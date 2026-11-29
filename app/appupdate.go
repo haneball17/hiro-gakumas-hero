@@ -19,9 +19,17 @@ import (
 type mygoUpdater struct {
 	mu   sync.Mutex
 	last *mygo.Update
+
+	enOnce  sync.Once
+	enabled bool
 }
 
-func (u *mygoUpdater) Enabled() bool   { return mygo.Updater.Enabled() }
+// Enabled 只探测一次：mygo 每次都在安装目录旁建、删临时目录试写，界面每帧都会问（#224 评审）；运行期间安装位置不会变。
+func (u *mygoUpdater) Enabled() bool {
+	u.enOnce.Do(func() { u.enabled = mygo.Updater.Enabled() })
+	return u.enabled
+}
+
 func (u *mygoUpdater) Version() string { return mygo.App.Version() }
 
 func (u *mygoUpdater) Check(ctx context.Context, beta bool) (*settings.AppRelease, error) {
