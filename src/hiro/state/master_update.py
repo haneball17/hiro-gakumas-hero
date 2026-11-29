@@ -40,6 +40,7 @@ import urllib.request
 import zlib
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime, timezone
 from pathlib import Path
 
 import hiro.sim  # noqa: F401  引擎路径（gakumas_exam.tables）
@@ -964,26 +965,108 @@ def _restart_service() -> bool:
     return True
 
 
+# ------------------------------------------------------------------ 安装脚本退回之后
+
+
+def _committed_at(cat: Path | None) -> datetime | None:
+    """这一版数据在上游的提交时间（版本目录里 manifest.json 的 committed_at）；没记、读不出返回 None。
+    hiro data update 装的版本记着（发布时从 GitHub 查的，查不到也是空）；fetch_master.py 下到源码目录的那份一般没有。"""
+    raw = (_read_json(cat.parent / "manifest.json") or {}).get("committed_at") if cat else None
+    if not isinstance(raw, str) or not raw:
+        return None
+    try:
+        t = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return t if t.tzinfo else t.replace(tzinfo=timezone.utc)
+
+
+def _home_keep_reason(home: Path) -> str | None:
+    """安装脚本退回 fetch_master.py 之后，HIRO_HOME/master 指着的那份数据要不要留着用（#238 评审）。
+    返回留下的理由；None = 挪开指针、改读源码目录里代码钉的那一版。
+
+    hiro data update 失败不一定是 HIRO_HOME/master 的数据坏了（离线、这次的新数据要新版程序……），而 fetch_master.py 在
+    源码目录已有钉的版本时不联网直接成功。无条件挪指针，会把在设置页更新到更新数据的使用者切回钉的旧版本。所以只有下面几种才挪：
+    - 指针指的库不在、打不开、库里的提交号和指针对不上（坏了）；
+    - 和源码目录那份是同一版（挪不挪数据都一样，按原来的做法改读源码目录）；
+    - 日程依赖的表和这份程序记的对不上（这份程序用不了它）；
+    - 两边都记着提交时间，HIRO_HOME/master 那份不比源码目录的新。
+    分不清新旧（源码目录那份一般没记提交时间）时，只要库打得开、日程依赖的表对得上就留着：这份程序的日程校验能过，
+    最坏是多用一阵稍旧但对得上的数据、等下次在设置页更新；反过来挪开，可能把能用的更新的数据悄悄降回旧版。选不降级的那边。"""
+    cat = master_dir.catalog_path(home)
+    cur = master_dir.read_pointer(home)
+    if cat is None or cur is None:
+        return None
+    commit = _snapshot_commit(cat)
+    if commit is None or commit != cur.get("commit"):
+        return None
+    src_cat = master_dir.catalog_path(master_dir.repo_master_dir())
+    if src_cat is not None and _snapshot_commit(src_cat) == commit:
+        return None
+    want = program_tables()
+    try:
+        db = _ro(cat)
+        try:
+            got = table_hashes(db, list(want))
+        finally:
+            db.close()
+    except (sqlite3.Error, ValueError, zlib.error):
+        return None
+    if any(got.get(t) != h for t, h in want.items()):
+        return None
+    home_at, src_at = _committed_at(cat), _committed_at(src_cat)
+    if home_at is not None and src_at is not None:
+        return "比代码钉的版本新、这份程序能用" if home_at > src_at else None
+    return "这份程序能用、分不清和代码钉的版本谁新，不降级"
+
+
+def use_source_data() -> tuple[str, str]:
+    """安装脚本第 4 步退回 fetch_master.py 成功之后：该挪就把安装版改读源码目录里刚下载的数据（master_dir.retire_home_pointer）。
+    返回 (结果, 说明)："moved"（挪到的文件名）/ "kept"（留下的理由，见 _home_keep_reason）/ "noop"（不是安装版、没有指针）。
+    和 hiro data update 拿同一把 update.lock：设置页正在更新时不碰指针，抛 UpdateError("busy")；挪不动抛 OSError。"""
+    from hiro.cli.lock import FileLock
+
+    if master_dir.home_pointer() is None:
+        return "noop", ""
+    home = master_dir.home_master_dir()
+    lock = FileLock(home / "update.lock")
+    if not lock.acquire(blocking=False):
+        raise UpdateError("busy", "正在更新游戏数据，这次不改安装版读哪份数据", "等它做完")
+    try:
+        if (why := _home_keep_reason(home)) is not None:
+            short = str((master_dir.read_pointer(home) or {}).get("commit") or "")[:7]
+            return "kept", f"{short}：{why}"
+        moved = master_dir.retire_home_pointer()
+        return ("moved", moved.name) if moved is not None else ("noop", "")
+    finally:
+        lock.release()
+
+
 def main(argv: list[str] | None = None) -> int:
     """安装脚本第 4 步用：python -m hiro.state.master_update [--full]，进度写成白话。
     退出码：0 更新好了（或已是最新）；1 失败（安装脚本改走 fetch_master.py）；3 开发环境（不在这里更新）。
 
     python -m hiro.state.master_update --use-source-data：退回 fetch_master.py 成功之后调，安装版改读刚下载到源码目录的数据
-    （见 master_dir.retire_home_pointer）。退出码 0 = 挪好了或不用挪，1 = 挪不动。"""
+    （见 use_source_data）。退出码 0 = 挪好了、留着更新的数据或不用挪，1 = 挪不动或正在更新游戏数据。"""
     import sys
 
     argv = sys.argv[1:] if argv is None else argv
     if "--use-source-data" in argv:
         try:
-            moved = master_dir.retire_home_pointer()
+            what, detail = use_source_data()
+        except UpdateError as e:
+            print(f"  ⚠ {e.message}（{e.hint}）", flush=True)
+            return 1
         except OSError as e:
             print(f"  ⚠ 安装版还会读 HIRO_HOME/master 里的旧数据（current.json 挪不动：{e}）", flush=True)
             return 1
-        if moved is not None:
+        if what == "moved":
             print(
-                f"  安装版改读刚下载的数据；原来的指针挪成 {moved.name}，以后在设置页更新游戏数据会重新启用 HIRO_HOME/master",
+                f"  安装版改读刚下载的数据；原来的指针挪成 {detail}，以后在设置页更新游戏数据会重新启用 HIRO_HOME/master",
                 flush=True,
             )
+        elif what == "kept":
+            print(f"  安装版继续用 HIRO_HOME/master 里的游戏数据 {detail}", flush=True)
         return 0
 
     def say(ev: dict) -> None:

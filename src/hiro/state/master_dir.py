@@ -82,20 +82,27 @@ def locate() -> Location:
 STALE_POINTER = "current.json.stale"
 
 
+def home_pointer() -> Path | None:
+    """安装版的 HIRO_HOME/master/current.json；不是安装版、使用者自己设了 GAKUMAS_MASTER_DIR、或者还没有指针时返回 None。"""
+    if _user_env() is not None or not install_mode():
+        return None
+    cur = home_master_dir() / "current.json"
+    return cur if cur.is_file() else None
+
+
 def retire_home_pointer() -> Path | None:
     """安装版把 HIRO_HOME/master/current.json 挪成 current.json.stale（版本目录一个不删），之后 locate() 改读源码目录里的数据。
 
     安装脚本第 4 步用：hiro data update 没成、退回 fetch_master.py 把代码钉的版本下到源码目录之后调。不挪的话安装版照旧读
     HIRO_HOME/master 里的旧版本，刚下载的那份白下（#230 评审）。代码钉的版本和这份代码的日程一定对得上；下次在设置页更新游戏数据
     时会重新写 HIRO_HOME/master/current.json（那一版的目录还在就直接用，不再下载）。
+    这里只管挪，不判断该不该挪：安装脚本走 master_update.use_source_data()，它拿着更新锁、先确认 HIRO_HOME/master 那份
+    不是能用的更新的数据（不降级），才调这里。
     返回挪到的路径；不是安装版、使用者自己设了 GAKUMAS_MASTER_DIR、或者没有指针时什么都不做，返回 None。"""
-    if _user_env() is not None or not install_mode():
+    cur = home_pointer()
+    if cur is None:
         return None
-    home = home_master_dir()
-    cur = home / "current.json"
-    if not cur.is_file():
-        return None
-    dst = home / STALE_POINTER
+    dst = cur.with_name(STALE_POINTER)
     os.replace(cur, dst)
     return dst
 

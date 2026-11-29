@@ -495,14 +495,26 @@ def _install_mode_with_repo_data(env, monkeypatch, tmp_path) -> Path:
     return repo_master
 
 
+def _schedule_wants_repo_weird(monkeypatch, repo_master: Path) -> None:
+    """让这份程序的日程依赖 Weird 表、按源码目录那份（C1）记哈希：C2 删了这张表，HIRO_HOME/master 的 C2 就用不了。"""
+    db = sqlite3.connect(repo_master / C1 / "catalog.sqlite")
+    try:
+        want = table_hashes(db, ["Weird"])
+    finally:
+        db.close()
+    monkeypatch.setattr(master_update, "program_tables", lambda: dict(want))
+
+
 def test_setup_fallback_makes_install_read_fetched_data(env, monkeypatch, tmp_path):
-    """安装脚本第 4 步退回 fetch_master.py（下到源码目录）之后：安装版改读源码目录那份，HIRO_HOME/master 的旧指针挪开、
-    版本目录不删；下次更新重新启用 HIRO_HOME/master，那一版的目录还在就直接用（#230 评审）。"""
+    """安装脚本第 4 步退回 fetch_master.py（下到源码目录）之后，HIRO_HOME/master 那份这份程序用不了（日程依赖的表对不上）：
+    安装版改读源码目录那份，HIRO_HOME/master 的旧指针挪开、版本目录不删；下次更新重新启用 HIRO_HOME/master，
+    那一版的目录还在就直接用（#230 评审）。"""
     repo_master = _install_mode_with_repo_data(env, monkeypatch, tmp_path)
     home_master = env["home"] / "master"
     publish(env["www"], env["src"], C2)
     master_update.update()
     assert master_dir.locate().dir == home_master
+    _schedule_wants_repo_weird(monkeypatch, repo_master)
     assert master_update.main(["--use-source-data"]) == 0
     assert master_dir.locate().dir == repo_master
     from hiro.state import master_db
@@ -510,10 +522,104 @@ def test_setup_fallback_makes_install_read_fetched_data(env, monkeypatch, tmp_pa
     assert master_db.sim_catalog_path() == repo_master / C1 / "catalog.sqlite"
     assert (home_master / master_dir.STALE_POINTER).is_file() and (home_master / C2 / "catalog.sqlite").is_file()
     assert master_update.main(["--use-source-data"]) == 0  # 再跑一次：没有指针，不动
+    monkeypatch.setattr(master_update, "program_tables", dict)  # 程序更新了，日程认 C2
     _no_download(monkeypatch)
     r = master_update.update()
     assert r["updated"] and r["mode"] == "reuse" and r["to"] == C2
     assert master_dir.locate().dir == home_master and not (home_master / master_dir.STALE_POINTER).exists()
+
+
+def _set_committed_at(version_dir: Path, when: str | None) -> None:
+    mf_path = version_dir / "manifest.json"
+    mf = json.loads(mf_path.read_text(encoding="utf-8")) if mf_path.is_file() else {}
+    mf["committed_at"] = when
+    mf_path.write_text(json.dumps(mf), encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("home_at", "src_at", "kept"),
+    [
+        (None, None, True),  # 分不清新旧：能用就留着，不降级
+        ("2026-11-20T08:00:00Z", None, True),
+        ("2026-11-20T08:00:00Z", "2026-11-01T08:00:00Z", True),  # 确定更新
+        ("2026-11-01T08:00:00Z", "2026-11-20T08:00:00Z", False),  # 确定更旧：改读源码目录
+        ("2026-11-20T08:00:00Z", "2026-11-20T08:00:00Z", False),
+    ],
+)
+def test_setup_fallback_keeps_newer_working_home_data(env, monkeypatch, tmp_path, capsys, home_at, src_at, kept):
+    """在设置页更新到了更新的数据（和这份程序对得上），之后重跑安装脚本时更新暂时失败、退回 fetch_master.py：
+    不把使用者切回代码钉的旧版本（#238 评审）。"""
+    repo_master = _install_mode_with_repo_data(env, monkeypatch, tmp_path)
+    home_master = env["home"] / "master"
+    publish(env["www"], env["src"], C2)
+    master_update.update()
+    _set_committed_at(home_master / C2, home_at)
+    if src_at is not None:
+        _set_committed_at(repo_master / C1, src_at)
+    capsys.readouterr()
+    assert master_update.main(["--use-source-data"]) == 0
+    out = capsys.readouterr().out
+    if kept:
+        assert master_dir.locate().dir == home_master and (home_master / "current.json").is_file()
+        assert not (home_master / master_dir.STALE_POINTER).exists()
+        assert f"继续用 HIRO_HOME/master 里的游戏数据 {C2[:7]}" in out
+    else:
+        assert master_dir.locate().dir == repo_master and (home_master / master_dir.STALE_POINTER).is_file()
+
+
+@pytest.mark.parametrize("how", ["garbage", "missing", "wrong_commit"])
+def test_setup_fallback_retires_broken_home_data(env, monkeypatch, tmp_path, how):
+    """HIRO_HOME/master 指着的库坏了（不是 sqlite、文件没了、库里的提交号和指针对不上）：挪开指针，改读源码目录那份。"""
+    repo_master = _install_mode_with_repo_data(env, monkeypatch, tmp_path)
+    home_master = env["home"] / "master"
+    publish(env["www"], env["src"], C2)
+    master_update.update()
+    cat = home_master / C2 / "catalog.sqlite"
+    if how == "garbage":
+        cat.write_bytes(b"not a sqlite database" * 100)
+    elif how == "missing":
+        cat.unlink()
+    else:
+        cat.unlink()
+        make_catalog(cat, "3" * 40, new_tables())
+    assert master_update.main(["--use-source-data"]) == 0
+    assert master_dir.locate().dir == repo_master and (home_master / master_dir.STALE_POINTER).is_file()
+    assert (home_master / C2).is_dir()  # 版本目录不删
+
+
+def test_setup_fallback_same_commit_reads_source_dir(env, monkeypatch, tmp_path):
+    """HIRO_HOME/master 和源码目录是同一版：照原来的做法改读源码目录（数据一样，挪不挪都不降级）。"""
+    repo_master = _install_mode_with_repo_data(env, monkeypatch, tmp_path)
+    home_master = env["home"] / "master"
+    publish(env["www"], env["src"], C1)
+    master_update.update()
+    assert master_dir.locate().dir == home_master
+    assert master_update.main(["--use-source-data"]) == 0
+    assert master_dir.locate().dir == repo_master and (home_master / master_dir.STALE_POINTER).is_file()
+
+
+def test_use_source_data_waits_for_running_update(env, monkeypatch, tmp_path, capsys):
+    """设置页正在更新游戏数据（拿着 update.lock）时，安装脚本的退回不碰指针：返回 1，指针原样；锁放了再跑就照常挪。"""
+    from hiro.cli.lock import FileLock
+
+    repo_master = _install_mode_with_repo_data(env, monkeypatch, tmp_path)
+    home_master = env["home"] / "master"
+    publish(env["www"], env["src"], C1)
+    master_update.update()  # 同一版：不拿锁的话会被挪开
+    lk = FileLock(home_master / "update.lock")
+    assert lk.acquire(blocking=False)
+    try:
+        capsys.readouterr()
+        assert master_update.main(["--use-source-data"]) == 1
+        assert "正在更新游戏数据" in capsys.readouterr().out
+        assert (home_master / "current.json").is_file() and master_dir.locate().dir == home_master
+        with pytest.raises(master_update.UpdateError) as e:
+            master_update.use_source_data()
+        assert e.value.code == "busy"
+    finally:
+        lk.release()
+    assert master_update.main(["--use-source-data"]) == 0
+    assert master_dir.locate().dir == repo_master
 
 
 def test_use_source_data_leaves_dev_and_user_dirs_alone(env, monkeypatch):
@@ -1124,7 +1230,7 @@ sys.exit(1)
 """
 
 
-def _run_pointer_step(tmp_path: Path, main_commit: str, commit: str) -> list[str]:
+def _run_pointer_step(tmp_path: Path, main_commit: str, commit: str, *, fake_grep: bool = True) -> list[str]:
     import shutil
     import subprocess
     import sys
@@ -1134,11 +1240,12 @@ def _run_pointer_step(tmp_path: Path, main_commit: str, commit: str) -> list[str
     for name, body in _FAKE_BIN.items():
         (bin_dir / name).write_text("#!/bin/sh\n" + body, encoding="utf-8")
         (bin_dir / name).chmod(0o755)
-    (bin_dir / "grep.py").write_text(_FAKE_GREP, encoding="utf-8")
-    (bin_dir / "grep").write_text(
-        f'#!/bin/sh\nexec "{sys.executable}" "{bin_dir / "grep.py"}" "$@"\n', encoding="utf-8"
-    )
-    (bin_dir / "grep").chmod(0o755)
+    if fake_grep:
+        (bin_dir / "grep.py").write_text(_FAKE_GREP, encoding="utf-8")
+        (bin_dir / "grep").write_text(
+            f'#!/bin/sh\nexec "{sys.executable}" "{bin_dir / "grep.py"}" "$@"\n', encoding="utf-8"
+        )
+        (bin_dir / "grep").chmod(0o755)
     calls = tmp_path / "calls.txt"
     calls.write_text("", encoding="utf-8")
     env = {
@@ -1171,6 +1278,61 @@ def test_master_latest_pointer_skipped_when_commit_is_not_mains(tmp_path):
 def test_master_latest_pointer_uploaded_when_commit_is_mains(tmp_path):
     calls = _run_pointer_step(tmp_path, main_commit=C1, commit=C1)
     assert any(c.startswith("gh release upload master-latest") for c in calls), calls
+
+
+def _grep_p_works() -> bool:
+    import shutil
+    import subprocess
+
+    if shutil.which("grep") is None:
+        return False
+    try:
+        r = subprocess.run(["grep", "-oP", r"a\Kb"], input="ab\n", capture_output=True, text=True, timeout=10)
+    except OSError:
+        return False
+    return r.returncode == 0 and r.stdout.strip() == "b"
+
+
+# 上面两条用假的 grep（macOS 也能跑）；下面两条用真的 grep -oP，核对 yml 里那句提取在 GNU grep 上的实际行为
+_needs_grep_p = pytest.mark.skipif(
+    not _grep_p_works(), reason="本机 grep 没有 -P（macOS 自带的 BSD grep）；CI 的 ubuntu 有"
+)
+
+
+@_needs_grep_p
+def test_workflow_default_commit_extraction_with_real_grep(tmp_path):
+    """master-update.yml 里取 DEFAULT_COMMIT 的 grep -oP 各处写法一样，用真 grep 跑：从真的 fetch_master.py 取出钉的提交号，
+    注释掉的、名字带前缀的、不是 40 位的都不算。"""
+    import re
+    import subprocess
+
+    wf = (ROOT / ".github" / "workflows" / "master-update.yml").read_text(encoding="utf-8")
+    pats = set(re.findall(r"grep -oP '([^']+)'", wf))
+    assert len(pats) == 1, pats
+    pat = pats.pop()
+    fetch = ROOT / "vendor" / "gakumas-player" / "scripts" / "fetch_master.py"
+    want = re.search(r'^DEFAULT_COMMIT = "([0-9a-f]{40})"$', fetch.read_text(encoding="utf-8"), re.M)
+    assert want is not None
+    r = subprocess.run(["grep", "-oP", pat, str(fetch)], capture_output=True, text=True, timeout=10)
+    assert r.returncode == 0 and r.stdout == want.group(1) + "\n", r.stdout + r.stderr
+    fake = tmp_path / "fetch_master.py"
+    fake.write_text(
+        f'# DEFAULT_COMMIT = "{C2}"\nOLD_DEFAULT_COMMIT = "{C2}"\nDEFAULT_COMMIT = "abc"\nDEFAULT_COMMIT = "{C1}"\n',
+        encoding="utf-8",
+    )
+    r = subprocess.run(["grep", "-oP", pat, str(fake)], capture_output=True, text=True, timeout=10)
+    assert r.stdout == C1 + "\n"
+    fake.write_text("X = 1\n", encoding="utf-8")
+    r = subprocess.run(["grep", "-oP", pat, str(fake)], capture_output=True, text=True, timeout=10)
+    assert r.returncode == 1 and r.stdout == ""  # 读不到：指针那步靠 || true 接住，走「不更新指针」
+
+
+@_needs_bash
+@_needs_grep_p
+@pytest.mark.parametrize(("main_commit", "uploaded"), [(C1, True), (C2, False)])
+def test_master_latest_pointer_step_with_real_grep(tmp_path, main_commit, uploaded):
+    calls = _run_pointer_step(tmp_path, main_commit=main_commit, commit=C1, fake_grep=False)
+    assert any(c.startswith("gh release upload master-latest") for c in calls) is uploaded, calls
 
 
 def test_release_state(tmp_path):

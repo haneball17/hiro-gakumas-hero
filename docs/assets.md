@@ -37,7 +37,8 @@
   组装、逐表校验、生成 `game.db` 都成了才切换；打局中、新数据要新版程序时拒绝。本机旧库里没变的表坏了时自动改下整库；
   当前版本本身坏了（或加 `--full` 重装同一版）时在 `<提交>.repair/` 里组装，校验完再切过去，正在用的目录不动。
   setup 第 4 步也先走这条，失败再退回 `fetch_master.py`（下到源码目录），并把 `HIRO_HOME/master/current.json` 挪成 `current.json.stale`，
-  程序改读刚下载的那份；下次在设置页更新时重新启用 `HIRO_HOME/master`。
+  程序改读刚下载的那份；下次在设置页更新时重新启用 `HIRO_HOME/master`。`HIRO_HOME/master` 那份打得开、日程依赖的表对得上、
+  又不是同一版也不确定更旧时不挪（不把设置页里更新过的数据降回钉的版本）；设置页正在更新时也不挪（同一把 `update.lock`）。
   还没更新过的旧安装照旧读 `HIRO_HOME/src` 里的数据，第一次更新时拿它算差异。
 - **开发环境**（仓库和各个 worktree）：数据跟着代码钉的版本，放在仓库的 `vendor/gakumas-player/data/master`，换版本后自己再跑一次
   `python vendor/gakumas-player/scripts/fetch_master.py`。默认 `HIRO_HOME` 下有 `master/` 也不读。`GAKUMAS_MASTER_DIR` 可以指到别的目录。

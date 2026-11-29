@@ -5,7 +5,7 @@
 #
 # 发数据包（publish-prebuilt）只在手动触发（Actions 页 Run workflow）时跑，合入 main 不会自动发任何东西：
 # 第一次发（给 master-928da0de7285 补传按表文件）要等使用者点头后手动触发；之后每次主数据升级 PR 合入，也手动从 main 触发一次。
-# 它发数据包 Release master-<提交 12 位>：整库 catalog.sqlite.gz（#209）、每张表一个 t.<表名>.<sha16>.jsonl.gz、
+# 它发数据包 Release master-<提交 12 位>：整库 master-<提交 12 位>.sqlite.gz（#209）、每张表一个 t.<表名>.<sha16>.jsonl.gz、
 # manifest.json（初星助手按表更新用，hiro data update），再更新固定 Release master-latest 里的 master-latest.json 指针。
 # 已发过整库、还没有按表文件的 Release（比如 master-928da0de7285）只补传按表文件和新 manifest。
 # 指针只在本次发布的提交等于 main 当前钉的 DEFAULT_COMMIT 时才写：重跑旧提交的任务只补 Release，不会把指针指回旧版本。
@@ -110,7 +110,7 @@ jobs:
           if [ "$EXISTS" != true ]; then
             gh release create "$TAG" -R "$GITHUB_REPOSITORY" --latest=false \
               --title "模拟器主数据预构建包（gakumasu-diff ${COMMIT:0:7}）" \
-              --notes "由 vertesan/gakumasu-diff@${COMMIT} 构建：catalog.sqlite.gz（整库，约 38 MB，安装脚本免 YAML 快速下载）、t.*.jsonl.gz（每张表一个，初星助手按表更新只下载变了的）、manifest.json（清单与 SHA256）。"
+              --notes "由 vertesan/gakumasu-diff@${COMMIT} 构建：${TAG}.sqlite.gz（整库，约 38 MB，安装脚本免 YAML 快速下载）、t.*.jsonl.gz（每张表一个，初星助手按表更新只下载变了的）、manifest.json（清单与 SHA256）。"
           fi
           find "$RUNNER_TEMP/master-dist" -maxdepth 1 -type f ! -name manifest.json -print0 \
             | xargs -0 gh release upload "$TAG" -R "$GITHUB_REPOSITORY" --clobber
