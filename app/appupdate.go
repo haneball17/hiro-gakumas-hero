@@ -35,9 +35,11 @@ func (u *mygoUpdater) Version() string { return mygo.App.Version() }
 func (u *mygoUpdater) Check(ctx context.Context, beta bool) (*settings.AppRelease, error) {
 	mygo.Updater.SetPrereleases(beta)
 	up, err := mygo.Updater.Check(ctx)
-	u.mu.Lock()
-	u.last = up
-	u.mu.Unlock()
+	if err == nil { // 查失败（断网等）时留着上次查到的版本，界面还显示着「下载并重启」（CodeRabbit #224）
+		u.mu.Lock()
+		u.last = up
+		u.mu.Unlock()
+	}
 	if err != nil || up == nil {
 		return nil, err
 	}

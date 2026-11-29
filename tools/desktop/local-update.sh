@@ -47,11 +47,13 @@ service_pid() {
   [ -f "$HOME_DIR/service.json" ] || return 0
   "$PY" -c 'import json,sys; print(json.load(open(sys.argv[1])).get("pid") or "")' "$HOME_DIR/service.json" 2>/dev/null || true
 }
-SPID=$(service_pid)
-if [ -n "$SPID" ] && kill -0 "$SPID" 2>/dev/null; then
-  # 查不到（超时、报错、ok 不是 true）就是 unknown：门禁不能因为查询失败而放行（#224 评审第 5 条）
-  STATE=$(HIRO_HOME="$HOME_DIR" PYTHONPATH="$SRC/src" "$PY" -m hiro.cli.main run status 2>/dev/null \
-    | "$PY" -c 'import json,sys
+gate_jobs() {
+  local SPID STATE
+  SPID=$(service_pid)
+  if [ -n "$SPID" ] && kill -0 "$SPID" 2>/dev/null; then
+    # 查不到（超时、报错、ok 不是 true）就是 unknown：门禁不能因为查询失败而放行（#224 评审第 5 条）
+    STATE=$(HIRO_HOME="$HOME_DIR" PYTHONPATH="$SRC/src" "$PY" -m hiro.cli.main run status 2>/dev/null \
+      | "$PY" -c 'import json,sys
 try:
     env = json.load(sys.stdin)
 except ValueError:
@@ -60,17 +62,19 @@ if env.get("ok") is not True:
     print("unknown"); raise SystemExit
 c = (env.get("data") or {}).get("current") or {}
 print(c.get("state") or "")' 2>/dev/null) || STATE=unknown
-  # pipefail 下 run status 失败时解析段已打过一次 unknown，管道又失败：只认最后一行，别拼成两行漏过门禁
-  STATE=$(printf '%s\n' "$STATE" | tail -n 1)
-  case "$STATE" in
-    unknown)
-      [ "$FORCE" = 1 ] || die "后台服务在跑，但查不到有没有任务（run status 失败）：确认没任务在跑后加 --force 再换"
-      say "查不到任务状态，--force：照样换" ;;
-    running|paused|takeover|stopping)
-      [ "$FORCE" = 1 ] || die "有任务在跑（${STATE}）：等它跑完再换，或者加 --force（会停掉任务）"
-      say "有任务在跑（${STATE}），--force：照样换" ;;
-  esac
-fi
+    # pipefail 下 run status 失败时解析段已打过一次 unknown，管道又失败：只认最后一行，别拼成两行漏过门禁
+    STATE=$(printf '%s\n' "$STATE" | tail -n 1)
+    case "$STATE" in
+      unknown)
+        [ "$FORCE" = 1 ] || die "后台服务在跑，但查不到有没有任务（run status 失败）：确认没任务在跑后加 --force 再换"
+        say "查不到任务状态，--force：照样换" ;;
+      running|paused|takeover|stopping)
+        [ "$FORCE" = 1 ] || die "有任务在跑（${STATE}）：等它跑完再换，或者加 --force（会停掉任务）"
+        say "有任务在跑（${STATE}），--force：照样换" ;;
+    esac
+  fi
+}
+gate_jobs
 
 # 2. 打包界面（先打包再关旧的，少停一会儿）
 ARCH=$(uname -m); [ "$ARCH" = x86_64 ] && ARCH=amd64
@@ -82,6 +86,7 @@ if [ "$BUILD" = 1 ]; then
     || { tail -20 "$REPO/app/build/local-update.log" >&2; die "打包失败，日志在 app/build/local-update.log"; }
 fi
 [ -d "$NEW" ] || die "没有打好的包：$NEW"
+gate_jobs  # 打包时旧界面还开着、可能又开了任务：关之前再查一次（CodeRabbit #224）
 
 # 3. 关掉正在开着的这个初星助手（只关 --app 这一份，按可执行文件路径认；别的初星助手不动），后台服务一起停
 EXE="$APP/Contents/MacOS/"
