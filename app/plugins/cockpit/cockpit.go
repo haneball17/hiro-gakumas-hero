@@ -4,6 +4,7 @@ package cockpit
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"strings"
@@ -122,7 +123,46 @@ var (
 	progressField = regexp.MustCompile(`\s*[（(]\s*\w+=\w+\s*[)）]`)
 )
 
+// dailyLabel 是日常任务各项的中文名（同 tools/daily/run_daily.py 的 LABEL）。
+var dailyLabel = map[string]string{
+	"activity_funds": "活动费", "presents": "礼物", "assignment": "工作派遣", "contest": "竞赛",
+	"shop": "商店", "coin_gacha": "硬币扭蛋", "mission_reward": "任务奖励", "club_reward": "社团",
+}
+
+// errKind 是报错前面的异常类名（「ResumeBlocked: 」这种），给人看时去掉。
+var errKind = regexp.MustCompile(`^[A-Za-z_.]+(Error|Blocked|Timeout|Exception|Stop): *`)
+
+// jsonProgress：日志行是 JSON（日常任务每做完一项写一行）时翻成白话；第二个返回值 = 是不是 JSON 行（是但认不出时返回 ""，不显示原文）。
+func jsonProgress(text string) (string, bool) {
+	if !strings.HasPrefix(text, "{") {
+		return "", false
+	}
+	var r struct {
+		Task   string `json:"task"`
+		Result string `json:"result"`
+		Error  string `json:"error"`
+		OK     *bool  `json:"ok"`
+	}
+	if json.Unmarshal([]byte(text), &r) != nil {
+		return "", false
+	}
+	what := r.Result
+	if r.Error != "" && (r.OK == nil || !*r.OK) {
+		what = "没做成（" + errKind.ReplaceAllString(r.Error, "") + "）"
+	}
+	if what == "" {
+		return "", true
+	}
+	if label := dailyLabel[r.Task]; label != "" {
+		return label + "：" + what, true
+	}
+	return what, true
+}
+
 func tidyProgress(text string) string {
+	if s, ok := jsonProgress(strings.TrimSpace(text)); ok {
+		return s
+	}
 	t := logPrefix.ReplaceAllString(text, "")
 	t = progressArrowPath.ReplaceAllString(t, "")
 	t = progressWinPath.ReplaceAllString(t, "$1")

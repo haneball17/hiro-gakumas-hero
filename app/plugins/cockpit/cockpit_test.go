@@ -337,3 +337,25 @@ func TestRunCardTitleFirstLine(t *testing.T) {
 		t.Errorf("没有标题：%q", tt.Texts())
 	}
 }
+
+// 11-29 用户：日常任务跑的时候「现在」一行是一大坨 JSON（run_daily 每项一行 JSON）。要白话；认不出的 JSON 不显示，往前找一条。
+func TestProgressSpeaksDailyJSON(t *testing.T) {
+	for in, want := range map[string]string{
+		`{"task": "activity_funds", "impl": "own", "before": "/Users/a/b.png", "result": "领了活动费（31,188 金币）", "ok": true, "seconds": 22.7, "after": "/Users/a/c.png"}`: "活动费：领了活动费（31,188 金币）",
+		`{"task": "contest", "impl": "own", "ok": false, "error": "ResumeBlocked: 回首页：60s 没完成"}`:                                                                      "竞赛：没做成（回首页：60s 没完成）",
+		`{"task": "mystery", "result": "做了"}`: "做了",
+		`{"x": 1}`: "",
+		`{不是 JSON`: "{不是 JSON",
+	} {
+		if got := tidyProgress(in); got != want {
+			t.Errorf("%q → %q，要 %q", in, got, want)
+		}
+	}
+	v := &plugin.JobView{State: "running", Job: &plugin.Job{Kind: "daily", State: "running"}, Events: []plugin.JobEvent{
+		{Type: "log", Text: "日常：开始"},
+		{Type: "log", Text: `{"x": 1}`},
+	}}
+	if got := progress(v); got != "日常：开始" {
+		t.Errorf("认不出的 JSON 应跳过、显示上一条：%q", got)
+	}
+}
