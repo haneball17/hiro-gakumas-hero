@@ -453,10 +453,12 @@ def _prepare_reserved(a: dict, home: Path, plan: dict, kind: str, todo: list[str
         if meta is not None and not _wrote_formation_since(meta.get("scanned_at"), kind)
         else []
     )
+    # 还没写进游戏、玩家又没点名的那几样都按挑号顺序挑：方案里已经是 18–20 号的（新偶像出方案时沿用上一份方案的号）也重挑，
+    # 不然 19、20 号空着也照写 18 号、换掉别的偶像的卡，偶像轮流开局时每局都得重写（#227 review）。自己占过的号排前面，结果稳定
     picked = {
         w: pick_reserved(home, kind, w, fresh, idol=(plan.get("idol") or {}).get("idol_card_id"))
         for w in left
-        if w not in named and (plan.get(w) or {}).get("set") not in fp.RESERVED_SETS
+        if w not in named
     }
     for w, n in picked.items():
         plan[w] = dict(plan.get(w) or {}, set=n)
@@ -467,16 +469,24 @@ def _prepare_reserved(a: dict, home: Path, plan: dict, kind: str, todo: list[str
 
         _check_memory_freshness(paths.plan_path(home), home)
 
+    def blank(w: str) -> bool:
+        n = (plan.get(w) or {}).get("set")
+        return any(r.get("kind") == w and r.get("set") == n and r.get("filled") == 0 for r in fresh)
+
     def where(w: str) -> str:
         n = (plan.get(w) or {}).get("set")
-        blank = any(r.get("kind") == w and r.get("set") == n and r.get("filled") == 0 for r in fresh)
-        return f"{label[w]}编成 {n} 号" + ("（空位）" if blank else "")
+        if w in named:  # 玩家点名覆盖的号：照实说换掉的是这一号（#227 review：原来只说 18–20 号会被换）
+            return f"{label[w]}编成 {n} 号（你同意覆盖，原来的卡会被换掉）"
+        return f"{label[w]}编成 {n} 号" + ("（空位）" if blank(w) else "")
 
     a["prepare"] = True
     a["prepare_what"] = ",".join(todo)
+    # 「原来的卡会被换掉」只在真有 18–20 号、又不是空位的那几样时写（都是空位 / 都是点名的不写这句）
+    replaced = [w for w in left if w not in named and not blank(w)]
     a["prepare_note"] = (
         "写入" + "、".join(where(w) for w in left)
-        + "；18–20 号是初星助手的固定编成位，原来的卡会被换掉，写后自动核对"
+        + ("；18–20 号是初星助手的固定编成位，原来的卡会被换掉" if replaced else "")
+        + "，写后自动核对"
     )  # fmt: skip
     if named:
         a["overwrite"] = ",".join(f"{w}={n}" for w, n in sorted(named.items()))

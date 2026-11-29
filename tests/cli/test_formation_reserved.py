@@ -182,3 +182,21 @@ def test_claim_slot_undo_only_for_new_record(hiro_home):
     assert 20 not in fp.recorded_slots(hiro_home, "hajime", "memory")
     fp.record_slots(hiro_home, "hajime", {"memory": 19})
     assert fp.claim_slot(hiro_home, "hajime", KOTONE, "memory", 19) is None
+
+
+def test_inherited_reserved_slot_is_repicked(run_cli, hiro_home):
+    """#227 review：新偶像的方案沿用了上一份方案的 18 号（还没写进游戏）：照样按挑号顺序挑，18 号写着咲季就用 19 号。"""
+    _plan(hiro_home, sets=(18, 18), written=("memory", "support"), idol=SAKI, name="咲季")
+    _plan(hiro_home, sets=(18, 18))
+    _start(run_cli)
+    per = _saved(hiro_home)
+    assert per["support"]["set"] == 19 and per["memory"]["set"] == 19
+
+
+def test_note_says_which_slot_is_replaced(run_cli, hiro_home):
+    """#227 review：点名覆盖的号照实写「你同意覆盖」；都是空位时不写「原来的卡会被换掉」。"""
+    _plan(hiro_home)
+    _formations({18: 0, 19: 0, 20: 0}, {18: 0, 19: 0, 20: 0})
+    note = _start(run_cli, "--overwrite", "memory=13")["args"]["prepare_note"]
+    assert "回忆编成 13 号（你同意覆盖，原来的卡会被换掉）" in note and "支援卡编成 18 号（空位）" in note
+    assert "固定编成位，原来的卡会被换掉" not in note
