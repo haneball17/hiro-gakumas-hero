@@ -15,7 +15,8 @@ def _card_row(name: str, attr: str = "Da", level: int = 60, breaks: int = 4, pla
 
 
 def test_default_rental_refreshes_is_ten(monkeypatch):
-    assert rental.RENTAL_REFRESHES == 10
+    monkeypatch.delenv("HIRO_RENTAL_REFRESHES", raising=False)  # 不依赖跑测试时的环境（CodeRabbit #228）
+    assert rental._env_int("HIRO_RENTAL_REFRESHES", 10, minimum=0) == 10
     monkeypatch.setenv("HIRO_RENTAL_REFRESHES", "7")
     assert rental._env_int("HIRO_RENTAL_REFRESHES", 10, minimum=0) == 7
     monkeypatch.setenv("HIRO_RENTAL_REFRESHES", "bad")
@@ -25,6 +26,7 @@ def test_default_rental_refreshes_is_ten(monkeypatch):
 
 
 def test_pick_once_refreshes_up_to_ten_times_and_records_exhausted(monkeypatch):
+    monkeypatch.setattr(rental, "RENTAL_REFRESHES", 10)  # 不依赖进程环境里的 HIRO_RENTAL_REFRESHES
     ctrl = {"decide": [497, 1157], "cancel": [220, 1157], "refresh": [400, 1071]}
     state = {"batch": 0, "refreshes": 0}
 
@@ -62,6 +64,7 @@ def test_pick_once_refreshes_up_to_ten_times_and_records_exhausted(monkeypatch):
 
 
 def test_pick_once_finds_card_after_multiple_refreshes_and_cooldown(monkeypatch):
+    monkeypatch.setattr(rental, "RENTAL_REFRESHES", 10)  # 不依赖进程环境里的 HIRO_RENTAL_REFRESHES
     ctrl = {"decide": [497, 1157], "cancel": [220, 1157], "refresh": [400, 1071]}
     state = {"batch": 0, "refresh_clicks": 0, "cooldown_left": 1, "sleeps": []}
 
@@ -166,3 +169,13 @@ def test_rental_blocked_reason_asks_to_follow_friends(monkeypatch):
     msg_rf = opening._rental_blocked_reason(18, plan, "Da", "Da")
     assert "租借格未选中目标卡" in msg_rf
     assert "好友" not in msg_rf
+
+
+def test_mismatch_exhausted_has_its_own_reason(monkeypatch):
+    """连续 3 张租到プラン不一致：记 mismatch，文案不再让人去加好友（#228 review）。"""
+    monkeypatch.setattr(rental, "_pick_once", lambda attr, exclude, scorer, fallback=None: f"卡{len(exclude)}")
+    monkeypatch.setattr(rental, "rental_mismatch", lambda: True)
+    assert rental.pick_rental() is False
+    assert rental.last_failure() == {"reason": "mismatch", "tries": 3}
+    why = opening._rental_blocked_reason(7, None, None, "Da")
+    assert "プラン不一致" in why and "好友" not in why

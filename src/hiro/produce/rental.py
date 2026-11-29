@@ -228,6 +228,8 @@ def pick_rental(attr: str = WANT_ATTR, tries: int = 3, scorer=None, fallback=Non
             return True
         logger.warning("租借：「%s」是プラン不一致，换一张", name)
         exclude.add(name)
+    # 换了 tries 张都是プラン不一致：单独说原因（原来没记，文案会误导去加好友，#228 review）
+    _LAST_FAILURE = {"reason": "mismatch", "tries": tries}
     return False
 
 
@@ -391,10 +393,14 @@ def _pick_once(
             logger.warning("租借：已刷新 %d 次仍未读到能补成 4-2 的卡，退回租对应类型里等级最高的一张", refreshes_done)
             _sleep(1.5)
             picked = _pick_once(
-                attr, exclude, fallback_scorer(fallback), refreshes=0, fallback=None, _record_failure=False
+                attr, exclude, fallback_scorer(fallback), refreshes=0, fallback=None, _record_failure=_record_failure
             )
             if picked is not None:
                 return picked
+            if _record_failure and (_LAST_FAILURE or {}).get("reason") == "refind_failed":
+                # 兜底选中了卡、回找时没点中：照实报「没点中」，不覆盖成「找不到卡」（那样会去问要不要加好友，CodeRabbit #228）
+                _LAST_FAILURE = dict(_LAST_FAILURE or {}, refreshes=refreshes_done, max_refreshes=max_refreshes)
+                return None
         logger.warning(
             "租借：刷新 %d 次后仍未读到%s，取消",
             refreshes_done,

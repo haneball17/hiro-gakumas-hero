@@ -361,6 +361,11 @@ def _rental_blocked_reason(set_no: int, plan: dict | None, rental_attr: str | No
     info = rental.last_failure() or {}
     if info.get("reason") == "refind_failed":
         return f"支援卡编成 {set_no} 的租借格未选中目标卡，未消耗体力已停下，可重试"
+    if info.get("reason") == "mismatch":
+        return (
+            f"支援卡编成 {set_no} 连续 {info.get('tries') or 3} 张租借卡都和培育方案不一致（プラン不一致），"
+            "未消耗体力已停下，可重试"
+        )
     target = ((plan or {}).get("support") or {}).get("rental") or {}
     want = target.get("name") or target.get("attr") or rental_attr or main_attr or "合适属性"
     tried = int(info.get("refreshes") or 0)
