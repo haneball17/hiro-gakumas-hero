@@ -180,11 +180,37 @@ func tidyProgress(text string) string {
 		return s
 	}
 	t := logPrefix.ReplaceAllString(text, "")
+	if j := jsonLog(t); j != "" || strings.HasPrefix(strings.TrimSpace(t), "{") {
+		t = j // 工具打的一整行 JSON（日常每项做完的记录）：只要给人看的那句，路径等字段不显示（11-29 真窗口）
+	}
 	t = progressArrowPath.ReplaceAllString(t, "")
 	t = progressWinPath.ReplaceAllString(t, "$1")
 	t = progressPath.ReplaceAllString(t, "$1")
 	t = progressField.ReplaceAllString(t, "")
 	return strings.TrimSpace(t)
+}
+
+// jsonLog 把一行 JSON 日志（tools/daily/run_daily.py 每项做完打的 {"task", "ok", "result" / "error", 截图路径…}）
+// 变成一句话：有 result 用 result，出错写「出错：…」；不是 JSON 或者没有这两项返回 ""。
+func jsonLog(t string) string {
+	t = strings.TrimSpace(t)
+	if !strings.HasPrefix(t, "{") || !strings.HasSuffix(t, "}") {
+		return ""
+	}
+	var rec struct {
+		Result string `json:"result"`
+		Error  string `json:"error"`
+	}
+	if json.Unmarshal([]byte(t), &rec) != nil {
+		return ""
+	}
+	if rec.Result != "" {
+		return rec.Result
+	}
+	if rec.Error != "" {
+		return "出错：" + rec.Error
+	}
+	return ""
 }
 
 var logPrefix = regexp.MustCompile(`^\[[^\]]*\]\s*\[[A-Z]+\]\s*\[[^\]]*\]\s*`)

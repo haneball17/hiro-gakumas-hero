@@ -255,3 +255,25 @@ func TestPageTitleOnceFrameLeft(t *testing.T) {
 		t.Errorf("画面应在左边：画面 %v 阶段 %v", frame, stage)
 	}
 }
+
+// 11-29 真窗口：日常每项做完打一行 JSON（带截图路径），「现在」原样显示了整行；只要 result / error
+func TestJSONLogLines(t *testing.T) {
+	line := `{"task": "activity_funds", "impl": "own", "before": "/Users/x/reports/live/daily/a-before.png", "result": "领了活动费（31,188 金币）", "ok": true, "seconds": 22.7}`
+	if got := tidyProgress(line); got != "领了活动费（31,188 金币）" {
+		t.Errorf("result：%q", got)
+	}
+	if got := tidyProgress(`{"task": "gift", "ok": false, "error": "ResumeBlocked: 回首页：60s 没完成"}`); got != "出错：ResumeBlocked: 回首页：60s 没完成" {
+		t.Errorf("error：%q", got)
+	}
+	if got := tidyProgress(`{"task": "x", "ok": true}`); got != "" {
+		t.Errorf("没有可读的字段要跳过：%q", got)
+	}
+	v := &plugin.JobView{State: "running", Events: []plugin.JobEvent{{Type: "log", Text: "活動費：开始"}, {Type: "log", Text: line}}}
+	if got := progress(v); got != "领了活动费（31,188 金币）" {
+		t.Errorf("progress：%q", got)
+	}
+	v.Events = append(v.Events, plugin.JobEvent{Type: "log", Text: `{"task": "x", "ok": true}`})
+	if got := progress(v); got != "领了活动费（31,188 金币）" {
+		t.Errorf("读不出的 JSON 行跳过，用上一条：%q", got)
+	}
+}
