@@ -135,6 +135,9 @@ var errKind = regexp.MustCompile(`^[A-Za-z_.]+(Error|Blocked|Timeout|Exception|S
 
 // jsonProgress：日志行是 JSON（日常任务每做完一项写一行）时翻成白话；第二个返回值 = 是不是 JSON 行（是但认不出时返回 ""，不显示原文）。
 func jsonProgress(text string) (string, bool) {
+	if strings.HasPrefix(text, "[") && json.Valid([]byte(text)) {
+		return "", true // 整行是 JSON 数组：认不出、也不露原文（CodeRabbit #229）。普通日志「[时间] [INFO] …」不是合法 JSON，照常显示
+	}
 	if !strings.HasPrefix(text, "{") {
 		return "", false
 	}

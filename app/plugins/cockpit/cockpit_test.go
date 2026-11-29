@@ -348,6 +348,8 @@ func TestProgressSpeaksDailyJSON(t *testing.T) {
 		`{"x": 1}`: "",
 		`{"task": "shop", "result": {"count": 1}}`: "", // 是 JSON 但字段类型对不上：不露原文（#226 CodeRabbit）
 		`{不是 JSON`: "{不是 JSON",
+		`["a", 1]`: "", // 合法的 JSON 数组：不露原文
+		"[2026-11-29 13:00:58,560] [INFO] [hiro.x] 正在读编成位": "正在读编成位", // 普通日志照常
 	} {
 		if got := tidyProgress(in); got != want {
 			t.Errorf("%q → %q，要 %q", in, got, want)
