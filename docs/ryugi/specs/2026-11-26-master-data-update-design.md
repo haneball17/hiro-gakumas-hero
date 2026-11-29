@@ -202,3 +202,16 @@ HIRO_HOME/master/
 ## 工作量
 
 一个中等项目，涉及三块：Python（打包脚本、`hiro data` 命令、主数据目录、日程校验改法、安装脚本）、CI（发布工作流）、Go（设置页一块）。按现在的节奏，实现加测试大约 1 天，合入后还要在 GitHub 上实际发一次数据包、在干净环境里装一次来验收。
+
+## 第 3 版：11-29 按现状调整（用户 11-29「这两个我们也做一下吧」，开始实现）
+
+11-26 以后 main 变了：#209 已经发预构建整库（Release `master-<提交 12 位>` 里的 `catalog.sqlite.gz`，约 38 MB，`fetch_master.py` 先下它、失败退回 YAML）；
+P1 版本体系还没做；P3 程序更新换成了 PR #224 的最小版（mygo 应用内更新 + 重启后自动「更新运行环境」）。以下几条盖过上文：
+
+1. **整包就用 #209 的 `catalog.sqlite.gz`**，不再另做 `all.jsonl.gz`。按表文件（`t.<表名>.<sha16>.jsonl.gz`）和 `manifest.json` 加到同一个 Release `master-<提交 12 位>` 里（不改名成 `master-v1-…`；manifest 的 `schema` 管格式版本）。manifest 的 `all` 换成 `full: {"asset": "catalog.sqlite.gz", "sha256", "bytes"}`，指向 #209 的那个文件。已发过整库、没有 manifest 的 Release（比如现在的 `master-928da0de7285`）由工作流补传按表文件和 manifest。
+2. **发布放在现有 `master-update.yml` 的 `publish-prebuilt` 任务里**扩展，不新建工作流；它同时更新固定 Release `master-latest` 里的 `master-latest.json`（`--latest=false`）。
+3. **系统版本和版本要求（P1 没做之前的最小版）**：Python 新增 `hiro.version`：`system_version()` 先读环境变量 `HIRO_APP_VERSION`（初星助手调命令时传，见第 6 条），再读 `HIRO_HOME/src/.hiro-source.json` 里 `source=tag` 的 `desktop-v<版本>`；都没有（开发环境）返回 None，视为满足。`satisfies(version, spec)` 支持 `>=x.y.z[-pre]`，按语义化版本比较（预发布小于正式版、`rc.10` 大于 `rc.9`）。`MASTER_REQUIRES_HIRO` 初值 `">=0.1.1-rc.15"`（能读数据包的第一个版本）。P1 做的时候换成它的实现。
+4. **「需要新程序」**：拒绝更新的原因写「这次游戏数据要新版初星助手：到设置 →「版本与更新」先更新程序」（#224 合入后那里就有入口；没合入时也只是一句话）。
+5. **界面**：设置页「运行环境」里加「游戏数据」一块（上文第 6 节）；启动后台查一次、一天最多一次，时间记在 `HIRO_HOME/master/last-check.json`。
+6. **初星助手调 `hiro` 命令时带 `HIRO_APP_VERSION=<mygo.App.Version()>`**（`app/hiro.go` 组环境的地方），给第 3 条用。
+7. **第一次在 GitHub 上真的发数据包**（手动触发工作流给 928da0d 补传按表文件）算「第一次对外发布新种类的东西」，合入后请示再做。实现阶段的端到端用本机 HTTP 服务。
