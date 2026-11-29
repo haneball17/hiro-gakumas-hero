@@ -160,6 +160,10 @@ type S struct {
 	connectSeen  bool
 	connectAuto  bool
 	modelOK      bool
+	// axAskedAt 是点「打开系统设置」（申请辅助功能权限）的时间，之后一段时间内自动重测（N101）
+	axAskedAt time.Time
+	axSince   time.Time // 第一次发现缺辅助功能权限的时间：向导里的自动重测从这时起最多等 accessibilityWait
+	axRecheck bool      // 已排了一次缺权限的重测（不叠）
 	// relaunchErr 是「以管理员身份重新打开」没成的原因（取消了「是否允许」等）
 	relaunchErr string
 	// stepLoaded / savedStep：向导步数从设置里读过一次；上次存下的步数（变了才存）
@@ -209,6 +213,8 @@ type doctorItem struct {
 	Detail    string `json:"detail"`
 	Next      string `json:"next"`
 	NeedAdmin bool   `json:"need_admin"` // 游戏比初星助手权限高（Windows DMM 版），要以管理员身份重新打开
+	// NeedAccessibility：Mac 上初星助手没有「辅助功能」权限（横屏 LIVE 要用它让游戏窗口进全屏，N101）
+	NeedAccessibility bool `json:"need_accessibility"`
 }
 
 // New 建设置插件。
@@ -273,6 +279,26 @@ func (s *S) Probe(h plugin.Host) {
 				}
 			}
 			s.deviceOK = &ok
+			it, has := s.doctor["platform"]
+			need := has && it.NeedAccessibility
+			if !need {
+				s.axSince = time.Time{}
+			} else if s.axSince.IsZero() {
+				s.axSince = h.Now()
+			}
+			// 向导停在「连接游戏」也只自动重测 accessibilityWait（CodeRabbit #244：原来没上限，一直每 3 秒起进程连游戏）；
+			// 之后点「打开系统设置」会再给一段
+			inWizard := s.step == 1 && !s.d.Settings().WizardDone && h.Now().Sub(s.axSince) < accessibilityWait
+			asked := !s.axAskedAt.IsZero() && h.Now().Sub(s.axAskedAt) < accessibilityWait
+			if need && (inWizard || asked) && !s.axRecheck {
+				// N101：等用户在系统设置里打开「辅助功能」，开好后自动连上、向导自己往下走（不用再点「检测连接」）。
+				// axRecheck：已经排了一次就不再排（手动「检测连接」等别的入口不会叠出第二条重测链）
+				s.axRecheck = true
+				scheduleRecheck(h, func() {
+					s.axRecheck = false
+					s.Probe(h)
+				})
+			}
 			if ok && s.step == 1 && s.connectAuto && !s.d.Settings().WizardDone {
 				// N27：向导第一次走到「连游戏」并连上：停一下让人看到「已连上」，再自己进下一步
 				h.Go(func() func() {
@@ -290,6 +316,20 @@ func (s *S) Probe(h plugin.Host) {
 
 // connectedPause 是向导里连上游戏后停留多久再自己进下一步（测试里调成 0）。
 var connectedPause = 1200 * time.Millisecond
+
+// accessibilityRecheck 是缺「辅助功能」权限时隔多久再试连一次（N101，测试里调短）。只在向导「连接游戏」这一步，
+// 或点了「打开系统设置」后 accessibilityWait 之内重测（不在别的页面一直连游戏截图）。
+var accessibilityRecheck = 3 * time.Second
+
+const accessibilityWait = 2 * time.Minute
+
+// scheduleRecheck 隔 accessibilityRecheck 后在界面线程跑 f（测试里换掉：假宿主的 Go 是同步的，会一直递归试连）。
+var scheduleRecheck = func(h plugin.Host, f func()) {
+	h.Go(func() func() {
+		time.Sleep(accessibilityRecheck)
+		return f
+	})
+}
 
 func (s *S) deviceContext() string {
 	s.devMu.Lock()
@@ -666,6 +706,17 @@ func (s *S) deviceLine(c *ui.Context, h plugin.Host) {
 	ui.Text(c, text).FontSize(kit.FSmall).TextColor(col)
 	if it, ok := s.doctor["platform"]; ok && it.OK != nil && !*it.OK {
 		kit.Note(c, it.Detail+"　"+it.Next)
+		if it.NeedAccessibility {
+			// N101：申请权限（系统弹窗并把初星助手加进列表）再打开系统设置的辅助功能页；开好后上面的重测自己连上
+			if kit.Secondary(c, "打开系统设置").Key("open-accessibility").Label("打开系统设置").Clicked() {
+				s.axAskedAt = h.Now()
+				h.Go(func() func() {
+					_ = h.Call(context.Background(), []string{"doctor", "--ask-accessibility"})
+					// 申请完马上试连一次：设置页（向导已走完）点的也会接着自动重测（N101 审查：原来设置页点了不重测）
+					return func() { s.Probe(h) }
+				})
+			}
+		}
 		if it.NeedAdmin && s.d.RelaunchAdmin != nil && h.LiveJob() == "" { // 有任务在跑时不给（重开会停掉它，#140 review）
 			if kit.Secondary(c, "以管理员身份重新打开").Key("relaunch-admin").Label("以管理员身份重新打开").Clicked() {
 				s.relaunchErr = ""

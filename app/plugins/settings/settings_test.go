@@ -2,6 +2,7 @@ package settings
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -861,5 +862,123 @@ func TestUserWaitSetting(t *testing.T) {
 	}
 	if !tt.HasText("再挑战前等待 3 分钟供手动接管") {
 		t.Error("说明没跟着改")
+	}
+}
+
+// N101（11-29 Mac G1r8）：Mac 上初星助手没有「辅助功能」权限时，横屏 LIVE 进不了全屏、黑屏停机。连游戏这一步就要开好：
+// 给「打开系统设置」（调 doctor --ask-accessibility），并在等的时候自动重测；开好后连上、向导自己进下一步。
+func TestWizardConnectAsksAccessibilityAndRechecks(t *testing.T) {
+	need := `{"id":"platform","ok":false,"detail":"Mac · PlayCover：已连接，但初星助手还没有「辅助功能」权限（横屏 LIVE 要用它让游戏窗口进全屏）","next":"点「打开系统设置」","need_accessibility":true}`
+	good := `{"id":"platform","ok":true,"detail":"Mac · PlayCover：已连接，画面 720×1280"}`
+	f := &fake{secrets: map[string]string{}, ready: true}
+	h := plugintest.New(map[string]string{"doctor": `{"items":[]}`, "doctor --probe": `{"items":[` + need + `]}`,
+		"doctor --ask-accessibility": `{"accessibility":false}`})
+	var pending []func()
+	old := scheduleRecheck
+	scheduleRecheck = func(_ plugin.Host, f func()) { pending = append(pending, f) }
+	defer func() { scheduleRecheck = old }()
+	connectedPause = 0
+	defer func() { connectedPause = 1200 * time.Millisecond }()
+	s := New(f.deps())
+	tt := ui.NewTester(func(c *ui.Context) { s.Gate(c, h) }, 1280, 900)
+	tt.Frame()
+	s.step, s.connectAuto = 1, true
+	s.Probe(h)
+	tt.Frame()
+	if err := tt.Click("打开系统设置"); err != nil {
+		t.Fatalf("缺辅助功能权限时要有「打开系统设置」：%v %q", err, tt.Texts())
+	}
+	tt.Frame()
+	if !h.Called("doctor --ask-accessibility") {
+		t.Fatalf("点了应申请权限：%v", h.Calls)
+	}
+	if len(pending) == 0 {
+		t.Fatal("缺权限时应排一次重测")
+	}
+	// 用户在系统设置里打开了：下一次重测连上，向导自己进「游戏静音」
+	h.Resp["doctor --probe"] = hiroapi.Result{OK: true, Data: json.RawMessage(`{"items":[` + good + `]}`)}
+	next := pending[len(pending)-1]
+	pending = nil
+	next()
+	tt.Frame()
+	tt.Frame()
+	if s.step != 2 {
+		t.Fatalf("开好权限后应自动连上并进下一步，现在第 %d 步：%q", s.step, tt.Texts())
+	}
+	if len(pending) != 0 {
+		t.Fatalf("连上以后不该再排重测：%d", len(pending))
+	}
+}
+
+// N101 审查：向导走完后在设置页点「打开系统设置」也要接着试连、开好权限后自动变成已连接（原来设置页点了不重测）。
+func TestSettingsPageAccessibilityButtonRechecks(t *testing.T) {
+	need := `{"id":"platform","ok":false,"detail":"Mac · PlayCover：已连接，但初星助手还没有「辅助功能」权限","next":"点「打开系统设置」","need_accessibility":true}`
+	f := &fake{secrets: map[string]string{}, ready: true}
+	f.s.WizardDone = true
+	h := plugintest.New(map[string]string{"doctor": `{"items":[]}`, "doctor --probe": `{"items":[` + need + `]}`,
+		"doctor --ask-accessibility": `{"accessibility":true}`})
+	var pending []func()
+	old := scheduleRecheck
+	scheduleRecheck = func(_ plugin.Host, f func()) { pending = append(pending, f) }
+	defer func() { scheduleRecheck = old }()
+	s := New(f.deps())
+	s.Probe(h)
+	if len(pending) != 0 {
+		t.Fatalf("向导走完、没点按钮时不该一直重测：%d", len(pending))
+	}
+	tt := ui.NewTester(func(c *ui.Context) { s.deviceLine(c, h) }, 1280, 900)
+	tt.Frame()
+	if err := tt.Click("打开系统设置"); err != nil {
+		t.Fatalf("%v %q", err, tt.Texts())
+	}
+	tt.Frame()
+	if !h.Called("doctor --ask-accessibility") || len(pending) != 1 {
+		t.Fatalf("点了应申请并排一次重测：calls=%v pending=%d", h.Calls, len(pending))
+	}
+	s.Probe(h) // 手动「检测连接」：不叠第二条重测
+	if len(pending) != 1 {
+		t.Fatalf("已排了重测，别的入口不该再排：%d", len(pending))
+	}
+	h.Resp["doctor --probe"] = hiroapi.Result{OK: true, Data: json.RawMessage(`{"items":[{"id":"platform","ok":true,"detail":"Mac · PlayCover：已连接，画面 720×1280"}]}`)}
+	pending[0]()
+	if s.deviceOK == nil || !*s.deviceOK {
+		t.Fatalf("开好权限后应连上：%q", s.device)
+	}
+}
+
+// CodeRabbit #244：向导停在「连接游戏」、一直没开权限时，自动重测最多等 accessibilityWait，不一直每 3 秒起进程连游戏。
+func TestWizardAccessibilityRecheckStopsAfterWait(t *testing.T) {
+	need := `{"id":"platform","ok":false,"detail":"Mac · PlayCover：已连接，但初星助手还没有「辅助功能」权限","next":"点「打开系统设置」","need_accessibility":true}`
+	f := &fake{secrets: map[string]string{}, ready: true}
+	h := plugintest.New(map[string]string{"doctor": `{"items":[]}`, "doctor --probe": `{"items":[` + need + `]}`})
+	var pending []func()
+	old := scheduleRecheck
+	scheduleRecheck = func(_ plugin.Host, f func()) { pending = append(pending, f) }
+	defer func() { scheduleRecheck = old }()
+	s := New(f.deps())
+	s.step = 1
+	s.Probe(h)
+	if len(pending) != 1 {
+		t.Fatalf("向导里缺权限应排重测：%d", len(pending))
+	}
+	h.At = h.At.Add(accessibilityWait - time.Second)
+	next := pending[0]
+	pending = nil
+	next()
+	if len(pending) != 1 {
+		t.Fatalf("还没到时限应接着重测：%d", len(pending))
+	}
+	h.At = h.At.Add(2 * time.Second)
+	next = pending[0]
+	pending = nil
+	next()
+	if len(pending) != 0 {
+		t.Fatalf("过了时限不该再排重测：%d", len(pending))
+	}
+	// 点了「打开系统设置」再给一段
+	s.axAskedAt = h.Now()
+	s.Probe(h)
+	if len(pending) != 1 {
+		t.Fatalf("点了按钮后应重新开始重测：%d", len(pending))
 	}
 }

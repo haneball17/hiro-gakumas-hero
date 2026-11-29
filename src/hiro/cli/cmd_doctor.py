@@ -126,6 +126,20 @@ def _platform(probe: bool) -> dict:
         }.get(sys.platform, "请确认游戏已启动")
         return _item("platform", "游戏平台", False, f"{label}{suffix}：无法连接游戏（{e}）", hint)
     h, w = img.shape[:2]
+    if sys.platform == "darwin" and dev in (
+        "auto",
+        "maatools",
+    ):  # 只有 PlayCover 要切全屏（LandscapeGuard 只管 maatools）
+        from hiro.devices import mac_access
+
+        if mac_access.trusted() is False:
+            # N101（11-29 Mac G1r8）：横屏 LIVE 黑屏时要让游戏窗口进全屏（hiro.loop.landscape），需要「辅助功能」权限；
+            # 原来向导不提，第一次 LIVE 黑屏 3 分钟后停机，原因只写 LOADING。连接这一步就要求开好，界面据 need_accessibility 给按钮
+            it = _item("platform", "游戏平台", False,
+                       f"{label}{suffix}：已连接，但初星助手还没有「辅助功能」权限（横屏 LIVE 要用它让游戏窗口进全屏）",
+                       f"点「打开系统设置」，在{mac_access.HINT.split('，', 1)[0]}里打开「初星助手」；开好后会自动继续")  # fmt: skip
+            it["need_accessibility"] = True
+            return it
     return _item("platform", "游戏平台", True, f"{label}{suffix}：已连接，画面 {w}×{h}")
 
 
@@ -311,9 +325,20 @@ def _ocr() -> dict:
     "doctor",
     Risk.READ,
     "自检：Python 环境、游戏平台、游戏声音、模型、账号密码、资料库、账号扫描、文字识别后端，每项给原因和下一步。--probe 真的连一次游戏（只读截图）。",
-    args=(Arg("--probe", "真的连一次游戏，截一张图", type="bool"),),
+    args=(
+        Arg("--probe", "真的连一次游戏，截一张图", type="bool"),
+        Arg(
+            "--ask-accessibility",
+            "macOS：申请「辅助功能」权限（系统弹窗并把初星助手加进列表），再打开系统设置的辅助功能页",
+            type="bool",
+        ),
+    ),
 )
 def _doctor(a: dict) -> dict:
+    if a.get("ask_accessibility"):
+        from hiro.devices import mac_access
+
+        return {"accessibility": mac_access.ask()}
     items = [
         _python(),
         _platform(a["probe"]),
