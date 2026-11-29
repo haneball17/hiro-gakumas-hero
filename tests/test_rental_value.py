@@ -89,7 +89,6 @@ def test_scored_best_on_real_rental_frame():
 
 def test_pick_once_scans_all_then_picks_best(monkeypatch):
     """有 scorer 时不在第一张满级卡处停：看完全部屏，回到价值最高那行所在的屏再点。"""
-    pytest.importorskip("kotonebot")
     from hiro.produce import rental
 
     rentals = _pool("Da", 6, skip=3)
@@ -147,7 +146,6 @@ def test_catalog_falls_back_to_sim_master(monkeypatch):
 
 def test_pick_once_finds_best_row_when_return_swipe_falls_short(monkeypatch):
     """回到最佳行时滑动距离和扫描时不一样（11-16 Mac 实机：滑同样次数没回到那一屏 → 取消、不开局）：逐屏往下找到那位玩家再点。"""
-    pytest.importorskip("kotonebot")
     from hiro.produce import rental
 
     worst = {"support_card_id": "s_card-worst", "level": 60}
@@ -188,7 +186,6 @@ def test_pick_once_finds_best_row_when_return_swipe_falls_short(monkeypatch):
 
 def test_pick_once_refreshes_list_when_nothing_fits(monkeypatch):
     """两页都没有能补成 4-2 的卡：点刷新换一批再找（11-16 Mac 实机：租借列表换了一批，没有 Da 就停了）。"""
-    pytest.importorskip("kotonebot")
     from hiro.produce import rental
 
     vi = {"player": "V", "card": {"support_card_id": "s_card-vi", "level": 60, "name": "vi"}, "center": [360, 600]}
@@ -277,7 +274,6 @@ def _named(player, name, center_y=600):
 def test_pick_once_long_list_best_at_top_with_detail_pager(monkeypatch):
     """11-17 Mac p15：最好的 leaf 在列表顶部，「1/2」是详情区的翻页（翻过去列表一样，又扫一遍停在底部），
     回去时固定滑 10 次回不到顶 → 没找到 → 退路也没找到 → 停机。现在从底部往上逐屏找，看到 leaf 就点。"""
-    pytest.importorskip("kotonebot")
     from hiro.produce import rental
 
     rows = [_named(f"p{i}", f"c{i}") for i in range(20)]
@@ -293,7 +289,6 @@ def test_pick_once_long_list_best_at_top_with_detail_pager(monkeypatch):
 def test_pick_once_falls_back_to_best_seen_on_return(monkeypatch):
     """回去时原玩家那一行找不到（11-16 Mac 实机 p6：扫描时读到的行回去时读不出来）：改租往回找途中看到的最好一张，
     按那一张自己的玩家 / 卡去找（p15：原来退路还按原玩家找，自相矛盾）。"""
-    pytest.importorskip("kotonebot")
     from hiro.produce import rental
 
     rows = [_named("A", "a"), _named("B", "b"), _named("X", "x"), _named("C", "c"), _named("Y", "y"), _named("Z", "z")]
@@ -310,7 +305,6 @@ def test_pick_once_falls_back_to_best_seen_on_return(monkeypatch):
 
 def test_pick_once_finds_best_row_when_player_name_reads_differently(monkeypatch):
     """回去找时玩家名小字 OCR 差一个字（11-17 Mac：chamiria 那张价值 1336 没找到，退成 1228）：按卡的身份（卡名 + 等级 + 突破）也认。"""
-    pytest.importorskip("kotonebot")
     from hiro.produce import rental
 
     worst = {"support_card_id": "s_card-worst", "level": 60}
@@ -349,7 +343,6 @@ def test_pick_once_finds_best_row_when_player_name_reads_differently(monkeypatch
 def test_pick_once_falls_back_to_highest_level_of_wanted_type(monkeypatch):
     """社区推荐打分一张都打不上（11-23 Mac 初 手毬：两页 + 刷新两次都没有）：退回「对应类型、等级最高」的一张（用户 11-23 定）。
     自己 5 张已经 4 张 Vo：对应类型 = 不是 Vo 的卡；Vo 卡等级再高也不租。"""
-    pytest.importorskip("kotonebot")
     from hiro.produce import rental
 
     def row(player, attr, level, y=600):
@@ -369,7 +362,6 @@ def test_pick_once_falls_back_to_highest_level_of_wanted_type(monkeypatch):
 
 
 def test_pick_once_without_fallback_still_gives_up(monkeypatch):
-    pytest.importorskip("kotonebot")
     from hiro.produce import rental
 
     lst = FakeRentalList(rental, [_named("p1", "x")], visible=1)

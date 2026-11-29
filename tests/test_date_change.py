@@ -1,9 +1,5 @@
 """凌晨日切换「日付変更」（hiro.loop.date_change）：识别、KAA Loop 回调打断、回首页流程。"""
 
-import pytest
-
-pytest.importorskip("kotonebot")  # 操作层：要装 KAA / kotonebot（pip install -e ".[play]"）
-
 import importlib.util as _iu
 from pathlib import Path
 from pathlib import Path as _P

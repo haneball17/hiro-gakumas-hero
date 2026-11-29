@@ -39,12 +39,15 @@ def best_row(rows: list[dict], attr: str = WANT_ATTR, exclude: set | None = None
     return max(cand, key=lambda r: ((r["card"].get("level") or 0), (r["card"].get("breaks") or 0)))
 
 
-SWIPE = (360, 1000, 360, 640, 0.8)  # 约一行半
-MAX_SCREENS = 10  # 每页最多滑几次
+# 一次滑多远：一行完整露出来（卡片不被分页栏 / 底部控件挡）的范围只有 PLv 中心 y≈579–885（约 300px，一行半），
+# 每次挪动要小于它才不会有行一次都没整行露出来。11-29 Mac G1：拖 360px 往上翻带惯性挪了约 450px，最好的 chamiria 那行
+# 往回找时整行跳过、只露出被挡的下半截 → 没找到 → 停机（N79）。现在拖 220px（带 1.25 倍惯性约 275px）。
+SWIPE = (360, 1000, 360, 780, 0.8)
+MAX_SCREENS = 18  # 每页最多滑几次（20 行左右的列表 ≈ 3500px / 220）
 TOP_LEVEL = 60
 
 
-SWIPE_BACK = (360, 640, 360, 1000, 0.8)  # 往上翻（看更靠前的行），同 SWIPE 的幅度和速度（不带惯性，不漏行）
+SWIPE_BACK = (360, 780, 360, 1000, 0.8)  # 往上翻（看更靠前的行），同 SWIPE 的幅度和速度
 TOP_MAX_SWIPES = 30
 
 
@@ -199,7 +202,7 @@ def _env_int(name: str, default: int, *, minimum: int = 0) -> int:
 # 社区推荐一张都没有时退回「对应类型等级最高」（用户 11-23 定，默认开）；HIRO_RENTAL_FALLBACK=0 关掉，照旧停下
 FALLBACK_ON = os.environ.get("HIRO_RENTAL_FALLBACK", "1") != "0"
 
-SEEK_MAX_SWIPES = 40  # 回去找那一行：往上 + 往下一共最多滑这么多次
+SEEK_MAX_SWIPES = 48  # 回去找那一行：往上 + 往下一共最多滑这么多次
 RENTAL_REFRESHES = _env_int(
     "HIRO_RENTAL_REFRESHES", 10, minimum=0
 )  # 两页都没有合适的卡时最多刷新租借列表几次（刷新免费）

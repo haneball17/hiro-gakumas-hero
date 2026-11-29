@@ -1,10 +1,6 @@
 """第二十七局：AP 补充要先在 H.I.F 页点「本戦」弹「AP不足」，以前只截一次图、KAA 模板没中就失败（EXIT 3），按钮其实在。
 现在多试几帧，模板没中按 OCR 文字定位。"""
 
-import pytest
-
-pytest.importorskip("kotonebot")  # 操作层：要装 KAA / kotonebot（pip install -e ".[play]"）
-
 import importlib.util as _iu
 from pathlib import Path
 from pathlib import Path as _P
@@ -13,6 +9,7 @@ from hiro.loop import ap_refill
 from hiro.produce.ops import ocr_boxes
 
 import cv2
+import pytest
 
 
 def _real(*rel):
