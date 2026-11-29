@@ -5,6 +5,7 @@ package cockpit
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -143,8 +144,10 @@ func jsonProgress(text string) (string, bool) {
 		Error  string `json:"error"`
 		OK     *bool  `json:"ok"`
 	}
-	if json.Unmarshal([]byte(text), &r) != nil {
-		return "", false
+	if err := json.Unmarshal([]byte(text), &r); err != nil {
+		// 语法上就不是 JSON：当普通日志；是 JSON 但字段类型对不上（{"result":{...}}）：不露原文（#226 CodeRabbit）
+		var syn *json.SyntaxError
+		return "", !errors.As(err, &syn)
 	}
 	what := r.Result
 	if r.Error != "" && (r.OK == nil || !*r.OK) {
@@ -574,6 +577,9 @@ func (s *state) jobView(c *ui.Context, h plugin.Host, id string, wide bool) {
 			kv("步数", fmt.Sprint(len(v.Steps())))
 			if e := elapsed(h, v); e != "" {
 				kv("用时", e)
+			}
+			if len(v.Steps()) == 0 && v.Live() { // 开局前准备（读编成位、写编成）：面板上也写最近一条进度，不然像卡住了（#226 CodeRabbit）
+				ui.Text(c, progress(v)).FontSize(kit.FNote).TextColor(kit.Ink2).Wrap()
 			}
 		} else {
 			if e := elapsed(h, v); e != "" {

@@ -18,6 +18,7 @@ import time
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
+_KIND_NAME = {"support": "支援卡", "memory": "回忆"}  # 日志会显示在游戏运行现状页上：不写内部名（#226 CodeRabbit）
 
 SETS = range(1, 21)
 
@@ -58,12 +59,17 @@ def survey(
                 else:
                     filled, cards = memory_row(fm._settle_icons(dev) if read_icons is None else read_icons(dev.shoot()))
             except FormationWriteError as e:
-                logger.warning("编成位：%s 编成 %d 读不到：%s", kind, n, e)
+                logger.warning("编成位：%s编成 %d 读不到：%s", _KIND_NAME.get(kind, kind), n, e)
                 filled, cards = None, []
             if filled is None:
                 complete = False
             rows.append({"kind": kind, "set": n, "filled": filled, "name": name, "cards": cards})
-            logger.info("编成位：%s 编成 %d：%s", kind, n, "读不到" if filled is None else f"{filled} 格有东西")
+            logger.info(
+                "编成位：%s编成 %d：%s",
+                _KIND_NAME.get(kind, kind),
+                n,
+                "读不到" if filled is None else f"{filled} 格有东西",
+            )
             if stop_at_blank and filled == 0:
                 if n != list(sets)[-1]:
                     complete, stopped = False, True
