@@ -2,6 +2,7 @@ package extplugin
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -311,7 +312,7 @@ func (m *Manager) updateBox(c *ui.Context, h plugin.Host, ci cardInfo, live, bus
 		}
 		ui.Row(c).Gap(8).Wrap().Children(func() {
 			if u.Blocked == "" && kit.Primary(c, "更新到 "+u.Version).Key("update-btn-"+id).Disabled(live || busy).Clicked() {
-				m.startUpdate(h, id, u.Version)
+				m.startUpdate(h, id, u.Version, u.Tag)
 			}
 			if kit.Secondary(c, "跳过这个版本").Key("skip-" + id).Disabled(busy).Clicked() {
 				if err := m.SkipVersion(id, u.Version); err != nil {
@@ -329,7 +330,8 @@ func (m *Manager) updateBox(c *ui.Context, h plugin.Host, ci cardInfo, live, bus
 
 // startUpdate 是点了「更新」：后台下载校验，回到界面线程再看一眼有没有开局（LiveJob 只能在界面线程读），
 // 没有就紧接着在界面线程上换目录（停插件、搬运行时文件、两次改名，很快），看和换之间不留空。
-func (m *Manager) startUpdate(h plugin.Host, id, version string) {
+// tag 是卡片上展示的那一版：GitHub 上的最新版已经换了就不装，重新检查一次，让卡片换成新版本的说明。
+func (m *Manager) startUpdate(h plugin.Host, id, version, tag string) {
 	if m.busy == nil {
 		m.busy = map[string]string{}
 	}
@@ -350,7 +352,11 @@ func (m *Manager) startUpdate(h plugin.Host, id, version string) {
 		}
 	}
 	h.Go(func() func() {
-		p, err := m.prepareUpdate(context.Background(), id)
+		p, err := m.prepareUpdate(context.Background(), id, tag)
+		var changed *errReleaseChanged
+		if errors.As(err, &changed) { // 卡片上的提示换成新版本的说明
+			_, _ = m.CheckUpdates(context.Background(), true)
+		}
 		return func() {
 			if err != nil {
 				done("", err)

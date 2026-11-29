@@ -305,7 +305,7 @@ func TestConfirmRemoveDisabledWhileBusyAndDownloadsSkipOp(t *testing.T) {
 	m.op.Lock()
 	done := make(chan error, 2)
 	go func() {
-		p, err := m.prepareUpdate(ctx, "demo")
+		p, err := m.prepareUpdate(ctx, "demo", "")
 		m.discardUpdate(p)
 		done <- err
 	}()
@@ -653,4 +653,64 @@ func TestLegacyApprovalNotBackfilledAfterUpdate(t *testing.T) {
 	if _, approved, on := m2.State("demo"); approved || on || m2.Reg.ByID("demo") != nil {
 		t.Error("换了启动命令的新版本不能借老记录直接启用")
 	}
+	// 补不上的老记录在第一次载入时就删掉了，不会留到下次启动再补
+	var left map[string]Approval
+	readJSON(filepath.Join(m.Home, "plugins", "approved.json"), &left)
+	if _, ok := left["demo"]; ok {
+		t.Errorf("补不上的老记录要删掉：%+v", left)
+	}
+
+	t.Run("更新后重启仍不放行", func(t *testing.T) {
+		m2.Close()
+		m3 := &Manager{Home: m.Home, Reg: &plugin.Registry{}, GOOS: "linux", GOARCH: "amd64", AppVersion: "0.2.0"}
+		t.Cleanup(m3.Close)
+		m3.Load()
+		if _, approved, on := m3.State("demo"); approved || on || m3.Reg.ByID("demo") != nil {
+			t.Error("重启以后换了启动命令的新版本也不能借老记录启用")
+		}
+	})
+}
+
+// 检查之后、点「更新」之前作者又发了新版：不装用户没看过说明的那一版，重新检查，卡片换成新版本的说明。
+func TestPanelUpdateRefusesNewerReleaseThanShown(t *testing.T) {
+	g := newFakeGH(t)
+	m := installApproved(t, g)
+	g.add("me/demo", rel("v0.2.0", demoManifest("0.2.0")))
+	if _, err := m.CheckUpdates(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	tt := panelTester(m, plugintest.New(nil))
+	mustText(t, tt, "有新版本 0.2.0", "## v0.2.0\n- 改了一些东西")
+	g.add("me/demo", rel("v0.3.0", demoManifest("0.3.0")))
+	click(t, tt, "更新到 0.2.0")
+	mustText(t, tt, "有更新的版本出来了（v0.3.0），请先看一下它的说明再更新。", "demo 0.1.0", "有新版本 0.3.0", "## v0.3.0\n- 改了一些东西")
+	noText(t, tt, "有新版本 0.2.0")
+	if got := g.count("/dl/me/demo/v0.3.0/plugin.zip"); got != 0 {
+		t.Errorf("没看过说明的版本不该下载包：%d 次", got)
+	}
+	if src, _ := m.Source("demo"); src.Release != "v0.1.0" {
+		t.Fatalf("还是装着 0.1.0：%+v", src)
+	}
+	if u, ok := m.PendingUpdate("demo"); !ok || u.Tag != "v0.3.0" {
+		t.Fatalf("重新检查后提示 v0.3.0：%+v", u)
+	}
+	click(t, tt, "更新到 0.3.0")
+	mustText(t, tt, "已更新到 0.3.0。", "demo 0.3.0")
+}
+
+// prepareUpdate 带着看过的 tag：最新版不是它就拒绝，是它就照常下载。
+func TestPrepareUpdateChecksShownTag(t *testing.T) {
+	g := newFakeGH(t)
+	m := installApproved(t, g)
+	g.add("me/demo", rel("v0.2.0", demoManifest("0.2.0")))
+	g.add("me/demo", rel("v0.3.0", demoManifest("0.3.0")))
+	var changed *errReleaseChanged
+	if _, err := m.prepareUpdate(ctx, "demo", "v0.2.0"); !errors.As(err, &changed) || changed.tag != "v0.3.0" {
+		t.Fatalf("最新版不是看过的那一版要拒绝：%v", err)
+	}
+	p, err := m.prepareUpdate(ctx, "demo", "v0.3.0")
+	if err != nil || p.tag != "v0.3.0" {
+		t.Fatalf("和看过的一样就装：%+v %v", p, err)
+	}
+	m.discardUpdate(p)
 }

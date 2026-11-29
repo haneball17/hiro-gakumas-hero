@@ -369,7 +369,7 @@ func (m *Manager) UpdatePlugin(ctx context.Context, id string, h plugin.Host) (*
 	if liveJob(h) {
 		return nil, ErrLiveJob
 	}
-	p, err := m.prepareUpdate(ctx, id)
+	p, err := m.prepareUpdate(ctx, id, "")
 	if err != nil {
 		return nil, err
 	}
@@ -393,8 +393,17 @@ func (m *Manager) discardUpdate(p *preparedUpdate) {
 	}
 }
 
+// errReleaseChanged 是点「更新」时 GitHub 上的最新版已经不是用户看过说明的那一版（检查之后作者又发了新版）。
+type errReleaseChanged struct{ tag string }
+
+func (e *errReleaseChanged) Error() string {
+	return fmt.Sprintf("有更新的版本出来了（%s），请先看一下它的说明再更新。", e.tag)
+}
+
 // prepareUpdate 查最新版、下载、校验、解到 .staging（不动装着的插件；不拿 op，下载慢，别让界面线程等它）。
-func (m *Manager) prepareUpdate(ctx context.Context, id string) (*preparedUpdate, error) {
+// want 是用户看过说明的那一版的 tag（管理插件页上展示的检查结果）：最新版已经不是它时不装，返回 *errReleaseChanged；
+// 为空时装此刻的最新版（UpdatePlugin 用）。
+func (m *Manager) prepareUpdate(ctx context.Context, id, want string) (*preparedUpdate, error) {
 	m.mu.Lock()
 	m.initLocked()
 	src, cur := m.sources[id], m.installed[id]
@@ -410,6 +419,9 @@ func (m *Manager) prepareUpdate(ctx context.Context, id string) (*preparedUpdate
 	rel, err := f.latest(ctx, src.Repo, src.Channel)
 	if err != nil {
 		return nil, err
+	}
+	if want != "" && rel.Tag != want {
+		return nil, &errReleaseChanged{tag: rel.Tag}
 	}
 	next, raw, err := f.releaseManifest(ctx, rel)
 	if err != nil {

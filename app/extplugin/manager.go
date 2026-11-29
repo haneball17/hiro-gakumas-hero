@@ -136,18 +136,25 @@ func (m *Manager) Load() {
 		}
 		m.installed[man.ID] = man
 	}
-	backfilled := false
+	legacyDone := false // 老记录补上或删掉了，要写回
 	for id, ap := range m.approvals {
 		// 老的同意记录没有启动命令、网页面板：按现在的清单补上，不额外弹同意（插件更新设计 §6 第 5 步）。
-		// 只在启动后第一次载入时补：更新、安装之后的载入再补，就等于把新版本的启动命令当成同意过的了
-		if man := m.installed[id]; first && man != nil && ap.legacy() && ap.coversGrants(man) {
+		// 只在启动后第一次载入时补：更新、安装之后的载入再补，就等于把新版本的启动命令当成同意过的了。
+		// 补不上的（acts 对不上、插件没装或清单读不出）直接删掉，要用时重新同意：留着的话，
+		// 插件更新成 acts 恰好对得上、启动命令换了的版本，下次启动就会被当成同意过的补上
+		if !first || !ap.legacy() {
+			continue
+		}
+		if man := m.installed[id]; man != nil && ap.coversGrants(man) {
 			full := approvalFor(man)
 			full.Version, full.Tools, full.Context = ap.Version, ap.Tools, ap.Context
 			m.approvals[id] = full
-			backfilled = true
+		} else {
+			delete(m.approvals, id)
 		}
+		legacyDone = true
 	}
-	if backfilled {
+	if legacyDone {
 		_ = m.saveApprovals()
 	}
 	m.backups = map[string]string{}

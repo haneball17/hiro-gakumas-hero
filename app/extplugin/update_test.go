@@ -694,6 +694,15 @@ func TestUnzipRejectsBadEntries(t *testing.T) {
 	if err := unzipTo(b, filepath.Join(t.TempDir(), "out")); err != nil {
 		t.Errorf("正常的路径：%v", err)
 	}
+	// 按前缀核对目标路径时目标目录先 Clean：目标目录写法不规整（结尾带分隔符、带 ..）也照常解开
+	root := t.TempDir()
+	dest := root + string(os.PathSeparator) + "x" + string(os.PathSeparator) + ".." + string(os.PathSeparator) + "out" + string(os.PathSeparator)
+	if err := unzipTo(b, dest); err != nil {
+		t.Fatalf("目标目录写法不规整：%v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(root, "out", "a", "c.txt")); err != nil || string(got) != "y" {
+		t.Errorf("解到 out/a/c.txt：%q %v", got, err)
+	}
 }
 
 func TestSumFor(t *testing.T) {

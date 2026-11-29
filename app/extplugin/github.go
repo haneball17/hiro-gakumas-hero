@@ -361,6 +361,8 @@ func unzipTo(b []byte, dest string) error {
 	if err := os.MkdirAll(dest, 0o755); err != nil {
 		return err
 	}
+	// 解出去的每一项都要落在 cleanDest 下面（zipEntryPath、inside 之外再按前缀核一遍，CodeQL 的 zip slip 检查认这种写法）
+	cleanDest := filepath.Clean(dest) + string(os.PathSeparator)
 	var total int64
 	for _, zf := range zr.File {
 		name, err := zipEntryPath(zf.Name)
@@ -375,7 +377,7 @@ func unzipTo(b []byte, dest string) error {
 			return fmt.Errorf("插件包里有符号链接 %q，不能安装", zf.Name)
 		}
 		target := filepath.Join(dest, filepath.FromSlash(name))
-		if !inside(dest, target) {
+		if !strings.HasPrefix(filepath.Clean(target), cleanDest) || !inside(dest, target) {
 			return fmt.Errorf("插件包里有指向目录外的路径 %q，不能安装", zf.Name)
 		}
 		if mode.IsDir() || strings.HasSuffix(zf.Name, "/") {
