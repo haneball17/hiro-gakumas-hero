@@ -66,6 +66,10 @@ type Manifest struct {
 		Settings bool      `json:"settings"`
 		Context  bool      `json:"context"`
 	} `json:"contributes"`
+	// Requires.Hiro 是要求的初星助手版本（如 ">=0.1.1"），本机不满足时不装、不启用。
+	Requires struct {
+		Hiro string `json:"hiro,omitempty"`
+	} `json:"requires"`
 
 	// Dir 是插件目录（不在 json 里）。
 	Dir string `json:"-"`
@@ -114,10 +118,24 @@ func LoadManifest(dir string) (*Manifest, error) {
 			return nil, fmt.Errorf("网页面板 %q 的文件不在插件目录里", p.Route)
 		}
 	}
+	if _, err := parseRequire(m.Requires.Hiro); err != nil {
+		return nil, err
+	}
 	abs, err := filepath.Abs(dir)
 	if err != nil {
 		return nil, err
 	}
 	m.Dir = abs
 	return &m, nil
+}
+
+// webPanels 是清单里的网页面板（「路由=文件」），记进同意范围：换了面板文件要重新同意。
+func (m *Manifest) webPanels() []string {
+	var out []string
+	for _, p := range m.Contributes.Panels {
+		if p.Kind == "web" {
+			out = append(out, p.Route+"="+p.File)
+		}
+	}
+	return out
 }

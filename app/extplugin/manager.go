@@ -3,21 +3,21 @@ package extplugin
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
-	"maps"
+	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
 	"sync"
-
-	"github.com/egoist/mygo/ui"
+	"time"
 
 	"github.com/matto49/hiro-gakumas-hero/app/hiroapi"
-	"github.com/matto49/hiro-gakumas-hero/app/kit"
 	"github.com/matto49/hiro-gakumas-hero/app/plugin"
 )
 
@@ -34,34 +34,82 @@ type Manager struct {
 	Permit func(id string) (env []string, allowed bool)
 	// ShowInList can omit packages whose host integration is unavailable.
 	ShowInList func(h plugin.Host, id string) bool
+	// AppVersion 是初星助手现在的版本（wire.go 给 mygo.App.Version()）；空（开发构建）时 requires.hiro 一律算满足。
+	AppVersion string
+	// OfficialURL 是官方插件清单的地址；空时只用安装包里带的那份（测试不连网）。
+	OfficialURL string
+	// HTTP、GOOS、GOARCH、Now 测试里可换；空时用缺省（本机平台、现在）。
+	HTTP         *http.Client
+	GOOS, GOARCH string
+	Now          func() time.Time
 
+	op        sync.Mutex // 装、更新、回退、卸载一次只做一个（锁顺序：op 在 mu 之前）
 	mu        sync.Mutex
 	installed map[string]*Manifest
 	broken    map[string]string // 目录名 → 读不了的原因
+	blocked   map[string]string // 插件 id → 不满足 requires.hiro 的原因（不启用）
 	approvals map[string]Approval
 	exts      map[string]*Ext
+	sources   map[string]Source
+	backups   map[string]string // 插件 id → 能退回的上一版版本号
+	updates   updateState
+	official  []Official
+	busy      map[string]string // 插件 id（或 "github"、"check"）→ 正在做的事（界面上禁用按钮）
+	stop      chan struct{}
 
 	// 「管理插件」页的表单
-	src  string
-	note string
+	src       string
+	repo      string
+	pre       bool
+	note      string
+	confirmRm string // 正在问「要不要连数据一起删」的插件
 }
 
-func (m *Manager) dir() string           { return filepath.Join(m.Home, "plugins") }
+func (m *Manager) dir() string { return filepath.Join(m.Home, "plugins") }
+func (m *Manager) now() time.Time {
+	if m.Now != nil {
+		return m.Now()
+	}
+	return time.Now()
+}
+
+func (m *Manager) fetcher() fetcher {
+	f := fetcher{client: m.HTTP, goos: m.GOOS, arch: m.GOARCH}
+	if f.goos == "" {
+		f.goos = runtime.GOOS
+	}
+	if f.arch == "" {
+		f.arch = runtime.GOARCH
+	}
+	return f
+}
 func (m *Manager) approvalsPath() string { return filepath.Join(m.dir(), "approved.json") }
 
 // Load 读出已装的插件，同意过（且清单没变出同意范围）的注册进注册表；不再符合的停掉、注销；没变的不重启。
 func (m *Manager) Load() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.installed, m.broken, m.approvals = map[string]*Manifest{}, map[string]string{}, map[string]Approval{}
+	m.installed, m.broken, m.blocked, m.approvals = map[string]*Manifest{}, map[string]string{}, map[string]string{}, map[string]Approval{}
+	m.sources, m.updates = map[string]Source{}, updateState{}
 	if m.exts == nil {
 		m.exts = map[string]*Ext{}
+	}
+	if m.busy == nil {
+		m.busy = map[string]string{}
+	}
+	if m.official == nil {
+		m.official, _ = parseOfficial(officialJSON)
 	}
 	if b, err := os.ReadFile(m.approvalsPath()); err == nil {
 		_ = json.Unmarshal(b, &m.approvals)
 	}
 	if m.approvals == nil {
 		m.approvals = map[string]Approval{}
+	}
+	readJSON(m.sourcesPath(), &m.sources)
+	readJSON(m.updatesPath(), &m.updates)
+	if m.sources == nil {
+		m.sources = map[string]Source{}
 	}
 	eligible := map[string]bool{}
 	entries, _ := os.ReadDir(m.dir())
@@ -75,7 +123,26 @@ func (m *Manager) Load() {
 			continue
 		}
 		m.installed[man.ID] = man
-		eligible[man.ID] = m.reconcileLocked(man.ID)
+	}
+	backfilled := false
+	for id, ap := range m.approvals {
+		// 老的同意记录没有启动命令、网页面板：按现在的清单补上，不额外弹同意（插件更新设计 §6 第 5 步）
+		if man := m.installed[id]; man != nil && ap.legacy() && ap.Covers(man) {
+			full := approvalFor(man)
+			full.Version, full.Tools, full.Context = ap.Version, ap.Tools, ap.Context
+			m.approvals[id] = full
+			backfilled = true
+		}
+	}
+	if backfilled {
+		_ = m.saveApprovals()
+	}
+	m.backups = map[string]string{}
+	for id := range m.installed {
+		eligible[id] = m.reconcileLocked(id)
+		if _, v := m.findBackup(id); v != "" {
+			m.backups[id] = v
+		}
 	}
 	for id, e := range m.exts {
 		if !eligible[id] {
@@ -102,9 +169,42 @@ func (m *Manager) State(id string) (installed, approved, enabled bool) {
 	return man != nil, man != nil && ok && ap.Covers(man), m.exts[id] != nil
 }
 
+// initLocked 补上还没建的表（没 Load 过就装插件时用）。
+func (m *Manager) initLocked() {
+	if m.installed == nil {
+		m.installed = map[string]*Manifest{}
+	}
+	if m.broken == nil {
+		m.broken = map[string]string{}
+	}
+	if m.blocked == nil {
+		m.blocked = map[string]string{}
+	}
+	if m.approvals == nil {
+		m.approvals = map[string]Approval{}
+	}
+	if m.exts == nil {
+		m.exts = map[string]*Ext{}
+	}
+	if m.sources == nil {
+		m.sources = map[string]Source{}
+	}
+	if m.busy == nil {
+		m.busy = map[string]string{}
+	}
+}
+
 func (m *Manager) reconcileLocked(id string) bool {
 	man := m.installed[id]
+	m.initLocked()
 	ap, approved := m.approvals[id]
+	delete(m.blocked, id)
+	if man != nil {
+		if err := checkRequire(man.Requires.Hiro, m.AppVersion); err != nil {
+			m.blocked[id] = err.Error()
+			man = nil // 版本不够：不启用
+		}
+	}
 	if man != nil && approved && ap.Covers(man) {
 		var env []string
 		allowed := true
@@ -160,6 +260,8 @@ func (m *Manager) saveApprovals() error {
 // Install 从本机文件夹装一个插件：校验清单、先复制到临时目录再校验一遍，没问题才换掉旧版。
 // 装上后（包括同一个 id 换了新包）都要重新同意才启用。
 func (m *Manager) Install(src string) (*Manifest, error) {
+	m.op.Lock()
+	defer m.op.Unlock()
 	real, err := filepath.EvalSymlinks(src)
 	if err != nil {
 		return nil, fmt.Errorf("找不到插件文件夹：%w", err)
@@ -181,7 +283,6 @@ func (m *Manager) Install(src string) (*Manifest, error) {
 	if err := os.MkdirAll(m.dir(), 0o755); err != nil {
 		return nil, err
 	}
-	dst := filepath.Join(m.dir(), man.ID)
 	stage := filepath.Join(m.dir(), "."+man.ID+".installing")
 	_ = os.RemoveAll(stage)
 	if err := copyDir(real, stage); err != nil {
@@ -192,6 +293,21 @@ func (m *Manager) Install(src string) (*Manifest, error) {
 		_ = os.RemoveAll(stage)
 		return nil, fmt.Errorf("复制过去的插件不完整：%v", err)
 	}
+	if err := checkRequire(man.Requires.Hiro, m.AppVersion); err != nil {
+		_ = os.RemoveAll(stage)
+		return nil, err
+	}
+	if err := writePackageList(stage); err != nil {
+		_ = os.RemoveAll(stage)
+		return nil, err
+	}
+	return m.replaceWith(stage, man.ID, Source{Type: "local", Path: real})
+}
+
+// replaceWith 把临时目录 stage 换成 plugins/<id>（装新包：同意记录清掉、要重新同意；旧的备份也删掉），记下来源。
+func (m *Manager) replaceWith(stage, id string, src Source) (*Manifest, error) {
+	dst := filepath.Join(m.dir(), id)
+	man := &Manifest{ID: id}
 	m.mu.Lock()
 	if e := m.exts[man.ID]; e != nil {
 		e.Close()
@@ -218,13 +334,26 @@ func (m *Manager) Install(src string) (*Manifest, error) {
 		return nil, err
 	}
 	_ = os.RemoveAll(old)
+	_ = m.removeBackups(id, true)
+	src.InstalledAt = m.now().UTC().Format(time.RFC3339)
+	m.mu.Lock()
+	m.initLocked()
+	m.sources[id] = src
+	delete(m.updates.Plugins, id)
+	srcErr := m.saveSourcesLocked()
+	_ = m.saveUpdatesLocked()
+	m.mu.Unlock()
 	m.Load()
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if got := m.installed[man.ID]; got != nil {
-		return got, nil
+	got := m.installed[man.ID]
+	switch {
+	case got == nil:
+		return nil, fmt.Errorf("装完读不到插件 %s 的清单", man.ID)
+	case srcErr != nil:
+		return got, fmt.Errorf("已安装，但来源记录没写上（之后查不了更新）：%w", srcErr)
 	}
-	return nil, fmt.Errorf("装完读不到插件 %s 的清单", man.ID)
+	return got, nil
 }
 
 // resolvedPath 是 p 的绝对路径，能解开的符号链接都解开（p 不存在时解开最近的上级）。
@@ -294,7 +423,10 @@ func (m *Manager) Approve(id string) error {
 	if man == nil {
 		return fmt.Errorf("没装 %s", id)
 	}
-	ap := Approval{Version: man.Version, Acts: append([]string{}, man.Acts...), Tools: len(man.Contributes.Tools) > 0, Context: man.Contributes.Context}
+	if reason := m.blocked[id]; reason != "" {
+		return errors.New(reason)
+	}
+	ap := approvalFor(man)
 	old, had := m.approvals[id]
 	m.approvals[id] = ap
 	if err := m.saveApprovals(); err != nil {
@@ -309,8 +441,14 @@ func (m *Manager) Approve(id string) error {
 	return nil
 }
 
-// Remove 卸载：先删目录（删不了就原样报错，列表里还在，可以再点），再停掉、注销、去掉同意记录。
-func (m *Manager) Remove(id string) error {
+// Remove 卸载，插件自己的数据（HIRO_HOME/plugin-data/<id>）留着。
+func (m *Manager) Remove(id string) error { return m.Uninstall(id, false) }
+
+// Uninstall 卸载：先删目录（删不了就原样报错，列表里还在，可以再点），再停掉、注销，
+// 去掉同意记录、来源记录、检查结果和备份；withData 时连插件数据目录一起删。
+func (m *Manager) Uninstall(id string, withData bool) error {
+	m.op.Lock()
+	defer m.op.Unlock()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if e := m.exts[id]; e != nil {
@@ -322,8 +460,25 @@ func (m *Manager) Remove(id string) error {
 		return fmt.Errorf("删不掉插件目录：%w", err)
 	}
 	delete(m.installed, id)
+	delete(m.blocked, id)
+	delete(m.backups, id)
 	delete(m.approvals, id)
-	return m.saveApprovals()
+	errs := []error{m.saveApprovals()}
+	if _, ok := m.sources[id]; ok {
+		delete(m.sources, id)
+		errs = append(errs, m.saveSourcesLocked())
+	}
+	if _, ok := m.updates.Plugins[id]; ok {
+		delete(m.updates.Plugins, id)
+		errs = append(errs, m.saveUpdatesLocked())
+	}
+	errs = append(errs, m.removeBackups(id, true))
+	if withData && idRe.MatchString(id) {
+		if err := os.RemoveAll(dataDir(m.Home, id)); err != nil {
+			errs = append(errs, fmt.Errorf("删不掉插件数据：%w", err))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // Dir 是已启用插件的目录（网页面板用）；没启用的为 ""。
@@ -336,10 +491,14 @@ func (m *Manager) Dir(id string) string {
 	return ""
 }
 
-// Close 关掉所有插件进程。
+// Close 关掉所有插件进程，停掉后台检查。
 func (m *Manager) Close() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.stop != nil {
+		close(m.stop)
+		m.stop = nil
+	}
 	for _, e := range m.exts {
 		e.Close()
 	}
@@ -393,99 +552,4 @@ func uniqueTools(in []AgentTool) []AgentTool {
 		}
 	}
 	return out
-}
-
-// Panel 是「管理插件」页：已装的插件、要的权限、同意 / 卸载；从文件夹安装。
-func (m *Manager) Panel(c *ui.Context, h plugin.Host) {
-	m.mu.Lock()
-	ids := make([]string, 0, len(m.installed))
-	for id := range m.installed {
-		ids = append(ids, id)
-	}
-	sort.Strings(ids)
-	m.mu.Unlock()
-	if m.ShowInList != nil {
-		ids = slices.DeleteFunc(ids, func(id string) bool { return !m.ShowInList(h, id) })
-	}
-	ui.Text(c, "外部插件").FontSize(15).FontWeight(650).TextColor(kit.Ink)
-	kit.Note(c, PluginTrustNote)
-	if len(ids) == 0 {
-		kit.Note(c, "尚未安装外部插件。")
-	}
-	for _, id := range ids {
-		m.mu.Lock()
-		man := m.installed[id]
-		ap, approved := m.approvals[id]
-		on := m.exts[id] != nil
-		approveLabel := "同意并启用"
-		if m.Permit != nil {
-			if _, allowed := m.Permit(id); !allowed {
-				approveLabel = "同意"
-			}
-		}
-		m.mu.Unlock()
-		kit.Card(c).Key("ext-" + id).Children(func() {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, man.Name).FontSize(kit.FSmall).FontWeight(600).TextColor(kit.Ink)
-				ui.Text(c, man.ID+" "+man.Version).FontSize(11).TextColor(kit.Ink3)
-				ui.Spacer(c)
-				switch {
-				case on:
-					kit.Tag(c, "已启用", kit.Good, ui.RGBA(46, 158, 91, 0.12))
-				case approved && !ap.Covers(man):
-					kit.Tag(c, "权限已变更", kit.WarnInk, kit.WarnT)
-				case approved:
-					kit.Tag(c, "已授权 · 未启用", kit.Ink3, kit.Surface2)
-				default:
-					kit.Tag(c, "未授权", kit.Ink3, kit.Surface2)
-				}
-			})
-			acts := "无"
-			if len(man.Acts) > 0 {
-				acts = strings.Join(man.Acts, "、")
-			}
-			kit.KV(c, "游戏操作", acts)
-			if n := len(man.Contributes.Tools); n > 0 {
-				kit.KV(c, "AI 工具", fmt.Sprintf("%d 个", n))
-			}
-			if man.Contributes.Context {
-				kit.KV(c, "对话上下文", "已启用")
-			}
-			ui.Row(c).Gap(8).Children(func() {
-				if (!approved || !ap.Covers(man)) && kit.Primary(c, approveLabel).Key("approve-"+id).Clicked() {
-					if err := m.Approve(id); err != nil {
-						m.note = err.Error()
-					}
-				}
-				if kit.Secondary(c, "卸载").Key("remove-" + id).Clicked() {
-					if err := m.Remove(id); err != nil {
-						m.note = err.Error()
-					}
-				}
-			})
-		})
-	}
-	m.mu.Lock()
-	broken := maps.Clone(m.broken)
-	m.mu.Unlock()
-	for id, reason := range broken {
-		if m.ShowInList == nil || m.ShowInList(h, id) {
-			ui.Text(c, id+"："+reason).FontSize(kit.FNote).TextColor(kit.Bad).Wrap()
-		}
-	}
-	kit.Section(c, "从文件夹安装")
-	ui.Row(c).Gap(8).Children(func() {
-		ui.TextInput(c, &m.src).Placeholder("插件目录路径（含 plugin.json）").FontSize(kit.FSmall).Grow(1)
-		if kit.Secondary(c, "安装").Disabled(strings.TrimSpace(m.src) == "").Clicked() {
-			if man, err := m.Install(strings.TrimSpace(m.src)); err != nil {
-				m.note = err.Error()
-			} else {
-				m.note = "已安装「" + man.Name + "」，请确认权限后启用。"
-				m.src = ""
-			}
-		}
-	})
-	if m.note != "" {
-		kit.Note(c, m.note)
-	}
 }

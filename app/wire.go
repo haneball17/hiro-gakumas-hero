@@ -8,6 +8,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/egoist/mygo"
+
 	"github.com/matto49/hiro-gakumas-hero/app/extplugin"
 	"github.com/matto49/hiro-gakumas-hero/app/hiroapi"
 	"github.com/matto49/hiro-gakumas-hero/app/plugin"
@@ -41,7 +43,8 @@ type appDeps struct {
 // buildApp 注册内置插件，搭出主界面。
 func buildApp(d appDeps) *shell.App {
 	reg := &plugin.Registry{}
-	mgr := &extplugin.Manager{Home: d.Home, Reg: reg}
+	// 插件的 requires.hiro 按这个版本比（开发构建为空，一律算满足）；官方插件清单查 main 上的最新版
+	mgr := &extplugin.Manager{Home: d.Home, Reg: reg, AppVersion: mygo.App.Version(), OfficialURL: extplugin.OfficialURL}
 	cache := &settingsCache{a: d.Assistant}
 	var app *shell.App
 	sd := settingsDeps(d, cache)

@@ -69,6 +69,8 @@ func main() {
 		})
 		web.setWindow(win)
 		runner.set(shell.WindowRunner{Update: win.Update})
+		// 外部插件的新版本：启动 1 分钟后查一次，之后一天最多一次（只查从 GitHub 装的，只提示不自动装）
+		plugins.StartChecks(func() { win.Update(func() {}) })
 		app.StartPolling(make(chan struct{}))
 	})
 	mygo.App.OnQuit(func() {

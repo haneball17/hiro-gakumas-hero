@@ -114,3 +114,108 @@ class Hook:
 - 没装插件、没配 `strategy.json` 时，trace 和每局报告里不会多出 `by` / `trust` / `hidden` / `plugin` / `plugins` / `uses_hidden` 这些字段，和插件架构之前一样。
 - 每一段：trace 目录的 `plugins.json`（对应表、每个决策点定了几步 / 交回几步 / 出错几步、加载警告、`uses_hidden`）；`python -m hiro.loop.report <trace>` 的报告里有插件一节。
 - 自检：`hiro doctor` 在配了 `strategy.json` 时核对里面的插件都能用。
+
+## 5. 发布插件（初星助手的外部插件）
+
+上面四节说的是 Python 插件（跟着 `.venv` 走）。初星助手还有一种**外部插件**：一个目录，根上一份 `plugin.json`，
+程序用任何语言写，初星助手按 `command` 起它，走 stdin / stdout 的 JSON-RPC（协议见 `docs/ryugi/specs/2026-11-24-hiro-console-native-chat-first-design.md` §5.4）。
+用户在设置 →「管理插件」里装：填本机文件夹，或者填 GitHub 仓库 `owner/repo`。从 GitHub 装的插件，初星助手每天查一次有没有新版本，
+有就在管理插件页提示，用户点了才更新（不自动装）。
+
+### 清单里和发布有关的字段
+
+```json
+{
+  "id": "hello",
+  "name": "你好插件",
+  "version": "0.2.0",
+  "command": ["python3", "main.py"],
+  "requires": {"hiro": ">=0.1.1"},
+  "acts": ["run start daily"],
+  "contributes": {"panels": [{"route": "", "title": "你好", "kind": "native"}]}
+}
+```
+
+- `version` 用语义化版本（`1.2.3`、`1.2.3-rc.1`），和 Release 标签一致（标签写 `v1.2.3`）。
+- `requires.hiro`（可选）是要求的初星助手版本，写法 `>=0.1.1`，几条用空格或逗号连起来都要满足（`>=0.1.0 <0.3.0`）。
+  本机不满足时装不上、不提示更新，已经装着的不启用，管理插件页写「需要初星助手 ≥ 0.1.1，现在是 0.1.0」。预发布版本比正式版小：`0.1.1-rc.14` 不满足 `>=0.1.1`。
+- 用户同意的范围是 `acts`、给不给 AI 工具、给不给对话上下文、`command`、网页面板（`kind: web` 的 `route` 和 `file`）。
+  新版本这几样有变化，更新后先不启用，等用户重新同意；没变就直接启用。
+
+### 插件自己的数据
+
+插件进程的环境里有 `HIRO_PLUGIN_DATA`（`HIRO_HOME/plugin-data/<id>`，启动前建好）。设置、缓存、下载的东西都写这里：
+更新、退回上一版都不动它，卸载时会问用户要不要一起删。
+
+插件进程的工作目录是插件目录本身。以前用相对路径把设置写在自己目录里的插件，更新时初星助手会把旧目录里「不是旧包带来的、新包里也没有」的文件搬到新目录
+（新包里有的同名文件以新包为准），退回上一版时反过来搬；新写的插件请直接用 `HIRO_PLUGIN_DATA`。
+
+### Release 里放什么
+
+| 资源 | 内容 |
+|---|---|
+| `plugin.json` | 和包里那份一模一样；检查新版本时只下这一份 |
+| `plugin.zip` | 插件目录打成的 zip，`plugin.json` 在 zip 的根上 |
+| `plugin-<系统>-<架构>.zip`（可选） | 带编译好的程序、各平台不同时用：`plugin-darwin-arm64.zip`、`plugin-windows-amd64.zip`……（Go 的 `GOOS-GOARCH` 写法）。有本机对应的就用它，没有用 `plugin.zip` |
+| `SHA256SUMS.txt`（可选） | `sha256sum` 的格式；资源没有 `digest` 时用它校验 |
+
+- 只用脚本写的插件（用户机器上要有对应的运行环境，比如 Python）只发 `plugin.zip` 就行。带二进制的按平台各发一个包；
+  各平台包里的 `plugin.json` 除了 `command` 以外必须和单独那份一样，不一样就装不上。
+- 下载的包按 GitHub 给资源算的 `digest`（SHA256）校验，没有 `digest` 就看 `SHA256SUMS.txt`，两样都没有就拒绝安装。
+  这只防下载损坏，不防仓库被别人拿走；装之前界面照样提醒「外部插件以你本人的权限在本地运行」。
+- zip 里不能有绝对路径、`..`、符号链接；可执行位会保留。
+- 预发布版本在 GitHub 上标成预发布（Pre-release）。用户装的时候勾了「包含预发布版本」，或者在卡片上点了「接收预发布版本」，才会装到 / 提示预发布。
+  草稿（Draft）不会被装。
+
+### 用 GitHub Actions 自动发
+
+推一个 `v*` 标签就打包、上传。下面这份假设插件文件在仓库的 `plugin/` 目录里，只用脚本、不分平台：
+
+```yaml
+# .github/workflows/release.yml
+name: 发布插件
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 核对版本号和标签
+        run: |
+          want="${GITHUB_REF_NAME#v}"
+          got="$(jq -r .version plugin/plugin.json)"
+          if [ "$want" != "$got" ]; then
+            echo "plugin.json 的 version 是 $got，标签是 $GITHUB_REF_NAME"
+            exit 1
+          fi
+      - name: 打包
+        run: |
+          mkdir -p dist
+          cp plugin/plugin.json dist/plugin.json
+          (cd plugin && zip -r -X ../dist/plugin.zip .)
+          (cd dist && sha256sum plugin.json plugin.zip > SHA256SUMS.txt)
+      - name: 发布
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          flags=()
+          case "$GITHUB_REF_NAME" in *-*) flags+=(--prerelease) ;; esac
+          gh release create "$GITHUB_REF_NAME" dist/plugin.json dist/plugin.zip dist/SHA256SUMS.txt \
+            --title "$GITHUB_REF_NAME" --generate-notes "${flags[@]}"
+```
+
+带编译好的程序时，在「打包」这一步按平台各编一次、各打一个 `plugin-<系统>-<架构>.zip`（每个包里的 `plugin.json` 只改 `command`，比如 `["bin/hello"]` / `["bin/hello.exe"]`），
+一起传上去；单独那份 `plugin.json` 的 `command` 写哪个都行，检查更新时不看它。Release 正文就是管理插件页上显示的更新说明（当纯文字显示，太长会截断）。
+
+### 用户那边看到什么
+
+- 管理插件页每张卡写来源（「GitHub owner/repo」或「本机文件夹」）。有新版本时写「有新版本 x」、更新说明和权限变化，按钮有「更新到 x」「跳过这个版本」「固定在当前版本」。
+- 更新前留一份旧版本（`HIRO_HOME/plugins/.backup/<id>-<旧版本>`，只留最近一个），卡片上给「退回 x」；退回以后那个新版本记成跳过，不再提示。
+- 有局在跑时不能更新、不能退回（「正在打局，打完再更新」）。
+- 来源记录在 `HIRO_HOME/plugins/sources.json`，检查结果和上次检查时间在 `HIRO_HOME/plugins/updates.json`。
+- 本地测试发布流程时，可以把环境变量 `HIRO_GITHUB_API` 指到自己起的假服务（缺省 `https://api.github.com`），下载地址用 Release 资源里给的 `browser_download_url`。
+- 官方插件清单在仓库的 `plugins/official.json`（现在是空的，空的时候管理插件页不出「官方」一组）。

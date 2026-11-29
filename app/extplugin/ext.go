@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -17,17 +18,33 @@ import (
 	"github.com/matto49/hiro-gakumas-hero/app/plugin"
 )
 
-// Approval 是用户安装时同意了什么（acts 变了要重新同意）。
+// Approval 是用户安装时同意了什么（acts、启动命令、网页面板变了要重新同意）。
 type Approval struct {
 	Version string   `json:"version"`
 	Acts    []string `json:"acts"`
 	Tools   bool     `json:"tools"`
 	Context bool     `json:"context"`
+	// Command、Web 是同意时的启动命令和网页面板（「路由=文件」）。老的同意记录没有这两项（Command 为 nil），
+	// 载入时按当前清单补上，不额外弹同意（插件更新设计 §6 第 5 步）。
+	Command []string `json:"command,omitempty"`
+	Web     []string `json:"web,omitempty"`
 }
 
-// Covers 是这份同意还管不管得住这个清单（acts 一样、要的不多于同意的）。
+// approvalFor 是按清单现在要的写一份同意。
+func approvalFor(m *Manifest) Approval {
+	return Approval{Version: m.Version, Acts: append([]string{}, m.Acts...), Tools: len(m.Contributes.Tools) > 0,
+		Context: m.Contributes.Context, Command: append([]string{}, m.Command...), Web: m.webPanels()}
+}
+
+// legacy 是没记启动命令的老同意记录。
+func (a Approval) legacy() bool { return a.Command == nil }
+
+// Covers 是这份同意还管不管得住这个清单（acts、启动命令、网页面板一样，要的不多于同意的）。
 func (a Approval) Covers(m *Manifest) bool {
 	if strings.Join(a.Acts, "\n") != strings.Join(m.Acts, "\n") {
+		return false
+	}
+	if !a.legacy() && (!slices.Equal(a.Command, m.Command) || !slices.Equal(a.Web, m.webPanels())) {
 		return false
 	}
 	if len(m.Contributes.Tools) > 0 && !a.Tools {
@@ -74,14 +91,18 @@ func New(m *Manifest, ap Approval, home string) *Ext {
 
 func newExt(m *Manifest, ap Approval, home string, env []string) *Ext {
 	e := &Ext{m: m, ap: ap, home: home, screens: map[string]*screen{}, env: append([]string(nil), env...)}
+	if home != "" && idRe.MatchString(m.ID) {
+		_ = os.MkdirAll(dataDir(home, m.ID), 0o755)
+	}
 	argv := append([]string{}, m.Command...)
 	e.c = newClient(m.Dir, argv, append(pluginEnv(home, m.ID), e.env...), e.serve)
 	return e
 }
 
-// pluginEnv 是插件进程的环境：只带起程序要的系统变量和 HIRO_HOME / HIRO_PLUGIN_ID；模型 Key 之类一概不带。
+// pluginEnv 是插件进程的环境：只带起程序要的系统变量和 HIRO_HOME / HIRO_PLUGIN_ID / HIRO_PLUGIN_DATA；模型 Key 之类一概不带。
+// HIRO_PLUGIN_DATA（HIRO_HOME/plugin-data/<id>）是插件放自己数据的地方，更新、回退都不动。
 func pluginEnv(home, id string) []string {
-	env := []string{"HIRO_HOME=" + home, "HIRO_PLUGIN_ID=" + id, "PYTHONUTF8=1"}
+	env := []string{"HIRO_HOME=" + home, "HIRO_PLUGIN_ID=" + id, "HIRO_PLUGIN_DATA=" + dataDir(home, id), "PYTHONUTF8=1"}
 	for _, k := range []string{"PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "EXTPLUGIN_FAKE",
 		"SYSTEMROOT", "SystemRoot", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP", "USERPROFILE", "APPDATA", "LOCALAPPDATA"} {
 		if v, ok := os.LookupEnv(k); ok {
