@@ -1,4 +1,4 @@
-"""主数据目录：gakumasu-diff 固定快照（data/master/<commit>/catalog.sqlite），只用标准库。"""
+"""主数据目录：gakumasu-diff 固定快照（<主数据目录>/<commit>/catalog.sqlite，目录见 master_dir()），只用标准库。"""
 import gzip
 import hashlib
 import json,os
@@ -10,21 +10,38 @@ from .errors import Unsupported
 ROOT=Path(__file__).resolve().parents[1]
 
 
+def master_dir():
+    """主数据目录：环境变量 GAKUMAS_MASTER_DIR（hiro 启动时按安装方式算好写进来，见 hiro.state.master_dir），
+    没设就是仓库自己的 data/master。每次现读，不在导入时定死。"""
+    env=os.environ.get('GAKUMAS_MASTER_DIR')
+    return Path(env) if env else ROOT/'data/master'
+
+
 class Catalog:
     def __init__(self):
-        self.pointer=json.loads((ROOT/'data/master/current.json').read_text(encoding='utf-8'))
+        self.root=master_dir()
+        self.pointer=json.loads((self.root/'current.json').read_text(encoding='utf-8'))
         # 环境变量 GAKUMAS_MASTER_COMMIT 可选用其他已构建的快照（例如用旧版本数据对账旧对局）
         override=os.environ.get('GAKUMAS_MASTER_COMMIT')
         if override and override!=self.pointer['commit']:
-            info=json.loads((ROOT/'data/master'/override/'build.json').read_text(encoding='utf-8'))
-            self.pointer=dict(commit=override,database=override+'/catalog.sqlite',manifest_sha256=info['manifest_sha256'],
-                              database_sha256=info['database_sha256'])
-        self.directory=ROOT/'data/master'/self.pointer['commit']
-        self.path=self.directory/'catalog.sqlite'
+            build=self.root/override/'build.json'
+            info=json.loads(build.read_text(encoding='utf-8')) if build.is_file() else {}
+            self.pointer=dict(commit=override,database=override+'/catalog.sqlite',manifest_sha256=info.get('manifest_sha256',''),
+                              database_sha256=info.get('database_sha256',''))
+        self.path=self.root/self.pointer.get('database',self.pointer['commit']+'/catalog.sqlite')
+        self.directory=self.path.parent
         self.db=sqlite3.connect(self.path.as_uri()+'?mode=ro',uri=True)
         self._cache={}
+        self._hashes={}
         self.info=json.loads(self.db.execute("SELECT value FROM metadata WHERE key='snapshot'").fetchone()[0])
         if self.info['commit']!=self.pointer['commit']:raise Unsupported('Catalog/pointer version mismatch')
+
+    def table_hashes(self,tables):
+        """这几张表的内容哈希（gakumas_exam.tables）：库里记着就用，没有就当场算；同一实例内缓存。"""
+        from .tables import table_hashes
+        need=[t for t in tables if t not in self._hashes]
+        if need:self._hashes.update(table_hashes(self.db,need))
+        return {t:self._hashes[t] for t in tables}
 
     @staticmethod
     def decode(payload):return json.loads(zlib.decompress(payload))

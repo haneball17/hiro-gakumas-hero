@@ -1,6 +1,11 @@
 # 模拟器主数据自动升级：每天看一次上游 vertesan/gakumasu-diff，有新提交就用 bump_master.py 改钉的版本，
 # 带着新旧两份主数据各跑一遍测试，只要没有新增失败就开 PR（不自动合入，合不合由人定）。
-# 日程依赖的表（Produce / ProduceSetting / ProduceStepOpenLesson）变了时日程不跟着升，PR 开成草稿、写明要人核对。
+# 日程依赖的表（各日程 master_tables 记的 Produce / ProduceSetting / ProduceStepOpenLesson）变了时 PR 开成草稿、写明要人核对；
+# 日程只按这几张表的内容哈希校验（gakumas_exam.tables），其余表换版本不用改日程。
+#
+# 主数据版本合入 main（或手动触发）时 publish-prebuilt 发数据包 Release master-<提交 12 位>：整库 catalog.sqlite.gz（#209）、
+# 每张表一个 t.<表名>.<sha16>.jsonl.gz、manifest.json（初星助手按表更新用，hiro data update），再更新固定 Release master-latest
+# 里的 master-latest.json 指针。已发过整库、还没有按表文件的 Release（比如 master-928da0de7285）只补传按表文件和新 manifest。
 #
 # 两份主数据各跑一遍是因为：CI 平时不下载主数据，依赖主数据的用例在 test.yml 里都跳过；
 # 带着主数据跑时有几条用例本来就不过（要本机 Rust 引擎等），只比「升级后新增的失败」，不被这些挡住。
@@ -12,7 +17,10 @@ on:
     branches: ["main"]
     paths:
       - "vendor/gakumas-player/scripts/fetch_master.py"
+      - "vendor/gakumas-player/scripts/build-master.py"
+      - "vendor/gakumas-player/gakumas_exam/tables.py"
       - "tools/assets/pack_master.py"
+      - "src/hiro/version.py"
   schedule:
     - cron: "30 3 * * *"  # UTC 03:30（北京时间 11:30）；上游多在 UTC 02:05 前后提交
   workflow_dispatch:
@@ -30,7 +38,7 @@ concurrency:
 
 jobs:
   publish-prebuilt:
-    # 主数据 commit 合入 main（或手动触发）时，若对应预构建 Release master-<commit12> 尚未发布，构建并发布约 38 MB 的 catalog.sqlite.gz
+    # 发数据包：没发过就构建并发布；发过整库但没有按表文件（或表格式 / 版本要求变了）就补传；最后在 main 上更新 master-latest 指针
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     permissions:
@@ -40,7 +48,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.12"
-      - name: 检查是否需要发布预构建主数据包
+      - name: 看这个版本的数据包发到哪一步了
         id: check
         env:
           GH_TOKEN: ${{ github.token }}
@@ -49,26 +57,90 @@ jobs:
           tag="master-${commit:0:12}"
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          if gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "预构建主数据包 $tag 已存在，跳过"
-            echo "exists=true" >> "$GITHUB_OUTPUT"
+          mkdir -p "$RUNNER_TEMP/old"
+          if ! gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            state=new
+          elif ! gh release download "$tag" -R "$GITHUB_REPOSITORY" -p manifest.json -D "$RUNNER_TEMP/old" --clobber; then
+            echo "Release $tag 里没有 manifest.json，不知道整库是哪一份，先人工处理"; exit 1
+          elif python - "$RUNNER_TEMP/old/manifest.json" <<'EOF'
+          import json
+          import sys
+
+          sys.path[:0] = ["vendor/gakumas-player", "src"]
+          from gakumas_exam.tables import TABLE_FORMAT
+          from hiro.version import MASTER_REQUIRES_HIRO
+
+          m = json.load(open(sys.argv[1], encoding="utf-8"))
+          ok = m.get("tables") and m.get("tables_format") == TABLE_FORMAT and (m.get("requires") or {}).get("hiro") == MASTER_REQUIRES_HIRO
+          sys.exit(0 if ok else 1)
+          EOF
+          then
+            state=done
           else
-            echo "exists=false" >> "$GITHUB_OUTPUT"
+            state=supplement
           fi
-      - name: 构建并发布 master-<commit12>
-        if: steps.check.outputs.exists == 'false'
+          echo "数据包 $tag：$state"
+          echo "state=$state" >> "$GITHUB_OUTPUT"
+      - name: 构建主数据（新版本：从 YAML 建库）
+        if: steps.check.outputs.state == 'new'
+        env:
+          COMMIT: ${{ steps.check.outputs.commit }}
+        run: |
+          pip install pyyaml==6.0.3
+          python vendor/gakumas-player/scripts/fetch_master.py "$COMMIT" --from-yaml
+      - name: 取回已发的整库（补传：按表文件必须从同一份库导出）
+        if: steps.check.outputs.state == 'supplement'
+        env:
+          COMMIT: ${{ steps.check.outputs.commit }}
+          HIRO_MASTER_RELEASE_BASE: https://github.com/${{ github.repository }}/releases/download
+        run: python vendor/gakumas-player/scripts/fetch_master.py "$COMMIT"
+      - name: 复算日程依赖的表（和日程里的 master_tables 对不上就不发布）
+        if: steps.check.outputs.state != 'done'
+        run: python vendor/gakumas-player/scripts/bump_master.py --verify-tables
+      - name: 打包
+        if: steps.check.outputs.state != 'done'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ steps.check.outputs.commit }}
+          STATE: ${{ steps.check.outputs.state }}
+        run: |
+          committed_at=$(gh api "repos/vertesan/gakumasu-diff/commits/$COMMIT" --jq .commit.committer.date 2>/dev/null || true)
+          extra=()
+          if [ "$STATE" = supplement ]; then extra=(--existing-manifest "$RUNNER_TEMP/old/manifest.json"); fi
+          python tools/assets/pack_master.py --commit "$COMMIT" --out "$RUNNER_TEMP/master-dist" --committed-at "$committed_at" "${extra[@]}"
+          echo "共 $(find "$RUNNER_TEMP/master-dist" -type f | wc -l) 个文件"
+      - name: 发布 master-<commit12>
+        if: steps.check.outputs.state == 'new'
         env:
           GH_TOKEN: ${{ github.token }}
           COMMIT: ${{ steps.check.outputs.commit }}
           TAG: ${{ steps.check.outputs.tag }}
         run: |
-          pip install pyyaml
-          python vendor/gakumas-player/scripts/fetch_master.py "$COMMIT" --from-yaml
-          python tools/assets/pack_master.py --commit "$COMMIT" --out "$RUNNER_TEMP/master-dist"
           gh release create "$TAG" -R "$GITHUB_REPOSITORY" --latest=false \
             --title "模拟器主数据预构建包（gakumasu-diff ${COMMIT:0:7}）" \
-            --notes "由 vertesan/gakumasu-diff@${COMMIT} 构建的 catalog.sqlite.gz（约 38 MB），供安装脚本免 YAML 快速下载与 SHA256 校验。" \
+            --notes "由 vertesan/gakumasu-diff@${COMMIT} 构建：catalog.sqlite.gz（整库，约 38 MB，安装脚本免 YAML 快速下载）、t.*.jsonl.gz（每张表一个，初星助手按表更新只下载变了的）、manifest.json（清单与 SHA256）。" \
             "$RUNNER_TEMP/master-dist/"*
+      - name: 补传按表文件和新 manifest
+        if: steps.check.outputs.state == 'supplement'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.check.outputs.tag }}
+        run: gh release upload "$TAG" -R "$GITHUB_REPOSITORY" --clobber "$RUNNER_TEMP/master-dist/"*
+      - name: 更新最新版本指针 master-latest
+        # 手动在别的分支上触发时只发 Release，不动指针
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ steps.check.outputs.commit }}
+          TAG: ${{ steps.check.outputs.tag }}
+        run: |
+          url="https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/manifest.json"
+          python tools/assets/pack_master.py --commit "$COMMIT" --latest "$RUNNER_TEMP/latest/master-latest.json" --manifest-url "$url"
+          if ! gh release view master-latest -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create master-latest -R "$GITHUB_REPOSITORY" --latest=false --title "游戏数据最新版本指针" \
+              --notes "master-latest.json 指向最新发布的游戏数据包（初星助手检查更新时读）。由工作流 master-update 维护，不要手动改。"
+          fi
+          gh release upload master-latest -R "$GITHUB_REPOSITORY" --clobber "$RUNNER_TEMP/latest/master-latest.json"
 
   bump:
     if: github.event_name != 'push'
@@ -108,7 +180,7 @@ jobs:
 
       - name: 装依赖
         if: steps.bump.outputs.updated == 'true'
-        run: pip install -e ".[dev]" pyyaml
+        run: pip install -e ".[dev]" pyyaml==6.0.3
 
       - name: 旧主数据下跑一遍测试（对照）
         if: steps.bump.outputs.updated == 'true'
@@ -133,6 +205,23 @@ jobs:
           fi
           python vendor/gakumas-player/scripts/fetch_master.py --from-yaml
           PYTHONPATH=src python -m pytest -q tests -p no:cacheprovider --junitxml="$RUNNER_TEMP/new.xml" || true
+
+      - name: 复算日程依赖的表
+        if: steps.bump.outputs.updated == 'true'
+        env:
+          SCHEDULE_OK: ${{ steps.bump.outputs.schedule_ok }}
+        run: |
+          set +e
+          python vendor/gakumas-player/scripts/bump_master.py --verify-tables 2> "$RUNNER_TEMP/tables.txt"
+          rc=$?
+          set -e
+          if [ "$rc" = 0 ]; then
+            echo "- 日程依赖的表：新主数据里的哈希和 master_tables 一致" > "$RUNNER_TEMP/tables.md"
+          else
+            { echo "- 日程依赖的表和 master_tables 对不上（核对日程后按下面的新值改）："; sed 's/^/  - /' "$RUNNER_TEMP/tables.txt"; } > "$RUNNER_TEMP/tables.md"
+            # YAML 没变、哈希却变了：构建环境（PyYAML 版本）和发布时不一致，不开 PR
+            if [ "$SCHEDULE_OK" = true ]; then cat "$RUNNER_TEMP/tables.md"; exit 1; fi
+          fi
 
       - name: 比较两次的失败
         if: steps.bump.outputs.updated == 'true'
@@ -182,9 +271,10 @@ jobs:
             cat "$RUNNER_TEMP/summary.md"
             echo
             cat "$RUNNER_TEMP/tests.md"
+            cat "$RUNNER_TEMP/tables.md"
             echo
             echo "这个 PR 由工作流 master-update 自动开，用 GITHUB_TOKEN 开的 PR 不会触发 test 等工作流；要跑完整 CI，关掉再打开 PR 或推一个提交。"
-            echo "合入后各机器跑一次 \`python vendor/gakumas-player/scripts/fetch_master.py\`（安装脚本也会跑），game.db 会自动重建。"
+            echo "合入后工作流会发这一版的数据包，初星助手在「设置 → 运行环境」里检查更新；开发环境跑一次 \`python vendor/gakumas-player/scripts/fetch_master.py\`，game.db 会自动重建。"
           } > "$RUNNER_TEMP/body.md"
           draft=""
           if [ "$SCHEDULE_OK" != true ]; then draft="--draft"; fi

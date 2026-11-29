@@ -107,6 +107,9 @@ func PlanBootstrap(e BootEnv) ([]Step, *CliError) {
 	}
 	// HIRO_SETUP_EXTRAS=play：给玩家装，不装 pytest / ruff / basedpyright 等开发工具（G3 11-26：原来装 .[dev,play]）
 	env := []string{"PATH=" + uvDir + string(os.PathListSeparator) + os.Getenv("PATH"), "PYTHONUTF8=1", "HIRO_SETUP_EXTRAS=play"}
+	if v := strings.TrimSpace(e.Version); v != "" { // 第 4 步下游戏数据包时比数据要求的最低版本（hiro.version）
+		env = append(env, "HIRO_APP_VERSION="+strings.TrimPrefix(v, "v"))
+	}
 	if e.MirrorCN {
 		env = append(env, "UV_INDEX_URL="+mirrorIndex, "UV_PYTHON_INSTALL_MIRROR="+mirrorPython)
 	}

@@ -468,8 +468,9 @@ def calendar_document(catalog=None):
 
     doc = json.loads((ROOT / "data/schedules/hajime_nia.json").read_text(encoding="utf-8"))
     c = catalog or Catalog()
-    if doc["master_commit"] != c.info["commit"]:
-        raise Unsupported("周表和主数据版本不一致")
+    from gakumas_exam.tables import check_master_tables
+
+    check_master_tables(doc, c, "初 / N.I.A 周表")
     return doc
 
 

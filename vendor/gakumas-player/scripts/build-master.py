@@ -80,6 +80,10 @@ def build():
                   build_seconds=time.perf_counter()-started,builder_python=sys.version,pyyaml_version=yaml.__version__,
                   parser_repairs=repairs,manifest_sha256=hashlib.sha256((SNAPSHOT/'manifest.json').read_bytes()).hexdigest())
         db.execute('INSERT INTO metadata VALUES(?,?)',('snapshot',json.dumps(info)))
+        # 各表内容哈希（日程校验、按表更新都按它比；算法在 gakumas_exam.tables，几处共用）
+        sys.path.insert(0,str(ROOT))
+        from gakumas_exam.tables import compute_all,write_hashes
+        write_hashes(db,compute_all(db))
         db.commit();db.close();temp.replace(target)
         info['database_sha256']=hashlib.sha256(target.read_bytes()).hexdigest()
         info['database_bytes']=target.stat().st_size

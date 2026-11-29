@@ -28,7 +28,7 @@ play = [
     "ddddocr==1.6.1",
     "faiss-cpu>=1.14.3",
     "pillow",
-    "pyyaml",
+    "pyyaml==6.0.3",  # 钉版本：表哈希取决于 PyYAML 解析出的 JSON 文本，和 CI 发布的数据包要一致
     "pyobjc-framework-Vision; sys_platform == 'darwin'",
     "pyobjc-framework-Quartz; sys_platform == 'darwin'",
     "pyobjc-framework-Cocoa; sys_platform == 'darwin'",

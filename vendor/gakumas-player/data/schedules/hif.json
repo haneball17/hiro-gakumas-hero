@@ -1,6 +1,11 @@
 {
   "schema_version": 1,
   "master_commit": "928da0de728506cac1e90deeffd4e0f9aa56fa27",
+  "master_tables": {
+    "Produce": "08a4785481029962f83d5b25ba868c67cf9cdc471a46effab05fa85616ecb53f",
+    "ProduceSetting": "ff8c65c36a36d456734411b832360f0125d0afe399c1fafaa6a35c619dd82dc2",
+    "ProduceStepOpenLesson": "54a4b7f8254cd84e5d2aed3927ac3add1d2c10ad0aa48ac59eb2f21d3ca9339a"
+  },
   "provenance": {
     "calendar_url": "https://seesaawiki.jp/gakumasu/d/H.I.F",
     "calendar_source_sha256": "2dd73c71fdbc75d3813d636075935cfb13d0f2a54fdd60e4c4fc5c4deda3c6b3",

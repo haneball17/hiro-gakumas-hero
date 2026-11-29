@@ -28,10 +28,20 @@
 模拟器主数据换了提交（`fetch_master.py` 换版本）时自动重建。2026-11-25 核对：原 `game.db` 的表和列都在、行数不少，抽查的行字段值一致；
 只少 `PhotoLookEffectorCharacter` 一张表（hiro 不用）。`HIRO_MASTER_DB` 指向一份已有的库时原样用、不重建。
 
-主数据换版本的 PR（例如自动升级 CI 推的 `fix_bot_master_<提交>`）合入后，本地要跟着重下：安装版由 setup（`scripts/setup.sh` /
-`setup.ps1`）自动跑 `fetch_master.py`；开发用的 worktree 要自己再跑一次 `python vendor/gakumas-player/scripts/fetch_master.py`，
-让 `data/master/current.json` 指到 `fetch_master.py` 里钉的那个提交。不重下时 `gakumas_produce.schedule` 的版本检查会报
-`Schedule/master version mismatch`（这个检查是有意的：日程表和主数据要是同一份，别绕过）。
+主数据换版本的 PR（例如自动升级 CI 推的 `fix_bot_master_<提交>`）合入后，工作流 `master-update` 发这一版的数据包
+（Release `master-<提交12位>` 里除了整库，还有每张表一个 `t.<表名>.<sha16>.jsonl.gz` 和 `manifest.json`），再更新 Release
+`master-latest` 里的 `master-latest.json`。数据放在哪、怎么更新分两种（2026-11-29 起，设计稿 `docs/ryugi/specs/2026-11-26-master-data-update-design.md`）：
+
+- **安装版**（桌面程序装出来的 `HIRO_HOME/src`）：数据在 `HIRO_HOME/master/<提交>/`（`catalog.sqlite` + `game.db`，`current.json` 指当前版，保留上一版）。
+  初星助手「设置 → 运行环境 → 游戏数据」检查和更新（`hiro data check` / `hiro data update`）：只下载变了的表（d31baf6 → edc305a 约 5.4 MB），
+  组装、逐表校验、生成 `game.db` 都成了才切换；打局中、新数据要新版程序时拒绝。setup 第 4 步也先走这条，失败再退回 `fetch_master.py`。
+  还没更新过的旧安装照旧读 `HIRO_HOME/src` 里的数据，第一次更新时拿它算差异。
+- **开发环境**（仓库和各个 worktree）：数据跟着代码钉的版本，放在仓库的 `vendor/gakumas-player/data/master`，换版本后自己再跑一次
+  `python vendor/gakumas-player/scripts/fetch_master.py`。默认 `HIRO_HOME` 下有 `master/` 也不读。`GAKUMAS_MASTER_DIR` 可以指到别的目录。
+
+日程（`data/schedules/hif.json`、`hajime_nia.json`）不再按主数据提交号比，只按 `master_tables` 记的几张表的内容哈希校验
+（`gakumas_exam.tables`，打包、`bump_master.py --verify-tables`、客户端更新都用这一个函数）；这几张表变了引擎会拒绝这份日程，
+要人核对日程、改 `master_tables`（这个检查是有意的：日程和主数据对不上时别绕过）。
 
 ## 默认素材下各读数
 

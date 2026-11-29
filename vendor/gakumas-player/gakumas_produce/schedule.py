@@ -8,6 +8,7 @@ import hashlib
 import json
 from gakumas_exam.catalog import Catalog, ROOT
 from gakumas_exam.errors import Unsupported
+from gakumas_exam.tables import check_master_tables
 from .growth_scaling import checked,scale_floor,parameter_caps
 
 STATS={'Vo':'Vocal','Da':'Dance','Vi':'Visual'}
@@ -18,7 +19,8 @@ class HIFSchedule:
         self.catalog=catalog or Catalog()
         self.path=ROOT/'data/schedules/hif.json'
         self.document=json.loads(self.path.read_text(encoding='utf-8'))
-        if self.document['master_commit']!=self.catalog.info['commit']:raise Unsupported('Schedule/master version mismatch')
+        # 只认日程依赖的那几张表的内容（master_tables），主数据其余部分单独更新不影响（P2 游戏数据更新）
+        check_master_tables(self.document,self.catalog,'H.I.F 日程')
         source=ROOT/'data/community/hif-wiki-tables.json'
         # Windows 上 Git（core.autocrlf=true）会把它检出成 CRLF：行尾统一成 LF 再算，和生成时一致
         if hashlib.sha256(source.read_bytes().replace(b'\r\n',b'\n')).hexdigest()!=self.document['provenance']['calendar_source_sha256']:

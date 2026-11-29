@@ -50,14 +50,23 @@ else
   "$PY" tools/assets/game_images.py || echo "  ⚠ 游戏原图没下好（网络？）：卡面 / 偶像 / 饮料识别会退回 OCR；可稍后重跑本脚本"
 fi
 
-step "4/6 模拟器主数据 + 主数据库（社区公开 master，vertesan/gakumasu-diff 固定提交 → vendor/gakumas-player/data/master，首次约 216 MB / 2 分钟；再生成 cache/master/game.db）"
+step "4/6 游戏数据（模拟器主数据）+ 主数据库（社区公开 master，vertesan/gakumasu-diff；安装版下载本仓库 Release 里构建好的数据包，约 6 MB；再生成 game.db）"
 if [ "$DATA" = 0 ]; then
   echo "跳过（--no-data）：模拟相关决策（轮间、饮料、考试预演）会退回社区规则"
 else
-  if "$PY" vendor/gakumas-player/scripts/fetch_master.py; then
-    "$PY" -m hiro.state.master_db || echo "  ⚠ 主数据库没生成成功：卡名 / 效果查不到，可稍后重跑本脚本"
-  else
-    echo "  ⚠ 模拟器主数据没装好（网络？）：可稍后重跑本脚本；没有时主数据查不到、模拟相关决策退回社区规则"
+  # 安装版（桌面程序装的 HIRO_HOME/src）：先按表下载数据包到 HIRO_HOME/master（hiro data update），失败再退回本地构建；
+  # 开发环境（退出码 3）照旧用 fetch_master.py，数据跟着代码钉的版本、放在仓库里
+  set +e
+  "$PY" -m hiro.state.master_update
+  rc=$?
+  set -e
+  if [ "$rc" != 0 ]; then
+    [ "$rc" = 3 ] || echo "  数据包没装上，改用 fetch_master.py（整库约 38 MB；不行再下载 YAML 本地构建，约 216 MB / 2 分钟）…"
+    if "$PY" vendor/gakumas-player/scripts/fetch_master.py; then
+      "$PY" -m hiro.state.master_db || echo "  ⚠ 主数据库没生成成功：卡名 / 效果查不到，可稍后重跑本脚本"
+    else
+      echo "  ⚠ 模拟器主数据没装好（网络？）：可稍后重跑本脚本；没有时主数据查不到、模拟相关决策退回社区规则"
+    fi
   fi
 fi
 

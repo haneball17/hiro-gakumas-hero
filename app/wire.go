@@ -245,6 +245,12 @@ func settingsDeps(d appDeps, cache *settingsCache) settings.Deps {
 			return boot.RunLines(ctx, func(p Progress) { onLine(p.Line) })
 		},
 		BootReset: boot.Reset,
+		DataUpdate: func(ctx context.Context, onLine func(string)) hiroapi.Result {
+			if d.Hiro == nil {
+				return d.Call(ctx, []string{"data", "update"})
+			}
+			return d.Hiro.Stream(ctx, []string{"data", "update"}, onLine)
+		},
 		SetSecret: func(ctx context.Context, name, value string) hiroapi.Result {
 			if d.Hiro == nil {
 				return hiroapi.Result{Error: &hiroapi.CliError{Code: "error", Message: errors.New("运行环境不可用").Error()}}

@@ -9,6 +9,7 @@ import os
 import sqlite3
 import tarfile
 import threading
+import zlib
 from pathlib import Path
 
 import pytest
@@ -120,9 +121,13 @@ def test_pack_master_and_fetch_prebuilt_and_cleanup(tmp_path, server):
     snap = src_master / commit
     snap.mkdir(parents=True)
     db_path = snap / "catalog.sqlite"
-    con = sqlite3.connect(db_path)
-    con.execute("CREATE TABLE t (id TEXT)")
-    con.execute("INSERT INTO t VALUES ('ok')")
+    con = sqlite3.connect(db_path)  # 最小的 catalog 结构：pack 要导出按表文件、读 snapshot
+    con.execute("CREATE TABLE metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+    con.execute(
+        "CREATE TABLE records(table_name TEXT, row_id TEXT, variant INTEGER, ordinal INTEGER, payload BLOB NOT NULL)"
+    )
+    con.execute("INSERT INTO metadata VALUES('snapshot', ?)", (json.dumps({"commit": commit}),))
+    con.execute("INSERT INTO records VALUES('T', 'ok', -1, 0, ?)", (zlib.compress(b'{"id":"ok"}'),))
     con.commit()
     con.close()
 
@@ -130,6 +135,7 @@ def test_pack_master_and_fetch_prebuilt_and_cleanup(tmp_path, server):
     tag = f"master-{commit[:12]}"
     meta = pack_m.pack(commit, www / tag, master_root=src_master)
     assert meta["commit"] == commit and (www / tag / meta["file"]).is_file()
+    assert (www / tag / meta["tables"]["T"]["asset"]).is_file()
 
     # 客户端下载预构建包 + 清理旧快照（保留 source-files.json）
     client_root = tmp_path / "client"

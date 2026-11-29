@@ -155,6 +155,17 @@ description: 用 hiro 命令行查学マス账号信息和游戏资料库、开�
 游戏掉登录时：先 `hiro secret copy game-account` 粘贴进账号框，再 `hiro secret copy game-password` 粘贴进密码框。
 报 `secret_missing` 时请使用者到设置 → 账号密码里填写。
 
+## 游戏数据（模拟器主数据）
+
+| 命令 | 用途 |
+|---|---|
+| `hiro data status` | 当前游戏数据版本（`commit`、`committed_at`）、数据目录、`game_db_ready`（主数据库是否就绪）、`mode`（`install` 安装版 / `repo` 开发环境 / `env` 自己设的目录） |
+| `hiro data check [--cached]` | 有没有新版本：`update_available`、`plan`（`mode` 按表 / 整库、`changed_count` 变了几张表、`download_bytes`）、`can_update`、`blocked`（不能更新的原因）。不下载表数据 |
+| `hiro data update [--commit <提交>] [--full]` | 只给使用者用（在设置页点「更新」）：只下载变了的表，校验后切换，失败时当前数据照常可用；每行一个进度 JSON，最后一行是信封 |
+
+`blocked.code`：`job_running`（正在打局，打完再更新）、`needs_app`（这次数据要新版初星助手，先到设置 →「版本与更新」更新程序）、`dev_mode`（开发环境用 `fetch_master.py`）。
+考试模拟报「日程依赖的主数据表变了」时，请使用者到设置 → 运行环境更新游戏数据。
+
 ## 其他
 
 | 命令 | 用途 |

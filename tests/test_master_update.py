@@ -1,0 +1,589 @@
+"""游戏数据按表更新（P2）：表文本格式与哈希、打包、组装、拒绝条件、日程按表校验、主数据目录、版本要求、hiro data 命令。
+
+全部用临时目录里的小 catalog.sqlite 和 file:// 地址，不联网、不读仓库里的主数据。
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import sqlite3
+import zlib
+from pathlib import Path
+
+import hiro.sim  # noqa: F401  引擎路径
+from hiro import version
+from hiro.state import master_dir, master_update
+
+import pytest
+from gakumas_exam.errors import Unsupported
+from gakumas_exam.tables import check_master_tables, decode_line, encode_row, table_hashes
+
+pytestmark = [pytest.mark.synthetic, pytest.mark.play_free]
+
+ROOT = Path(__file__).resolve().parents[1]
+C1, C2 = "1" * 40, "2" * 40
+
+
+def _load_pack():
+    spec = importlib.util.spec_from_file_location("pack_master", ROOT / "tools" / "assets" / "pack_master.py")
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+pack_master = _load_pack()
+
+SCHEMA_SQL = master_update._SCHEMA_SQL
+
+
+def _card(cid: str, up: int, name: str) -> dict:
+    return {"id": cid, "upgradeCount": up, "name": name, "rarity": "ProduceCardRarity_R", "planType": "ProducePlanType_Common",
+            "category": "ProduceCardCategory_ActiveSkill", "libraryHidden": False, "playEffects": []}  # fmt: skip
+
+
+def make_catalog(path: Path, commit: str, tables: dict[str, list[dict]], *, hashes: bool = False) -> Path:
+    """和 build-master.py 同结构的小库。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    db = sqlite3.connect(path)
+    db.executescript(SCHEMA_SQL)
+    for t, rows in tables.items():
+        for i, row in enumerate(rows):
+            payload = json.dumps(row, ensure_ascii=False, separators=(",", ":")).encode()
+            db.execute(
+                "INSERT INTO records VALUES(?,?,?,?,?)",
+                (t, str(row.get("id", "")), row.get("upgradeCount", -1), i, zlib.compress(payload, 6)),
+            )
+            if t == "ProduceCard":
+                db.execute("INSERT INTO cards VALUES(?,?,?,?,?,?,?,?)", (row["id"], row["upgradeCount"], row["name"], row["rarity"], row["planType"], row["category"], row["libraryHidden"], i))  # fmt: skip
+    info = {"commit": commit, "tables": len(tables), "rows": sum(map(len, tables.values()))}
+    db.execute("INSERT INTO metadata VALUES(?,?)", ("snapshot", json.dumps(info)))
+    if hashes:
+        from gakumas_exam.tables import compute_all, write_hashes
+
+        write_hashes(db, compute_all(db))
+    db.commit()
+    db.close()
+    return path
+
+
+def base_tables() -> dict[str, list[dict]]:
+    return {
+        "ProduceCard": [_card("p_card-1", 0, "アピールの基本"), _card("p_card-1", 1, "アピールの基本+")],
+        "Produce": [{"id": "produce-007", "steps": 20}],
+        "IdolCard": [{"id": "i_card-a", "name": "学園生活"}],
+        "Weird": [{"id": "x", "text": "改行\n入り「」 ", "n": [1, {"a": None}]}],
+    }
+
+
+def new_tables() -> dict[str, list[dict]]:
+    t = base_tables()
+    t["IdolCard"] = t["IdolCard"] + [{"id": "i_card-b", "name": "メタモルフォーゼ"}]
+    t["ProduceCard"] = t["ProduceCard"] + [_card("p_card-2", 0, "新しいカード")]
+    del t["Weird"]
+    t["NewTable"] = [{"id": "n1"}]
+    return t
+
+
+def publish(www: Path, master_root: Path, commit: str, *, latest: bool = True) -> dict:
+    out = www / f"master-{commit[:12]}"
+    meta = pack_master.pack(commit, out, master_root=master_root)
+    if latest:
+        pack_master.write_latest(commit, www / "master-latest" / "master-latest.json", (out / "manifest.json").as_uri())
+    return meta
+
+
+def _records(path: Path) -> list:
+    db = sqlite3.connect(path)
+    try:
+        rows = [
+            (t, r, v, o, zlib.decompress(p))
+            for t, r, v, o, p in db.execute("SELECT * FROM records ORDER BY table_name, ordinal")
+        ]
+        cards = db.execute("SELECT * FROM cards ORDER BY card_id, upgrade_count").fetchall()
+        snap = db.execute("SELECT value FROM metadata WHERE key='snapshot'").fetchone()[0]
+    finally:
+        db.close()
+    return [rows, cards, json.loads(snap)]
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    """发布端（两版的包放在 www）+ 一个可写的主数据目录（GAKUMAS_MASTER_DIR，使用者自己设的那种）。"""
+    src = tmp_path / "build"
+    make_catalog(src / C1 / "catalog.sqlite", C1, base_tables())
+    make_catalog(src / C2 / "catalog.sqlite", C2, new_tables())
+    www = tmp_path / "www"
+    home = tmp_path / "home"
+    data = tmp_path / "data"
+    monkeypatch.setenv("HIRO_HOME", str(home))
+    monkeypatch.setenv("GAKUMAS_MASTER_DIR", str(data))
+    monkeypatch.delenv("HIRO_MASTER_DIR_AUTO", raising=False)
+    monkeypatch.delenv("HIRO_MASTER_DB", raising=False)
+    monkeypatch.delenv("HIRO_APP_VERSION", raising=False)
+    monkeypatch.setenv("HIRO_MASTER_URL", www.as_uri())
+    monkeypatch.setattr(master_update, "program_tables", dict)
+    monkeypatch.setattr(master_update, "_after_update", lambda say: {})
+    return {"src": src, "www": www, "home": home, "data": data, "tmp": tmp_path}
+
+
+# ------------------------------------------------------------------ 表格式
+
+
+def test_row_roundtrip_keeps_payload_bytes():
+    payload = json.dumps({"a": "改行\n「」 ", "b": [1, 2.5, None]}, ensure_ascii=False, separators=(",", ":")).encode()
+    line = encode_row('id-"1"', -1, 7, payload)
+    assert line.endswith(b"]\n") and b"\n" not in line[:-1]
+    assert decode_line(line) == ('id-"1"', -1, 7, payload)
+    with pytest.raises(ValueError):
+        decode_line(b'{"x":1}\n')
+
+
+def test_pack_is_deterministic_and_keeps_fetch_master_fields(tmp_path):
+    src = tmp_path / "build"
+    make_catalog(src / C1 / "catalog.sqlite", C1, base_tables())
+    a = pack_master.pack(C1, tmp_path / "a", master_root=src)
+    b = pack_master.pack(C1, tmp_path / "b", master_root=src)
+    files = sorted(p.name for p in (tmp_path / "a").iterdir())
+    assert files == sorted(p.name for p in (tmp_path / "b").iterdir())
+    for name in files:
+        assert (tmp_path / "a" / name).read_bytes() == (tmp_path / "b" / name).read_bytes(), name
+    assert a == b
+    assert set(a["tables"]) == {"ProduceCard", "Produce", "IdolCard", "Weird"}
+    t = a["tables"]["Produce"]
+    assert t["asset"] == f"t.Produce.{t['sha256'][:16]}.jsonl.gz" and t["rows"] == 1
+    # fetch_master.py 读的 #209 字段还在；整库就是 full
+    assert a["file"] == f"master-{C1[:12]}.sqlite.gz" and a["full"] == {
+        "asset": a["file"],
+        "sha256": a["sha256"],
+        "bytes": a["bytes"],
+    }
+    assert a["requires"] == {"hiro": version.MASTER_REQUIRES_HIRO} and a["schema"] == master_update.SCHEMA
+
+
+def test_pack_existing_manifest_supplements_without_regzip(tmp_path):
+    src = tmp_path / "build"
+    make_catalog(src / C1 / "catalog.sqlite", C1, base_tables())
+    old = pack_master.pack(C1, tmp_path / "old", master_root=src)
+    legacy = {
+        k: old[k]
+        for k in (
+            "schema",
+            "tag",
+            "commit",
+            "file",
+            "sha256",
+            "bytes",
+            "sqlite_sha256",
+            "sqlite_bytes",
+            "manifest_sha256",
+        )
+    }
+    meta = pack_master.pack(C1, tmp_path / "new", master_root=src, existing=legacy)
+    assert not (tmp_path / "new" / old["file"]).exists()  # 整库不重打
+    assert meta["full"]["sha256"] == old["sha256"] and meta["tables"] == old["tables"]
+    with pytest.raises(ValueError):
+        pack_master.pack(C1, tmp_path / "bad", master_root=src, existing={**legacy, "sqlite_sha256": "0" * 64})
+
+
+# ------------------------------------------------------------------ 组装
+
+
+def test_fresh_install_then_partial_update_matches_source(env, monkeypatch):
+    publish(env["www"], env["src"], C1)
+    events: list[dict] = []
+    r = master_update.update(say=events.append)
+    assert r["updated"] and r["to"] == C1 and r["from"] is None and r["mode"] == "tables" and r["changed_tables"] == 4
+    assert _records(env["data"] / C1 / "catalog.sqlite") == _records(env["src"] / C1 / "catalog.sqlite")
+    assert (env["data"] / C1 / "game.db").is_file()
+    cur = json.loads((env["data"] / "current.json").read_text(encoding="utf-8"))
+    assert cur["commit"] == C1 and cur["game_db"] == f"{C1}/game.db" and cur["previous"] is None
+    assert any(e.get("stage") == "download" for e in events)
+
+    meta2 = publish(env["www"], env["src"], C2)
+    downloaded: list[str] = []
+    real = master_update._download
+
+    def counting(url, dst, timeout=120):
+        downloaded.append(url.rsplit("/", 1)[1])
+        real(url, dst, timeout)
+
+    monkeypatch.setattr(master_update, "_download", counting)
+    r = master_update.update()
+    # 只下载变了的表：IdolCard、ProduceCard、NewTable（Weird 删掉；Produce 没变，从本机拷）
+    assert sorted(downloaded) == sorted(meta2["tables"][t]["asset"] for t in ("IdolCard", "ProduceCard", "NewTable"))
+    assert r["changed_tables"] == 3 and r["from"] == C1 and r["to"] == C2
+    assert _records(env["data"] / C2 / "catalog.sqlite") == _records(env["src"] / C2 / "catalog.sqlite")
+    db = sqlite3.connect(env["data"] / C2 / "catalog.sqlite")
+    assert set(json.loads(db.execute("SELECT value FROM metadata WHERE key='table_sha256'").fetchone()[0])) == set(
+        meta2["tables"]
+    )
+    db.close()
+    cur = json.loads((env["data"] / "current.json").read_text(encoding="utf-8"))
+    assert cur["commit"] == C2 and cur["previous"] == C1
+    # 引擎从这个目录读得到新版本
+    from gakumas_exam.catalog import Catalog
+
+    c = Catalog()
+    assert c.info["commit"] == C2 and c.one("IdolCard", "i_card-b")["name"] == "メタモルフォーゼ"
+    assert master_update.status()["game_db_ready"] is True
+    assert master_update.update()["updated"] is False
+
+
+def test_full_mode_equals_tables_mode(env, tmp_path, monkeypatch):
+    publish(env["www"], env["src"], C1)
+    r = master_update.update(full=True)
+    assert r["mode"] == "full" and r["download_bytes"] > 0
+    full = _records(env["data"] / C1 / "catalog.sqlite")
+    assert full == _records(env["src"] / C1 / "catalog.sqlite")
+    other = tmp_path / "other"
+    monkeypatch.setenv("GAKUMAS_MASTER_DIR", str(other))
+    master_update.update()
+    assert _records(other / C1 / "catalog.sqlite") == full
+
+
+def test_bad_table_hash_fails_and_keeps_current(env):
+    publish(env["www"], env["src"], C1)
+    master_update.update()
+    meta2 = publish(env["www"], env["src"], C2)
+    asset = env["www"] / f"master-{C2[:12]}" / meta2["tables"]["IdolCard"]["asset"]
+    import gzip
+
+    asset.write_bytes(gzip.compress(b'["i_card-a",-1,0,{"id":"i_card-a","name":"x"}]\n'))
+    before = (env["data"] / "current.json").read_bytes()
+    with pytest.raises(master_update.UpdateError) as e:
+        master_update.update()
+    assert e.value.code == "download" and "哈希" in e.value.message
+    assert (env["data"] / "current.json").read_bytes() == before
+    assert not (env["data"] / C2).exists()  # 半成品删掉
+    from gakumas_exam.catalog import Catalog
+
+    assert Catalog().info["commit"] == C1
+
+
+def test_assembled_mismatch_fails(env, monkeypatch):
+    """下载的文件都对、组装出来却和清单对不上（例如本机旧库被改坏）：整次失败，不切换。"""
+    publish(env["www"], env["src"], C1)
+    master_update.update()
+    publish(env["www"], env["src"], C2)
+    real = master_update.table_digest
+    monkeypatch.setattr(
+        master_update, "table_digest", lambda db, t: ("0" * 64, 0, 0) if t == "Produce" else real(db, t)
+    )
+    with pytest.raises(master_update.UpdateError) as e:
+        master_update.update()
+    assert e.value.code == "verify"
+    assert json.loads((env["data"] / "current.json").read_text(encoding="utf-8"))["commit"] == C1
+
+
+def test_switch_happens_last(env, monkeypatch):
+    """game.db 生成失败：current.json 不动。"""
+    publish(env["www"], env["src"], C1)
+    from hiro.state import master_db
+
+    monkeypatch.setattr(master_db, "build", lambda *a, **k: (_ for _ in ()).throw(OSError("磁盘满了")))
+    with pytest.raises(master_update.UpdateError) as e:
+        master_update.update()
+    assert e.value.code == "failed" and "磁盘满了" in e.value.message
+    assert not (env["data"] / "current.json").exists()
+    assert not (env["data"] / C1).exists()
+
+
+def test_keeps_current_and_previous_only(env):
+    c3 = "3" * 40
+    t3 = new_tables()
+    t3["IdolCard"].append({"id": "i_card-c", "name": "c"})
+    make_catalog(env["src"] / c3 / "catalog.sqlite", c3, t3)
+    for c in (C1, C2, c3):
+        publish(env["www"], env["src"], c)
+        master_update.update()
+    assert sorted(p.name for p in env["data"].iterdir() if p.is_dir()) == sorted([C2, c3])
+
+
+def test_migration_uses_repo_data_as_current(env, monkeypatch, tmp_path):
+    """安装模式第一次更新：HIRO_HOME/master 还没有，拿源码目录里的旧数据算差异，写进 HIRO_HOME/master。"""
+    repo_master = tmp_path / "repo-master"
+    make_catalog(repo_master / C1 / "catalog.sqlite", C1, base_tables())
+    (repo_master / "current.json").write_text(
+        json.dumps({"commit": C1, "database": f"{C1}/catalog.sqlite"}), encoding="utf-8"
+    )
+    monkeypatch.delenv("GAKUMAS_MASTER_DIR")
+    monkeypatch.setattr(master_dir, "install_mode", lambda: True)
+    monkeypatch.setattr(master_dir, "repo_master_dir", lambda: repo_master)
+    assert master_dir.locate().dir == repo_master  # 还没更新过：照旧读源码目录
+    publish(env["www"], env["src"], C2)
+    r = master_update.update()
+    assert r["changed_tables"] == 3
+    home_master = env["home"] / "master"
+    assert master_dir.locate().dir == home_master
+    assert json.loads((home_master / "current.json").read_text(encoding="utf-8"))["previous"] is None
+    assert (repo_master / C1 / "catalog.sqlite").is_file()  # 旧数据不删
+
+
+# ------------------------------------------------------------------ 拒绝条件
+
+
+def _no_download(monkeypatch):
+    def boom(*a, **k):
+        raise AssertionError("不该下载")
+
+    monkeypatch.setattr(master_update, "_download", boom)
+
+
+def test_refuses_while_job_running(env, monkeypatch):
+    publish(env["www"], env["src"], C1)
+    job = env["home"] / "jobs" / "20261129-000000-abcd"
+    job.mkdir(parents=True)
+    (job / "job.json").write_text(
+        json.dumps({"id": job.name, "state": "running", "pid": os.getpid(), "summary": "H.I.F 培育"}), encoding="utf-8"
+    )
+    _no_download(monkeypatch)
+    with pytest.raises(master_update.UpdateError) as e:
+        master_update.update()
+    assert e.value.code == "job_running" and e.value.message == "正在打局，打完再更新"
+    # 进程已经不在的「running」记录（服务崩了留下的）不算
+    (job / "job.json").write_text(json.dumps({"state": "running", "pid": 2**22 + 12345}), encoding="utf-8")
+    assert master_update.live_job() is None
+
+
+def test_refuses_when_schedule_tables_change(env, monkeypatch):
+    publish(env["www"], env["src"], C1)
+    monkeypatch.setattr(master_update, "program_tables", lambda: {"Produce": "f" * 64})
+    _no_download(monkeypatch)
+    with pytest.raises(master_update.UpdateError) as e:
+        master_update.update()
+    assert e.value.code == "needs_app" and e.value.message == master_update.NEEDS_APP and "Produce" in e.value.hint
+
+
+def test_refuses_when_app_too_old(env, monkeypatch):
+    publish(env["www"], env["src"], C1)
+    monkeypatch.setenv("HIRO_APP_VERSION", "0.1.1-rc.9")
+    _no_download(monkeypatch)
+    with pytest.raises(master_update.UpdateError) as e:
+        master_update.update()
+    assert e.value.code == "needs_app" and "0.1.1-rc.9" in e.value.hint
+
+
+def test_program_tables_reads_both_schedules():
+    got = master_update.program_tables()
+    assert set(got) == {"Produce", "ProduceSetting", "ProduceStepOpenLesson"}
+    assert all(len(h) == 64 for h in got.values())
+
+
+def test_dev_mode_refuses(monkeypatch, tmp_path):
+    monkeypatch.delenv("GAKUMAS_MASTER_DIR", raising=False)
+    monkeypatch.setenv("HIRO_HOME", str(tmp_path / "home"))
+    with pytest.raises(master_update.UpdateError) as e:
+        master_update.update()
+    assert e.value.code == "dev_mode"
+
+
+# ------------------------------------------------------------------ 检查
+
+
+def test_check_reports_plan_and_caches(env, monkeypatch):
+    publish(env["www"], env["src"], C1)
+    master_update.update()
+    publish(env["www"], env["src"], C2)
+    r = master_update.check()
+    assert r["update_available"] and r["can_update"] and r["blocked"] is None and not r["cached"]
+    assert r["latest"]["short"] == C2[:7] and r["plan"]["changed_count"] == 3 and r["plan"]["mode"] == "tables"
+    assert r["plan"]["download_bytes"] > 0
+    assert (env["home"] / "master" / "last-check.json").is_file()
+    # 一天内再查：用上次的结果，但打局状态现查
+    monkeypatch.setattr(
+        master_update, "load_latest", lambda base=None: (_ for _ in ()).throw(AssertionError("不该联网"))
+    )
+    monkeypatch.setattr(master_update, "live_job", lambda: {"id": "j", "summary": "H.I.F"})
+    r2 = master_update.check(cached=True)
+    assert r2["cached"] and not r2["can_update"] and r2["blocked"]["code"] == "job_running"
+
+
+def test_check_when_latest(env):
+    publish(env["www"], env["src"], C1)
+    master_update.update()
+    r = master_update.check()
+    assert r["update_available"] is False and r["current"]["commit"] == C1
+
+
+def test_manifest_without_tables_is_rejected(env):
+    out = env["www"] / f"master-{C1[:12]}"
+    out.mkdir(parents=True)
+    (out / "manifest.json").write_text(
+        json.dumps({"schema": master_update.SCHEMA, "commit": C1, "file": "x"}), encoding="utf-8"
+    )
+    pack_master.write_latest(C1, env["www"] / "master-latest" / "master-latest.json", (out / "manifest.json").as_uri())
+    with pytest.raises(master_update.UpdateError) as e:
+        master_update.update()
+    assert e.value.code == "bad_manifest"
+
+
+def test_after_update_restarts_service_and_syncs(monkeypatch, tmp_path):
+    calls = []
+    from hiro.cli import catalog, client
+
+    monkeypatch.setattr(catalog, "_sync", lambda a, timeout=60: calls.append("sync"))
+    monkeypatch.setattr(client, "_info", lambda: {"port": 1, "token": "t"})
+    monkeypatch.setattr(client, "_alive", lambda info: True)
+    monkeypatch.setattr(client, "shutdown", lambda: calls.append("shutdown"))
+    monkeypatch.setattr(master_update, "live_job", lambda: None)
+    monkeypatch.setenv("HIRO_HOME", str(tmp_path))
+    out = master_update._after_update(lambda ev: None)
+    assert calls == ["sync", "shutdown"] and out["catalog_synced"] and out["service_restarted"]
+    monkeypatch.setattr(master_update, "live_job", lambda: {"id": "j"})
+    assert master_update._restart_service() is False
+
+
+# ------------------------------------------------------------------ 日程按表校验
+
+
+class _Cat:
+    def __init__(self, path: Path, commit: str, root: Path | None = None):
+        self.db = sqlite3.connect(path)
+        self.info = {"commit": commit}
+        self.root = root
+
+    def table_hashes(self, tables):
+        return table_hashes(self.db, tables)
+
+
+def test_schedule_check_by_table_hash(tmp_path):
+    p = make_catalog(tmp_path / "c.sqlite", C1, base_tables())  # 旧库：没有 table_sha256，当场算
+    cat = _Cat(p, C1)
+    want = table_hashes(cat.db, ["Produce"])
+    check_master_tables({"master_commit": "0" * 40, "master_tables": want}, cat, "日程")  # 提交号不同也认
+    with pytest.raises(Unsupported, match="Produce"):
+        check_master_tables({"master_tables": {"Produce": "0" * 64}}, cat, "日程")
+    # 旧格式（只有 master_commit）照旧按提交号
+    check_master_tables({"master_commit": C1}, cat, "日程")
+    with pytest.raises(Unsupported):
+        check_master_tables({"master_commit": C2}, cat, "日程")
+    # 新库记着 table_sha256 时直接用记着的
+    p2 = make_catalog(tmp_path / "c2.sqlite", C1, base_tables(), hashes=True)
+    assert table_hashes(sqlite3.connect(p2), ["Produce"]) == want
+
+
+def test_schedule_mismatch_hint_by_mode(tmp_path):
+    from gakumas_exam.tables import schedule_hint
+
+    repo = Path(hiro.sim.ROOT) / "data" / "master"
+    assert "fetch_master.py" in schedule_hint(repo)
+    assert "设置" in schedule_hint(tmp_path)
+
+
+def test_real_schedules_pin_master_tables():
+    for name, tables in (
+        ("hif.json", {"Produce", "ProduceSetting", "ProduceStepOpenLesson"}),
+        ("hajime_nia.json", {"Produce"}),
+    ):
+        doc = json.loads((Path(hiro.sim.ROOT) / "data" / "schedules" / name).read_text(encoding="utf-8"))
+        assert set(doc["master_tables"]) == tables
+
+
+# ------------------------------------------------------------------ 主数据目录
+
+
+def test_locate_modes(monkeypatch, tmp_path):
+    monkeypatch.delenv("GAKUMAS_MASTER_DIR", raising=False)
+    monkeypatch.delenv("HIRO_MASTER_DIR_AUTO", raising=False)
+    monkeypatch.setenv("HIRO_HOME", str(tmp_path / "home"))
+    # 开发环境：仓库里的数据，默认 HIRO_HOME 下有 master/ 也不读
+    (tmp_path / "home" / "master").mkdir(parents=True)
+    (tmp_path / "home" / "master" / "current.json").write_text('{"commit": "x"}', encoding="utf-8")
+    loc = master_dir.locate()
+    assert loc.mode == "repo" and loc.dir == master_dir.repo_master_dir() and loc.writable is None
+    # 上级进程算好传下来的不当成使用者设的
+    master_dir.apply_env()
+    assert os.environ["GAKUMAS_MASTER_DIR"] == str(master_dir.repo_master_dir())
+    assert master_dir.locate().mode == "repo"
+    # 使用者设的
+    monkeypatch.setenv("GAKUMAS_MASTER_DIR", str(tmp_path / "mine"))
+    assert master_dir.locate() == master_dir.Location(tmp_path / "mine", "env", tmp_path / "mine")
+    # 安装模式：HIRO_HOME/src 就是代码目录
+    monkeypatch.delenv("GAKUMAS_MASTER_DIR")
+    monkeypatch.delenv("HIRO_MASTER_DIR_AUTO")
+    (tmp_path / "home" / "src").symlink_to(master_dir.REPO, target_is_directory=True)
+    assert master_dir.install_mode()
+    loc = master_dir.locate()
+    assert loc.mode == "install" and loc.dir == tmp_path / "home" / "master" and loc.writable == loc.dir
+
+
+def test_game_db_path_per_version(env, monkeypatch):
+    publish(env["www"], env["src"], C1)
+    master_update.update()
+    from hiro.state import master_db
+
+    assert master_db.default_path() == env["data"] / C1 / "game.db"
+    assert master_db.sim_catalog_path() == env["data"] / C1 / "catalog.sqlite"
+    assert hiro.sim.master_ready()
+    monkeypatch.setenv("HIRO_MASTER_DB", str(env["tmp"] / "mine.db"))
+    assert master_db.default_path() == env["tmp"] / "mine.db"
+
+
+# ------------------------------------------------------------------ 版本
+
+
+@pytest.mark.parametrize(
+    ("ver", "spec", "ok"),
+    [
+        ("0.1.1-rc.15", ">=0.1.1-rc.15", True),
+        ("0.1.1-rc.10", ">=0.1.1-rc.9", True),
+        ("0.1.1-rc.9", ">=0.1.1-rc.10", False),
+        ("0.1.1", ">=0.1.1-rc.15", True),
+        ("0.1.1-rc.15", ">=0.1.1", False),
+        ("v0.2.0", ">=0.1.1-rc.15", True),
+        ("0.1.0", ">=0.1.1-rc.1", False),
+        ("1.0.0-alpha", ">=1.0.0-alpha.1", False),
+        ("1.0.0-beta", ">=1.0.0-alpha.5", True),
+        (None, ">=9.0.0", True),
+        ("0.1.1", "", True),
+        ("0.1.1", "<=0.2.0", False),
+        ("dev", ">=0.1.0", False),
+    ],
+)
+def test_satisfies(ver, spec, ok):
+    assert version.satisfies(ver, spec) is ok
+
+
+def test_system_version(monkeypatch, tmp_path):
+    monkeypatch.setenv("HIRO_APP_VERSION", "v0.1.1-rc.15")
+    assert version.system_version() == "0.1.1-rc.15"
+    monkeypatch.delenv("HIRO_APP_VERSION")
+    monkeypatch.setattr(master_dir, "install_mode", lambda: True)
+    monkeypatch.setattr(master_dir, "source_root", lambda: tmp_path)
+    assert version.system_version() is None
+    (tmp_path / ".hiro-source.json").write_text(
+        json.dumps({"source": "tag", "ref": "desktop-v0.1.1-rc.16"}), encoding="utf-8"
+    )
+    assert version.system_version() == "0.1.1-rc.16"
+    (tmp_path / ".hiro-source.json").write_text(json.dumps({"source": "main", "ref": "main"}), encoding="utf-8")
+    assert version.system_version() is None
+
+
+# ------------------------------------------------------------------ 命令行
+
+
+def test_cli_data_commands(env, capsys):
+    from hiro.cli import main
+
+    publish(env["www"], env["src"], C1)
+    code, out = main.run(["data", "check"])
+    assert code == 0 and out["data"]["update_available"] is True
+    code, out = main.run(["data", "update"])
+    assert code == 0 and out["data"]["to"] == C1
+    lines = [json.loads(x) for x in capsys.readouterr().out.splitlines()]
+    assert lines and all(x["event"] == "progress" and x["text"] for x in lines)
+    code, out = main.run(["data", "status"])
+    assert code == 0 and out["data"]["commit"] == C1 and out["data"]["game_db_ready"] is True
+    code, out = main.run(["data", "update", "--commit", "abc"])
+    assert code == 1 and out["error"]["code"] == "bad_args"
+
+
+def test_cli_update_denied_in_agent_sandbox(monkeypatch):
+    from hiro.cli import main
+
+    monkeypatch.setenv("HIRO_AGENT_SANDBOX", "1")
+    code, out = main.run(["data", "update"])
+    assert code == 1 and out["error"]["code"] == "agent_readonly"

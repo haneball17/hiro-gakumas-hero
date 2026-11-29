@@ -65,7 +65,7 @@
   可以混用；每一步记录是哪个插件定的，每段 trace 有 `plugins.json`。插件给了画面上看不到的信息（`hidden`）时，这一段对局打 `uses_hidden`，战绩单独统计。
 
 - **模拟器**（`hiro/sim`，考试引擎 `vendor/gakumas-player/gakumas_exam`（Rust 后端 `gakumas_exam_rs`：有 cargo 本地编，没有就下预编译包 `scripts/engine_rs.py install`，都不行用 Python 版）、
-  培育层公式 `gakumas_produce`，主数据由 setup 第 4 步从社区公开的 gakumasu-diff 下载构建）：
+  培育层公式 `gakumas_produce`，主数据由 setup 第 4 步从社区公开的 gakumasu-diff 下载构建；桌面版放在 `HIRO_HOME/master`、在设置页按表更新，见 `docs/assets.md`）：
   轮间买什么 / 刷不刷货架、饮料取舍、本战相談按模拟算第二轮期望分（`HIRO_SIM=0` 关掉，只按社区规则）；
   考试出牌的预演要选用 `SimScreenExamStateSource`（见上表）。主数据没构建时这些自动退回社区规则。
 - **不在这个仓库里的东西**：考试存档读取（解密）。作者用私有插件接回去。
@@ -190,7 +190,7 @@ PYTHONPATH=src python -m hiro.run_hif resume --mode qualify|main   # 续跑进�
 | `HIRO_FORMATION_PLAN` | 开局编成方案文件，默认 `conf/formation-plan.json`；`off` = 不读。见 [docs/formation-plan.md](docs/formation-plan.md) |
 | `HIRO_LLM` | LLM，如 `claude:sonnet`（默认，走 `claude -p`）、`codex[:<model>]`（走 OpenAI Codex CLI 的 `codex exec`，用 ChatGPT 账号登录，不要 API key；Windows 上能自动找到 Codex 应用自带的 `codex.exe`，或用 `HIRO_CODEX_BIN` 指定）、`openai:<model>`（OpenAI 兼容）。`--no-llm` 只用规则。需要代理的网络给进程设 `HTTPS_PROXY` |
 | `HIRO_KAA_GAME_DATA` | 识别用的游戏原图目录（`skill_cards/`、`idol_cards/`、`drinks/`，`tools/assets/game_images.py` 下载），默认 `resources/game_data`；名字沿用 KAA 时期的 |
-| `HIRO_MASTER_DB` | 主数据库路径：缺省 `cache/master/game.db`（`python -m hiro.state.master_db` 从模拟器主数据生成，模拟器主数据换提交自动重建）；指向一份已有的库时原样用、不重建 |
+| `HIRO_MASTER_DB` | 主数据库路径：缺省 `cache/master/game.db`（`python -m hiro.state.master_db` 从模拟器主数据生成，模拟器主数据换提交自动重建；桌面版装的是 `HIRO_HOME/master/<提交>/game.db`，`hiro data update` 生成）；指向一份已有的库时原样用、不重建 |
 | `HIRO_USER_ASSETS` | 自建素材目录（`capture_icons` 的产出），可选；与随仓库素材包并用，同类图库取文件更多的一个 |
 | `HIRO_BUNDLED_ASSETS` | 随仓库素材包目录，默认 `assets/pack`；设 `0` 关掉 |
 | `HIRO_ASSET_SOURCE` / `HIRO_EXAM_STATE_SOURCE` / `HIRO_EXAM_ADVISOR` | 换插件实现（`包.模块:类名`）。考试预演：`HIRO_EXAM_STATE_SOURCE=hiro.sim.screen_source:SimScreenExamStateSource` |

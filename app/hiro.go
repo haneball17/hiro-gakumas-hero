@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -12,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+
+	"github.com/egoist/mygo"
 
 	"github.com/matto49/hiro-gakumas-hero/app/hiroapi"
 )
@@ -117,10 +120,22 @@ func (h *Hiro) SetSecret(ctx context.Context, name string, value string) Result 
 	return h.run(ctx, []string{"secret", "set", name}, []byte(value))
 }
 
+// appVersion 是初星助手的版本（mygo.json），调 hiro 时放进 HIRO_APP_VERSION：游戏数据包要求的最低版本靠它比（P2，hiro.version）。测试里可换。
+var appVersion = func() string { return mygo.App.Version() }
+
+// cmdEnv 是调 hiro 时的环境。
+func cmdEnv() []string {
+	env := append(os.Environ(), "PYTHONUTF8=1")
+	if v := strings.TrimSpace(appVersion()); v != "" {
+		env = append(env, "HIRO_APP_VERSION="+v)
+	}
+	return env
+}
+
 func (h *Hiro) run(ctx context.Context, args []string, stdin []byte) Result {
 	base := h.command()
 	cmd := exec.CommandContext(ctx, base[0], append(append([]string{}, base[1:]...), args...)...)
-	cmd.Env = append(os.Environ(), "PYTHONUTF8=1")
+	cmd.Env = cmdEnv()
 	if h.Env != nil && len(args) > 0 && args[0] == "confirm" {
 		cmd.Env = append(cmd.Env, h.Env()...)
 	}
@@ -130,7 +145,42 @@ func (h *Hiro) run(ctx context.Context, args []string, stdin []byte) Result {
 	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	err := cmd.Run()
+	return parseResult(cmd.Run(), stdout.String(), stderr.String())
+}
+
+// Stream 运行一条 hiro 命令，每行输出边出边交给 onLine（hiro data update 的进度），返回最后一行的信封。不走后台服务。
+func (h *Hiro) Stream(ctx context.Context, args []string, onLine func(string)) Result {
+	if h.upgrading.Load() {
+		return errUpgrading()
+	}
+	base := h.command()
+	cmd := exec.CommandContext(ctx, base[0], append(append([]string{}, base[1:]...), args...)...)
+	cmd.Env = cmdEnv()
+	hideWindow(cmd)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		return parseResult(err, "", "")
+	}
+	if err := cmd.Start(); err != nil {
+		return parseResult(err, "", "")
+	}
+	var all strings.Builder
+	sc := bufio.NewScanner(out)
+	sc.Buffer(make([]byte, 64*1024), 4<<20)
+	for sc.Scan() {
+		line := sc.Text()
+		all.WriteString(line + "\n")
+		if onLine != nil {
+			onLine(line)
+		}
+	}
+	return parseResult(cmd.Wait(), all.String(), stderr.String())
+}
+
+// parseResult 把 hiro 的退出状态和输出变成信封：信封是最后一行 JSON（--follow、data update 之类会先打印事件行）。
+func parseResult(err error, stdout, stderr string) Result {
 	exit := 0
 	var ee *exec.ExitError
 	switch {
@@ -141,13 +191,12 @@ func (h *Hiro) run(ctx context.Context, args []string, stdin []byte) Result {
 		return Result{Exit: -1, Error: &CliError{Code: "hiro_missing", Message: "未找到运行环境核心组件：" + err.Error(),
 			Hint: "请前往「设置 → 运行环境」重装运行环境"}}
 	}
-	// 信封是最后一行 JSON（--follow 之类会先打印事件行）
-	lines := strings.Split(strings.TrimSpace(stdout.String()), "\n")
+	lines := strings.Split(strings.TrimSpace(stdout), "\n")
 	var r Result
 	if len(lines) == 0 || json.Unmarshal([]byte(lines[len(lines)-1]), &r) != nil {
-		msg := strings.TrimSpace(stderr.String())
+		msg := strings.TrimSpace(stderr)
 		if msg == "" {
-			msg = strings.TrimSpace(stdout.String())
+			msg = strings.TrimSpace(stdout)
 		}
 		return Result{Exit: exit, Error: &CliError{Code: "bad_output", Message: badOutputMessage(msg),
 			Hint: "请前往「设置 → 运行环境」检查环境"}}

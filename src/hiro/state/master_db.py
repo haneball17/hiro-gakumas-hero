@@ -7,7 +7,8 @@ hiro.master 里的 SQL 原样能用。两份数据的字段逐表一致（2026-1
 
     python -m hiro.state.master_db            # 按当前模拟器主数据生成 / 更新（安装脚本调；提交没变就不动）
 
-生成到仓库的 cache/master/game.db，记下来源提交；模拟器主数据换了提交就重建。
+开发环境生成到仓库的 cache/master/game.db，安装版生成到 HIRO_HOME/master/<提交>/game.db（每个版本一份），记下来源提交；
+模拟器主数据换了提交就重建。
 设了 HIRO_MASTER_DB 且文件存在时直接用那份库（自己准备的 / 旧的 game.db），不重建、不覆盖。
 """
 
@@ -25,20 +26,19 @@ META = "hiro_master"  # 生成信息表：source_commit
 
 
 def default_path() -> Path:
-    return Path(os.environ.get("HIRO_MASTER_DB") or DEFAULT)
+    """HIRO_MASTER_DB 最优先；安装版用 HIRO_HOME/master/<提交>/game.db（指针里的 game_db）；开发环境是仓库的 cache/master/game.db。"""
+    if env := os.environ.get("HIRO_MASTER_DB"):
+        return Path(env)
+    from hiro.state.master_dir import game_db_path
+
+    return game_db_path() or DEFAULT
 
 
 def sim_catalog_path() -> Path | None:
-    """当前模拟器主数据的 catalog.sqlite（data/master/current.json 指向的）；没构建返回 None。"""
-    try:
-        from hiro.sim import ROOT as engine
-    except Exception:  # noqa: BLE001  引擎目录不在
-        return None
-    cur = engine / "data" / "master" / "current.json"
-    if not cur.is_file():
-        return None
-    p = engine / "data" / "master" / json.loads(cur.read_text(encoding="utf-8"))["database"]
-    return p if p.is_file() else None
+    """当前模拟器主数据的 catalog.sqlite（主数据目录里 current.json 指向的，目录见 hiro.state.master_dir）；没构建返回 None。"""
+    from hiro.state.master_dir import catalog_path
+
+    return catalog_path()
 
 
 def _source_commit(sim: sqlite3.Connection) -> str:
@@ -118,7 +118,9 @@ def ensure(out: str | Path | None = None) -> Path | None:
 def main() -> None:
     p = ensure()
     if p is None:
-        raise SystemExit("模拟器主数据还没构建：先跑 python vendor/gakumas-player/scripts/fetch_master.py")
+        raise SystemExit(
+            "模拟器主数据还没构建：安装版跑 hiro data update，开发环境跑 python vendor/gakumas-player/scripts/fetch_master.py"
+        )
     print(f"主数据库：{p}（来源提交 {commit_of(p)}）")
 
 

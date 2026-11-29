@@ -55,7 +55,7 @@ def test_source_files_only_root_yaml_sorted():
                         "url": f"https://raw.githubusercontent.com/vertesan/gakumasu-diff/{NEW}/Alpha.yaml"}  # fmt: skip
 
 
-def test_bump_updates_pin_schedules_docs_and_manifest(repo):
+def test_bump_updates_pin_docs_and_manifest_not_schedules(repo):
     b, root, fetch, schedules, doc = repo
     same = dict.fromkeys(b.SCHEDULE_TABLES, "s")
     old = b.source_files(OLD, _tree(**same, **{"IdolCard.yaml": "1"}))
@@ -65,12 +65,13 @@ def test_bump_updates_pin_schedules_docs_and_manifest(repo):
     info = b.bump(NEW, OLD, new, old)
 
     assert f'DEFAULT_COMMIT = "{NEW}"' in fetch.read_text(encoding="utf-8")
-    assert all(json.loads(p.read_text(encoding="utf-8"))["master_commit"] == NEW for p in schedules)
+    # 日程不再跟着改提交号：引擎只按 master_tables 记的表内容校验
+    assert all(json.loads(p.read_text(encoding="utf-8"))["master_commit"] == OLD for p in schedules)
     assert f"`{NEW[:7]}`" in doc.read_text(encoding="utf-8")
     assert json.loads((root / "data" / "master" / NEW / "source-files.json").read_text(encoding="utf-8")) == new
     assert not (root / "data" / "master" / OLD / "source-files.json").exists()
     assert info["added"] == ["NewTable.yaml"] and info["changed"] == ["IdolCard.yaml"] and not info["schedule_changed"]
-    assert "已跟着改" in b.summary(info)
+    assert "日程不用改" in b.summary(info)
 
 
 def test_bump_leaves_schedules_when_their_tables_change(repo):
@@ -84,3 +85,47 @@ def test_bump_leaves_schedules_when_their_tables_change(repo):
     assert all(json.loads(p.read_text(encoding="utf-8"))["master_commit"] == OLD for p in schedules)
     assert info["schedule_changed"] == ["Produce.yaml"]
     assert "日程没跟着升" in b.summary(info)
+
+
+def test_schedule_tables_come_from_master_tables(repo):
+    b, _, _, schedules, _ = repo
+    assert b.schedule_tables() == b.SCHEDULE_TABLES  # 日程没写 master_tables 时用缺省
+    schedules[0].write_text(
+        json.dumps({"master_commit": OLD, "master_tables": {"Produce": "x", "ProduceSetting": "y"}}), encoding="utf-8"
+    )
+    schedules[1].write_text(json.dumps({"master_commit": OLD, "master_tables": {"Produce": "x"}}), encoding="utf-8")
+    assert b.schedule_tables() == ("Produce.yaml", "ProduceSetting.yaml")
+    old = b.source_files(
+        OLD, _tree(**{"Produce.yaml": "s", "ProduceSetting.yaml": "s", "ProduceStepOpenLesson.yaml": "s"})
+    )
+    new = b.source_files(
+        NEW, _tree(**{"Produce.yaml": "s", "ProduceSetting.yaml": "s", "ProduceStepOpenLesson.yaml": "t"})
+    )
+    assert b.bump(NEW, OLD, new, old)["schedule_changed"] == []  # 不依赖的表变了不算
+
+
+def test_verify_tables(repo, tmp_path):
+    import sqlite3
+    import zlib
+
+    b, _, _, schedules, _ = repo
+    db_path = tmp_path / "catalog.sqlite"
+    db = sqlite3.connect(db_path)
+    db.execute("CREATE TABLE metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+    db.execute(
+        "CREATE TABLE records(table_name TEXT, row_id TEXT, variant INTEGER, ordinal INTEGER, payload BLOB NOT NULL)"
+    )
+    db.execute("INSERT INTO records VALUES('Produce', 'p', -1, 0, ?)", (zlib.compress(b'{"id":"p"}'),))
+    db.commit()
+    db.close()
+    import hashlib
+
+    good = hashlib.sha256(b'["p",-1,0,{"id":"p"}]\n').hexdigest()
+    for p in schedules:
+        p.write_text(json.dumps({"master_tables": {"Produce": good}}), encoding="utf-8")
+    assert b.verify_tables(db_path) == []
+    assert b.main(["--verify-tables", str(db_path)]) == 0
+    schedules[0].write_text(json.dumps({"master_tables": {"Produce": "0" * 64}}), encoding="utf-8")
+    bad = b.verify_tables(db_path)
+    assert len(bad) == 1 and good in bad[0]
+    assert b.main(["--verify-tables", str(db_path)]) == 4

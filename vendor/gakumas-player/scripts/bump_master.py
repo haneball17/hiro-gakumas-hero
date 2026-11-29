@@ -7,9 +7,15 @@
 
 - data/master/<新提交>/source-files.json：上游根目录的 *.yaml 清单（GitHub git/trees 接口），删掉旧提交的那份；
 - scripts/fetch_master.py 的 DEFAULT_COMMIT；
-- data/schedules/hif.json、hajime_nia.json 的 master_commit：引擎发现日程和主数据版本对不上会直接 Unsupported。
-  日程内嵌 / 引用的是 SCHEDULE_TABLES 这几张表；它们的 Git blob 新旧一致才改，变了就不改日程、退出码 3，要人核对后手动改；
 - docs/hajime-nia-mechanics.md 里写的快照版本。
+
+日程（data/schedules/hif.json、hajime_nia.json）不再跟着改：引擎只按日程里 master_tables 记的几张表的内容哈希校验
+（gakumas_exam.tables），主数据其余部分换版本不影响。这几张表（取各日程 master_tables 的表名）的 Git blob 变了时退出码 3，
+自动升级 PR 开成草稿，要人核对日程、重算 master_tables（--verify-tables 会列出新值）。
+
+    python vendor/gakumas-player/scripts/bump_master.py --verify-tables [catalog.sqlite]
+
+构建完主数据后复算日程依赖的表，和日程里的 master_tables 比；对不上退出码 4（CI 据此不发布）。不给路径时用 data/master/current.json 指的库。
 
 --summary 把这次升级的说明（新旧提交、增改了哪些表、日程是否跟着改）写成 Markdown，给自动开 PR 用。
 设了 GITHUB_TOKEN 时带上它调 GitHub 接口（CI 上避开匿名限流）。只用标准库。
@@ -29,7 +35,7 @@ REPO_ROOT = ROOT.parents[1]
 UPSTREAM = "vertesan/gakumasu-diff"
 FETCH = ROOT / "scripts" / "fetch_master.py"
 SCHEDULES = (ROOT / "data" / "schedules" / "hif.json", ROOT / "data" / "schedules" / "hajime_nia.json")
-SCHEDULE_TABLES = ("Produce.yaml", "ProduceSetting.yaml", "ProduceStepOpenLesson.yaml")
+SCHEDULE_TABLES = ("Produce.yaml", "ProduceSetting.yaml", "ProduceStepOpenLesson.yaml")  # 日程没写 master_tables 时的缺省
 DOCS = (REPO_ROOT / "docs" / "hajime-nia-mechanics.md",)
 _COMMIT = re.compile(r'^DEFAULT_COMMIT = "([0-9a-f]{40})"$', re.M)
 
@@ -79,6 +85,43 @@ def _snap(commit: str) -> Path:
     return ROOT / "data" / "master" / commit / "source-files.json"
 
 
+def schedule_tables() -> tuple[str, ...]:
+    """日程依赖的表（YAML 文件名）：各日程 master_tables 的表名合起来；都没写时用 SCHEDULE_TABLES。"""
+    names: set[str] = set()
+    for p in SCHEDULES:
+        try:
+            names.update(json.loads(p.read_text(encoding="utf-8")).get("master_tables") or {})
+        except (OSError, ValueError):
+            continue
+    return tuple(sorted(n + ".yaml" for n in names)) or SCHEDULE_TABLES
+
+
+def verify_tables(catalog: Path) -> list[str]:
+    """按 catalog.sqlite 复算每份日程依赖的表，返回对不上的说明（空列表 = 都对得上）。"""
+    import sqlite3
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # 引擎目录（测试会把 ROOT 换成临时目录）
+    from gakumas_exam.tables import table_hashes
+
+    db = sqlite3.connect(f"file:{catalog.resolve()}?mode=ro", uri=True)
+    try:
+        bad = []
+        for p in SCHEDULES:
+            want = json.loads(p.read_text(encoding="utf-8")).get("master_tables") or {}
+            got = table_hashes(db, list(want))
+            for t, h in want.items():
+                if got[t] != h:
+                    bad.append(f"{p.name} 的 master_tables.{t}：记的 {h[:12]}，主数据里是 {got[t]}")
+        return bad
+    finally:
+        db.close()
+
+
+def _current_catalog() -> Path:
+    cur = json.loads((ROOT / "data" / "master" / "current.json").read_text(encoding="utf-8"))
+    return ROOT / "data" / "master" / cur["database"]
+
+
 def bump(new: str, old: str, new_files: list[dict], old_files: list[dict]) -> dict:
     """改文件，返回说明用的数据。"""
     old_sha = {f["name"]: f["git_blob_sha"] for f in old_files}
@@ -86,19 +129,13 @@ def bump(new: str, old: str, new_files: list[dict], old_files: list[dict]) -> di
     added = sorted(set(new_sha) - set(old_sha))
     removed = sorted(set(old_sha) - set(new_sha))
     changed = sorted(n for n in set(new_sha) & set(old_sha) if new_sha[n] != old_sha[n])
-    schedule_changed = [n for n in SCHEDULE_TABLES if old_sha.get(n) != new_sha.get(n)]
+    schedule_changed = [n for n in schedule_tables() if old_sha.get(n) != new_sha.get(n)]
 
     _snap(new).parent.mkdir(parents=True, exist_ok=True)
     _snap(new).write_text(dump(new_files), encoding="utf-8")
     if _snap(old).exists():
         _snap(old).unlink()
     FETCH.write_text(_COMMIT.sub(f'DEFAULT_COMMIT = "{new}"', FETCH.read_text(encoding="utf-8")), encoding="utf-8")
-    if not schedule_changed:
-        for p in SCHEDULES:
-            text = p.read_text(encoding="utf-8")
-            if f'"master_commit": "{old}"' not in text:
-                raise SystemExit(f"{p.name} 的 master_commit 不是 {old}，先手动对齐")
-            p.write_text(text.replace(f'"master_commit": "{old}"', f'"master_commit": "{new}"'), encoding="utf-8")
     for p in DOCS:
         if p.exists():
             p.write_text(p.read_text(encoding="utf-8").replace(f"gakumasu-diff `{old[:7]}`", f"gakumasu-diff `{new[:7]}`"), encoding="utf-8")
@@ -125,14 +162,21 @@ def summary(info: dict) -> str:
             "",
             "**日程没跟着升**：日程依赖的 " + "、".join(f"`{n}`" for n in info["schedule_changed"])
             + " 变了。核对 `data/schedules/hif.json` 内嵌的 Produce / ProduceSetting 行和开课奖励，"
-            "确认无误后把两份日程的 `master_commit` 改成新提交，否则引擎会报 Schedule/master version mismatch。",
+            "确认无误后用 `bump_master.py --verify-tables` 列出的新哈希改两份日程的 `master_tables`，否则引擎会拒绝这份日程。",
         ]
     else:
-        lines.append("- 日程依赖的 " + "、".join(f"`{n.removesuffix('.yaml')}`" for n in SCHEDULE_TABLES) + " 没变，两份日程的 `master_commit` 已跟着改")
+        lines.append("- 日程依赖的 " + "、".join(f"`{n.removesuffix('.yaml')}`" for n in schedule_tables()) + " 没变，日程不用改")
     return "\n".join(lines) + "\n"
 
 
 def main(argv: list[str]) -> int:
+    if "--verify-tables" in argv:
+        rest = [a for a in argv[argv.index("--verify-tables") + 1 :] if not a.startswith("--")]
+        bad = verify_tables(Path(rest[0]) if rest else _current_catalog())
+        for line in bad:
+            print(line, file=sys.stderr)
+        print("日程依赖的表和 master_tables 对得上" if not bad else f"有 {len(bad)} 处对不上")
+        return 4 if bad else 0
     args = [a for a in argv if not a.startswith("--")]
     out = None
     if "--summary" in argv:
