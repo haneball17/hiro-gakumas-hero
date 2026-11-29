@@ -112,7 +112,67 @@ def settled_frame(grab: Callable[[], np.ndarray], screen: LogicalScreen, *, sett
                     raise
                 sleep(RESIZE_RETRY_S)
                 continue
-        return screen.frame(image)
+        out = screen.frame(image)
+        live_tap(out)
+        return out
+
+
+# 实时画面（游戏运行现状页，设计 docs/ryugi/specs/2026-11-29-run-status-page-design.md §3）：设了 HIRO_LIVE_DIR 时，
+# 三种设备的截图每隔 HIRO_LIVE_EVERY 秒（缺省 1.5）存一张 JPEG 到那个目录、live.jsonl 记一行，只留最近 LIVE_KEEP 张。
+# 任务服务给每个任务设这个变量；没设时什么都不做。存不下来只记一次日志，不影响截图。
+LIVE_EVERY_S = 1.5
+LIVE_KEEP = 8
+LIVE_QUALITY = 80
+_live_at: float | None = None
+_live_warned = False
+
+
+def live_tap(image: np.ndarray, *, clock: Callable[[], float] = time.monotonic, env=None) -> str | None:
+    """按节流把 image 存进 HIRO_LIVE_DIR；存了返回文件名，没存（没设、没到时间、出错）返回 None。"""
+    global _live_at, _live_warned
+    import os
+
+    env = os.environ if env is None else env
+    folder = env.get("HIRO_LIVE_DIR")
+    if not folder:
+        return None
+    try:
+        every = float(env.get("HIRO_LIVE_EVERY") or LIVE_EVERY_S)
+    except ValueError:
+        every = LIVE_EVERY_S
+    now = clock()
+    if _live_at is not None and now - _live_at < every:
+        return None
+    _live_at = now
+    try:
+        import json
+        from pathlib import Path
+
+        import cv2
+
+        d = Path(folder)
+        d.mkdir(parents=True, exist_ok=True)
+        ok, buf = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, LIVE_QUALITY])
+        if not ok:
+            return None
+        # 一键全收集的几个子扫描先后写同一个目录：文件名用毫秒时间 + 进程号，不会撞；按名字排序就是先后
+        t = time.time()
+        name = f"live-{int(t * 1000):013d}-{os.getpid()}.jpg"
+        tmp = d / (name + ".part")
+        tmp.write_bytes(buf.tobytes())
+        os.replace(tmp, d / name)
+        with (d / "live.jsonl").open("a", encoding="utf-8") as f:
+            f.write(json.dumps({"t": t, "file": name}) + "\n")
+        for old in sorted(d.glob("live-*.jpg"))[:-LIVE_KEEP]:
+            old.unlink(missing_ok=True)
+        return name
+    except Exception as e:  # noqa: BLE001  实时画面只是给人看的，存不下来不能让截图失败
+        if not _live_warned:
+            _live_warned = True
+            import logging
+
+            logging.getLogger(__name__).warning("实时画面存不下来（之后不再提示）：%s", e)
+        return None
 
 
 # 最近一张逻辑帧和它的原生截图（OCR 测试集采集用，规格 docs/ryugi/specs/2026-11-23-ocr-dataset-design.md §6.6）：

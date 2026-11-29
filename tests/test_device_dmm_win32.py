@@ -160,3 +160,27 @@ def test_open_device_dmm_has_no_maa():
     )
     r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)
     assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_look_only_does_not_restore_minimized_window():
+    """hiro game screen（游戏运行现状页没任务时只看一眼）：不还原玩家最小化的窗口，直接说原因（11-29 复审）。"""
+
+    class Minimized(FakeWin32):
+        restored = False
+
+        def is_minimized(self, hwnd):
+            return True
+
+        def restore_if_minimized(self, hwnd):
+            self.restored = True
+            return True
+
+    api = Minimized()
+    dev = device(api)
+    dev.restore_minimized = False
+    with pytest.raises(DeviceUnavailable, match="最小化"):
+        dev.connect()
+    assert not api.restored
+    task = device(Minimized())  # 任务照旧还原
+    task.connect()
+    assert task.api().restored

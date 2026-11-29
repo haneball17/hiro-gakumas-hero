@@ -170,6 +170,11 @@ step = {"seq": 1, "observation": {"page": {"name": "SELFTEST"}},
         "decision": {"action": {"kind": "Wait"}, "reason": "自检：不碰游戏", "source": "rule", "decider": "selftest"},
         "notes": []}
 open(os.path.join(trace, "steps.jsonl"), "a", encoding="utf-8").write(json.dumps(step, ensure_ascii=False) + "\n")
+live = os.environ.get("HIRO_LIVE_DIR")  # 设备层的实时画面（hiro.devices.base.live_tap）：自检不连游戏，照样写一张
+if live:
+    os.makedirs(live, exist_ok=True)
+    open(os.path.join(live, "live-0000000000001-0.jpg"), "wb").write(open(os.path.join(trace, "frames", "00001.jpg"), "rb").read())
+    open(os.path.join(live, "live.jsonl"), "a").write(json.dumps({"t": time.time() + 1, "file": "live-0000000000001-0.jpg"}) + "\n")
 n = max(1, int(float(sys.argv[1]) * 5))
 i = 0
 while i < n:
@@ -860,6 +865,8 @@ class Job:
         # 模型用量流水账（hiro.usage.ledger）：写到 HIRO_HOME/usage，每行带任务编号（设计稿 §1）
         env.update({"HIRO_JOB_ID": self.id, "HIRO_HOME": str(self.work.parent)})
         env.setdefault("HIRO_CALIB_DIR", str(self.dir / "calib"))  # 排查截图跟着任务走（hiro.imgio.calib_root）
+        # 实时画面（hiro.devices.base.live_tap）：所有任务都有，不只初 / N.I.A
+        env["HIRO_LIVE_DIR"] = str(self.dir / "live")
         if (sf := self._strategy_file()) is not None:
             env["HIRO_STRATEGY_FILE"] = str(sf)
         src = str(REPO / "src")
@@ -902,7 +909,8 @@ class Job:
         try:
             self._save()
             self._tail_pos = 0
-            self._frame_pos, self._frame_at, self._frame_pending = 0, 0.0, None
+            self._frame_pos: dict[str, int] = {}  # frames/ 和 live/ 两个索引各读到哪
+            self._frame_at, self._frame_pending = 0.0, None
             self._tail_lock = threading.Lock()
             threading.Thread(target=self._pump, daemon=True).start()
             pumping = True
@@ -943,15 +951,21 @@ class Job:
                 self.emit("step", ev.pop("text"), **ev)
 
     def _read_frames(self) -> None:
-        """初 / N.I.A 存在任务目录 frames/ 的画面：最新一张发成 frame 事件（驾驶舱的实时画面，开局三步也有）。"""
-        index = self.dir / "frames" / "frames.jsonl"
-        self._frame_pos, rec = read_new_frames(index, self._frame_pos)
-        if rec is not None and rec.get("file"):
-            self._frame_pending = rec
+        """任务目录里的画面，最新一张发成 frame 事件（游戏运行现状的实时画面），最多 FRAME_EVERY 秒一条：
+        frames/frames.jsonl 是初 / N.I.A 自己存的（画面变了才存，带页面名）；live/live.jsonl 是设备层按时存的（所有任务都有）。"""
+        for name in ("frames", "live"):
+            index = self.dir / name / f"{name}.jsonl"
+            self._frame_pos[name], rec = read_new_frames(index, self._frame_pos.get(name, 0))
+            if rec is None or not rec.get("file"):
+                continue
+            rec = {**rec, "path": str(index.parent / rec["file"])}
+            pend = self._frame_pending
+            if pend is None or float(rec.get("t") or 0) >= float(pend.get("t") or 0):
+                self._frame_pending = rec
         rec = self._frame_pending
         if rec is None or time.time() - self._frame_at < FRAME_EVERY:
             return
-        path = index.parent / rec["file"]
+        path = Path(rec["path"])
         if path.is_file():
             self.emit("frame", "", frame=str(path), page=rec.get("page"))
             self._frame_at = time.time()

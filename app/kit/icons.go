@@ -21,6 +21,7 @@ var (
 	IcStop     = icon(`<rect width="14" height="14" x="5" y="5" rx="2"/>`)
 	IcX        = icon(`<path d="M18 6 6 18"/><path d="m6 6 12 12"/>`)
 	IcCheck    = icon(`<path d="M20 6 9 17l-5-5"/>`)
+	IcRefresh  = icon(`<path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/>`)
 	IcSearch   = icon(`<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>`)
 	IcExpand   = icon(`<path d="M15 3h6v6"/><path d="M9 21H3v-6"/><path d="M21 3l-7 7"/><path d="M3 21l7-7"/>`)
 	IcSparkles = icon(`<path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"/>`)

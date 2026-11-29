@@ -895,6 +895,48 @@ def _game_close(a: dict) -> dict:
     return {"closed": close_game.close(what, why="跑完关游戏（初星助手）")}
 
 
+SCREEN_KEEP = 3  # game screen 存的图只留最近几张
+
+
+@command(
+    "game screen",
+    Risk.READ,
+    "截一张游戏现在的画面（只读，不点）：存到 HIRO_HOME/work/screen/，返回 path、width、height。"
+    "游戏运行现状页没任务时用；有任务在跑时不截（设备归任务用，任务自己会发实时画面）。",
+    agent=False,
+)
+def _game_screen(a: dict) -> dict:
+    if (cur := client.data("status").get("current")) and cur.get("state") in (*LIVE, "stopping"):
+        raise CliError("busy", "有任务在跑，画面由任务发", "看游戏运行现状页上任务的实时画面")
+    from hiro.cli.home import ensure_home
+    from hiro.devices import open_device
+
+    import cv2
+
+    try:
+        dev = open_device()
+        if hasattr(dev, "restore_minimized"):  # DMM：只看一眼，不还原玩家最小化的窗口
+            dev.restore_minimized = False  # pyright: ignore[reportAttributeAccessIssue]
+        dev.connect()
+        try:
+            img = dev.screenshot()
+        finally:
+            dev.close()
+    except Exception as e:  # noqa: BLE001  连不上的原因原样给界面（画面框里写）
+        raise CliError("unavailable", f"连不上游戏：{e}", "确认游戏开着、窗口没最小化") from e
+    d = ensure_home() / "work" / "screen"
+    d.mkdir(parents=True, exist_ok=True)
+    path = d / f"screen-{int(time.time() * 1000):013d}.jpg"
+    ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 85])
+    if not ok:
+        raise CliError("encode", "画面存不下来", "")
+    path.write_bytes(buf.tobytes())
+    for old in sorted(d.glob("screen-*.jpg"))[:-SCREEN_KEEP]:
+        old.unlink(missing_ok=True)
+    h, w = img.shape[:2]
+    return {"path": str(path), "width": w, "height": h}
+
+
 @command(
     "service stop",
     Risk.READ,

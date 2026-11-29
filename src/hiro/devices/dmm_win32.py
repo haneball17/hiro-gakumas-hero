@@ -82,6 +82,9 @@ class Win32:
     def is_window(self, hwnd: int | None) -> bool:
         return bool(hwnd) and bool(self.user32.IsWindow(hwnd))
 
+    def is_minimized(self, hwnd: int) -> bool:
+        return bool(self.user32.IsIconic(hwnd))
+
     def restore_if_minimized(self, hwnd: int) -> bool:
         """窗口最小化了就还原（SW_SHOWNOACTIVATE：不抢焦点）。返回原来是不是最小化的。
         最小化的窗口客户区是 0x0，截不了图（11-25：日常任务「客户区尺寸不对：0x0」退出）。"""
@@ -175,6 +178,9 @@ class Win32:
 
 
 class DmmWin32Device:
+    # 截图时窗口最小化了就还原（任务要用）。只看一眼画面的（hiro game screen，游戏运行现状页没任务时）设 False：
+    # 不动玩家的窗口，最小化时直接报「游戏窗口最小化了」（11-29 复审）
+    restore_minimized = True
     """设备统一接口：DMM 版学マス（Windows，自己调 Win32）。"""
 
     name = "dmm-win32"
@@ -242,7 +248,13 @@ class DmmWin32Device:
         err: Exception | None = None
         for _ in (0, 1):
             hwnd = self._window()
-            restore = getattr(self.api(), "restore_if_minimized", None)
+            if not self.restore_minimized:
+                minimized = getattr(self.api(), "is_minimized", None)
+                if minimized is not None and minimized(hwnd):
+                    raise DeviceUnavailable("游戏窗口最小化了（只看画面时不去还原它）")
+                restore = None
+            else:
+                restore = getattr(self.api(), "restore_if_minimized", None)
             if restore is not None and restore(hwnd):
                 self._sleep(1.0)  # 等还原动画
             try:

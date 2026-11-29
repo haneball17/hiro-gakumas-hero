@@ -1,5 +1,5 @@
-// Package cockpit 是内置的「游戏运行现状」插件（原驾驶舱）：对话里的对局卡和流式步骤、钉顶对局卡、
-// 右侧面板的实时画面和控制（设计稿 §4、§6.3）。
+// Package cockpit 是内置的「游戏运行现状」插件（原驾驶舱）：对话里的对局卡和流式步骤、钉顶对局卡（本文件），
+// 页面 / 右侧面板的运行状态（status.go，设计 docs/ryugi/specs/2026-11-29-run-status-page-design.md）。
 package cockpit
 
 import (
@@ -18,9 +18,6 @@ import (
 	"github.com/matto49/hiro-gakumas-hero/app/plugin"
 )
 
-// PanelFrameWidth 是右侧面板里实时画面的宽（9:16；面板缺省 340 宽，去掉边距 308）。
-const PanelFrameWidth float32 = 260
-
 // MaxStreamSteps 是对话里对局卡最多列多少步（更早的折叠成一行）。
 const MaxStreamSteps = 30
 
@@ -30,11 +27,19 @@ type state struct {
 	reviewE map[string]string
 	// openExam 是对局卡里点开了逐回合的那几场考试
 	openExam map[string]bool
-	// 后台任务：最近的任务（run status），隔一会儿重查
+	// 最近的任务（run status），隔一会儿重查：没任务时显示「上一个任务」
 	recent    []plugin.Job
 	recentAt  time.Time
 	recentGet bool
-	recentErr string // 上次刷新失败的原因（列表保留上次成功的）
+	recentErr string // 上次刷新失败的原因（保留上次成功的）
+	// 没任务时的游戏画面（game screen），隔一会儿重截
+	shot    string
+	shotW   int
+	shotH   int
+	shotAt  time.Time // 上次发起截图（节流用）
+	shotOK  time.Time // 上次截成功（画面下面写的时间）
+	shotGet bool
+	shotErr string
 }
 
 // New 建游戏运行现状插件。
@@ -44,7 +49,7 @@ func New() *plugin.Plugin {
 		ID:    "cockpit",
 		Name:  "运行状态",
 		Icon:  kit.IcGauge,
-		Tools: []string{"run events", "run review", "run pause", "run resume", "run stop", "run takeover"},
+		Tools: []string{"run events", "run review", "run pause", "run resume", "run stop", "run takeover", "game screen"},
 		Cards: map[string]plugin.CardView{
 			"run":        func(c *ui.Context, h plugin.Host, card plugin.Card) { s.runCard(c, h, jobID(card)) },
 			"run-pinned": func(c *ui.Context, h plugin.Host, card plugin.Card) { s.pinned(c, h, jobID(card)) },
@@ -238,8 +243,7 @@ func (s *state) runCard(c *ui.Context, h plugin.Host, id string) {
 			h.OpenPanel("cockpit", "job:"+id)
 		}
 		ui.Column(c).Padding(4, 8, 8, 8).Children(func() {
-			rows := streamRows(steps)
-			if len(rows) == 0 {
+			if len(streamRows(steps)) == 0 {
 				msg := "暂无步骤记录"
 				switch {
 				case !plays(v):
@@ -250,21 +254,43 @@ func (s *state) runCard(c *ui.Context, h plugin.Host, id string) {
 				ui.Text(c, msg).FontSize(kit.FNote).TextColor(kit.Ink3).Padding(8, 6)
 				return
 			}
-			if n := len(rows) - MaxStreamSteps; n > 0 {
-				ui.Text(c, fmt.Sprintf("已折叠较早 %d 条（完整记录见复盘）", n)).FontSize(kit.FNote).TextColor(kit.Ink3).Padding(6, 6)
-				rows = rows[n:]
-			}
-			for i, r := range rows {
-				now := i == len(rows)-1 && v.Live()
-				if len(r.exam) > 0 {
-					s.examRow(c, id, r.exam, now)
-				} else {
-					stepRow(c, r.step, now)
-				}
-			}
+			s.stream(c, id, v, MaxStreamSteps)
 		})
 		failLine(c, v)
 	})
+}
+
+// stream 是一局的步骤流（最新在下）：对话里的对局卡和页面上的「每一步」共用；超过 limit 条的折叠成一行。
+func (s *state) stream(c *ui.Context, id string, v *plugin.JobView, limit int) {
+	s.streamBefore(c, id, v, limit, false)
+}
+
+// pageRows 是要列的步骤行；dropLast 时最后一行如果就是最新那一步（页面上它已经在「现在」里了）就不列。
+// 正在打的考试（合成一组的行）不去掉：「现在」只写最后一步，整场出牌要在这里展开看（11-29 复审）。
+func pageRows(v *plugin.JobView, dropLast bool) []streamRow {
+	steps := v.Steps()
+	rows := streamRows(steps)
+	if n := len(rows); dropLast && n > 0 && len(rows[n-1].exam) == 0 && rows[n-1].step.Seq == steps[len(steps)-1].Seq {
+		rows = rows[:n-1]
+	}
+	return rows
+}
+
+// streamBefore 同 stream；dropLast 见 pageRows。
+func (s *state) streamBefore(c *ui.Context, id string, v *plugin.JobView, limit int, dropLast bool) {
+	rows := pageRows(v, dropLast)
+	if n := len(rows) - limit; n > 0 {
+		ui.Text(c, fmt.Sprintf("已折叠较早 %d 条（完整记录见复盘）", n)).FontSize(kit.FNote).TextColor(kit.Ink3).Padding(6, 6)
+		rows = rows[n:]
+	}
+	for i, r := range rows {
+		now := i == len(rows)-1 && v.Live() && (!dropLast || len(r.exam) > 0)
+		if len(r.exam) > 0 {
+			s.examRow(c, id, r.exam, now)
+		} else {
+			stepRow(c, r.step, now)
+		}
+	}
 }
 
 // failLine 是出错停下的对局卡底部那行红字原因（11-25 review：原因原来只在日志里，对局卡看不到）。
@@ -434,9 +460,10 @@ func (s *state) pinned(c *ui.Context, h plugin.Host, id string) {
 		kit.Thumb(c, v.LastFrame(), 30, 54, 5)
 		ui.Column(c).Gap(4).Grow(1).Shrink(1).Children(func() {
 			ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-				ui.Box(c).Size(7, 7).Radius(4).Background(kit.Brand)
-				ui.Text(c, title(v, id)).FontSize(kit.FSmall).FontWeight(600).TextColor(kit.Ink)
-				ui.Text(c, stats(h, v)).FontSize(kit.FNote).TextColor(kit.Ink3)
+				ui.Box(c).Size(7, 7).Radius(4).Background(kit.Brand).Shrink(0)
+				name, _ := splitTitle(title(v, id)) // 只写任务名：说明很长时原来会折成两行把用时挤歪（11-29）
+				ui.Text(c, name).FontSize(kit.FSmall).FontWeight(600).TextColor(kit.Ink).SingleLine().Shrink(1)
+				ui.Text(c, stats(h, v)).FontSize(kit.FNote).TextColor(kit.Ink3).SingleLine().Shrink(0)
 			})
 			last := progress(v) // 对局还没有步骤时（开局前准备）也显示最近一条进度，不固定写「正在连接游戏」（N78）
 			if n := len(steps); n > 0 {
@@ -495,213 +522,6 @@ func (s *state) control(h plugin.Host, id, action string) {
 	h.Go(func() func() {
 		_ = h.Call(context.Background(), []string{"run", action, "--job", id})
 		return func() { delete(s.busy, id) }
-	})
-}
-
-// ---- 右侧面板：实时画面、控制、几行数、成绩（不放步骤） ----
-
-func (s *state) panel(c *ui.Context, h plugin.Host, route string) {
-	if strings.HasPrefix(route, "review:") {
-		s.reviewPanel(c, h, strings.TrimPrefix(route, "review:"))
-		return
-	}
-	id := h.LiveJob()
-	if strings.HasPrefix(route, "job:") {
-		id = strings.TrimPrefix(route, "job:") // 对话里某张对局卡点进来的：结束了也能看成绩和复盘
-	}
-	if id == "" {
-		kit.Note(c, "当前无运行中的任务。")
-		// 11-24 实测清单「结束后面板空」：对话里开的局一结束就从面板上消失了（后台任务有自己的列表）。
-		// 最近一局是对话里开的、已经结束：照样放在这里，看得到成绩、出错原因和复盘入口
-		s.refreshRecent(h)
-		if len(s.recent) > 0 && !plugin.LiveStates[s.recent[0].State] && h.ChatJob(s.recent[0].ID) {
-			kit.Section(c, "最近一次任务")
-			s.jobView(c, h, s.recent[0].ID, false)
-		}
-		s.background(c, h, "", false)
-		return
-	}
-	s.jobView(c, h, id, false)
-	s.background(c, h, id, false)
-}
-
-// page 是页面模式的宽版（11-26 两种界面）：左边画面 + 几行数 + 暂停 / 接手 / 停止，右边每一步做了什么、为什么；
-// 下面「最近任务」是所有任务（页面上、对话里、命令行开的都算）。
-func (s *state) page(c *ui.Context, h plugin.Host, route string) {
-	if strings.HasPrefix(route, "review:") {
-		s.reviewPanel(c, h, strings.TrimPrefix(route, "review:"))
-		return
-	}
-	id := h.LiveJob()
-	if strings.HasPrefix(route, "job:") {
-		id = strings.TrimPrefix(route, "job:")
-	}
-	s.refreshRecent(h)
-	if id == "" {
-		kit.Note(c, "当前无运行中的任务，可在「开局」或「日常」发起。")
-		if len(s.recent) > 0 && !plugin.LiveStates[s.recent[0].State] {
-			id = s.recent[0].ID
-			kit.Section(c, "最近一次任务")
-		}
-	}
-	if id != "" {
-		ui.Row(c).Gap(20).AlignItems(ui.Start).Children(func() {
-			ui.Column(c).Width(PanelFrameWidth + 40).Shrink(0).Gap(12).Children(func() { s.jobView(c, h, id, true) })
-			ui.Column(c).Grow(1).Shrink(1).Gap(8).Children(func() {
-				ui.Text(c, "步骤记录").FontSize(kit.FSmall).FontWeight(600).TextColor(kit.Ink2)
-				s.runCard(c, h, id)
-			})
-		})
-	}
-	s.background(c, h, id, true)
-}
-
-// jobView 是一局的详情：标题、状态、画面、几行数、出错原因、控制、成绩和复盘入口（不含后台任务列表）。
-// wide：页面模式的宽版，步骤就在右边，不写「在左边对话里」那句。
-func (s *state) jobView(c *ui.Context, h plugin.Host, id string, wide bool) {
-	v := h.Job(id)
-	ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, title(v, id)).FontSize(15).FontWeight(650).TextColor(kit.Ink)
-		kit.StatePillOf(c, kindOf(v), v.State)
-	})
-	// 竖着排：画面在上（面板窄），下面几行数和控制；扫描这类不存画面的任务不画空画面框
-	if plays(v) || v.LastFrame() != "" {
-		ui.Column(c).AlignItems(ui.Center).Children(func() { frame(c, v.LastFrame(), v.Live(), PanelFrameWidth) })
-	}
-	ui.Column(c).Gap(6).Children(func() {
-		kv := func(k, val string) {
-			ui.Row(c).Children(func() {
-				ui.Text(c, k).FontSize(kit.FNote).TextColor(kit.Ink3)
-				ui.Spacer(c)
-				ui.Text(c, val).FontSize(kit.FNote).FontWeight(600).TextColor(kit.Ink)
-			})
-		}
-		if plays(v) {
-			kv("步数", fmt.Sprint(len(v.Steps())))
-			if e := elapsed(h, v); e != "" {
-				kv("用时", e)
-			}
-			if len(v.Steps()) == 0 && v.Live() { // 开局前准备（读编成位、写编成）：面板上也写最近一条进度，不然像卡住了（#226 CodeRabbit）
-				ui.Text(c, progress(v)).FontSize(kit.FNote).TextColor(kit.Ink2).Wrap()
-			}
-		} else {
-			if e := elapsed(h, v); e != "" {
-				kv("用时", e)
-			}
-			ui.Text(c, progress(v)).FontSize(kit.FNote).TextColor(kit.Ink2).Wrap()
-		}
-		if st := v.Steps(); len(st) > 0 && v.Live() { // 打完了不写「当前画面 考试中」（N38）
-			kv("当前画面", labels.Page(st[len(st)-1].Page))
-		}
-	})
-	failLine(c, v)
-	s.controls(c, h, v, id, false)
-	if v.State == "takeover" {
-		kit.Note(c, "已暂停自动操作。在游戏内处理完成后点击「继续」恢复运行。")
-	}
-	if !wide {
-		kit.Note(c, "详细步骤与决策理由见左侧对局卡。")
-	}
-	if exams := v.Report(); len(exams) > 0 {
-		kit.Section(c, "成绩")
-		scoreStrip(c, exams)
-		s.reviewButton(c, h, id)
-	}
-}
-
-// refreshRecent 每 10 秒在后台刷一次最近的任务（run status）；刷新失败保留旧列表、记下原因（CodeRabbit #79）。
-func (s *state) refreshRecent(h plugin.Host) {
-	if !s.recentGet && (s.recentAt.IsZero() || h.Now().Sub(s.recentAt) > 10*time.Second) {
-		s.recentGet, s.recentAt = true, h.Now()
-		h.Go(func() func() {
-			var st struct {
-				Current *plugin.Job  `json:"current"`
-				Recent  []plugin.Job `json:"recent"`
-			}
-			err := h.Call(context.Background(), []string{"run", "status"}).Decode(&st)
-			return func() {
-				s.recentGet = false
-				if err != nil { // 刷新失败：保留旧列表，写明原因（CodeRabbit #79）
-					s.recentErr = err.Error()
-					return
-				}
-				s.recentErr = ""
-				s.recent = st.Recent
-				if st.Current != nil {
-					s.recent = append([]plugin.Job{*st.Current}, st.Recent...)
-				}
-			}
-		})
-	}
-}
-
-// background 是「后台任务」：命令行等外部发起的任务（不属于任何对话，11-25 review：它们不再往对话里发通知）。
-// all：页面模式的「最近任务」，不管在哪开的都列。
-func (s *state) background(c *ui.Context, h plugin.Host, current string, all bool) {
-	s.refreshRecent(h)
-	var jobs []plugin.Job
-	seen := map[string]bool{}
-	for _, j := range s.recent {
-		if j.ID == current || seen[j.ID] || (!all && h.ChatJob(j.ID)) {
-			continue
-		}
-		seen[j.ID] = true
-		jobs = append(jobs, j)
-	}
-	if len(jobs) == 0 && s.recentErr == "" {
-		return
-	}
-	if len(jobs) > 8 {
-		jobs = jobs[:8]
-	}
-	if all {
-		kit.Section(c, "最近任务")
-		kit.Note(c, "点击查看结果、报错与复盘。")
-	} else {
-		kit.Section(c, "后台任务")
-		kit.Note(c, "由外部或命令行启动的任务（不发送到对话）。")
-	}
-	if s.recentErr != "" {
-		ui.Text(c, "刷新失败："+s.recentErr+"（显示缓存记录，稍后自动重试）").FontSize(kit.FNote).TextColor(kit.Bad).Wrap()
-	}
-	for _, j := range jobs {
-		name := labels.Title(j.Summary)
-		if name == "" {
-			name = labels.Kind(j.Kind)
-		}
-		b := ui.ButtonBase(c).Key("bg-"+j.ID).Label(name).Justify(ui.Start).AlignItems(ui.Center).Gap(8).Padding(7, 8).Radius(kit.R8)
-		if b.Hovered() {
-			b = b.Background(kit.Surface2)
-		}
-		if b.Children(func() {
-			ui.Column(c).Gap(2).Shrink(1).Children(func() {
-				ui.Text(c, name).FontSize(kit.FSmall).TextColor(kit.Ink).MaxLines(1).Ellipsis("…")
-				sub := labels.Clock(j.StartedAt)
-				if j.Reason != "" {
-					sub += " · " + j.Reason
-				}
-				ui.Text(c, sub).FontSize(11).TextColor(kit.Ink3).MaxLines(1).Ellipsis("…")
-			})
-			ui.Spacer(c)
-			kit.StatePillOf(c, j.Kind, j.State)
-		}).Clicked() {
-			h.OpenPanel("cockpit", "job:"+j.ID)
-		}
-	}
-}
-
-func frame(c *ui.Context, path string, live bool, w float32) {
-	hgt := w * 16 / 9
-	if b := kit.Bitmap(path); b != nil {
-		ui.Image(c, b).Size(w, hgt).Fit(ui.Cover).Radius(10).Shrink(0)
-		return
-	}
-	msg := "暂无画面"
-	if live {
-		msg = "等待游戏画面…"
-	}
-	ui.Column(c).Size(w, hgt).Radius(10).Background(kit.Surface2).Center().Shrink(0).Children(func() {
-		ui.Text(c, msg).FontSize(kit.FNote).TextColor(kit.Ink3)
 	})
 }
 

@@ -93,7 +93,7 @@ func TestPanelShowsEndedJobScores(t *testing.T) {
 	v.Events = append(v.Events, plugin.JobEvent{Seq: 9, Type: "report", Exams: []plugin.ExamScore{{Label: "最终试验", Score: &score}}})
 	h.Live = ""
 	tt := ui.NewTester(plugintest.PanelView(func(c *ui.Context) { p.Panel(c, h, "job:j7") }), 520, 900)
-	for _, s := range []string{"初 · 月村手毬", "4,820", "查看复盘"} {
+	for _, s := range []string{"初 · 月村手毬", "4,820", "看复盘"} {
 		if !tt.HasText(s) {
 			t.Errorf("结束后的面板没有 %q：%q", s, tt.Texts())
 		}
@@ -167,28 +167,37 @@ func TestStreamMergesExamAndDropsEmpty(t *testing.T) {
 	}
 }
 
-// 外部发起的任务只在这里的「后台任务」里看（11-25 review）
-func TestPanelListsBackgroundJobs(t *testing.T) {
+// 11-29 用户定：不列最近任务 / 后台任务，没任务时只放「上一个任务」一张卡，点「看详情」打开那一个
+func TestIdleShowsOnlyLastJobNoList(t *testing.T) {
 	h := plugintest.New(map[string]string{
-		"run status": `{"current":null,"recent":[{"id":"j5","kind":"hajime","state":"done","summary":"对话里开的局","started_at":1763800000},{"id":"j9","kind":"scan-memories","state":"failed","summary":"命令行开的扫描","started_at":1763900000,"reason":"掉线"}]}`,
+		"run status":  `{"current":null,"recent":[{"id":"j9","kind":"scan-memories","state":"failed","summary":"命令行开的扫描","started_at":1763900000,"reason":"掉线"},{"id":"j5","kind":"hajime","state":"done","summary":"更早的一局","started_at":1763800000}]}`,
+		"game screen": `{"path":"","width":0,"height":0}`,
 	})
-	h.Chat = map[string]bool{"j5": true}
 	p := New()
-	tt := ui.NewTester(func(c *ui.Context) { p.Panel(c, h, "") }, 420, 900)
-	tt.Frame()
-	tt.Frame()
-	all := strings.Join(tt.Texts(), "\n")
-	if !strings.Contains(all, "后台任务") || !strings.Contains(all, "命令行开的扫描") {
-		t.Errorf("没列外部任务：%q", tt.Texts())
-	}
-	if strings.Contains(all, "对话里开的局") {
-		t.Errorf("对话里开的局不算后台任务：%q", tt.Texts())
-	}
-	if err := tt.Click("命令行开的扫描"); err != nil {
-		t.Fatal(err)
-	}
-	if h.Panel != [2]string{"cockpit", "job:j9"} {
-		t.Errorf("点了没打开这局：%v", h.Panel)
+	for _, view := range []func(c *ui.Context){
+		func(c *ui.Context) { p.Panel(c, h, "") },
+		func(c *ui.Context) { p.Page(c, h, "") },
+	} {
+		tt := ui.NewTester(view, 1000, 1200)
+		tt.Frame()
+		tt.Frame()
+		all := strings.Join(tt.Texts(), "\n")
+		for _, want := range []string{"当前无运行中的任务", "最近一次任务", "命令行开的扫描", "掉线"} {
+			if !strings.Contains(all, want) {
+				t.Errorf("空闲页没有 %q：%q", want, tt.Texts())
+			}
+		}
+		for _, bad := range []string{"更早的一局", "最近任务", "后台任务"} {
+			if strings.Contains(all, bad) {
+				t.Errorf("空闲页不该有 %q：%q", bad, tt.Texts())
+			}
+		}
+		if err := tt.Click("查看详情"); err != nil {
+			t.Fatal(err)
+		}
+		if h.Panel != [2]string{"cockpit", "job:j9"} {
+			t.Errorf("点了没打开这一个：%v", h.Panel)
+		}
 	}
 }
 
@@ -217,13 +226,13 @@ func TestPanelDetailShowsFailReason(t *testing.T) {
 	}
 }
 
-// CodeRabbit #79：刷新后台任务失败时保留旧列表，写明原因
-func TestBackgroundKeepsListWhenRefreshFails(t *testing.T) {
+// CodeRabbit #79：刷新最近任务失败时保留上次读到的，写明原因
+func TestIdleKeepsLastJobWhenRefreshFails(t *testing.T) {
 	h := plugintest.New(map[string]string{
 		"run status": `{"current":null,"recent":[{"id":"j9","kind":"scan-memories","state":"done","summary":"命令行开的扫描","started_at":1763900000}]}`,
 	})
 	p := New()
-	tt := ui.NewTester(func(c *ui.Context) { p.Panel(c, h, "") }, 420, 900)
+	tt := ui.NewTester(func(c *ui.Context) { p.Panel(c, h, "") }, 420, 1200)
 	tt.Frame()
 	tt.Frame()
 	h.Resp["run status"] = hiroapi.Result{OK: false, Error: &hiroapi.CliError{Code: "service_down", Message: "服务没开"}}
@@ -251,7 +260,7 @@ func TestIdlePanelShowsLastEndedJob(t *testing.T) {
 	tt.Frame()
 	tt.Frame()
 	all := strings.Join(tt.Texts(), "\n")
-	for _, s := range []string{"当前无运行中的任务。", "最近一次任务", "等不到support 页签"} {
+	for _, s := range []string{"当前无运行中的任务", "最近一次任务", "等不到support 页签"} {
 		if !strings.Contains(all, s) {
 			t.Errorf("空闲面板没有 %q：%q", s, tt.Texts())
 		}

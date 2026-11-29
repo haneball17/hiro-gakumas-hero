@@ -120,3 +120,14 @@ def test_finished_job_state_is_not_overwritten(hiro_home):
     job.pause("用户暂停", "paused")
     job.resume()
     assert job.state == "stopped"
+
+
+def test_live_frames_become_frame_events(run_cli, service):
+    """每个任务都设 HIRO_LIVE_DIR；设备层写进 live/ 的画面发成 frame 事件（游戏运行现状的实时画面，11-29）。"""
+    _, env = start(run_cli, "selftest", "--seconds", "2")
+    job = env["data"]["job"]["id"]
+    wait_state(run_cli, {"done"})
+    _, env = run_cli("run", "events", "--job", job)
+    frames = [e for e in env["data"]["events"] if e["type"] == "frame"]
+    assert frames, env["data"]["events"]
+    assert frames[-1]["frame"].replace("\\", "/").endswith("/live/live-0000000000001-0.jpg")

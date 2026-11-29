@@ -89,9 +89,10 @@ func StatePillOf(c *ui.Context, kind, state string) {
 	case "done":
 		fg = Good
 	}
-	ui.Row(c).AlignItems(ui.Center).Gap(5).Children(func() {
-		ui.Box(c).Size(7, 7).Radius(4).Background(fg)
-		ui.Text(c, labels.StateOf(kind, state)).FontSize(FTag).TextColor(fg)
+	// 不收缩、不换行：挤在标题旁边时原来会被压成一列一个字（11-29 截图「进/行/中」）
+	ui.Row(c).AlignItems(ui.Center).Gap(5).Shrink(0).Children(func() {
+		ui.Box(c).Size(7, 7).Radius(4).Background(fg).Shrink(0)
+		ui.Text(c, labels.StateOf(kind, state)).FontSize(FTag).TextColor(fg).SingleLine()
 	})
 }
 
