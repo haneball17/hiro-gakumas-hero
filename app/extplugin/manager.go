@@ -44,6 +44,7 @@ type Manager struct {
 	Now          func() time.Time
 
 	op        sync.Mutex // 装、更新、回退、卸载一次只做一个（锁顺序：op 在 mu 之前）
+	check     sync.Mutex // 检查更新一次只查一个（后台自动查和手动「检查更新」排队，锁顺序：check 在 mu 之前）
 	mu        sync.Mutex
 	installed map[string]*Manifest
 	broken    map[string]string // 目录名 → 读不了的原因
