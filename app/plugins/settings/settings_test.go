@@ -945,3 +945,40 @@ func TestSettingsPageAccessibilityButtonRechecks(t *testing.T) {
 		t.Fatalf("开好权限后应连上：%q", s.device)
 	}
 }
+
+// CodeRabbit #244：向导停在「连接游戏」、一直没开权限时，自动重测最多等 accessibilityWait，不一直每 3 秒起进程连游戏。
+func TestWizardAccessibilityRecheckStopsAfterWait(t *testing.T) {
+	need := `{"id":"platform","ok":false,"detail":"Mac · PlayCover：已连接，但初星助手还没有「辅助功能」权限","next":"点「打开系统设置」","need_accessibility":true}`
+	f := &fake{secrets: map[string]string{}, ready: true}
+	h := plugintest.New(map[string]string{"doctor": `{"items":[]}`, "doctor --probe": `{"items":[` + need + `]}`})
+	var pending []func()
+	old := scheduleRecheck
+	scheduleRecheck = func(_ plugin.Host, f func()) { pending = append(pending, f) }
+	defer func() { scheduleRecheck = old }()
+	s := New(f.deps())
+	s.step = 1
+	s.Probe(h)
+	if len(pending) != 1 {
+		t.Fatalf("向导里缺权限应排重测：%d", len(pending))
+	}
+	h.At = h.At.Add(accessibilityWait - time.Second)
+	next := pending[0]
+	pending = nil
+	next()
+	if len(pending) != 1 {
+		t.Fatalf("还没到时限应接着重测：%d", len(pending))
+	}
+	h.At = h.At.Add(2 * time.Second)
+	next = pending[0]
+	pending = nil
+	next()
+	if len(pending) != 0 {
+		t.Fatalf("过了时限不该再排重测：%d", len(pending))
+	}
+	// 点了「打开系统设置」再给一段
+	s.axAskedAt = h.Now()
+	s.Probe(h)
+	if len(pending) != 1 {
+		t.Fatalf("点了按钮后应重新开始重测：%d", len(pending))
+	}
+}

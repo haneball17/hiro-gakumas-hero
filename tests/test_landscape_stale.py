@@ -93,7 +93,10 @@ def test_enter_without_automation_stops_with_reason(monkeypatch):
     monkeypatch.setattr(mac_access, "trusted", lambda: True)
 
     def denied(pid, items):
-        landscape._LAST_ERR = "execution error: Not authorized to send Apple events to System Events. (-1743)"
+        # monkeypatch 设：测试结束恢复原值，不把 -1743 留给后面的测试（CodeRabbit #244）
+        monkeypatch.setattr(
+            landscape, "_LAST_ERR", "execution error: Not authorized to send Apple events to System Events. (-1743)"
+        )
         return False
 
     monkeypatch.setattr(landscape, "_click_menu", denied)

@@ -162,7 +162,8 @@ type S struct {
 	modelOK      bool
 	// axAskedAt 是点「打开系统设置」（申请辅助功能权限）的时间，之后一段时间内自动重测（N101）
 	axAskedAt time.Time
-	axRecheck bool // 已排了一次缺权限的重测（不叠）
+	axSince   time.Time // 第一次发现缺辅助功能权限的时间：向导里的自动重测从这时起最多等 accessibilityWait
+	axRecheck bool      // 已排了一次缺权限的重测（不叠）
 	// relaunchErr 是「以管理员身份重新打开」没成的原因（取消了「是否允许」等）
 	relaunchErr string
 	// stepLoaded / savedStep：向导步数从设置里读过一次；上次存下的步数（变了才存）
@@ -278,9 +279,18 @@ func (s *S) Probe(h plugin.Host) {
 				}
 			}
 			s.deviceOK = &ok
-			inWizard := s.step == 1 && !s.d.Settings().WizardDone
+			it, has := s.doctor["platform"]
+			need := has && it.NeedAccessibility
+			if !need {
+				s.axSince = time.Time{}
+			} else if s.axSince.IsZero() {
+				s.axSince = h.Now()
+			}
+			// 向导停在「连接游戏」也只自动重测 accessibilityWait（CodeRabbit #244：原来没上限，一直每 3 秒起进程连游戏）；
+			// 之后点「打开系统设置」会再给一段
+			inWizard := s.step == 1 && !s.d.Settings().WizardDone && h.Now().Sub(s.axSince) < accessibilityWait
 			asked := !s.axAskedAt.IsZero() && h.Now().Sub(s.axAskedAt) < accessibilityWait
-			if it, has := s.doctor["platform"]; has && it.NeedAccessibility && (inWizard || asked) && !s.axRecheck {
+			if need && (inWizard || asked) && !s.axRecheck {
 				// N101：等用户在系统设置里打开「辅助功能」，开好后自动连上、向导自己往下走（不用再点「检测连接」）。
 				// axRecheck：已经排了一次就不再排（手动「检测连接」等别的入口不会叠出第二条重测链）
 				s.axRecheck = true
