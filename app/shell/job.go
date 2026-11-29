@@ -315,7 +315,8 @@ func failedAtRental(reason string, events []plugin.JobEvent) bool {
 func isRentalFailureReason(reason string) bool {
 	return strings.Contains(reason, "未找到可用支援卡") ||
 		strings.Contains(reason, "租借格未选中目标卡") ||
-		strings.Contains(reason, "租借格挑不到合适的卡")
+		strings.Contains(reason, "租借格挑不到合适的卡") ||
+		strings.Contains(reason, "租借卡都和培育方案不一致") // 连续几张プラン不一致（rental reason=mismatch，#228 review）：也可重试
 }
 
 // retryHelps：开局前准备这几种停法照原样重试也没用，不提示重试（#194 review）——2 没有方案、4 编成位都满了（要玩家说覆盖哪一号）、

@@ -808,3 +808,13 @@ func toStrings(v any) []string {
 	}
 	return nil
 }
+
+// #228 review：连续几张租借卡都和方案不一致（プラン不一致）也算租借格失败，可以重试。
+func TestRentalMismatchReasonIsRetryable(t *testing.T) {
+	if !isRentalFailureReason("支援卡编成 7 连续 3 张租借卡都和培育方案不一致（プラン不一致），未消耗体力已停下，可重试") {
+		t.Error("プラン不一致的停下原因应能重试")
+	}
+	if isRentalFailureReason("回首页超时") {
+		t.Error("别的原因不算租借失败")
+	}
+}
