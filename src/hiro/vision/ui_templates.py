@@ -22,7 +22,17 @@ from hiro.vision.ocr import Box, Point
 
 import numpy as np
 
-PACK = Path(__file__).resolve().parents[3] / "assets" / "pack" / "ui"
+
+def _pack_ui() -> Path:
+    """界面模板目录 <素材包>/ui。G3（11-29 Windows rc.14）：分离式发布在 Windows 上没有 src/assets/pack，只有指针文件，
+    原来写死路径 → FileNotFoundError templates.json，第一次扫描就停。和 PublicAssetSource 用同一个查找。"""
+    from hiro.defaults.assets import repo_pack_dir
+
+    pack = repo_pack_dir()
+    return (pack if pack is not None else Path(__file__).resolve().parents[3] / "assets" / "pack") / "ui"
+
+
+PACK = _pack_ui()
 SIZE = (720, 1280)  # 模板和坐标的基准分辨率（宽, 高）
 
 

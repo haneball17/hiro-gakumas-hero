@@ -33,6 +33,22 @@ def _env_dir(name: str, default: str) -> Path:
     return Path(os.environ.get(name) or default)
 
 
+def repo_pack_dir(repo_root: Path | None = None) -> Path | None:
+    """随程序的识别素材包目录：源码里的 assets/pack；分离式发布（hiro-src + HIRO_HOME/shared/assets-pack/<hash12>）时
+    源码目录里只有指针文件 .hiro-assets-pack（Mac 另有符号链接，Windows 普通权限建不了，只有指针）。都没有返回 None。
+    不看 HIRO_BUNDLED_ASSETS：界面模板等程序自己的素材任何时候都要用。"""
+    root = repo_root or Path(__file__).resolve().parents[3]
+    p = root / "assets" / "pack"
+    if p.is_dir():
+        return p
+    ptr = root / ".hiro-assets-pack"
+    if ptr.is_file():
+        target = Path(ptr.read_text(encoding="utf-8").strip())
+        if target.is_dir():
+            return target
+    return None
+
+
 class PublicAssetSource:
     def __init__(
         self,
@@ -53,17 +69,7 @@ class PublicAssetSource:
         if raw:
             p = Path(raw)
             return p if p.is_dir() else None
-        repo_root = Path(__file__).resolve().parents[3]
-        p = repo_root / "assets" / "pack"
-        if p.is_dir():
-            return p
-        # 分离式发布（hiro-src + HIRO_HOME/shared/assets-pack/<hash12>）：源码目录里写有指针文件 .hiro-assets-pack
-        ptr = repo_root / ".hiro-assets-pack"
-        if ptr.is_file():
-            target = Path(ptr.read_text(encoding="utf-8").strip())
-            if target.is_dir():
-                return target
-        return None
+        return repo_pack_dir()
 
     def _roots(self) -> list[Path]:
         """自建目录在前、随仓库素材包在后。"""

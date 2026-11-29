@@ -189,3 +189,25 @@ def test_bench_cache_cleanup_removes_old_models_and_masters(tmp_path, monkeypatc
     cur_m.mkdir()
     A._cleanup_old_uinet_masters(cur_m.name)
     assert not old_m.exists() and cur_m.is_dir()
+
+
+def test_repo_pack_dir_follows_pointer_when_no_assets_dir(tmp_path):
+    """G3（11-29 Windows rc.14）：分离式发布在 Windows 上没有 src/assets/pack，只有指针文件 .hiro-assets-pack。"""
+    from hiro.defaults.assets import repo_pack_dir
+
+    root, shared = tmp_path / "src", tmp_path / "shared" / "assets-pack" / "abc123"
+    (shared / "ui").mkdir(parents=True)
+    root.mkdir()
+    assert repo_pack_dir(root) is None
+    (root / ".hiro-assets-pack").write_text(str(shared) + "\n", encoding="utf-8")
+    assert repo_pack_dir(root) == shared
+    (root / "assets" / "pack").mkdir(parents=True)  # 源码里自带（整仓归档 / Mac 符号链接）时优先用它
+    assert repo_pack_dir(root) == root / "assets" / "pack"
+
+
+def test_ui_templates_pack_uses_shared_resolver(tmp_path, monkeypatch):
+    from hiro.defaults import assets as da
+    from hiro.vision import ui_templates as ut
+
+    monkeypatch.setattr(da, "repo_pack_dir", lambda repo_root=None: tmp_path / "pack")
+    assert ut._pack_ui() == tmp_path / "pack" / "ui"
