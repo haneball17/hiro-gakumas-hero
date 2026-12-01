@@ -44,6 +44,14 @@ class ObservationExamStateSource:
     def previews(self, state):
         return self.inner.previews(state)
 
+    def prepare_frame(self, frame):
+        fn = getattr(self.inner, "prepare_frame", None)
+        return fn(frame) if callable(fn) else None
+
+    @property
+    def last_r2_resolution(self):
+        return getattr(self.inner, "last_r2_resolution", None)
+
     def end(self, result) -> None:
         self.inner.end(result)
 
