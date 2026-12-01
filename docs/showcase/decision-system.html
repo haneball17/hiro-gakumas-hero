@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<!-- show-me: slug=decision-system | topic=游戏决策模块 | updated=2026-12-01 | facts=docs/hif-playbook.md;src/hiro/brain/deciders.py;src/hiro/defaults/advisor.py;src/hiro/search/advisor.py;src/hiro/produce/hif.py;src/hiro/exec/exam.py;src/hiro/contracts/decision.py;src/hiro/contracts/action.py;src/hiro/state/memory_priority.py;src/hiro/brain/flows.py;src/hiro/brain/guides.py;src/hiro/brain/idol_know.py;app/plugins/settings/settings.go | summary=培育选卡与资源取舍、考试出牌、Decision交接、六种效果与四套流派表及设置 -->
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>数字小广怎么做决定</title>
+<style>
+:root{color-scheme:light;--paper:#f7f8f5;--ink:#1b2d29;--muted:#475d56;--line:#cddbd3;--panel:#fff;--green:#174e3e;--soft:#e4f1e8;--warm:#f5ecd9}
+*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.7 "Segoe UI","Microsoft YaHei",sans-serif}
+.wrap{width:min(1080px,calc(100% - 36px));margin:auto}.top{border-bottom:1px solid var(--line)}.top .wrap{display:flex;gap:14px 24px;align-items:center;justify-content:space-between;flex-wrap:wrap;padding:13px 0}.top a{font-size:.88rem;font-weight:700}nav{display:flex;gap:18px;flex-wrap:wrap}
+a{color:var(--green);text-underline-offset:.2em}h1,h2,h3,p{margin-top:0}h1{font-size:clamp(2.1rem,5.7vw,4.3rem);line-height:1.12;margin-bottom:18px;letter-spacing:-.045em}h2{font-size:clamp(1.45rem,3.4vw,2.1rem);line-height:1.28;margin-bottom:10px}h3{font-size:1.08rem;margin-bottom:7px}p{margin-bottom:12px}.hero{padding:clamp(35px,7vw,77px) 0 22px}.hero p{max-width:58ch;font-size:1.12rem;color:var(--muted)}
+.flow,.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}.flow{list-style:none;margin:22px 0 0;padding:0}.flow li,.candidate{padding:14px 16px;border:1px solid var(--line);border-radius:10px;background:var(--panel)}.flow li:last-child{background:var(--soft)}.flow small{display:block;color:var(--muted)}
+section{margin:24px 0;padding:clamp(18px,3.5vw,34px);border:1px solid var(--line);border-radius:17px;background:var(--panel);scroll-margin-top:12px}.intro,.note{color:var(--muted)}.note{font-size:.88rem}.controls{display:flex;gap:8px;flex-wrap:wrap;margin:17px 0 13px}button{font:inherit;font-weight:700;padding:8px 14px;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--green);cursor:pointer}button[aria-pressed=true]{background:var(--green);color:white;border-color:var(--green)}:focus-visible{outline:3px solid #ad6519;outline-offset:3px}.candidate{background:var(--paper)}.candidate strong{display:block}.candidate small{color:var(--muted)}.candidate.marked{background:var(--soft);border-color:#69a18c}
+.feedback{padding:14px 16px;margin:14px 0;background:var(--soft);border-left:4px solid var(--green);border-radius:0 8px 8px 0}.feedback p:last-child,details p:last-child{margin-bottom:0}details{margin-top:14px;padding:12px 0 0;border-top:1px solid var(--line)}summary{cursor:pointer;font-weight:700;color:var(--green)}details p{margin-top:9px}.links{font-size:.86rem;color:var(--muted);margin-top:10px}.code{background:#17352c;color:#e9f6ed;border-radius:10px;padding:13px 16px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.55}code,pre{font-family:Consolas,monospace}footer{padding:12px 0 34px;color:var(--muted)}[hidden]{display:none!important}
+@media(max-width:650px){.flow,.grid{grid-template-columns:1fr}.top .wrap{justify-content:flex-start}.candidate{padding:9px 13px}}
+.subhead{margin-top:24px}.table-wrap{overflow-x:auto}table{width:100%;border-collapse:collapse;text-align:left;margin:10px 0 18px}th,td{padding:9px 12px;border-bottom:1px solid var(--line);vertical-align:top}th{background:var(--paper)}td:first-child{font-weight:600}.label{font-weight:700;color:var(--green)}.steps li{margin-bottom:8px}.feedback ul{margin-bottom:2px}.feedback li+li{margin-top:5px}td code{overflow-wrap:anywhere}
+</style>
+</head>
+<body>
+<header class="top"><div class="wrap"><a href="project-overview.html">数字小广 · 项目总览</a><nav aria-label="本页"><a href="#styles">流派和设置</a><a href="#produce">培育决策</a><a href="#exam">考试出牌</a><a href="#handoff">决策交接</a></nav></div></header>
+<main class="wrap">
+<div class="hero">
+<h1>数字小广怎么做决定</h1>
+<p>好印象牌在干劲牌组里可能占抽牌位置，换成好印象偶像却能成为核心。项目先从偶像卡识别流派，再分别处理整局的培育取舍和考试里的单步出牌，最后通过 <code>Decision</code> 把动作交给执行器。</p>
+<ol class="flow" aria-label="两路决策汇入同一契约">
+<li><b>培育 · 决定往牌组里加什么</b><small>页面、已有牌组、候选奖励</small></li>
+<li><b>考试 · 决定眼下打什么</b><small>手牌、剩余回合、体力、合法动作</small></li>
+<li><b>交接 · 把动作交给执行器</b><small>动作、理由、来源，执行后另记结果</small></li>
+</ol>
+</div>
+<section id="styles">
+<h2>每个流派有单独设置吗？</h2>
+<p><b>有按流派区分的内置策略，玩家选的是偶像卡。桌面端提供按模式和场次控制的开关。</b> 当前源码识别六种主效果，内置的回忆与卡牌优先级共用四套表。攻略包的匹配比这四套表更细，还能区分好调与集中、强气与全力，并细到具体偶像卡。</p>
+<p>例如把「好印象 → 得分」的卡拿给好印象偶像，已有状态越高就越有机会得分。给干劲偶像时，若没在积累好印象，同一张卡往往拖慢核心。程序从所选偶像卡的主数据 <code>examEffectType</code> 得到这个区别。</p>
+<div data-demo>
+<div class="controls" role="group" aria-label="查看流派机制">
+<button type="button" aria-pressed="true" data-case="motivation">干劲</button>
+<button type="button" aria-pressed="false" data-case="impression">好印象</button>
+<button type="button" aria-pressed="false" data-case="good">好调</button>
+<button type="button" aria-pressed="false" data-case="focus">集中</button>
+<button type="button" aria-pressed="false" data-case="stance">强气</button>
+<button type="button" aria-pressed="false" data-case="power">全力</button>
+</div>
+<div aria-live="polite">
+<div class="feedback" data-result="motivation"><b>ロジック · やる気 · yaruki</b><p>干劲放大之后每次获得的元气。拿到 10 干劲后，普通的「元气 +3」示意可变成 +13。培育时看元气来源、再动和终结手段能否接上，考试时比较现在兑现与保留元气的后续收益。Campus 広还有用半血阈值触发的固有机制。</p></div>
+<div class="feedback" data-result="impression" hidden><b>ロジック · 好印象 · review_smile</b><p>好印象在回合结束结算得分，也能给按好印象比例得分的卡提供底数。较早叠起来可以多结算几轮。循环件示例有「オトメゴコロ」「ラブリーウインク」「みんな大好き」。如果计划用需要眠气的「キセキの魔法」收尾，删卡时要提前留够。</p></div>
+<div class="feedback" data-result="good" hidden><b>センス · 好調 · sense_spotlight</b><p>好调看当前覆盖和剩余持续时间。培育时找能衔接好调与得分的组件，考试时要看主要输出回合能否吃到加成。内置优先表与集中共用，拿手效果与冲突检查仍分开。</p></div>
+<div class="feedback" data-result="focus" hidden><b>センス · 集中 · sense_spotlight</b><p>集中是可累加的数值，先建立集中，再让后续得分行动吃到收益。内置示例循环件与好调共用，例如「存在感」「シュプレヒコール」「脚光」。仅凭共用表，仍不能判断一张主要依赖好调的牌就适合这张偶像卡。</p></div>
+<div class="feedback" data-result="stance" hidden><b>アノマリー · 強気 · anomaly_tsuyoki</b><p>看当前指针和换指针后的收益。比如离开温存系可以触发再动等效果，进强气以后要把输出机会与体力成本合起来看。优先表偏向热意与指针衔接，示例循环件有「巻き返し」「オーバードライブ」。</p></div>
+<div class="feedback" data-result="power" hidden><b>アノマリー · 全力 · 借用 anomaly_tsuyoki</b><p>全力值达到 10 后，通常在下一回合开始消耗 10 进入全力。眼下积满和这回合进入是两件事，因此要数还剩几次起手。项目能为全力列出自己的循环件，例如「輝け！」「羽ばたけ！」，但优先级暂借强气表，细到单张卡时可能不准。</p></div>
+</div>
+</div>
+<h3 class="subhead">在哪儿设置，改动会影响哪一步</h3>
+<div class="table-wrap"><table>
+<thead><tr><th scope="col">使用场景</th><th scope="col">控制方式</th><th scope="col">实际作用</th></tr></thead>
+<tbody>
+<tr><td>初 / N.I.A</td><td>开局选具体偶像卡，流派规则默认接入选卡。</td><td>按牌组循环组件、拿手效果和卡表筛候选。有匹配攻略时补充；包或条目缺失时用内置规则。</td></tr>
+<tr><td>H.I.F 培育</td><td>初星助手 → 设置 → 培育 → H.I.F →「启用全偶像攻略包（按对应流派策略选卡）」。底层入口可用 <code>HIRO_HIF_GUIDES=1</code>，缺省关闭。</td><td>已识别、且内置流派键不为 <code>yaruki</code> 的卡，会按对应流派处理选卡、删卡、换卡及强化等。关闭时，相关决策沿用原来的干劲规则。</td></tr>
+<tr><td>Campus 広</td><td>默认用内置手写表。H.I.F 若要读迁移后的攻略条目，还需要 <code>HIRO_GUIDES_HIRO=1</code> 及匹配条目。</td><td>主要是换策略资料来源。单开「全偶像攻略包」不会把干劲路线改成其他流派。</td></tr>
+<tr><td>考试出牌</td><td>桌面「开局」页按场次配置快速或搜索出牌。底层可指定 <code>HIRO_EXAM_ADVISOR</code>。</td><td>改变用什么方法选动作。进考试时，实际牌组、P 道具、状态与关卡配置仍决定有哪些打法。</td></tr>
+</tbody></table></div>
+<details><summary>同一个流派的两张偶像卡会用一样的策略吗？</summary><p>会共享流派基础表，但攻略条目可以限定模式、难度、プラン、流派和偶像卡，也可以按牌组等条件筛选。匹配后先看依据级别，同级再优先用更具体的条目。同一张技能卡若同时被推荐和避开，合并时取排序在前的条目。固有技能与 P 道具也会让实际考试打法分开。</p><p>缺主数据时，流派或卡片识别可能失败；有识别但无适用攻略时，仍可能有内置流派策略可用。<code>HIRO_GUIDES=0</code> 会全局关闭攻略条目查询。</p><p class="links"><a href="../../src/hiro/state/memory_priority.py">四套优先表与效果映射</a> · <a href="../../src/hiro/brain/flows.py">循环件、冲突规则</a> · <a href="../../src/hiro/brain/guides.py">六种攻略匹配与合并</a> · <a href="../../src/hiro/brain/idol_know.py">H.I.F 分支条件</a> · <a href="../../app/plugins/settings/settings.go">桌面开关</a> · <a href="../../vendor/gakumas-player/gakumas_exam/exam.py">考试效果模拟</a></p></details>
+</section>
+<section id="produce" data-demo>
+<h2>培育选卡看牌组缺什么</h2>
+<p class="intro">拿到技能卡奖励时，每多拿一张卡都可能影响以后抽到核心牌的机会。切换当前牌组，看看同一批候选为什么会换优先级。</p>
+<div class="controls" role="group" aria-label="选择演示牌组">
+<button type="button" aria-pressed="true" data-case="draw">核心齐了，缺过牌</button>
+<button type="button" aria-pressed="false" data-case="finish">过牌够了，缺终结</button>
+</div>
+<div class="grid">
+<div class="candidate marked" data-option="draw"><strong>抽牌／再动</strong><small>更容易接到核心，继续出牌</small></div>
+<div class="candidate" data-option="finish"><strong>终结牌</strong><small>利用攒下的状态集中得分</small></div>
+<div class="candidate"><strong>过渡牌</strong><small>当下好用，也会占未来的抽牌位置</small></div>
+</div>
+<div aria-live="polite">
+<div class="feedback" data-result="draw"><b>这副牌组先补过牌</b><p>已有终结手段，常见问题是来不及摸到它。补抽牌或再动，能让现有组件更常接起来。</p></div>
+<div class="feedback" data-result="finish" hidden><b>这副牌组更需要终结手段</b><p>循环已经能稳定运转，继续加同类组件的收益有限。题设中的终结牌能把攒下的资源变成分数。</p></div>
+</div>
+<p class="note">示意候选按功能命名。实际优先级还会看流派、卡片和当前阶段。</p>
+<h3 class="subhead">从一张卡到整局资源取舍</h3>
+<div class="table-wrap"><table>
+<thead><tr><th scope="col">场景</th><th scope="col">需要一起看</th><th scope="col">为什么可能换答案</th></tr></thead>
+<tbody>
+<tr><td>选训练</td><td>体力、三项属性、SP、下一场是否容易过线</td><td>平稳时可以接受更高的收益目标。体力或短板吃紧时，下一场过线比理论最高增长更实际。</td></tr>
+<tr><td>删卡／换卡</td><td>流派冲突、循环所需张数、固有卡和保护名单</td><td>清掉会重复抽到的弱卡能提高摸到核心的机会。好印象收尾若需要眠气，同一张负面卡也可能暂时要留。换卡还同时要看「换入哪张」和「换出哪张」。</td></tr>
+<tr><td>相談／本战轮间</td><td>P 点、体力、货架、饮料槽，以及下一轮的打法</td><td>如果 R1 花完体力，进 R2 前回复可能比多买一张牌更有价值。模拟可用时，部分轮间选择会比较对下一轮预期分的影响。读不清体力和 P 点时，决策可能直接结束轮间。</td></tr>
+<tr><td>饮料</td><td>这一场的用途、可接的手牌、后面还有几场</td><td>抽牌饮料在核心没到手且还有行动时更有用。一次性爆发饮料要看能否接上收益，不能只按稀有度拿。</td></tr>
+</tbody></table></div>
+<details><summary>代码怎么走</summary><p><code>ProduceDeciders.decide(page, state)</code> 按页面分派。选卡读牌组和当页候选，按具体规则评估。培育的部分决策点会用模拟辅助，拿不准且启用 LLM 时可请它在候选中选，输出无效再按规则兜底。</p><p class="links"><a href="../../src/hiro/brain/deciders.py">培育决策器</a> · <a href="../hif-playbook.md#选卡card-pick">H.I.F 打法</a></p></details>
+</section>
+<section id="exam" data-demo>
+<h2>考试出牌要算余下的回合</h2>
+<p class="intro">这个干劲流示例已经攒了元气（元気）。现在有一张一次性终结牌，打出会清空元气。假设两张牌都可用，末回合也有合适的倍率。</p>
+<div class="controls" role="group" aria-label="选择剩余回合">
+<button type="button" aria-pressed="true" data-case="build">还剩 3 回合</button>
+<button type="button" aria-pressed="false" data-case="burst">最后 1 回合</button>
+</div>
+<div class="grid">
+<div class="candidate marked" data-option="build"><strong>继续铺垫</strong><small>保住元气，留给之后的持续得分</small></div>
+<div class="candidate" data-option="burst"><strong>打终结牌</strong><small>清空元气，把收益兑现到本回合</small></div>
+<div class="candidate"><strong>结束回合</strong><small>有可用行动时，主动跳过可回 2 体力</small></div>
+</div>
+<div aria-live="polite">
+<div class="feedback" data-result="build"><b>先保元气</b><p>现在清空，之后依赖元气的持续得分也会被削弱。还有时间铺垫，先把终结牌留给更合适的时机。</p></div>
+<div class="feedback" data-result="burst" hidden><b>在本回合兑现元气</b><p>题设下已没有后续回合，清空元气的机会成本变小。若这张牌在当前合法动作里得分最高，就打出去。</p></div>
+</div>
+<p class="note">示例固定其余条件，解释规则取舍。实际还要看体力、行动数、倍率和本手能接的牌。</p>
+<h3 class="subhead">每一步实际在比较什么</h3>
+<ol class="steps">
+<li><b>当前能做什么。</b> 先根据手牌、行动数、费用、饮料和禁止项建立合法动作。面板得分最高的卡若付不起，当前就不能选。</li>
+<li><b>这一步之后还能做什么。</b> 这回合若只有一次出牌机会，直接得分与先抽牌的价值不同。如果先打再动或喝加行动饮料后能接核心，先铺垫也可能让本回合多得分。</li>
+<li><b>这一手会改变多少最后得分。</b> 即时分、剩余回合能触发几次、后面的倍率和体力一起看。打一张牌会清空什么，和现在能赚多少同样要算。</li>
+<li><b>画面能不能支持深算。</b> 搜索前要核对手牌和合法动作。后续抽牌顺序未知时，模拟多个可能的牌序，再比较这些模拟推荐的第一手动作。</li>
+</ol>
+<details><summary>规则、LLM 和搜索怎么分工</summary><p><code>RuleLLMAdvisor</code> 用规则处理明确局面，可让 LLM 参考局面或预演来选，并校验合法动作。H.I.F 本战默认的 <code>SearchAdvisor</code> 会先核对模拟局面与画面，再由 Rust 对多个采样世界搜索。搜不了就退到 Bench，必要时再用规则。</p><p class="links"><a href="../../src/hiro/defaults/advisor.py">规则与 LLM</a> · <a href="../../src/hiro/search/advisor.py">本战搜索</a> · <a href="../hif-playbook.md#出牌play-cards">H.I.F 出牌手册</a></p></details>
+</section>
+<section id="handoff" data-demo>
+<h2>一份 Decision 怎么变成游戏里的动作</h2>
+<p class="intro">沿用上一节的末回合例子。假设终结牌在画面第 2 格，对应程序槽位 <code>1</code>。</p>
+<div class="controls" role="group" aria-label="查看交接步骤">
+<button type="button" aria-pressed="true" data-case="input">局面给什么</button>
+<button type="button" aria-pressed="false" data-case="decision">策略交什么</button>
+<button type="button" aria-pressed="false" data-case="execute">执行记什么</button>
+</div>
+<div aria-live="polite">
+<div class="feedback" data-result="input"><b>决策器收到局面和合法动作</b><p>比如剩 1 回合，终结牌可打。考试入口还会传本场记忆和可用的模拟预演。</p></div>
+<div class="feedback" data-result="decision" hidden><b>决策器交回动作、理由和来源</b>
+<pre class="code">Decision(
+  action=Action.play_card(1),
+  reason="末回合，按当前倍率兑现元气",
+  source="rule"
+)</pre><p>这是规则决策的示意。契约还允许记录候选、置信度和警告。</p></div>
+<div class="feedback" data-result="execute" hidden><b>执行器定位、检查并记录实机结果</b><p>执行侧把逻辑槽位对应到当前画面，需要时按卡 ID 映射。若找不到目标，可以记录原因并禁用该动作。对局 trace 可分别查看决策和执行结果。</p></div>
+</div>
+<p class="note">培育也用同一结构。比如奖励选第 2 格可表达为 <code>Action.activate_effect(1)</code>，由选卡处理器核对并完成领取。</p>
+<h3 class="subhead">复盘时从哪条记录查起</h3>
+<div class="table-wrap"><table>
+<thead><tr><th scope="col">现象</th><th scope="col">先看什么</th><th scope="col">能判断什么</th></tr></thead>
+<tbody>
+<tr><td>选了不像本流派的卡</td><td>偶像卡 ID、当前模式、牌组与候选，再看 <code>reason</code>、<code>source</code></td><td>能区分走了哪条策略路径、看到了哪些牌、为何选它。<code>candidates</code> 在有提供时可用来比较其他选择。</td></tr>
+<tr><td>策略说打了，游戏画面没变化</td><td>决策里的 <code>action</code>，点击前后的截图与执行结果</td><td>先确认动作是否定位到画面槽位，再看是否完成点击、是否有弹窗或没生效。决定出牌和成功出牌分别记账。</td></tr>
+<tr><td>这一步为什么没有搜索</td><td>决策来源、理由、警告和搜索日志</td><td>能追查该场的算法设置、引擎是否有对齐局面，以及这一步为何走回退路径。</td></tr>
+</tbody></table></div>
+<p class="links"><a href="../../src/hiro/contracts/decision.py">Decision 字段</a> · <a href="../../src/hiro/contracts/action.py">Action 动作定义</a> · <a href="../../src/hiro/exec/exam.py">考试执行</a> · <a href="../../src/hiro/produce/hif.py">培育执行</a></p>
+</section>
+<footer>从“看到了什么”接到“下一步怎么选”：<a href="game-state.html">游戏状态怎么读</a></footer>
+</main>
+<script>
+for (const demo of document.querySelectorAll('[data-demo]')) {
+  const buttons = [...demo.querySelectorAll('[data-case]')];
+  const results = [...demo.querySelectorAll('[data-result]')];
+  const options = [...demo.querySelectorAll('[data-option]')];
+  for (const button of buttons) {
+    button.addEventListener('click', () => {
+      const selected = button.dataset.case;
+      for (const item of buttons) item.setAttribute('aria-pressed', String(item === button));
+      for (const item of results) item.hidden = item.dataset.result !== selected;
+      for (const item of options) item.classList.toggle('marked', item.dataset.option === selected);
+    });
+  }
+}
+</script>
+</body>
+</html>

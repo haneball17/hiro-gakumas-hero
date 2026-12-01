@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<!-- show-me: slug=dmm-control | topic=DMM 窗口操控 | updated=2026-12-01 | facts=src/hiro/devices/dmm_win32.py;src/hiro/devices/base.py;src/hiro/devices/desktop.py;src/hiro/devices/win_window.py;src/hiro/runtime/play.py;src/hiro/runtime/guard.py;scripts/play.ps1 | summary=选后端、后台截图、坐标映射、点击滑动和故障恢复 -->
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DMM 窗口操控 · 数字小广</title>
+<style>
+  :root { color-scheme: light; --ink:#231e36; --muted:#554d65; --paper:#f6f3f9; --white:#fff; --line:#ded5e9; --purple:#563688; --lavender:#efe8fa; --green:#005d53; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--paper); color:var(--ink); font:16px/1.7 system-ui,"Microsoft YaHei UI",sans-serif; }
+  a { color:var(--purple); text-underline-offset:4px; }
+  button, input { accent-color:var(--purple); }
+  :focus-visible { outline:3px solid var(--green); outline-offset:4px; }
+  code { font:0.88em Consolas,monospace; overflow-wrap:anywhere; }
+  header { border-bottom:1px solid var(--line); background:var(--white); }
+  .wrap { width:min(1120px,100%); margin:auto; padding-inline:28px; }
+  header .wrap { min-height:57px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px 24px; }
+  header a { font-weight:650; }
+  nav { display:flex; flex-wrap:wrap; gap:18px; }
+  main { padding-block:36px 55px; }
+  h1,h2,h3,p { margin:0; }
+  h1 { font-size:clamp(36px,6vw,65px); line-height:1.1; letter-spacing:-0.045em; }
+  h2 { font-size:27px; line-height:1.25; margin-bottom:12px; }
+  h3 { font-size:18px; line-height:1.35; margin-bottom:8px; }
+  p + p { margin-top:9px; }
+  .lede { color:var(--muted); font-size:18px; max-width:64ch; margin-top:14px; }
+  section { margin-top:32px; }
+  .lanes { display:grid; grid-template-columns:repeat(3,1fr); gap:12px; margin-top:23px; }
+  .card { padding:17px 19px; border:1px solid var(--line); border-radius:14px; background:var(--white); }
+  .card p,.sub { color:var(--muted); }
+  .demo { display:grid; grid-template-columns:minmax(0,1.5fr) minmax(270px,1fr); border:1px solid var(--line); border-radius:18px; overflow:hidden; background:var(--white); }
+  .demo-view { padding:19px; background:#291e3c; color:#fff; }
+  .canvas { position:relative; height:274px; overflow:hidden; border:1px solid #655777; background:#322545; border-radius:10px; }
+  .window { position:absolute; width:104px; height:184px; top:42px; left:14%; border:1px solid #d8c9f0; border-radius:10px; background:#534368; transition:transform 210ms ease; }
+  .window-title { padding:3px 8px; border-bottom:1px solid #9685b1; font:12px/1.6 Consolas,monospace; background:#4b3864; border-radius:9px 9px 0 0; }
+  .target { position:absolute; inset:88px auto auto 36px; width:32px; height:32px; border:2px solid #ffc985; border-radius:50%; box-shadow:0 0 0 4px #ffc98532; }
+  .target::before,.target::after { content:""; position:absolute; inset:13px 5px; background:#ffc985; }
+  .target::after { transform:rotate(90deg); }
+  .cursor { position:absolute; top:124px; left:70%; z-index:1; pointer-events:none; }
+  .cursor svg { display:block; }
+  .ghost { opacity:.28; border-style:dashed; background:transparent; }
+  .legend { display:flex; gap:18px; flex-wrap:wrap; font-size:13px; margin-top:9px; }
+  .legend span::before { content:""; display:inline-block; width:9px; height:9px; border-radius:100%; margin-right:6px; background:#ffc985; }
+  .legend span + span::before { background:#b6ffe6; }
+  .demo-copy { padding:18px 21px; }
+  .actions { display:flex; gap:7px; flex-wrap:wrap; margin-bottom:12px; }
+  button { min-height:36px; padding:5px 9px; border:1px solid #c9b8dc; background:var(--white); color:var(--purple); border-radius:8px; font:inherit; font-size:14px; cursor:pointer; }
+  button[aria-pressed="true"] { background:var(--purple); color:white; border-color:var(--purple); }
+  .control { display:grid; gap:4px; font-size:14px; margin:11px 0 14px; }
+  input { width:100%; }
+  .numbers { min-height:3.4em; font:13px/1.6 Consolas,"Microsoft YaHei UI",monospace; color:var(--green); margin-top:10px; }
+  .sequence { padding-left:23px; margin:0; color:var(--muted); }
+  .sequence li { padding-left:4px; margin:4px 0; }
+  .pair { display:grid; grid-template-columns:repeat(2,1fr); gap:12px; }
+  .sub { margin-bottom:12px; }
+  .tags { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:10px; }
+  .tags code { display:inline-block; background:var(--lavender); color:var(--purple); border-radius:5px; padding:1px 6px; }
+  dl { display:grid; grid-template-columns: minmax(125px, 185px) 1fr; margin:0; }
+  dt,dd { margin:0; padding:12px 0; border-top:1px solid var(--line); }
+  dt { padding-right:14px; font-weight:650; }
+  dd { color:var(--muted); }
+  footer { margin-top:29px; padding-top:15px; border-top:1px solid var(--line); color:var(--muted); font-size:14px; }
+  .links { display:flex; gap:7px 19px; flex-wrap:wrap; margin-top:7px; }
+  @media (max-width:760px) { .wrap { padding-inline:16px; } .demo { grid-template-columns:1fr; } .lanes,.pair { grid-template-columns:1fr; } }
+  @media (max-width:450px) { dl { display:block; } dt { padding-bottom:0; } dd { border:0; padding-top:3px; } }
+  @media (prefers-reduced-motion:reduce) { .window { transition:none; } }
+</style>
+</head>
+<body>
+<header><div class="wrap">
+  <a href="project-overview.html">数字小广 · 项目总览</a>
+  <nav aria-label="本页"><a href="#input">点击和滑动</a><a href="#capture">截图和坐标</a><a href="#startup">启动和故障</a></nav>
+</div></header>
+<main class="wrap">
+  <h1>DMM 窗口怎么操控</h1>
+  <p class="lede">项目通过 Python <code>ctypes</code> 调用 Win32。截图读取游戏客户区。点击时读取真实光标，把游戏窗口的目标点挪到光标下，再给游戏窗口发鼠标消息。</p>
+  <div class="lanes" aria-label="运行链路">
+    <article class="card"><h3>① 选设备</h3><p><code>open_device()</code> 选择 <code>DmmWin32Device</code>。Windows 上 <code>auto</code> 也选 DMM。</p></article>
+    <article class="card"><h3>② 读画面</h3><p><code>PrintWindow</code> → 原生 BGR → <code>LogicalScreen</code> → OCR / 页面识别。</p></article>
+    <article class="card"><h3>③ 执行动作</h3><p>运行时的 <code>GuardedDevice.tap()</code> 检查危险点击，再由 DMM 后端换算坐标、移动窗口并投递消息。</p></article>
+  </div>
+
+  <section id="input">
+    <h2>光标与窗口怎样对齐</h2>
+    <div class="demo">
+      <div class="demo-view">
+        <div class="canvas" id="canvas" role="img" aria-label="点击对齐示意图">
+          <div class="window ghost" aria-hidden="true"></div>
+          <div class="window" id="game" aria-hidden="true"><div class="window-title">gakumas</div><div class="target" id="target"></div></div>
+          <div class="cursor" id="cursor" aria-hidden="true"><svg width="23" height="28" viewBox="0 0 23 28"><path d="M1 1v21l6-5 4 9 4-2-4-9h8Z" fill="#b6ffe6" stroke="#21333c" stroke-width="1.4"/></svg></div>
+        </div>
+        <div class="legend"><span>游戏内目标点</span><span>真实光标位置</span></div>
+      </div>
+      <div class="demo-copy">
+        <div class="actions" aria-label="切换示意状态">
+          <button id="before" type="button" aria-pressed="false">对齐前</button>
+          <button id="align" type="button" aria-pressed="true">对齐后</button>
+        </div>
+        <label class="control" for="cursor-offset">拖动滑块，模拟玩家移动光标
+          <input id="cursor-offset" type="range" min="30" max="84" value="70">
+        </label>
+        <ol class="sequence">
+          <li>逻辑目标点换算成客户区像素。</li>
+          <li>投递 <code>WM_ACTIVATE</code>，等待真实光标停稳。</li>
+          <li>用 <code>SetWindowPos</code> 把目标点挪到光标下，计算时扣除外框与客户区原点的偏移。</li>
+          <li>通过 <code>PostMessageW</code> 投递左键按下、松开。</li>
+        </ol>
+        <p id="position" class="numbers" aria-live="polite"></p>
+      </div>
+    </div>
+    <div class="card" style="margin-top:12px">
+      <h3>滑动逐点对齐</h3>
+      <p>在起点按下后，按约 60 步/秒在线段上插值。每步投递带左键标志的 <code>WM_MOUSEMOVE</code>，并把窗口对齐到该步坐标。调用方若传 <code>hold=0.3</code>，就会在终点继续发约 0.3 秒同位置的移动消息再松手，让列表惯性衰减。设备接口的 <code>hold</code> 默认是 0。</p>
+    </div>
+  </section>
+
+  <section id="capture">
+    <h2>同一套坐标用于识别和点击</h2>
+    <div class="pair">
+      <article class="card">
+        <div class="tags"><code>HIRO_DMM_CAPTURE</code></div>
+        <h3>截取游戏客户区</h3>
+        <p>默认 <code>printwindow</code> 把客户区渲染到内存位图，可在游戏窗口被遮挡时截图。<code>gdi</code> 是实验选项，走 <code>BitBlt</code>，遮挡时可能截到其他窗口或黑图。</p>
+        <p>内存位图经 <code>GetDIBits</code> 取出 BGRA 像素，再转为 BGR。</p>
+      </article>
+      <article class="card">
+        <div class="tags"><code>LogicalScreen</code></div>
+        <h3>截图缩放，输入反算</h3>
+        <p>竖屏固定为 720 × 1280，横屏为 1280 × 720。横屏 16:10 可居中裁成 16:9，再缩放。</p>
+        <p>每帧记住原生尺寸和裁切框。输入按比例反算并加回裁切偏移。例如 540 × 960 的竖屏客户区，逻辑中心 <code>(360, 640)</code> 映射到 <code>(270, 480)</code>。</p>
+      </article>
+    </div>
+  </section>
+
+  <section id="startup">
+    <h2>启动条件与故障处理</h2>
+    <dl>
+      <dt>发现游戏</dt><dd>按窗口类 <code>UnityWndClass</code> 和标题 <code>gakumas</code> 找窗口，缓存句柄。连接时先截图检查，最小化的窗口在任务模式下会无激活地还原。找不到窗口时由玩家从 DMM Game Player 启动。</dd>
+      <dt>权限与尺寸</dt><dd>游戏以管理员身份运行。<code>play.ps1 -Device dmm</code> 通过 <code>RunAs</code> 请求提权，以便跨过 Windows 对低权限进程发送鼠标消息的限制。H.I.F 开局按主显示器工作区核对 9:16 客户区（540 × 960 至 1080 × 1920），调整后重截确认。<code>HIRO_DMM_FIT=0</code> 可关掉适配。</dd>
+      <dt>锁屏或 UAC</dt><dd>读取光标报 Windows 错误 5 时，每 2 秒探测一次，最多等 600 秒。桌面恢复后继续当前操作，超时会停下并提示处理后 <code>resume</code>。</dd>
+      <dt>窗口消失或截图失败</dt><dd>截图或投递输入失败时通常会重新找窗口并重试一次。窗口消失报 <code>DeviceGone</code>，窗口仍在却继续失败报 <code>DeviceUnavailable</code>。横竖屏切换期间若比例异常，设备层默认最多重截 3 秒。</dd>
+      <dt>考试动画</dt><dd><code>play.ps1</code> 对 DMM 默认设 <code>HIRO_SETTLE_MIN_S=1.5</code>，考试执行层要求读数保持一致一段时间，再按稳定画面决策。</dd>
+    </dl>
+  </section>
+  <footer>
+    <p>这页依据当前源码绘制。对齐图是浏览器内的示意，本次只核对源码与页面。</p>
+    <div class="links">
+      <a href="../../src/hiro/devices/dmm_win32.py">Win32 实现</a>
+      <a href="../../src/hiro/devices/base.py">坐标和尺寸</a>
+      <a href="../../src/hiro/devices/desktop.py">桌面恢复</a>
+      <a href="../../src/hiro/runtime/guard.py">点击守卫</a>
+      <a href="../../src/hiro/runtime/play.py">H.I.F 入口</a>
+      <a href="../../scripts/play.ps1">Windows 启动脚本</a>
+    </div>
+  </footer>
+</main>
+<script>
+  const canvas = document.querySelector('#canvas');
+  const game = document.querySelector('#game');
+  const target = document.querySelector('#target');
+  const cursor = document.querySelector('#cursor');
+  const offset = document.querySelector('#cursor-offset');
+  const before = document.querySelector('#before');
+  const align = document.querySelector('#align');
+  const position = document.querySelector('#position');
+  let aligned = true;
+
+  function render() {
+    cursor.style.left = offset.value + '%';
+    const cursorX = cursor.offsetLeft + 1;
+    const cursorY = cursor.offsetTop + 1;
+    const targetX = game.offsetLeft + game.clientLeft + target.offsetLeft + target.offsetWidth / 2;
+    const targetY = game.offsetTop + game.clientTop + target.offsetTop + target.offsetHeight / 2;
+    const dx = aligned ? cursorX - targetX : 0;
+    const dy = aligned ? cursorY - targetY : 0;
+    game.style.transform = 'translate(' + dx + 'px,' + dy + 'px)';
+    before.setAttribute('aria-pressed', String(!aligned));
+    align.setAttribute('aria-pressed', String(aligned));
+    position.textContent = '示意图像素 · 光标 (' + cursorX + ', ' + cursorY +
+      ') · 目标 (' + (targetX + dx) + ', ' + (targetY + dy) + ')';
+    canvas.setAttribute('aria-label', aligned ? '游戏内目标点已对齐真实光标' : '游戏内目标点尚未对齐真实光标');
+  }
+
+  before.addEventListener('click', () => { aligned = false; render(); });
+  align.addEventListener('click', () => { aligned = true; render(); });
+  offset.addEventListener('input', render);
+  new ResizeObserver(render).observe(canvas);
+  render();
+</script>
+</body>
+</html>
