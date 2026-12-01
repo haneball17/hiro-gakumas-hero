@@ -212,8 +212,9 @@ class HifR2DirectObserver:
         self._requires_seq_advance = False
 
     def mark_action_sent(self) -> None:
-        """出牌/动作发出后，要求下一次直接读数必须有严格递增的逻辑状态序号（state_seq）。"""
-        self._requires_seq_advance = True
+        """出牌/动作发出后，若此前已采用过直接快照，则要求下一次直接读数必须有严格递增的逻辑状态序号（state_seq）。"""
+        if self._last_committed_state_seq is not None:
+            self._requires_seq_advance = True
 
     def _validate_snapshot(
         self,
@@ -247,8 +248,8 @@ class HifR2DirectObserver:
         # snapshot_seq / unityFrame / ticks 仅用于诊断，不能单独证明动作已反映；必须校验逻辑 state_seq
         if snap.state_seq is None:
             return "missing_state_seq"
-        if self._requires_seq_advance:
-            if self._last_committed_state_seq is None or snap.state_seq <= self._last_committed_state_seq:
+        if self._requires_seq_advance and self._last_committed_state_seq is not None:
+            if snap.state_seq <= self._last_committed_state_seq:
                 return "stale_snapshot_after_action"
 
         vals = snap.values()

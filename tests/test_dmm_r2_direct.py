@@ -708,3 +708,35 @@ def test_p0_legacy_capability_without_r2_exam_direct_falls_back_to_vision(monkey
     assert (st.remaining_turns, st.hp, st.score) == (11, 26, 500)
     assert src.last_r2_resolution.source == "vision"
     assert src.last_r2_resolution.fallback_reason == "untrusted_source:missing_r2_capability"
+
+
+def test_unstable_initial_snapshot_does_not_lock_out_future_direct_after_action() -> None:
+    """首次快照因 unstable 被拒后，视觉出牌调用 mark_action_sent() 不得锁死后续健康的直读恢复。"""
+    obs = HifR2DirectObserver(
+        session_key="pid=4242|dir=e:\\game\\gakumas",
+        exam_id="hif-finals-r2-001",
+        exam_label="r2",
+        dual_compare=False,
+    )
+    vision = {"remaining_turns": 9, "hp": 25, "score": 1000}
+
+    # 1. 首帧不稳定 -> 回退视觉，未提交过任何 state_seq
+    _, r1 = obs.apply_to_exam_fields(
+        vision,
+        decision_point=1,
+        direct_snapshot=_snap(decision_point=1, state_seq=1, stable=False),
+    )
+    assert r1.source == "vision"
+    assert r1.fallback_reason == "snapshot_unstable"
+
+    # 2. 视觉出牌后调用 mark_action_sent()
+    obs.mark_action_sent()
+
+    # 3. 下一帧恢复稳定 -> 应立即切回 direct，而不是被误判为 stale_snapshot_after_action
+    merged2, r2 = obs.apply_to_exam_fields(
+        vision,
+        decision_point=2,
+        direct_snapshot=_snap(decision_point=2, state_seq=2, remaining_turns=8, hp=22, score=3500, stable=True),
+    )
+    assert r2.source == "direct"
+    assert (merged2["remaining_turns"], merged2["hp"], merged2["score"]) == (8, 22, 3500)

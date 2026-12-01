@@ -1251,8 +1251,14 @@ class GakuAutoToolsDevice:
             raise PluginNotReadyError(f"/window/fit 返回 HTTP {status_code}")
 
         self._invalidate_cached_frame()
+        self._sleep(0.25)
         self.screenshot()
         meta = self._last_frame_meta
+        if meta is not None and meta.client_size is not None and meta.client_size != meta.native_size:
+            self._sleep(0.25)
+            self._invalidate_cached_frame()
+            self.screenshot()
+            meta = self._last_frame_meta
         if meta is None:
             raise FrameValidationError("/window/fit 后未能抓取到有效帧")
         after = meta.client_size or meta.native_size

@@ -291,7 +291,8 @@ def test_focus_package():
 
 def test_open_device_by_name(monkeypatch):
     assert open_device("maatools").name == "maatools"
-    assert open_device("dmm").name == "dmm-win32"
+    assert open_device("dmm").name == "dmm-gakuautotools"
+    assert open_device("dmm-win32").name == "dmm-win32"
     for n in ("adb", "mumu", "leidian"):
         assert open_device(n).name == "adb"
     with pytest.raises(ValueError):
@@ -387,7 +388,8 @@ def test_open_device_on_windows_without_env_is_dmm(monkeypatch):
 
     monkeypatch.setattr(devices.sys, "platform", "win32")
     monkeypatch.delenv("HIRO_DEVICE", raising=False)
-    assert devices.open_device().name == "dmm-win32"
+    monkeypatch.delenv("HIRO_DMM_BACKEND", raising=False)
+    assert devices.open_device().name == "dmm-gakuautotools"
     monkeypatch.setattr(devices.sys, "platform", "linux")
     with pytest.raises(ValueError, match="HIRO_DEVICE"):
         devices.open_device()

@@ -517,20 +517,22 @@ def test_formation_rename_propagates_input_frozen_without_cancel_click() -> None
 
 
 def test_open_device_factory_gate_and_fit_dmm_window(monkeypatch: pytest.MonkeyPatch, server: _FakeGakuServer) -> None:
-    from hiro.devices import open_device
+    from hiro.devices import dmm_backend_name, open_device
     from hiro.runtime import play
 
-    # 未开启验收开关前，dmm 仍受发布门禁保护
+    # 正式切换后默认后端为 gaku-autotools；显式设 HIRO_DMM_BACKEND=dmm-win32 可切回旧版
     monkeypatch.delenv("HIRO_DMM_BACKEND", raising=False)
-    dev_default = open_device("dmm")
-    assert not isinstance(dev_default, GakuAutoToolsDevice)
-
-    # 开启验收开关 HIRO_DMM_BACKEND=gakuautotools 后，dmm 工厂返回 GakuAutoToolsDevice
-    monkeypatch.setenv("HIRO_DMM_BACKEND", "gakuautotools")
     monkeypatch.setenv("HIRO_GAKU_PORT", str(server.port))
     monkeypatch.setenv("HIRO_GAKU_TOKEN", server.token)
+    assert dmm_backend_name({}) == "gaku-autotools"
     dev_gaku = open_device("dmm")
     assert isinstance(dev_gaku, GakuAutoToolsDevice)
+
+    monkeypatch.setenv("HIRO_DMM_BACKEND", "dmm-win32")
+    assert dmm_backend_name() == "dmm-win32"
+    dev_legacy = open_device("dmm")
+    assert not isinstance(dev_legacy, GakuAutoToolsDevice)
+    monkeypatch.delenv("HIRO_DMM_BACKEND", raising=False)
 
     # fit_dmm_window 在 GakuAutoToolsDevice 上自动调用 device.fit_window()
     notes: list[str] = []

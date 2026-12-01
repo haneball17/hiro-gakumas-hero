@@ -19,7 +19,8 @@ from .base import LANDSCAPE, PORTRAIT, Device, DeviceError, DeviceGone, DeviceUn
 
 NAMES = {
     "maatools": "maatools",
-    "dmm": "dmm-win32",
+    "dmm": "dmm",
+    "dmm-win32": "dmm-win32",
     "dmm-gaku": "gaku-autotools",
     "adb": "adb",
     "mumu": "adb",
@@ -28,13 +29,13 @@ NAMES = {
 
 
 def dmm_backend_name(env=None) -> str:
-    """返回当前生效的 DMM 后端标识：'gaku-autotools' 或 'dmm-win32'。
-    正式切换前默认保持 dmm-win32；设置 HIRO_DMM_BACKEND=gaku|gaku_autotools|gaku-autotools 启用 GakuAutoTools。"""
+    """返回当前生效的 DMM 后端标识：'gaku-autotools'（正式默认）或 'dmm-win32'（紧急回退）。
+    设置 HIRO_DMM_BACKEND=win32|dmm-win32|legacy 可切回旧版 dmm-win32。"""
     env = env if env is not None else os.environ
     raw = (env.get("HIRO_DMM_BACKEND") or "").strip().lower()
-    if raw in ("gaku", "gaku_autotools", "gaku-autotools", "gakuautotools"):
-        return "gaku-autotools"
-    return "dmm-win32"
+    if raw in ("win32", "dmm-win32", "dmm_win32", "legacy"):
+        return "dmm-win32"
+    return "gaku-autotools"
 
 
 def is_gaku_autotools_device(device) -> bool:
@@ -70,11 +71,11 @@ def open_device(name: str | None = None) -> Device:
         from .maatools import MaaToolsDevice
 
         return MaaToolsDevice()
-    if impl == "gaku-autotools" or (impl == "dmm-win32" and dmm_backend_name() == "gaku-autotools"):
+    if impl == "gaku-autotools" or (impl == "dmm" and dmm_backend_name() == "gaku-autotools"):
         from .gaku_autotools import GakuAutoToolsDevice, resolve_local_port_identity
 
         return GakuAutoToolsDevice(identity_resolver=resolve_local_port_identity)
-    if impl == "dmm-win32":
+    if impl in ("dmm-win32", "dmm"):
         from .dmm_win32 import DmmWin32Device
 
         return DmmWin32Device()

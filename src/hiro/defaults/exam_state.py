@@ -227,6 +227,22 @@ class ScreenExamStateSource:
             decision_point=decision_point,
             direct_snapshot=direct_snap,
         )
+        # 若仅因短暂动画/命令未落盘（snapshot_unstable / stale_snapshot_after_action）暂不可用，
+        # 在非双路对照模式下做有界只读短重查（最多 2 次，每次 0.2s），避免误把 0.2s 动画尾声判回视觉；
+        # 注意：缺少字段或故障注入等不可重试原因不重查。
+        if not obs.dual_compare and pre_reason in ("snapshot_unstable", "stale_snapshot_after_action"):
+            for _ in range(2):
+                time.sleep(0.2)
+                retry_snap = self._fetch_r2_snapshot(decision_point)
+                retry_ok, retry_reason = obs.can_use_direct(
+                    decision_point=decision_point,
+                    direct_snapshot=retry_snap,
+                )
+                direct_snap = retry_snap
+                use_direct_only = retry_ok
+                pre_reason = retry_reason
+                if retry_ok or retry_reason not in ("snapshot_unstable", "stale_snapshot_after_action"):
+                    break
         prepared = {
             "observer": obs,
             "decision_point": decision_point,
