@@ -254,3 +254,17 @@ PYTHONPATH=src python -m hiro.run_hif resume --mode qualify|main   # 续跑进�
 - 社区攻略是最高依据（`docs/hif-playbook.md`，每条写来源）。自己的实机记录只当状态数据，不当打法依据。
 - 改变实机行为的改动放在开关后面、默认关，用回放 / 复盘验证后再打开。
 - 每局复盘里发现的错误，写成合成用例放进 `examples/cases/`，防止回归。
+
+## Agent skills
+
+### Issue tracker
+
+规格和工单使用 `haneball17/hiro-gakumas-hero` 的 GitHub Issues。见 [Issue tracker](docs/agents/issue-tracker.md)。
+
+### Triage labels
+
+分诊使用五个默认标签。见 [Triage labels](docs/agents/triage-labels.md)。
+
+### Domain docs
+
+领域文档采用单一上下文。见 [Domain docs](docs/agents/domain.md)。
