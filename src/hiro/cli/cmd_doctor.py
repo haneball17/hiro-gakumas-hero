@@ -54,7 +54,7 @@ def _platform(probe: bool) -> dict:
     dev = (os.environ.get("HIRO_DEVICE") or "auto").lower()
     if dev in ("mumu", "adb", "leidian"):
         label, testing = {"mumu": "MuMu 模拟器", "adb": "安卓设备（adb）", "leidian": "雷电模拟器"}[dev], True
-    elif dev == "dmm" or (dev == "auto" and sys.platform == "win32"):
+    elif dev in ("dmm", "dmm-gaku") or (dev == "auto" and sys.platform == "win32"):
         label, testing = "Windows · DMM 版", False
     elif sys.platform == "darwin":
         label, testing = "Mac · PlayCover", False

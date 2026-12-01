@@ -262,3 +262,15 @@ def test_send_windows_graceful_close_prefers_lifecycle_exit_and_rejects_mismatch
     assert lease is not None
     assert launched == [1] and connect_calls[0] == 2
     lease.release()
+
+
+def test_launch_official_dmm_uses_lnk_shortcut(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from hiro.devices.dmm_lifecycle import _default_dmm_launch_target, launch_official_dmm
+
+    lnk = tmp_path / "gakumas.lnk"
+    lnk.write_bytes(b"lnk")
+    monkeypatch.setenv("HIRO_DMM_LAUNCH_LNK", str(lnk))
+    assert _default_dmm_launch_target() == str(lnk)
+    seen: list[str] = []
+    assert launch_official_dmm(opener=seen.append) == str(lnk)
+    assert seen == [str(lnk)]

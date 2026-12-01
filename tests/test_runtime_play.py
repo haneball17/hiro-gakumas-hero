@@ -113,6 +113,7 @@ def _run_with(monkeypatch, new_effects, run_effects, command="new"):
 
         return f
 
+    monkeypatch.setenv("HIRO_DEVICE", "mumu")
     monkeypatch.setattr(formation_env, "apply_formation_plan", lambda idol: None)
     monkeypatch.setattr(formation_env, "SUPPORT_SET", 4)
     monkeypatch.setattr(formation_env, "MEMORY_SET", 5)

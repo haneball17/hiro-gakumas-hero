@@ -55,15 +55,28 @@ def _resolve_dmm_player_exe() -> str | None:
     return default_exe if os.path.isfile(default_exe) else None
 
 
+def _default_dmm_launch_target() -> str:
+    explicit = (os.environ.get("HIRO_DMM_LAUNCH_LNK") or os.environ.get("HIRO_DMM_LAUNCH_URI") or "").strip()
+    if explicit:
+        return explicit
+    desktop_lnk = Path(os.path.expanduser("~")) / "Desktop" / "gakumas.lnk"
+    if os.name == "nt" and desktop_lnk.is_file():
+        return str(desktop_lnk)
+    return DEFAULT_DMM_LAUNCH_URI
+
+
 def launch_official_dmm(uri: str | None = None, *, opener: Callable[[str], None] | None = None) -> str:
-    """通过官方 DMM Game Player URI 协议启动《学园偶像大师》（不直接双开 gakumas.exe）。"""
+    """通过用户快捷方式 / 官方 DMM Game Player URI 协议启动《学园偶像大师》（不直接双开 gakumas.exe）。"""
     import subprocess
 
-    target = (uri or os.environ.get("HIRO_DMM_LAUNCH_URI") or DEFAULT_DMM_LAUNCH_URI).strip()
+    target = (uri or _default_dmm_launch_target()).strip()
     if opener is not None:
         opener(target)
         return target
     if os.name == "nt":
+        if target.lower().endswith(".lnk") or os.path.isfile(target):
+            os.startfile(target)  # type: ignore[attr-defined]
+            return target
         if exe := _resolve_dmm_player_exe():
             subprocess.Popen([exe, target], close_fds=True)  # noqa: S603
             return target
@@ -415,12 +428,25 @@ def send_windows_graceful_close(
             if http_post is not None:
                 status, raw = http_post("/lifecycle/exit", payload)
             else:
-                from hiro.devices.gaku_autotools import DEFAULT_HOST, DEFAULT_PORT, GakuAutoToolsHttpClient
+                from urllib.parse import urlparse
 
+                from hiro.devices.gaku_autotools import (
+                    DEFAULT_HOST,
+                    DEFAULT_PORT,
+                    GakuDeviceError,
+                    _LocalHttpTransport,
+                )
+
+                host = os.environ.get("HIRO_DMM_GAKU_HOST", DEFAULT_HOST)
                 port = int(os.environ.get("HIRO_DMM_GAKU_PORT", str(DEFAULT_PORT)))
+                if base_url:
+                    parsed = urlparse(base_url)
+                    if parsed.hostname:
+                        host = parsed.hostname
+                    if parsed.port:
+                        port = int(parsed.port)
                 token = os.environ.get("HIRO_DMM_GAKU_TOKEN")
-                url = base_url or f"http://{DEFAULT_HOST}:{port}"
-                client = GakuAutoToolsHttpClient(base_url=url, token=token)
+                client = _LocalHttpTransport(host, port, token=token)
                 status, _headers, raw = client.request("POST", "/lifecycle/exit", body=payload, timeout=3.0)
             if status in (200, 202):
                 import json
@@ -432,7 +458,7 @@ def send_windows_graceful_close(
                 raise SessionMismatchError("插件 /lifecycle/exit 拒绝退出：会话归属不匹配")
         except SessionMismatchError:
             raise
-        except Exception as exc:  # noqa: BLE001  v0.1.0 无此端点或网络异常时退回 WM_CLOSE
+        except (OSError, ValueError, RuntimeError) as exc:  # v0.1.0 无此端点或连接已断开时退回 WM_CLOSE
             logger.debug("POST /lifecycle/exit 不可用，退回 WM_CLOSE：%s", exc)
 
     if os.name != "nt" or not allow_wm_close:
