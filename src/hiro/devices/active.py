@@ -42,6 +42,11 @@ def active() -> bool:
     return _RT is not None
 
 
+def current():
+    """返回当前激活的 Runtime（未接上时返回 None）。"""
+    return _RT
+
+
 def _rt():
     if _RT is None:
         raise NoActiveDevice("没有接上设备：先由新主循环（hiro.runtime）调 hiro.devices.active.use(rt)")
@@ -80,6 +85,16 @@ class _Device:
         if _offline():
             return
         _rt().device.swipe(x1, y1, x2, y2, duration=0.3 if duration is None else duration, hold=kw.get("hold", 0.0))
+
+    def ui_snapshot(self, **kw):
+        if _RT is None:
+            return None
+        return _rt().raw_device.ui_snapshot(**kw)
+
+    def fetch_status(self):
+        if _RT is None:
+            return None
+        return _rt().raw_device.fetch_status()
 
 
 device = _Device()

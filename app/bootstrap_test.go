@@ -339,3 +339,14 @@ func TestPlanSetupInstallsOnlyPlayExtras(t *testing.T) {
 		}
 	}
 }
+
+func TestPlanWindowsWithInstalledMarkerStillChecksDmmComponentsWhenLedgerExists(t *testing.T) {
+	e := bootEnv("windows", "/r/bin/uv.exe", "/h/src/.venv/Scripts/python.exe", "/h/src/.hiro-installed", "/h/dmm-ledger/dmm-install-ledger.json")
+	steps, err := PlanBootstrap(e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ids(steps) != "dmm-components" {
+		t.Fatalf("已有 .hiro-installed 时有 DMM 账本不能跳过组件检查，实际=%s", ids(steps))
+	}
+}

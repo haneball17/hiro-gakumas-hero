@@ -1,0 +1,568 @@
+"""GakuAutoTools 设备层与输入安全冻结机制的模拟 HTTP 回归测试（任务 2）。"""
+
+from __future__ import annotations
+
+import http.server
+import json
+import threading
+import time
+from typing import Any
+
+import numpy as np
+import pytest
+
+from hiro.devices.gaku_autotools import (
+    CapabilityMissingError,
+    ErrorCode,
+    FrameValidationError,
+    GakuAutoToolsDevice,
+    GakuConnectionLost,
+    GakuDeviceError,
+    GeometryChangedError,
+    InputFrozenError,
+    InputOutcome,
+    PluginNotReadyError,
+    SessionIdentity,
+    SessionMismatchError,
+    TokenRejectedError,
+)
+
+
+def _solid_bgr(w: int, h: int, color: tuple[int, int, int] = (20, 40, 80)) -> bytes:
+    arr = np.empty((h, w, 3), dtype=np.uint8)
+    arr[:, :] = color
+    return arr.tobytes()
+
+
+class _FakeGakuServer:
+    """可控的本机 HTTP 模拟服务端，覆盖认证、BGR 帧、断连、响应丢失、进程切换、尺寸变化。"""
+
+    def __init__(self, *, token: str = "secret-token-xyz"):
+        self.token = token
+        self.pid = 4242
+        self.start_time = "2026-12-01T10:00:00Z"
+        self.install_dir = r"E:\game\gakumas"
+        self.runtime_ready = True
+        self.window_found = True
+        self.client_w = 540
+        self.client_h = 960
+        self.frame_w = 540
+        self.frame_h = 960
+        self.frame_format = "bgr24"
+        self.frame_source = "present"
+        self.unity_frame: int | None = 100
+        self.frame_bytes = _solid_bgr(540, 960, (10, 20, 30))
+        self.drop_next_input_response = False
+        self.input_500_once = False
+        self.support_text_input = False
+        self.received_inputs: list[tuple[str, dict[str, Any]]] = []
+        self.request_log: list[tuple[str, str]] = []
+
+        parent = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+                return
+
+            def _check_token(self) -> bool:
+                got = self.headers.get("X-Gaku-Token", "")
+                if parent.token and got != parent.token:
+                    self.send_response(401)
+                    self.end_headers()
+                    self.wfile.write(b'{"error":"unauthorized"}')
+                    return False
+                return True
+
+            def _send_json(self, code: int, obj: dict[str, Any]) -> None:
+                raw = json.dumps(obj).encode("utf-8")
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def do_GET(self) -> None:  # noqa: N802
+                parent.request_log.append(("GET", self.path))
+                if not self._check_token():
+                    return
+                if self.path.startswith("/health"):
+                    self._send_json(200, {"ok": parent.runtime_ready, "ticks": parent.unity_frame or 0})
+                    return
+                if self.path.startswith("/status"):
+                    self._send_json(
+                        200,
+                        {
+                            "runtimeReady": parent.runtime_ready,
+                            "windowFound": parent.window_found,
+                            "clientWidth": parent.client_w,
+                            "clientHeight": parent.client_h,
+                            "frameProvider": parent.frame_source,
+                            "pid": parent.pid,
+                            "processStartTime": parent.start_time,
+                            "gameRoot": parent.install_dir,
+                            "version": "0.1.0-candidate",
+                            "virtualInputReady": True,
+                            "textInputReady": parent.support_text_input,
+                        },
+                    )
+                    return
+                if self.path.startswith("/tools"):
+                    tools = [{"name": "base.tap"}]
+                    if parent.support_text_input:
+                        tools.extend([{"name": "input.text"}, {"name": "input.backspace"}])
+                    self._send_json(200, {"tools": tools})
+                    return
+                if self.path.startswith("/ui/snapshot"):
+                    self._send_json(200, {"activeScene": "Home", "topScreen": "Home", "nodes": []})
+                    return
+                if self.path.startswith("/frame.raw"):
+                    raw = parent.frame_bytes
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/octet-stream")
+                    self.send_header("Content-Length", str(len(raw)))
+                    self.send_header("X-Frame-Format", parent.frame_format)
+                    self.send_header("X-Frame-Width", str(parent.frame_w))
+                    self.send_header("X-Frame-Height", str(parent.frame_h))
+                    self.send_header("X-Frame-Source", parent.frame_source)
+                    self.send_header("X-Game-Pid", str(parent.pid))
+                    if parent.unity_frame is not None:
+                        self.send_header("X-Unity-Frame", str(parent.unity_frame))
+                    self.end_headers()
+                    self.wfile.write(raw)
+                    return
+                self._send_json(404, {"error": "not_found"})
+
+            def do_POST(self) -> None:  # noqa: N802
+                parent.request_log.append(("POST", self.path))
+                if not self._check_token():
+                    return
+                length = int(self.headers.get("Content-Length") or "0")
+                raw = self.rfile.read(length) if length > 0 else b"{}"
+                payload = json.loads(raw.decode("utf-8"))
+
+                if self.path == "/window/fit":
+                    parent.client_w, parent.client_h = 720, 1280
+                    parent.frame_w, parent.frame_h = 720, 1280
+                    parent.frame_bytes = _solid_bgr(720, 1280, (25, 35, 45))
+                    parent.unity_frame = (parent.unity_frame or 100) + 1
+                    self._send_json(200, {"ok": True, "width": 720, "height": 1280})
+                    return
+
+                if self.path == "/input/guard":
+                    parent.received_inputs.append((self.path, payload))
+                    self._send_json(200, {"ok": True, "enabled": payload.get("enabled")})
+                    return
+
+                if self.path in ("/input/text", "/input/backspace") and not parent.support_text_input:
+                    self._send_json(404, {"error": "not_supported"})
+                    return
+
+                parent.received_inputs.append((self.path, payload))
+
+                if parent.drop_next_input_response:
+                    parent.drop_next_input_response = False
+                    # 模拟输入已被服务端收到并执行，但连接突然断开导致响应丢失
+                    self.connection.close()
+                    return
+
+                if parent.input_500_once:
+                    parent.input_500_once = False
+                    self._send_json(502, {"error": "ambiguous_gateway"})
+                    return
+
+                self._send_json(200, {"ok": True})
+
+        self._httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.port = self._httpd.server_address[1]
+        self._thread = threading.Thread(target=self._httpd.serve_forever, daemon=True)
+        self._thread.start()
+
+    def close(self) -> None:
+        self._httpd.shutdown()
+        self._httpd.server_close()
+
+
+@pytest.fixture()
+def server():
+    GakuAutoToolsDevice.clear_all_freezes()
+    srv = _FakeGakuServer()
+    try:
+        yield srv
+    finally:
+        srv.close()
+        GakuAutoToolsDevice.clear_all_freezes()
+
+
+def test_rejects_non_localhost_and_redacts_token(server: _FakeGakuServer) -> None:
+    with pytest.raises(GakuDeviceError) as exc_info:
+        GakuAutoToolsDevice(host="192.168.1.5", port=server.port, token="super-secret-token")
+    assert exc_info.value.code is ErrorCode.INVALID_HOST
+    assert "super-secret-token" not in str(exc_info.value)
+
+    bad = GakuAutoToolsDevice(host="127.0.0.1", port=server.port, token="wrong-secret-token")
+    with pytest.raises(TokenRejectedError) as tok_exc:
+        bad.connect()
+    assert tok_exc.value.code is ErrorCode.TOKEN_REJECTED
+    assert "wrong-secret-token" not in str(tok_exc.value)
+
+
+def test_bgr_frame_validation_and_orientation_mapping(server: _FakeGakuServer) -> None:
+    dev = GakuAutoToolsDevice(host="127.0.0.1", port=server.port, token=server.token)
+    dev.connect()
+
+    # 竖屏 540x960 -> 逻辑 720x1280
+    img = dev.screenshot()
+    assert img.shape == (1280, 720, 3)
+    assert dev.orientation == "portrait"
+    assert dev.last_frame_meta is not None
+    assert dev.last_frame_meta.frame_source == "present"
+    assert dev.last_frame_meta.unity_frame == 100
+    assert dev.last_frame_meta.is_duplicate is False
+
+    # 相同帧号 -> 标记重复帧
+    dev.screenshot()
+    assert dev.last_frame_meta.is_duplicate is True
+
+    # 点击逻辑坐标 (360, 640) -> 客户区 (270, 480)，且 activate=False
+    dev.tap(360, 640)
+    assert dev.last_input_outcome is InputOutcome.SUBMITTED
+    assert server.received_inputs[-1] == (
+        "/input/tap",
+        {"x": 270, "y": 480, "holdMs": 60, "activate": False},
+    )
+
+    # 滑动保留 durationMs 和 holdMs，且 activate=False
+    dev.swipe(360, 1000, 360, 300, duration=0.45, hold=0.3)
+    assert server.received_inputs[-1] == (
+        "/input/swipe",
+        {"x1": 270, "y1": 750, "x2": 270, "y2": 225, "durationMs": 450, "holdMs": 300, "fps": 60, "activate": False},
+    )
+
+    # 切到横屏 1280x720
+    server.client_w, server.client_h = 1280, 720
+    server.frame_w, server.frame_h = 1280, 720
+    server.unity_frame = 101
+    server.frame_bytes = _solid_bgr(1280, 720, (50, 60, 70))
+    land = dev.screenshot()
+    assert land.shape == (720, 1280, 3)
+    assert dev.orientation == "landscape"
+
+    # 非法帧格式
+    server.frame_format = "rgba32"
+    with pytest.raises(FrameValidationError) as fmt_exc:
+        dev.screenshot()
+    assert fmt_exc.value.code is ErrorCode.FRAME_ERROR
+    server.frame_format = "bgr24"
+
+    # 字节长度不匹配
+    server.frame_bytes = b"\x01" * 100
+    with pytest.raises(FrameValidationError):
+        dev.screenshot()
+
+
+def test_geometry_change_and_session_switch_invalidate_coordinates(server: _FakeGakuServer) -> None:
+    dev = GakuAutoToolsDevice(host="127.0.0.1", port=server.port, token=server.token, require_identity=True)
+    dev.connect()
+    dev.screenshot()
+
+    # 客户区尺寸在抓帧后发生 DPI/窗口缩放变化 -> 拒绝使用旧坐标点击
+    server.client_w, server.client_h = 720, 1280
+    with pytest.raises(GeometryChangedError) as geo_exc:
+        dev.tap(360, 640)
+    assert geo_exc.value.code is ErrorCode.GEOMETRY_CHANGED
+    assert len(server.received_inputs) == 0
+
+    # 重新抓帧后坐标恢复一致
+    server.frame_w, server.frame_h = 720, 1280
+    server.frame_bytes = _solid_bgr(720, 1280, (15, 25, 35))
+    server.unity_frame = 105
+    dev.screenshot()
+    dev.tap(360, 640)
+    assert len(server.received_inputs) == 1
+
+    # 进程切换（PID 变化）-> 废弃当前会话与旧帧
+    server.pid = 9999
+    with pytest.raises(SessionMismatchError) as ses_exc:
+        dev.screenshot()
+    assert ses_exc.value.code is ErrorCode.SESSION_MISMATCH
+    assert dev.last_frame_meta is None
+
+
+def test_ambiguous_input_freezes_session_and_unfreezes_on_verified_change(server: _FakeGakuServer) -> None:
+    dev = GakuAutoToolsDevice(host="127.0.0.1", port=server.port, token=server.token)
+    dev.connect()
+    dev.screenshot()
+
+    # 模拟点击生效但 HTTP 响应丢失
+    server.drop_next_input_response = True
+    with pytest.raises(InputFrozenError) as exc_info:
+        dev.tap(360, 640)
+    assert exc_info.value.outcome is InputOutcome.OUTCOME_UNKNOWN
+    assert dev.is_input_frozen is True
+    assert len(server.received_inputs) == 1
+
+    # 覆盖：考试补点 / 改名取消 / 日常后续步骤 / 救援 / 重连同一会话 -> 全部被冻结拦截，原动作只发出一次！
+    for follow_up in (
+        lambda: dev.tap(360, 640),  # 考试补点 / 主循环重试
+        lambda: dev.tap(200, 1150),  # 改名取消
+        lambda: dev.swipe(360, 900, 360, 300),  # 日常后续滑动
+        lambda: dev.tap(100, 100),  # 救援点击
+    ):
+        with pytest.raises(InputFrozenError) as blocked:
+            follow_up()
+        assert blocked.value.outcome is InputOutcome.PRE_SEND_REJECTED
+    assert len(server.received_inputs) == 1
+
+    # 重连同一会话仍受同一冻结约束
+    reconnected = GakuAutoToolsDevice(host="127.0.0.1", port=server.port, token=server.token)
+    reconnected.connect()
+    assert reconnected.is_input_frozen is True
+    with pytest.raises(InputFrozenError):
+        reconnected.tap(360, 640)
+    assert len(server.received_inputs) == 1
+
+    # 只读预览在冻结期间仍可并行查询，且不会解除冻结
+    preview_img, preview_meta = reconnected.preview_screenshot()
+    assert preview_img.shape == (1280, 720, 3)
+    assert preview_meta.frame_source == "present"
+    assert reconnected.is_input_frozen is True
+
+    # 模拟服务端渲染出新帧（帧号递增且画面变化）-> 核验通过并解冻
+    server.unity_frame = 101
+    server.frame_bytes = _solid_bgr(540, 960, (120, 180, 220))
+    verified_img, verified_meta = dev.verify_frozen_outcome(
+        lambda img, _m: int(img[0, 0, 0]) > 100,
+        timeout_s=1.0,
+        poll_s=0.05,
+    )
+    assert verified_meta.unity_frame == 101
+    assert int(verified_img[0, 0, 0]) > 100
+    assert dev.is_input_frozen is False
+
+    # 解冻后可从当前状态继续正常发送新输入
+    dev.tap(180, 320)
+    assert len(server.received_inputs) == 2
+
+
+def test_ambiguous_input_with_repeated_stale_frames_times_out_and_stays_frozen(server: _FakeGakuServer) -> None:
+    fake_now = [0.0]
+
+    def clock() -> float:
+        return fake_now[0]
+
+    def sleep(dt: float) -> None:
+        fake_now[0] += dt
+
+    dev = GakuAutoToolsDevice(
+        host="127.0.0.1",
+        port=server.port,
+        token=server.token,
+        clock=clock,
+        sleep=sleep,
+    )
+    dev.connect()
+    dev.screenshot()
+
+    # 服务端返回 502（非确定错误）-> 冻结
+    server.input_500_once = True
+    with pytest.raises(InputFrozenError):
+        dev.tap(360, 640)
+    assert len(server.received_inputs) == 1
+
+    # 一直返回重复旧帧（unity_frame 未变）-> 即使 predicate 返回 True 也不采信，最终超时并保持冻结
+    with pytest.raises(InputFrozenError) as timeout_exc:
+        dev.verify_frozen_outcome(lambda _img, _m: True, timeout_s=0.5, poll_s=0.1)
+    assert "重复旧帧" in str(timeout_exc.value)
+    assert dev.is_input_frozen is True
+    assert len(server.received_inputs) == 1
+
+    # 玩家确认恢复后解除冻结，且强制要求重新抓帧后再输入
+    dev.confirm_manual_recovery()
+    assert dev.is_input_frozen is False
+    with pytest.raises(GeometryChangedError):
+        dev.tap(360, 640)
+    dev.screenshot()
+    dev.tap(360, 640)
+    assert len(server.received_inputs) == 2
+
+
+def test_text_input_capability_gate_and_ascii_constraint(server: _FakeGakuServer) -> None:
+    dev = GakuAutoToolsDevice(host="127.0.0.1", port=server.port, token=server.token)
+    dev.connect()
+
+    # v0.1.0 基线不支持 /input/text 和 /input/backspace -> 明确报 CapabilityMissingError
+    with pytest.raises(CapabilityMissingError):
+        dev.type_text("Hiro HIF Da")
+    with pytest.raises(CapabilityMissingError):
+        dev.backspace(3)
+
+    # 启用候选包能力后支持受限改名输入，仍拦截非法字符
+    server.support_text_input = True
+    with pytest.raises(ValueError):
+        dev.type_text("广编成")
+    dev.type_text("Hiro HIF Da")
+    dev.backspace(2)
+    assert server.received_inputs[-2] == ("/input/text", {"text": "Hiro HIF Da", "activate": False})
+    assert server.received_inputs[-1] == ("/input/backspace", {"count": 2, "activate": False})
+
+
+def test_disconnect_and_not_ready_classification(server: _FakeGakuServer) -> None:
+    server.runtime_ready = False
+    dev = GakuAutoToolsDevice(host="127.0.0.1", port=server.port, token=server.token, read_retries=0)
+    with pytest.raises(PluginNotReadyError) as exc_info:
+        dev.connect()
+    assert exc_info.value.code is ErrorCode.PLUGIN_NOT_READY
+
+    server.runtime_ready = True
+    dev.connect()
+    server.close()
+    with pytest.raises(GakuConnectionLost) as lost_exc:
+        dev.screenshot()
+    assert lost_exc.value.code is ErrorCode.CONNECTION_LOST
+
+
+def test_identity_resolver_binds_when_status_omits_pid(server: _FakeGakuServer) -> None:
+    from hiro.devices.gaku_autotools import SessionIdentity
+
+    server.pid = 0
+    server.start_time = ""
+    server.install_dir = ""
+
+    def fake_resolver(_port: int) -> SessionIdentity:
+        return SessionIdentity(pid=8888, start_time="133700000000", install_dir=r"E:\game\gakumas")
+
+    dev = GakuAutoToolsDevice(
+        host="127.0.0.1",
+        port=server.port,
+        token=server.token,
+        require_identity=True,
+        identity_resolver=fake_resolver,
+    )
+    dev.connect()
+    assert dev.session_identity is not None
+    assert dev.session_identity.pid == 8888
+    assert dev.session_identity.start_time == "133700000000"
+
+
+def test_fit_window_and_input_guard(server: _FakeGakuServer) -> None:
+    dev = GakuAutoToolsDevice(host="127.0.0.1", port=server.port, token=server.token)
+    dev.connect()
+    dev.screenshot()
+
+    before, after = dev.fit_window()
+    assert before == (540, 960)
+    assert after == (720, 1280)
+    assert dev.last_frame_meta is not None
+    assert dev.last_frame_meta.native_size == (720, 1280)
+
+    res = dev.set_input_guard(True)
+    assert res["enabled"] is True
+    assert server.received_inputs[-1] == ("/input/guard", {"enabled": True})
+
+
+def test_formation_rename_propagates_input_frozen_without_cancel_click() -> None:
+    from hiro.produce import formation_menu
+    from hiro.produce.formation_writer import Device as WriterDevice
+
+    clicks: list[tuple[int, int]] = []
+    img = np.zeros((1280, 720, 3), dtype=np.uint8)
+
+    def fake_ocr(_img):
+        return [
+            ("メモリー編成 1", 0.99, (220, 110, 420, 140)),
+            ("サポート編成", 0.99, (80, 1080, 260, 1120)),
+            ("メモリー編成", 0.99, (400, 1080, 580, 1120)),
+            ("1/20", 0.99, (80, 930, 150, 960)),
+            ("おまかせ", 0.99, (520, 930, 640, 960)),
+        ]
+
+    def frozen_click(x: int, y: int) -> None:
+        clicks.append((x, y))
+        raise InputFrozenError("点击铅笔响应丢失，已冻结", outcome=InputOutcome.OUTCOME_UNKNOWN)
+
+    writer_dev = WriterDevice(
+        shoot=lambda: img,
+        click=frozen_click,
+        swipe=lambda *a, **kw: None,
+        sleep=lambda _s: None,
+        ocr=fake_ocr,
+        type_text=lambda _t: None,
+        backspace=lambda _n: None,
+    )
+    with pytest.raises(InputFrozenError):
+        formation_menu.rename(writer_dev, "Hiro HIF Da")
+    # 关键：冻结后绝不触发 _close_rename_dialog 再次发点击
+    assert len(clicks) == 1
+
+
+def test_open_device_factory_gate_and_fit_dmm_window(monkeypatch: pytest.MonkeyPatch, server: _FakeGakuServer) -> None:
+    from hiro.devices import open_device
+    from hiro.runtime import play
+
+    # 未开启验收开关前，dmm 仍受发布门禁保护
+    monkeypatch.delenv("HIRO_DMM_BACKEND", raising=False)
+    dev_default = open_device("dmm")
+    assert not isinstance(dev_default, GakuAutoToolsDevice)
+
+    # 开启验收开关 HIRO_DMM_BACKEND=gakuautotools 后，dmm 工厂返回 GakuAutoToolsDevice
+    monkeypatch.setenv("HIRO_DMM_BACKEND", "gakuautotools")
+    monkeypatch.setenv("HIRO_GAKU_PORT", str(server.port))
+    monkeypatch.setenv("HIRO_GAKU_TOKEN", server.token)
+    dev_gaku = open_device("dmm")
+    assert isinstance(dev_gaku, GakuAutoToolsDevice)
+
+    # fit_dmm_window 在 GakuAutoToolsDevice 上自动调用 device.fit_window()
+    notes: list[str] = []
+
+    class _Session:
+        def note(self, s: str) -> None:
+            notes.append(s)
+
+    monkeypatch.setenv("HIRO_DEVICE", "dmm")
+    monkeypatch.delenv("HIRO_DMM_FIT", raising=False)
+    dev_gaku.connect()
+    dev_gaku.screenshot()
+    err = play.fit_dmm_window(dev_gaku, _Session())
+    assert err is None
+    assert any("540x960" in n and "720x1280" in n for n in notes)
+
+
+def test_doctor_reports_separate_ui_frame_and_input_readiness(
+    monkeypatch: pytest.MonkeyPatch, server: _FakeGakuServer
+) -> None:
+    from hiro.cli import cmd_doctor
+
+    monkeypatch.setenv("HIRO_DEVICE", "dmm")
+    monkeypatch.setenv("HIRO_DMM_BACKEND", "gakuautotools")
+    monkeypatch.setenv("HIRO_GAKU_PORT", str(server.port))
+    monkeypatch.setenv("HIRO_GAKU_TOKEN", server.token)
+
+    item = cmd_doctor._platform(probe=True)
+    assert item["ok"] is True
+    assert "UI树=就绪" in item["detail"]
+    assert "虚拟输入=就绪" in item["detail"]
+    assert item["readiness"]["ui_readable"] is True
+    assert item["readiness"]["virtual_input_ready"] is True
+    assert item["readiness"]["text_input_ready"] is False
+
+
+def test_close_game_uses_bound_exit_without_taskkill_in_gakuautotools_mode(monkeypatch: pytest.MonkeyPatch) -> None:
+    from hiro.runtime import close_game
+
+    called_taskkill: list[list[str]] = []
+    bound_called: list[str] = []
+
+    monkeypatch.setattr(
+        close_game,
+        "_close_dmm_bound_instance",
+        lambda env, *, why="": (bound_called.append(why), True)[1],
+    )
+    ok = close_game.close(
+        "emulator",
+        why="test",
+        env={"HIRO_DEVICE": "dmm", "HIRO_DMM_BACKEND": "gakuautotools"},
+        run=lambda cmd: (called_taskkill.append(cmd), 0)[1],
+    )
+    assert ok is True
+    assert bound_called == ["test"]
+    assert called_taskkill == []

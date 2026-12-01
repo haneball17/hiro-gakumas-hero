@@ -48,6 +48,9 @@ def leave_title(rt) -> None:
 
     logger.info("续跑：游戏在标题页，先回首页")
 
+    from hiro.devices.unity_menu import try_click_rule
+
+    try_click_rule(rt, "title.tap_to_start")
     ok = date_change.recover_to_home(
         lambda: rt.screen.shot().img, rt.device.tap, ocr_boxes, lambda img: classify(img).name == "home"
     )

@@ -71,7 +71,28 @@ class GuardedDevice:
     AdbDevice.shell 不转发（能 input tap）：拉起游戏这类窄用途直接用 Runtime.raw_device。"""
 
     # type_text / backspace：往已经点开的输入框打字（编成改名），不是点击，不经危险词拦截（11-28 原来不转发，改名一直被跳过）
-    PASS = frozenset({"screenshot", "swipe", "alive", "orientation", "close", "connect", "type_text", "backspace"})
+    # ui_snapshot / diagnose / 冻结只读状态与核验：供 Unity 菜单与冻结恢复检查使用，绝不绕过点击守卫
+    PASS = frozenset(
+        {
+            "screenshot",
+            "swipe",
+            "alive",
+            "orientation",
+            "close",
+            "connect",
+            "type_text",
+            "backspace",
+            "ui_snapshot",
+            "diagnose",
+            "is_input_frozen",
+            "frozen_action",
+            "verify_frozen_outcome",
+            "confirm_manual_recovery",
+            "session_identity",
+            "last_frame_meta",
+            "last_input_outcome",
+        }
+    )
 
     def __init__(self, device, screen: Screen, dialog_words: tuple[str, ...] = ()):
         self._device, self._screen, self._dialog_words = device, screen, dialog_words

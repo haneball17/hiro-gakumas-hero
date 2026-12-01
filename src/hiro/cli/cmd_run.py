@@ -906,22 +906,28 @@ SCREEN_KEEP = 3  # game screen 存的图只留最近几张
     agent=False,
 )
 def _game_screen(a: dict) -> dict:
-    if (cur := client.data("status").get("current")) and cur.get("state") in (*LIVE, "stopping"):
-        raise CliError("busy", "有任务在跑，画面由任务发", "看游戏运行现状页上任务的实时画面")
     from hiro.cli.home import ensure_home
     from hiro.devices import open_device
 
     import cv2
 
+    dev = open_device()
+    readonly_parallel = hasattr(dev, "preview_screenshot")
+    if not readonly_parallel and (cur := client.data("status").get("current")) and cur.get("state") in (*LIVE, "stopping"):
+        raise CliError("busy", "有任务在跑，画面由任务发", "看游戏运行现状页上任务的实时画面")
+
     try:
-        dev = open_device()
-        if hasattr(dev, "restore_minimized"):  # DMM：只看一眼，不还原玩家最小化的窗口
-            dev.restore_minimized = False  # pyright: ignore[reportAttributeAccessIssue]
-        dev.connect()
-        try:
-            img = dev.screenshot()
-        finally:
-            dev.close()
+        if readonly_parallel:
+            # GakuAutoTools 只读预览：可与自动任务并行、不激活窗口、保持最小化、不抢占输入锁
+            img, _meta = dev.preview_screenshot()  # pyright: ignore[reportAttributeAccessIssue]
+        else:
+            if hasattr(dev, "restore_minimized"):  # DMM：只看一眼，不还原玩家最小化的窗口
+                dev.restore_minimized = False  # pyright: ignore[reportAttributeAccessIssue]
+            dev.connect()
+            try:
+                img = dev.screenshot()
+            finally:
+                dev.close()
     except Exception as e:  # noqa: BLE001  连不上的原因原样给界面（画面框里写）
         raise CliError("unavailable", f"连不上游戏：{e}", "确认游戏开着、窗口没最小化") from e
     d = ensure_home() / "work" / "screen"

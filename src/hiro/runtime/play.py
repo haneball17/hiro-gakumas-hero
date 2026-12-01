@@ -172,6 +172,16 @@ def fit_dmm_window(device, session) -> str | None:
 
     if device_name() != "dmm" or os.environ.get("HIRO_DMM_FIT") == "0":
         return None
+    if hasattr(device, "fit_window"):
+        try:
+            before, after = device.fit_window()
+        except Exception as e:  # noqa: BLE001
+            return f"DMM 窗口尺寸检查没过：{e}"
+        before_s = f"{before[0]}x{before[1]}" if before else "unknown"
+        note = f"DMM 游戏客户区 {before_s}" + (f" → {after[0]}x{after[1]}" if before != after else "")
+        logger.info("%s", note)
+        session.note(note)
+        return None
     from hiro.devices import win_window
 
     try:
@@ -255,20 +265,43 @@ def run(args, session) -> int:
     日切换在开局或打的过程中都可能出现：回首页后，开局没开成就重新开局，已经在培育里就续跑；一段最多 MAX_DATE_CHANGES 次。
     （开局已经点了开始、正在开场剧情时日切换：重新开局会被「本机有进行中的培育」拦住停机，交给人，不盲目破弃。）"""
     from hiro import formation_env
-    from hiro.devices import active, open_device
+    from hiro.devices import active, is_gaku_autotools_device, open_device
     from hiro.loop.date_change import DateChanged
     from hiro.runtime import finish, opening
+    import os
 
     formation_env.apply_formation_plan(args.idol)
     if args.command == "new" and (formation_env.SUPPORT_SET is None or formation_env.MEMORY_SET is None):
         logger.error("new 开局要编成号：设 HIRO_SUPPORT_SET / HIRO_MEMORY_SET，或先生成开局编成方案")
         return 2
     device = open_device()
-    device.connect()
+    lease = None
+    if is_gaku_autotools_device(device):
+        from hiro.devices.dmm_lifecycle import DmmOperationLease
+
+        install_dir = getattr(device, "install_dir", "") or os.environ.get("HIRO_DMM_GAME_DIR", "") or "dmm-default"
+        owner_token = os.environ.get("HIRO_DMM_OWNER_TOKEN") or f"play-{os.getpid()}"
+        lease = DmmOperationLease(install_dir, owner_token=owner_token)
+        try:
+            lease.__enter__()
+        except DeviceError as e:
+            logger.error("设备出错，停机：%s: %s", type(e).__name__, e)
+            print(f"设备出错，停机：{e}")
+            return 3
+    try:
+        device.connect()
+    except DeviceError as e:
+        if lease is not None:
+            lease.release()
+        logger.error("设备出错，停机：%s: %s", type(e).__name__, e)
+        print(f"设备出错，停机：{e}")
+        return 3
     if (err := fit_dmm_window(device, session)) is not None:
         logger.error("%s", err)
         print(err)
         device.close()
+        if lease is not None:
+            lease.release()
         return 3
     _core, rt = build(args, session, device)
     active.use(rt)
@@ -306,4 +339,6 @@ def run(args, session) -> int:
     finally:
         active.use(None)
         device.close()
+        if lease is not None:
+            lease.release()
     return 0

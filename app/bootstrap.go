@@ -42,6 +42,7 @@ type BootEnv struct {
 	HTTP                  *http.Client
 	Backoff               time.Duration // 下载重试前的等待（测试里调小）
 	MirrorCN              bool
+	DmmGameDir            string // 可选：已配置的 DMM 游戏安装目录（Windows）
 	LookPath              func(string) (string, error)
 	Exists                func(string) bool
 	FreeBytes             func(dir string) (uint64, error) // nil：不查
@@ -67,11 +68,36 @@ func venvPython(home, goos string) string {
 	return filepath.Join(home, "src", ".venv", "bin", "python")
 }
 
+func dmmLedgerFile(home string) string {
+	return filepath.Join(home, "dmm-ledger", "dmm-install-ledger.json")
+}
+
+func dmmComponentStep(e BootEnv, py string) Step {
+	ledgerDir := filepath.Join(e.Home, "dmm-ledger")
+	argv := []string{py, "-m", "hiro.devices.dmm_components", "recover", "--ledger-dir", ledgerDir, "--json"}
+	if strings.TrimSpace(e.DmmGameDir) != "" {
+		argv = append(argv, "--game-dir", e.DmmGameDir)
+	}
+	src := filepath.Join(e.Home, "src")
+	return Step{
+		ID:    "dmm-components",
+		Title: "检查与恢复 DMM 组件状态",
+		Dir:   src,
+		Env:   []string{"PYTHONPATH=" + filepath.Join(src, "src"), "PYTHONUTF8=1"},
+		Argv:  argv,
+	}
+}
+
 // PlanBootstrap 算出还差哪几步；已经装好时返回空。缺 uv / 磁盘不够时返回带白话提示的错误。
 func PlanBootstrap(e BootEnv) ([]Step, *CliError) {
 	src := filepath.Join(e.Home, "src")
+	py := venvPython(e.Home, e.GOOS)
 	// 装好的判断只看 venv 的 python 和装完标记，不看 .git：新装的源码是压缩包解出来的没有 .git，以前 git clone 的旧安装照样认
-	if e.Exists(venvPython(e.Home, e.GOOS)) && e.Exists(filepath.Join(src, installedMarker)) {
+	if e.Exists(py) && e.Exists(filepath.Join(src, installedMarker)) {
+		// Windows 上即使已有运行环境安装标记，若存在 DMM 组件账本或配置了游戏目录，仍须检查/恢复组件状态，不能跳过
+		if e.GOOS == "windows" && (strings.TrimSpace(e.DmmGameDir) != "" || e.Exists(dmmLedgerFile(e.Home))) {
+			return []Step{dmmComponentStep(e, py)}, nil
+		}
 		return nil, nil
 	}
 	uvName := "uv"
@@ -122,6 +148,9 @@ func PlanBootstrap(e BootEnv) ([]Step, *CliError) {
 		steps[len(steps)-1].Argv = []string{"powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", filepath.Join(src, "scripts", "setup.ps1"), "-NoSimd"}
 		steps = append(steps, Step{ID: "simd", Title: "安装 SIMD 文字识别（可选，约 100 MB；未安装时使用 RapidOCR）", Dir: src, Env: env, Optional: true,
 			Argv: []string{venvPython(e.Home, e.GOOS), filepath.Join(src, "tools", "assets", "simd_ocr.py")}})
+		if strings.TrimSpace(e.DmmGameDir) != "" || e.Exists(dmmLedgerFile(e.Home)) {
+			steps = append(steps, dmmComponentStep(e, venvPython(e.Home, e.GOOS)))
+		}
 	}
 	return steps, nil
 }

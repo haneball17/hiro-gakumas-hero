@@ -49,7 +49,14 @@ def enter_produce(rt, *, new: bool, timeout: float = ENTER_TIMEOUT) -> str:
 
     def step(f):
         if nav.find(f, "Produce.BreakProduceDialog.Title") is not None:
-            if (c := next((t for t in f.texts if "キャンセル" in t.text), None)) is not None:
+            from hiro.devices.unity_menu import try_click_rule
+
+            cancelled = False
+            try:
+                cancelled = try_click_rule(rt, "modal.cancel")
+            except Exception:  # noqa: BLE001
+                cancelled = False
+            if not cancelled and (c := next((t for t in f.texts if "キャンセル" in t.text), None)) is not None:
                 rt.device.tap(*c.rect.center)
             raise ResumeBlocked(DISCARD)
         if any(nav.find(f, n) is not None for n in LOGOS):
@@ -59,7 +66,15 @@ def enter_produce(rt, *, new: bool, timeout: float = ENTER_TIMEOUT) -> str:
                 raise ResumeBlocked("本机有进行中的培育（看到「再開する」），请用 resume 继续，而不是新开")
             return "resume"
         if nav.at_home(f):
-            rt.device.tap(*box("Produce.BoxProduceOngoing").center)
+            from hiro.devices.unity_menu import MissingTargetError, try_click_rule
+
+            clicked = False
+            try:
+                clicked = try_click_rule(rt, "home.nav.produce")
+            except MissingTargetError:
+                clicked = False
+            if not clicked:
+                rt.device.tap(*box("Produce.BoxProduceOngoing").center)
         return None
 
     return rt.drive(step, timeout, "进培育入口")
