@@ -394,10 +394,49 @@ def verify_windows_process(bound: SessionIdentity) -> bool:
     return bound.matches(observed)
 
 
-def send_windows_graceful_close(bound: SessionIdentity) -> None:
-    """仅向已绑定 PID 的顶层窗口发送 WM_CLOSE；严禁 TerminateProcess / taskkill / 注册表清理。"""
-    if os.name != "nt" or not bound.is_bound() or bound.pid is None:
-        raise SessionMismatchError("仅支持在 Windows 上对已绑定 PID 发送正常关闭")
+def send_windows_graceful_close(
+    bound: SessionIdentity,
+    *,
+    http_post: Callable[[str, dict[str, Any]], tuple[int, bytes]] | None = None,
+    base_url: str | None = None,
+    allow_wm_close: bool = True,
+) -> None:
+    """优先通过插件内进程端点 `/lifecycle/exit`（核对 PID/启动时间/目录）正常退出，否则对已绑定 PID 顶层窗口发 WM_CLOSE；严禁强杀或改注册表。"""
+    if not bound.is_bound() or bound.pid is None:
+        raise SessionMismatchError("仅支持对已绑定 PID 发送正常关闭")
+    payload: dict[str, Any] = {"pid": int(bound.pid)}
+    if bound.start_time:
+        payload["startTime"] = bound.start_time
+    if bound.install_dir:
+        payload["installDir"] = bound.install_dir
+
+    if http_post is not None or os.name == "nt":
+        try:
+            if http_post is not None:
+                status, raw = http_post("/lifecycle/exit", payload)
+            else:
+                from hiro.devices.gaku_autotools import DEFAULT_HOST, DEFAULT_PORT, GakuAutoToolsHttpClient
+
+                port = int(os.environ.get("HIRO_DMM_GAKU_PORT", str(DEFAULT_PORT)))
+                token = os.environ.get("HIRO_DMM_GAKU_TOKEN")
+                url = base_url or f"http://{DEFAULT_HOST}:{port}"
+                client = GakuAutoToolsHttpClient(base_url=url, token=token)
+                status, _headers, raw = client.request("POST", "/lifecycle/exit", body=payload, timeout=3.0)
+            if status in (200, 202):
+                import json
+
+                data = json.loads(raw.decode("utf-8")) if raw else {}
+                if data.get("ok", True):
+                    return
+            if status == 409:
+                raise SessionMismatchError("插件 /lifecycle/exit 拒绝退出：会话归属不匹配")
+        except SessionMismatchError:
+            raise
+        except Exception as exc:  # noqa: BLE001  v0.1.0 无此端点或网络异常时退回 WM_CLOSE
+            logger.debug("POST /lifecycle/exit 不可用，退回 WM_CLOSE：%s", exc)
+
+    if os.name != "nt" or not allow_wm_close:
+        return
     import ctypes
     from ctypes import wintypes
 
@@ -418,3 +457,65 @@ def send_windows_graceful_close(bound: SessionIdentity) -> None:
     user32.EnumWindows(EnumWindowsProc(_cb), 0)
     for hwnd in hwnds:
         user32.PostMessageW(hwnd, WM_CLOSE, 0, 0)
+
+
+def prepare_gaku_task_device(
+    device: Any,
+    *,
+    owner_prefix: str = "task",
+    allow_launch: bool | None = None,
+) -> DmmOperationLease | None:
+    """统一为任务连接设备：对 GakuAutoTools 设备先校验任务准入与跨进程操作权租约，按需走官方 DMM 拉起再 connect。"""
+    from hiro.devices import is_gaku_autotools_device
+    from hiro.devices.dmm_components import assert_dmm_tasks_allowed
+    from hiro.devices.gaku_autotools import GameNotRunningError
+
+    if not is_gaku_autotools_device(device):
+        device.connect()
+        return None
+
+    assert_dmm_tasks_allowed()
+    install_dir = getattr(device, "install_dir", "") or os.environ.get("HIRO_DMM_GAME_DIR", "") or "dmm-default"
+    owner_token = os.environ.get("HIRO_DMM_OWNER_TOKEN") or f"{owner_prefix}-{os.getpid()}"
+    lease = DmmOperationLease(install_dir, owner_token=owner_token)
+    lease.__enter__()
+    auto_launch = (os.environ.get("HIRO_DMM_AUTO_LAUNCH", "0") == "1") if allow_launch is None else bool(allow_launch)
+    try:
+        try:
+            device.connect()
+        except GameNotRunningError:
+            if not auto_launch:
+                raise
+            mgr = DmmLifecycleManager(install_dir)
+            launched = [False]
+
+            def _launch() -> None:
+                launched[0] = True
+                launch_official_dmm()
+
+            def _probe() -> tuple[Any, Any]:
+                if not launched[0]:
+                    return None, None
+                resolver = getattr(device, "identity_resolver", None)
+                ident = resolver() if callable(resolver) else None
+                diag = getattr(device, "diagnose_readiness", None)
+                rep = diag() if callable(diag) else None
+                return ident, rep
+
+            def _poll() -> LaunchStepResult:
+                try:
+                    device.connect()
+                    return LaunchStepResult(stage="ready")
+                except GameNotRunningError:
+                    return LaunchStepResult(stage="launching")
+
+            mgr.ensure_ready(
+                owner_token=owner_token,
+                probe_existing=_probe,
+                launch_official=_launch,
+                poll_launch_step=_poll,
+            )
+        return lease
+    except Exception:
+        lease.release()
+        raise

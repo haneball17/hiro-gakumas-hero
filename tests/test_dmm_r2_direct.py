@@ -430,3 +430,63 @@ def test_active_current_resolves_gaku_device_for_sim_screen_source() -> None:
         assert src._r2_provider is dev
     finally:
         active.use(None)
+
+
+def test_r2_fault_injection_triggers_once_and_recovers(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from hiro.brain.state import ExamMemory
+    from hiro.defaults import exam_state
+    from hiro.sim.screen_source import SimScreenExamStateSource
+
+    def fake_read_screen(img, *, skip_fields=frozenset()):
+        return {
+            "remaining_turns": None if "remaining_turns" in skip_fields else 99,
+            "hp": None if "hp" in skip_fields else 77,
+            "my_score": None if "score" in skip_fields else 1555,
+            "score": None if "score" in skip_fields else 1555,
+            "genki": 10,
+            "hand": [],
+            "drinks": [],
+        }
+
+    monkeypatch.setattr(exam_state, "read_screen", fake_read_screen)
+    monkeypatch.setenv("HIRO_DMM_R2_FAULT_INJECT_DP", "2:score")
+
+    def fetch(dp: int):
+        return {
+            "snapshotSeq": 10 + dp,
+            "modalOpen": False,
+            "nodes": [
+                {"path": "Canvas/Exam/ExamAuditionTurnView/txt/TurnValue", "text": str(10 - dp), "active": True},
+                {"path": "Canvas/Exam/GaugeRoot/Text/StaminaValue", "text": "30", "active": True},
+                {"path": "Canvas/Exam/TopStrip/MyScoreValue", "text": str(1000 * dp), "active": True},
+            ],
+        }
+
+    src = SimScreenExamStateSource()
+    src.begin({"exam": "r2", "direct_provider": fetch, "session_key": "pid=1|dir=e:/game", "dual_compare": False})
+    mem = ExamMemory(exam="r2")
+
+    f1 = SimpleNamespace(img=None, cards=[], drinks=[], remaining=None, hp=None, genki=10, raw=None)
+    src.prepare_frame(f1)
+    st1, _ = src.read(f1, mem)
+    assert src.last_r2_resolution.source == "direct"
+    assert (st1.remaining_turns, st1.hp, st1.score) == (9, 30, 1000)
+
+    # 决策点 2 仅单次移除 score -> 整组回退到视觉（99, 77, 1555）
+    f2 = SimpleNamespace(img=None, cards=[], drinks=[], remaining=99, hp=77, genki=10, raw=None)
+    src.prepare_frame(f2)
+    assert f2.remaining == 99
+    st2, _ = src.read(f2, mem)
+    assert src.last_r2_resolution.source == "vision"
+    assert src.last_r2_resolution.fallback_reason == "missing_or_invalid_field:score"
+    assert (st2.remaining_turns, st2.hp, st2.score) == (99, 77, 1555)
+
+    # 决策点 3 自动切回直读，不再重复注入
+    f3 = SimpleNamespace(img=None, cards=[], drinks=[], remaining=None, hp=None, genki=10, raw=None)
+    src.prepare_frame(f3)
+    st3, _ = src.read(f3, mem)
+    assert src.last_r2_resolution.source == "direct"
+    assert (st3.remaining_turns, st3.hp, st3.score) == (7, 30, 3000)
+    assert src.r2_stats.to_dict() == {"direct": 2, "vision": 1, "fallback_reasons": {"missing_or_invalid_field:score": 1}}

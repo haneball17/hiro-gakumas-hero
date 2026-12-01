@@ -350,3 +350,17 @@ func TestPlanWindowsWithInstalledMarkerStillChecksDmmComponentsWhenLedgerExists(
 		t.Fatalf("已有 .hiro-installed 时有 DMM 账本不能跳过组件检查，实际=%s", ids(steps))
 	}
 }
+
+func TestReadDmmGameDirFromSettingsAndEnv(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HIRO_DMM_GAME_DIR", "")
+	if got := readDmmGameDir(home); got != "" {
+		t.Fatalf("空目录应返回空，实际=%q", got)
+	}
+	if err := os.WriteFile(filepath.Join(home, "settings.json"), []byte(`{"dmm_game_dir":" E:\\game\\gakumas "}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := readDmmGameDir(home); got != `E:\game\gakumas` {
+		t.Fatalf("应从 settings.json 读到 dmm_game_dir，实际=%q", got)
+	}
+}

@@ -100,6 +100,7 @@ class ScreenExamStateSource:
         self._r2_observer: Any = None
         self._r2_provider: Any = None
         self._r2_decision_point: int = 0
+        self._r2_fault_injected: bool = False
         self.r2_stats: Any = None
         self.last_r2_resolution: Any = None
 
@@ -122,7 +123,7 @@ class ScreenExamStateSource:
 
     def _fetch_r2_snapshot(self, decision_point: int) -> Any:
         from hiro.devices.base import DeviceGone
-        from hiro.devices.exam_direct import DirectExamSnapshot, extract_r2_snapshot_from_ui
+        from hiro.devices.exam_direct import DirectExamSnapshot, extract_r2_snapshot_from_ui, maybe_inject_r2_fault
         from hiro.devices.gaku_autotools import InputFrozenError
 
         provider = self._r2_provider
@@ -141,9 +142,10 @@ class ScreenExamStateSource:
         except Exception:  # noqa: BLE001
             return None
 
+        snap: DirectExamSnapshot | None = None
         if isinstance(got, DirectExamSnapshot):
-            return got
-        if isinstance(got, dict):
+            snap = got
+        elif isinstance(got, dict):
             if got.get("snapshotSeq") is None and got.get("unityFrame") is None and got.get("ticks") is None:
                 if hasattr(provider, "fetch_status"):
                     try:
@@ -153,14 +155,19 @@ class ScreenExamStateSource:
                             got["ticks"] = st["ticks"]
                     except Exception:  # noqa: BLE001
                         pass
-            return extract_r2_snapshot_from_ui(
+            snap = extract_r2_snapshot_from_ui(
                 got,
                 session_key=self._r2_observer.session_key,
                 exam_id=self._r2_observer.exam_id,
                 decision_point=decision_point,
                 http_received_at=time.monotonic(),
             )
-        return None
+        snap, self._r2_fault_injected = maybe_inject_r2_fault(
+            snap,
+            decision_point=decision_point,
+            already_injected=self._r2_fault_injected,
+        )
+        return snap
 
     def begin(self, context: dict[str, Any]) -> None:
         """context：profile（IdolProfile）/ target_score / session（hiro.loop.session.Session，可选）/ exam。"""
@@ -174,6 +181,7 @@ class ScreenExamStateSource:
         self._r2_observer = None
         self._r2_provider = None
         self._r2_decision_point = 0
+        self._r2_fault_injected = False
         self.r2_stats = R2SourceStats()
         self.last_r2_resolution = None
 

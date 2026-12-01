@@ -170,7 +170,7 @@ def fit_dmm_window(device, session) -> str | None:
 
     from hiro.devices import device_name
 
-    if device_name() != "dmm" or os.environ.get("HIRO_DMM_FIT") == "0":
+    if device_name() not in ("dmm", "dmm-gaku") or os.environ.get("HIRO_DMM_FIT") == "0":
         return None
     if hasattr(device, "fit_window"):
         try:
@@ -265,7 +265,9 @@ def run(args, session) -> int:
     日切换在开局或打的过程中都可能出现：回首页后，开局没开成就重新开局，已经在培育里就续跑；一段最多 MAX_DATE_CHANGES 次。
     （开局已经点了开始、正在开场剧情时日切换：重新开局会被「本机有进行中的培育」拦住停机，交给人，不盲目破弃。）"""
     from hiro import formation_env
-    from hiro.devices import active, is_gaku_autotools_device, open_device
+    from hiro.devices import active, device_name, open_device
+    from hiro.devices.dmm_components import PendingVerificationBlockedError, assert_dmm_tasks_allowed
+    from hiro.devices.dmm_lifecycle import ManualInterventionRequired, prepare_gaku_task_device
     from hiro.loop.date_change import DateChanged
     from hiro.runtime import finish, opening
     import os
@@ -274,25 +276,17 @@ def run(args, session) -> int:
     if args.command == "new" and (formation_env.SUPPORT_SET is None or formation_env.MEMORY_SET is None):
         logger.error("new 开局要编成号：设 HIRO_SUPPORT_SET / HIRO_MEMORY_SET，或先生成开局编成方案")
         return 2
-    device = open_device()
-    lease = None
-    if is_gaku_autotools_device(device):
-        from hiro.devices.dmm_lifecycle import DmmOperationLease
-
-        install_dir = getattr(device, "install_dir", "") or os.environ.get("HIRO_DMM_GAME_DIR", "") or "dmm-default"
-        owner_token = os.environ.get("HIRO_DMM_OWNER_TOKEN") or f"play-{os.getpid()}"
-        lease = DmmOperationLease(install_dir, owner_token=owner_token)
+    if device_name() in ("dmm", "dmm-gaku"):
         try:
-            lease.__enter__()
-        except DeviceError as e:
-            logger.error("设备出错，停机：%s: %s", type(e).__name__, e)
+            assert_dmm_tasks_allowed()
+        except PendingVerificationBlockedError as e:
+            logger.error("%s", e)
             print(f"设备出错，停机：{e}")
             return 3
+    device = open_device()
     try:
-        device.connect()
-    except DeviceError as e:
-        if lease is not None:
-            lease.release()
+        lease = prepare_gaku_task_device(device, owner_prefix="play")
+    except (DeviceError, ManualInterventionRequired) as e:
         logger.error("设备出错，停机：%s: %s", type(e).__name__, e)
         print(f"设备出错，停机：{e}")
         return 3

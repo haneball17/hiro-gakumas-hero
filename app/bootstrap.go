@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -194,10 +195,27 @@ type Bootstrap struct {
 	upDone   chan struct{}
 }
 
+func readDmmGameDir(home string) string {
+	if home != "" {
+		if b, err := os.ReadFile(filepath.Join(home, "settings.json")); err == nil {
+			var cfg struct {
+				DmmGameDir string `json:"dmm_game_dir"`
+			}
+			if json.Unmarshal(b, &cfg) == nil && strings.TrimSpace(cfg.DmmGameDir) != "" {
+				return strings.TrimSpace(cfg.DmmGameDir)
+			}
+		}
+	}
+	return strings.TrimSpace(os.Getenv("HIRO_DMM_GAME_DIR"))
+}
+
 func (b *Bootstrap) env(ctx context.Context, probeMirror bool) BootEnv {
 	res, _ := mygo.App.Path(mygo.PathResources)
 	e := BootEnv{Home: b.Home, Resources: res, Version: mygo.App.Version(), GOOS: runtime.GOOS, RepoURL: os.Getenv("HIRO_REPO_URL"), Ref: os.Getenv("HIRO_REPO_REF"),
 		LookPath: exec.LookPath, Exists: func(p string) bool { _, err := os.Stat(p); return err == nil }, FreeBytes: freeBytes}
+	if runtime.GOOS == "windows" {
+		e.DmmGameDir = readDmmGameDir(b.Home)
+	}
 	if probeMirror {
 		e.MirrorCN = needMirror(ctx)
 	}

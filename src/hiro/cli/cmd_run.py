@@ -67,6 +67,15 @@ def _precheck(a: dict) -> None:
 
     if a["kind"] == "fit-window" and jobs.sys.platform != "win32":
         raise CliError("windows_only", "调窗口大小只用于 Windows DMM 版", "Mac 上 PlayCover 的窗口不用调")
+    dev_opt = str(a.get("device") or os.environ.get("HIRO_DEVICE") or "").strip().lower()
+    if jobs.sys.platform == "win32" and dev_opt not in ("mumu", "adb", "leidian", "maatools"):
+        from hiro.cli.home import hiro_home
+        from hiro.devices.dmm_components import PendingVerificationBlockedError, assert_dmm_tasks_allowed
+
+        try:
+            assert_dmm_tasks_allowed(hiro_home())
+        except PendingVerificationBlockedError as e:
+            raise CliError("dmm_pending_verify", str(e), "请先完成 DMM 组件就绪验证或回滚") from e
     if a["kind"] == "write-formation":
         from hiro.cli import paths
         from hiro.cli.home import hiro_home

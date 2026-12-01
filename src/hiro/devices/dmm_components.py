@@ -203,6 +203,91 @@ def _split_cfg_key(full_key: str) -> tuple[str, str]:
     return "GakuAutoTools", full_key.strip()
 
 
+def default_ledger_dir(home: Path | None = None) -> Path:
+    base = Path(home) if home is not None else Path(os.environ.get("HIRO_HOME") or (Path.home() / ".hiro"))
+    return base / "dmm-ledger"
+
+
+def assert_dmm_tasks_allowed(home: Path | None = None, game_dir: Path | None = None) -> None:
+    """若存在未完成或待验证的 DMM 组件账本（applying / pending_verify），阻止普通自动任务启动。"""
+    ledger_dir = default_ledger_dir(home)
+    ledger_path = ledger_dir / LEDGER_FILENAME
+    if not ledger_path.is_file():
+        return
+    try:
+        ledger = json.loads(ledger_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    status = ledger.get("status")
+    if status in ("applying", "pending_verify"):
+        raise PendingVerificationBlockedError(
+            f"DMM 组件处于 {status} 状态，请先完成就绪验证或恢复上一套组合"
+        )
+
+
+def _is_dmm_game_running(game_dir: Path | None = None) -> bool:
+    """检测目标 DMM 游戏目录是否存在仍在运行的 gakumas.exe。"""
+    if os.name != "nt":
+        return False
+    import ctypes
+    from ctypes import wintypes
+
+    norm_target = normalize_install_dir(game_dir) if game_dir else ""
+    TH32CS_SNAPPROCESS = 0x00000002
+    PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+
+    class PROCESSENTRY32W(ctypes.Structure):
+        _fields_ = [
+            ("dwSize", wintypes.DWORD),
+            ("cntUsage", wintypes.DWORD),
+            ("th32ProcessID", wintypes.DWORD),
+            ("th32DefaultHeapID", ctypes.POINTER(ctypes.c_ulong)),
+            ("th32ModuleID", wintypes.DWORD),
+            ("cntThreads", wintypes.DWORD),
+            ("th32ParentProcessID", wintypes.DWORD),
+            ("pcPriClassBase", wintypes.LONG),
+            ("dwFlags", wintypes.DWORD),
+            ("szExeFile", wintypes.WCHAR * 260),
+        ]
+
+    kernel32 = ctypes.windll.kernel32
+    snap = kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+    if snap == INVALID_HANDLE_VALUE or not snap:
+        return False
+    try:
+        entry = PROCESSENTRY32W()
+        entry.dwSize = ctypes.sizeof(PROCESSENTRY32W)
+        if not kernel32.Process32FirstW(snap, ctypes.byref(entry)):
+            return False
+        known_dir = normalize_install_dir(discover_dmm_game_dir() or "")
+        while True:
+            if entry.szExeFile.lower() == "gakumas.exe" and entry.th32ProcessID > 0:
+                if not norm_target:
+                    return True
+                h = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, entry.th32ProcessID)
+                if not h:
+                    if known_dir and norm_target == known_dir:
+                        return True
+                else:
+                    try:
+                        buf_len = wintypes.DWORD(32768)
+                        buf = ctypes.create_unicode_buffer(buf_len.value)
+                        if kernel32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(buf_len)):
+                            proc_dir = normalize_install_dir(Path(buf.value).parent)
+                            if proc_dir == norm_target:
+                                return True
+                        elif known_dir and norm_target == known_dir:
+                            return True
+                    finally:
+                        kernel32.CloseHandle(h)
+            if not kernel32.Process32NextW(snap, ctypes.byref(entry)):
+                break
+    finally:
+        kernel32.CloseHandle(snap)
+    return False
+
+
 class DmmComponentManager:
     """事务型 DMM 组件安装、升级、验证提交与降级恢复管理器。"""
 
@@ -211,6 +296,12 @@ class DmmComponentManager:
         self.game_dir = Path(game_dir)
         self.ledger_path = self.state_dir / LEDGER_FILENAME
         self.backup_root = self.state_dir / "dmm-backups"
+
+    def _lease(self, owner_token: str | None = None):
+        from hiro.devices.dmm_lifecycle import DmmOperationLease
+
+        token = owner_token or f"dmm-comp-{os.getpid()}"
+        return DmmOperationLease(self.game_dir, owner_token=token, lock_root=self.state_dir / "locks")
 
     def load_ledger(self) -> dict[str, Any] | None:
         if not self.ledger_path.is_file():
@@ -235,10 +326,11 @@ class DmmComponentManager:
         self,
         manifest: ComponentManifest,
         *,
-        is_game_or_task_running: Callable[[], bool] = lambda: False,
+        is_game_or_task_running: Callable[[], bool] | None = None,
     ) -> PreflightResult:
         """安装前检查：确认游戏与任务已退出，清点第三方 Loader、同名插件与非原版日文冲突。"""
-        if is_game_or_task_running():
+        running = is_game_or_task_running() if is_game_or_task_running is not None else _is_dmm_game_running(self.game_dir)
+        if running:
             raise GameRunningConflictError("请先退出 DMM 游戏及相关自动任务后再执行组件变更")
         if not self.game_dir.is_dir():
             raise ComponentError(f"DMM 游戏目录不存在：{self.game_dir}")
@@ -282,10 +374,30 @@ class DmmComponentManager:
         fetch_asset: Callable[[AssetSpec, Path], Path],
         previous_runtime_version: str = "",
         takeover_conflicts: bool = False,
-        is_game_or_task_running: Callable[[], bool] = lambda: False,
+        is_game_or_task_running: Callable[[], bool] | None = None,
         fail_after_first_write: bool = False,
     ) -> dict[str, Any]:
         """校验后暂存安装，持久化账本与完整备份，落地后标记为 pending_verify。"""
+        with self._lease():
+            return self._stage_and_install_locked(
+                manifest,
+                fetch_asset=fetch_asset,
+                previous_runtime_version=previous_runtime_version,
+                takeover_conflicts=takeover_conflicts,
+                is_game_or_task_running=is_game_or_task_running,
+                fail_after_first_write=fail_after_first_write,
+            )
+
+    def _stage_and_install_locked(
+        self,
+        manifest: ComponentManifest,
+        *,
+        fetch_asset: Callable[[AssetSpec, Path], Path],
+        previous_runtime_version: str = "",
+        takeover_conflicts: bool = False,
+        is_game_or_task_running: Callable[[], bool] | None = None,
+        fail_after_first_write: bool = False,
+    ) -> dict[str, Any]:
         pre = self.preflight_check(manifest, is_game_or_task_running=is_game_or_task_running)
         if pre.non_jp_conflicts:
             raise ThirdPartyConflictError(
@@ -436,7 +548,7 @@ class DmmComponentManager:
         *,
         probe_readiness: Callable[[], ReadinessReport],
         defer_reason: str | None = None,
-        is_game_running: Callable[[], bool] = lambda: False,
+        is_game_running: Callable[[], bool] | None = None,
         verify_restored: Callable[[], bool] | None = None,
     ) -> dict[str, Any]:
         """验证候选组件就绪状态：
@@ -464,9 +576,10 @@ class DmmComponentManager:
             return ledger
 
         # 验证明确失败 -> 确认游戏已退出后自动回滚上一套组合
-        if is_game_running():
+        running = is_game_running() if is_game_running is not None else _is_dmm_game_running(self.game_dir)
+        if running:
             raise GameRunningConflictError("候选组件验证失败，但游戏仍在运行，请先退出游戏再执行自动恢复")
-        restored = self.rollback_to_previous(allow_from_pending=True)
+        restored = self.rollback_to_previous(allow_from_pending=True, is_game_or_task_running=lambda: False)
         if verify_restored is not None and not verify_restored():
             raise ComponentError("自动恢复上一套组合后验证未通过")
         restored["rollback_reason"] = "; ".join(report.errors) or "readiness_check_failed"
@@ -483,7 +596,11 @@ class DmmComponentManager:
             return None
         status = ledger.get("status")
         if status == "applying":
-            return self.rollback_to_previous(allow_from_pending=True, skip_user_mod_check=True)
+            return self.rollback_to_previous(
+                allow_from_pending=True,
+                skip_user_mod_check=True,
+                is_game_or_task_running=lambda: _is_dmm_game_running(self.game_dir),
+            )
         return ledger
 
     def rollback_to_previous(
@@ -491,11 +608,32 @@ class DmmComponentManager:
         *,
         allow_from_pending: bool = False,
         skip_user_mod_check: bool = False,
+        is_game_or_task_running: Callable[[], bool] | None = None,
     ) -> dict[str, Any]:
         """恢复上一套可用运行环境及游戏目录状态（含首次引入 GakuAutoTools 后退回旧版）。
 
-        恢复前比对账本记录的安装结果与当前磁盘文件；用户事后改动的文件原样保留，报告具体冲突并暂停切换。
+        恢复前确认游戏已退出并获取同安装目录操作权，再比对账本记录与当前磁盘文件；
+        用户事后改动的文件原样保留，报告具体冲突并暂停切换。
         """
+        with self._lease():
+            running = (
+                is_game_or_task_running()
+                if is_game_or_task_running is not None
+                else _is_dmm_game_running(self.game_dir)
+            )
+            if running:
+                raise GameRunningConflictError("请先退出 DMM 游戏及相关自动任务后再执行组件回滚")
+            return self._rollback_to_previous_locked(
+                allow_from_pending=allow_from_pending,
+                skip_user_mod_check=skip_user_mod_check,
+            )
+
+    def _rollback_to_previous_locked(
+        self,
+        *,
+        allow_from_pending: bool = False,
+        skip_user_mod_check: bool = False,
+    ) -> dict[str, Any]:
         ledger = self.load_ledger()
         if not ledger:
             raise ComponentError("没有可恢复的安装账本记录")
@@ -599,14 +737,27 @@ def discover_dmm_game_dir(env: Mapping[str, str] | None = None) -> Path | None:
     return None
 
 
+def _download_asset_http(asset: AssetSpec, work_dir: Path) -> Path:
+    import urllib.request
+
+    dest = work_dir / asset.asset_filename
+    req = urllib.request.Request(asset.download_url, headers={"User-Agent": "hiro-dmm-components/1.0"})
+    with urllib.request.urlopen(req, timeout=120) as resp:  # noqa: S310
+        data = resp.read()
+    dest.write_bytes(data)
+    return dest
+
+
 def main(argv: list[str] | None = None) -> int:
     """供初星助手（Go 桌面端）与独立 CLI 调用的 DMM 组件管理入口。"""
     import argparse
 
     parser = argparse.ArgumentParser(description="Windows DMM GakuLoader/GakuAutoTools 组件事务管理")
-    parser.add_argument("action", choices=("status", "preflight", "recover", "rollback"))
+    parser.add_argument("action", choices=("status", "preflight", "install", "verify", "recover", "rollback"))
     parser.add_argument("--game-dir", default="", help="DMM 游戏安装目录（省略时自动从配置解析）")
     parser.add_argument("--ledger-dir", default="", help="安装账本与备份目录（位于运行环境目录之外）")
+    parser.add_argument("--takeover-conflicts", action="store_true", help="install：确认接管冲突的第三方文件")
+    parser.add_argument("--defer-reason", default="", help="verify：延后原因（如 uac_cancelled / login_interrupted）")
     parser.add_argument("--json", action="store_true", dest="as_json", help="输出 JSON")
     args = parser.parse_args(argv)
 
@@ -615,7 +766,7 @@ def main(argv: list[str] | None = None) -> int:
         payload = {"ok": False, "action": args.action, "error": "未能定位 DMM 游戏安装目录", "error_type": "GameDirNotFound"}
         print(json.dumps(payload, ensure_ascii=False) if args.as_json else f"ERROR: {payload['error']}")
         return 1
-    ledger_dir = Path(args.ledger_dir) if args.ledger_dir else (Path(os.environ.get("HIRO_HOME") or (Path.home() / ".hiro")) / "dmm-ledger")
+    ledger_dir = Path(args.ledger_dir) if args.ledger_dir else default_ledger_dir()
 
     mgr = DmmComponentManager(state_dir=ledger_dir, game_dir=game_dir)
     try:
@@ -624,6 +775,7 @@ def main(argv: list[str] | None = None) -> int:
             payload = {
                 "ok": True,
                 "action": "status",
+                "game_dir": normalize_install_dir(game_dir),
                 "status": ledger.get("status") if ledger else "unmanaged",
                 "manifest_id": ledger.get("manifest_id") if ledger else None,
                 "baseline_missing_capabilities": BASELINE_MANIFEST_V0_1_0.missing_switch_capabilities(),
@@ -639,6 +791,28 @@ def main(argv: list[str] | None = None) -> int:
                 "non_jp_conflicts": pre.non_jp_conflicts,
                 "existing_managed": pre.existing_managed,
             }
+        elif args.action == "install":
+            res = mgr.stage_and_install(
+                BASELINE_MANIFEST_V0_1_0,
+                fetch_asset=_download_asset_http,
+                takeover_conflicts=bool(args.takeover_conflicts),
+            )
+            payload = {"ok": True, "action": "install", "ledger": res}
+        elif args.action == "verify":
+            from hiro.devices.gaku_autotools import GakuAutoToolsDevice, resolve_local_port_identity
+
+            def _probe() -> ReadinessReport:
+                dev = GakuAutoToolsDevice(install_dir=game_dir, identity_resolver=resolve_local_port_identity)
+                try:
+                    return dev.diagnose_readiness()
+                finally:
+                    dev.close()
+
+            res = mgr.verify_and_commit(
+                probe_readiness=_probe,
+                defer_reason=(args.defer_reason or None),
+            )
+            payload = {"ok": res.get("status") == "committed", "action": "verify", "ledger": res}
         elif args.action == "recover":
             res = mgr.recover_unfinished_transaction()
             payload = {"ok": True, "action": "recover", "ledger": res}

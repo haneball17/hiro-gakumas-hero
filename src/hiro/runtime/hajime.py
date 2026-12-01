@@ -521,9 +521,26 @@ def run(args) -> int:
         setattr(Core, k, v)
     core = Core(scenario="qualify", idol=args.idol)
     set_mode(session, mode)
+    from hiro.devices import device_name
+    from hiro.devices.dmm_components import PendingVerificationBlockedError, assert_dmm_tasks_allowed
+    from hiro.devices.dmm_lifecycle import ManualInterventionRequired, prepare_gaku_task_device
+
+    if device_name() in ("dmm", "dmm-gaku"):
+        try:
+            assert_dmm_tasks_allowed()
+        except PendingVerificationBlockedError as e:
+            logger.error("%s", e)
+            print(str(e))
+            return 3
     sampler = Sampler(classify, Path(args.out), nia=False)  # 存帧 + TOWER_EXAM 当 EXAM
     device = open_device()
-    device.connect()
+    lease = None
+    try:
+        lease = prepare_gaku_task_device(device, owner_prefix="hajime")
+    except (DeviceError, ManualInterventionRequired) as e:
+        logger.error("设备出错，停机：%s: %s", type(e).__name__, e)
+        print(f"设备出错，停机：{e}")
+        return 3
     rt = Runtime(raw_device=device, classify=sampler, handlers=make_handlers(core), advance=play.advance, session=session,
                  landscape=LandscapeGuard(active=getattr(device, "name", "") == "maatools"), idle_stop_s=play.IDLE_STOP_S,
                  rescue=not args.no_llm)  # fmt: skip
@@ -568,6 +585,8 @@ def run(args) -> int:
     finally:
         active.use(None)
         device.close()
+        if lease is not None:
+            lease.release()
 
 
 def main(argv=None) -> int:

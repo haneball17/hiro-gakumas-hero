@@ -308,3 +308,65 @@ def test_file_lock_running_conflict_and_auto_discover_game_dir(tmp_path: Path, m
     monkeypatch.setenv("APPDATA", str(appdata))
     monkeypatch.delenv("HIRO_DMM_GAME_DIR", raising=False)
     assert comp_main(["status", "--ledger-dir", str(state_dir), "--json"]) == 0
+
+
+def test_task_admission_gate_install_lease_and_rollback_game_running_guard(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import argparse
+    import sys
+
+    from hiro.cli import cmd_run
+    from hiro.cli.registry import CliError
+    from hiro.cli.service import Manager
+    from hiro.devices.dmm_components import assert_dmm_tasks_allowed
+    from hiro.devices.dmm_lifecycle import DmmOperationLease, OperationLeaseBusyError
+    from hiro.runtime import play
+
+    home = tmp_path / "home"
+    game_dir = tmp_path / "game"
+    state_dir = home / "dmm-ledger"
+    game_dir.mkdir(parents=True)
+    home.mkdir(parents=True)
+    monkeypatch.setenv("HIRO_HOME", str(home))
+    monkeypatch.setenv("HIRO_DEVICE", "dmm-gaku")
+    monkeypatch.setattr(sys, "platform", "win32")
+
+    manifest, blobs = _make_manifest("m-gate", "desktop-v2.0.0", b"loader", b"plugin")
+    mgr = DmmComponentManager(state_dir=state_dir, game_dir=game_dir)
+
+    # 1. 组件安装与回滚共用同一安装目录的操作权租约
+    with DmmOperationLease(game_dir, owner_token="other-op", lock_root=state_dir / "locks"):
+        with pytest.raises(OperationLeaseBusyError):
+            mgr.stage_and_install(manifest, fetch_asset=_fetcher(blobs), is_game_or_task_running=lambda: False)
+
+    # 2. 进入 pending_verify 后阻止常规任务（assert / service / cli / runtime.play）
+    mgr.stage_and_install(manifest, fetch_asset=_fetcher(blobs), is_game_or_task_running=lambda: False)
+    with pytest.raises(PendingVerificationBlockedError):
+        assert_dmm_tasks_allowed(home)
+
+    svc = Manager(home)
+    res = svc.start("hajime", {"command": "new"})
+    assert res["ok"] is False and res["error"]["code"] == "dmm_pending_verify"
+
+    with pytest.raises(CliError) as cli_exc:
+        cmd_run._precheck({"kind": "hajime", "command": "new", "idol": "i_card-skin-shro-3-007"})
+    assert cli_exc.value.code == "dmm_pending_verify"
+
+    from hiro import formation_env
+
+    monkeypatch.setattr(formation_env, "SUPPORT_SET", 1)
+    monkeypatch.setattr(formation_env, "MEMORY_SET", 1)
+    rc = play.run(argparse.Namespace(command="new", mode="main", idol="i_card-skin-shro-3-007"), session=object())
+    assert rc == 3
+
+    # 3. 回滚前同样要求确认游戏已退出且持有操作权租约
+    mgr.verify_and_commit(probe_readiness=lambda: _ready(True))
+    assert_dmm_tasks_allowed(home)
+    with pytest.raises(GameRunningConflictError):
+        mgr.rollback_to_previous(is_game_or_task_running=lambda: True)
+    with DmmOperationLease(game_dir, owner_token="other-op", lock_root=state_dir / "locks"):
+        with pytest.raises(OperationLeaseBusyError):
+            mgr.rollback_to_previous(is_game_or_task_running=lambda: False)
+    rolled = mgr.rollback_to_previous(is_game_or_task_running=lambda: False)
+    assert rolled["status"] == "rolled_back"

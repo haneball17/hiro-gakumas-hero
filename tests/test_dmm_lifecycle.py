@@ -213,3 +213,52 @@ def test_close_game_disables_taskkill_under_gaku_autotools(tmp_path: Path) -> No
         is_process_alive=lambda _pid: alive_ticks.pop(0) if alive_ticks else False,
     )
     assert ok is True
+
+
+def test_send_windows_graceful_close_prefers_lifecycle_exit_and_rejects_mismatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from hiro.devices.dmm_lifecycle import prepare_gaku_task_device, send_windows_graceful_close
+    from hiro.devices.gaku_autotools import GameNotRunningError
+
+    bound = SessionIdentity(pid=5678, start_time="123456789", install_dir=str(tmp_path))
+    calls: list[tuple[str, dict]] = []
+
+    def ok_post(path: str, payload: dict) -> tuple[int, bytes]:
+        calls.append((path, payload))
+        return 200, b'{"ok":true}'
+
+    send_windows_graceful_close(bound, http_post=ok_post, allow_wm_close=False)
+    assert calls == [("/lifecycle/exit", {"pid": 5678, "startTime": "123456789", "installDir": str(tmp_path)})]
+
+    def mismatch_post(path: str, payload: dict) -> tuple[int, bytes]:
+        return 409, b'{"ok":false,"error":"session_mismatch"}'
+
+    with pytest.raises(SessionMismatchError):
+        send_windows_graceful_close(bound, http_post=mismatch_post, allow_wm_close=False)
+
+    # prepare_gaku_task_device 在未开游戏且 allow_launch=True 时通过官方启动并在退出后释放租约
+    monkeypatch.setenv("HIRO_HOME", str(tmp_path))
+    monkeypatch.setattr("hiro.devices.is_gaku_autotools_device", lambda dev: True)
+    connect_calls = [0]
+    launched = [0]
+
+    class _FakeDev:
+        install_dir = str(tmp_path)
+
+        def connect(self):
+            connect_calls[0] += 1
+            if connect_calls[0] == 1:
+                raise GameNotRunningError("not running")
+
+        def identity_resolver(self):
+            return SessionIdentity(pid=1, start_time="1", install_dir=str(tmp_path))
+
+        def diagnose_readiness(self):
+            return _ready_report()
+
+    monkeypatch.setattr("hiro.devices.dmm_lifecycle.launch_official_dmm", lambda *a, **kw: launched.__setitem__(0, 1))
+    lease = prepare_gaku_task_device(_FakeDev(), owner_prefix="test", allow_launch=True)
+    assert lease is not None
+    assert launched == [1] and connect_calls[0] == 2
+    lease.release()

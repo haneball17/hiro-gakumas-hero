@@ -48,9 +48,13 @@ def leave_title(rt) -> None:
 
     logger.info("续跑：游戏在标题页，先回首页")
 
-    from hiro.devices.unity_menu import try_click_rule
+    from hiro.devices.gaku_autotools import CapabilityMissingError
+    from hiro.devices.unity_menu import MissingTargetError, UnknownMenuPathError, try_click_rule
 
-    try_click_rule(rt, "title.tap_to_start")
+    try:
+        try_click_rule(rt, "title.tap_to_start")
+    except (MissingTargetError, UnknownMenuPathError, CapabilityMissingError) as exc:
+        logger.debug("标题页 Unity 节点不可用，退回视觉恢复：%s", exc)
     ok = date_change.recover_to_home(
         lambda: rt.screen.shot().img, rt.device.tap, ocr_boxes, lambda img: classify(img).name == "home"
     )

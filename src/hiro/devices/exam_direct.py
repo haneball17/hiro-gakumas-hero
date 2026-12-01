@@ -54,6 +54,44 @@ def dual_compare_enabled(env: dict[str, str] | None = None) -> bool:
     return val in ("1", "true", "on", "yes")
 
 
+def parse_r2_fault_inject(env: dict[str, str] | None = None) -> tuple[int, str] | None:
+    """解析可移除的实机故障注入配置 HIRO_DMM_R2_FAULT_INJECT_DP（格式：<决策点序号>[:<字段名>]）。"""
+    src = os.environ if env is None else env
+    raw = (src.get("HIRO_DMM_R2_FAULT_INJECT_DP") or "").strip()
+    if not raw or raw in ("0", "off", "false", "none"):
+        return None
+    dp_str, _, field_raw = raw.partition(":")
+    try:
+        dp = int(dp_str.strip())
+    except ValueError:
+        return None
+    if dp <= 0:
+        return None
+    target_field = (field_raw.strip() or "score").lower()
+    if target_field not in R2_FIELDS:
+        target_field = "score"
+    return dp, target_field
+
+
+def maybe_inject_r2_fault(
+    snap: DirectExamSnapshot | None,
+    *,
+    decision_point: int,
+    already_injected: bool,
+    env: dict[str, str] | None = None,
+) -> tuple[DirectExamSnapshot | None, bool]:
+    """按 HIRO_DMM_R2_FAULT_INJECT_DP 在指定决策点单次移除一个字段，保留同会话截图与输入能力。"""
+    if snap is None or already_injected:
+        return snap, already_injected
+    spec = parse_r2_fault_inject(env)
+    if spec is None:
+        return snap, False
+    target_dp, target_field = spec
+    if decision_point != target_dp:
+        return snap, False
+    return replace(snap, **{target_field: None}), True
+
+
 @dataclass(frozen=True)
 class DirectExamSnapshot:
     """一次来自 GakuAutoTools 的原子考试可见状态快照。"""
@@ -625,6 +663,7 @@ class DmmR2ExamStateSource:
         self._fetch_snapshot = fetch_snapshot
         self._vision_triple_reader = vision_triple_reader
         self._decision_point = 0
+        self._fault_injected = False
         self.last_resolution: R2Resolution | None = None
         self._rec: Any = None
         self._session: Any = None
@@ -633,6 +672,7 @@ class DmmR2ExamStateSource:
         ctx = context or {}
         self._rec = ctx.get("rec")
         self._session = ctx.get("session")
+        self._fault_injected = False
         self.inner.begin(context)
 
     def prepare_frame(self, frame: Any) -> Any:
@@ -641,7 +681,11 @@ class DmmR2ExamStateSource:
         if isinstance(cached, dict) and cached.get("observer") is self.observer:
             return cached
         dp = self._decision_point + 1
-        snap = self._fetch_snapshot(dp)
+        snap, self._fault_injected = maybe_inject_r2_fault(
+            self._fetch_snapshot(dp),
+            decision_point=dp,
+            already_injected=self._fault_injected,
+        )
         direct_res, _ = self.observer.try_direct_only(decision_point=dp, direct_snapshot=snap)
         prepared = {
             "observer": self.observer,
@@ -671,7 +715,11 @@ class DmmR2ExamStateSource:
         else:
             self._decision_point += 1
             dp = self._decision_point
-            snap = self._fetch_snapshot(dp)
+            snap, self._fault_injected = maybe_inject_r2_fault(
+                self._fetch_snapshot(dp),
+                decision_point=dp,
+                already_injected=self._fault_injected,
+            )
             # 1. 非双路对照模式下，先校验直接快照；通过则直接采用，不运行三项视觉回退
             direct_res, _ = self.observer.try_direct_only(decision_point=dp, direct_snapshot=snap)
 

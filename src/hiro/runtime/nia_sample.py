@@ -445,8 +445,25 @@ def run(args) -> int:
 
     Core.next_exam_file = Path(args.out) / "next-exam.json"
     nia_pages = NiaPages(core, persist=Core.next_exam_file)
+    from hiro.devices import device_name
+    from hiro.devices.dmm_components import PendingVerificationBlockedError, assert_dmm_tasks_allowed
+    from hiro.devices.dmm_lifecycle import ManualInterventionRequired, prepare_gaku_task_device
+
+    if device_name() in ("dmm", "dmm-gaku"):
+        try:
+            assert_dmm_tasks_allowed()
+        except PendingVerificationBlockedError as e:
+            logger.error("%s", e)
+            print(str(e))
+            return 3
     device = open_device()
-    device.connect()
+    lease = None
+    try:
+        lease = prepare_gaku_task_device(device, owner_prefix="nia")
+    except (DeviceError, ManualInterventionRequired) as e:
+        logger.error("设备出错，停机：%s: %s", type(e).__name__, e)
+        print(f"设备出错，停机：{e}")
+        return 3
     rt = Runtime(raw_device=device, classify=sampler, handlers={**make_handlers(core), **nia_pages.handlers()}, advance=make_advance(sampler),
                  session=session, rescue=not args.no_llm,
                  landscape=LandscapeGuard(active=getattr(device, "name", "") == "maatools"), idle_stop_s=play.IDLE_STOP_S)  # fmt: skip
@@ -493,6 +510,8 @@ def run(args) -> int:
     finally:
         active.use(None)
         device.close()
+        if lease is not None:
+            lease.release()
 
 
 def main(argv=None) -> int:

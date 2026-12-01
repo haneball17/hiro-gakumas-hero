@@ -242,3 +242,16 @@ def test_segment_too_many_date_changes_stops(monkeypatch):
 
     with pytest.raises(ResumeBlocked, match="日切换"):
         _segment(monkeypatch, ["date"] * 5, ["ok"])
+
+
+def test_leave_title_falls_back_cleanly_when_unity_rule_missing(monkeypatch):
+    from hiro.devices.unity_menu import MissingTargetError
+    from hiro.loop import date_change
+    from hiro.runtime import finish
+
+    rt = FakeRt()
+    called = []
+    monkeypatch.setattr("hiro.devices.unity_menu.try_click_rule", lambda _rt, _rule: (_ for _ in ()).throw(MissingTargetError("missing")))
+    monkeypatch.setattr(date_change, "recover_to_home", lambda *a, **kw: called.append("recover") or True)
+    finish.leave_title(rt)
+    assert called == ["recover"]
