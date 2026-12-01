@@ -16,12 +16,17 @@ def _snap(**overrides) -> DirectExamSnapshot:
         exam_id="hif-finals-r2-001",
         decision_point=1,
         snapshot_seq=10,
+        state_seq=10,
+        exam_instance_id="exam-inst-1",
+        source_kind="runtime_model",
         remaining_turns=12,
         hp=28,
         score=54320,
         stable=True,
         occluded=False,
         modal_open=False,
+        action_reflected=True,
+        available=True,
         http_received_at=100.0,
     )
     base.update(overrides)
@@ -77,19 +82,19 @@ def test_missing_field_popup_unstable_or_stale_triggers_all_or_nothing_fallback(
     assert res.source == "vision"
     assert res.fallback_reason == "snapshot_unstable"
 
-    # 4. 正常采用第 1 步后出牌 -> 第 2 步即使 HTTP 返回时间更新但 snapshot_seq 未递增 -> 整组回退
-    _, ok_res = obs.apply_to_exam_fields(vision, decision_point=1, direct_snapshot=_snap(snapshot_seq=10))
+    # 4. 正常采用第 1 步后出牌 -> 第 2 步即使 HTTP 返回时间和 snapshot_seq 更新但 state_seq 未递增 -> 整组回退
+    _, ok_res = obs.apply_to_exam_fields(vision, decision_point=1, direct_snapshot=_snap(snapshot_seq=10, state_seq=10))
     assert ok_res.source == "direct"
     obs.mark_action_sent()
 
-    stale_snap = _snap(decision_point=2, snapshot_seq=10, http_received_at=200.0, score=99999)
+    stale_snap = _snap(decision_point=2, snapshot_seq=11, state_seq=10, http_received_at=200.0, score=99999)
     merged, stale_res = obs.apply_to_exam_fields(vision, decision_point=2, direct_snapshot=stale_snap)
     assert stale_res.source == "vision"
     assert stale_res.fallback_reason == "stale_snapshot_after_action"
     assert merged["score"] == 30000
 
-    # 5. snapshot_seq 严格递增后恢复直接读数
-    fresh_snap = _snap(decision_point=2, snapshot_seq=11, remaining_turns=11, hp=24, score=61000)
+    # 5. state_seq 严格递增后恢复直接读数
+    fresh_snap = _snap(decision_point=2, snapshot_seq=12, state_seq=11, remaining_turns=11, hp=24, score=61000)
     merged, fresh_res = obs.apply_to_exam_fields(vision, decision_point=2, direct_snapshot=fresh_snap)
     assert fresh_res.source == "direct"
     assert (merged["remaining_turns"], merged["hp"], merged["score"]) == (11, 24, 61000)
@@ -98,7 +103,7 @@ def test_missing_field_popup_unstable_or_stale_triggers_all_or_nothing_fallback(
     _, wrong_sess = obs.apply_to_exam_fields(
         vision,
         decision_point=3,
-        direct_snapshot=_snap(decision_point=3, snapshot_seq=12, session_key="pid=9999"),
+        direct_snapshot=_snap(decision_point=3, snapshot_seq=13, state_seq=12, session_key="pid=9999"),
     )
     assert wrong_sess.source == "vision"
     assert wrong_sess.fallback_reason == "session_mismatch"
@@ -144,9 +149,16 @@ def test_extract_r2_snapshot_from_ui_and_extended_field_inventory() -> None:
         ],
     }
 
-    snap = extract_r2_snapshot_from_ui(raw_ui, session_key="s1", exam_id="r2:1", decision_point=1)
+    snap = extract_r2_snapshot_from_ui(
+        raw_ui,
+        session_key="s1",
+        exam_id="r2:1",
+        decision_point=1,
+        allow_legacy_ui_texts=True,
+    )
     assert snap is not None
     assert snap.snapshot_seq == 42
+    assert snap.source_kind == "legacy_ui_texts"
     assert snap.remaining_turns == 12  # 11 + 1 额外回合
     assert snap.hp == 38
     assert snap.score == 18450
@@ -162,7 +174,13 @@ def test_extract_r2_snapshot_from_ui_and_extended_field_inventory() -> None:
             {"path": "Canvas/Exam/TopStrip/MyScoreValue", "text": "18,450+320", "active": True},
         ],
     }
-    anim_snap = extract_r2_snapshot_from_ui(anim_ui, session_key="s1", exam_id="r2:1", decision_point=2)
+    anim_snap = extract_r2_snapshot_from_ui(
+        anim_ui,
+        session_key="s1",
+        exam_id="r2:1",
+        decision_point=2,
+        allow_legacy_ui_texts=True,
+    )
     assert anim_snap is not None
     assert anim_snap.stable is False
 
@@ -215,35 +233,50 @@ def test_screen_exam_state_source_r2_direct_fallback_and_recovery(monkeypatch: p
 
     snapshots = iter(
         [
-            # 决策 1：直接读数正常 -> 跳过三项视觉回退，记账与 BattleState 共用直接读数
+            # 决策 1：结构化 runtime_model 正常 -> 跳过三项视觉回退，记账与 BattleState 共用直接读数
             {
                 "snapshotSeq": 10,
                 "modalOpen": False,
-                "nodes": [
-                    {"path": "Canvas/Exam/ExamAuditionTurnView/txt/TurnValue", "text": "12", "active": True},
-                    {"path": "Canvas/Exam/GaugeRoot/Text/StaminaValue", "text": "44", "active": True},
-                    {"path": "Canvas/Exam/TopStrip/MyScoreValue", "text": "15200", "active": True},
-                ],
+                "examState": {
+                    "available": True,
+                    "sourceKind": "runtime_model",
+                    "examInstanceId": "inst-1",
+                    "stateSeq": 10,
+                    "remainingTurns": 12,
+                    "hp": 44,
+                    "score": 15200,
+                    "stable": True,
+                },
             },
-            # 决策 2（出牌后）：快照序号未推进 -> 整组回退视觉（不混拼）
+            # 决策 2（出牌后）：snapshotSeq 递增但逻辑 stateSeq 未推进 -> 整组回退视觉（不混拼）
             {
-                "snapshotSeq": 10,
+                "snapshotSeq": 11,
                 "modalOpen": False,
-                "nodes": [
-                    {"path": "Canvas/Exam/ExamAuditionTurnView/txt/TurnValue", "text": "12", "active": True},
-                    {"path": "Canvas/Exam/GaugeRoot/Text/StaminaValue", "text": "44", "active": True},
-                    {"path": "Canvas/Exam/TopStrip/MyScoreValue", "text": "15200", "active": True},
-                ],
+                "examState": {
+                    "available": True,
+                    "sourceKind": "runtime_model",
+                    "examInstanceId": "inst-1",
+                    "stateSeq": 10,
+                    "remainingTurns": 12,
+                    "hp": 44,
+                    "score": 15200,
+                    "stable": True,
+                },
             },
-            # 决策 3：主来源恢复并给出新序号稳定快照 -> 自动切回直接读数
+            # 决策 3：主来源恢复并给出新 stateSeq 稳定快照 -> 自动切回直接读数
             {
                 "snapshotSeq": 12,
                 "modalOpen": False,
-                "nodes": [
-                    {"path": "Canvas/Exam/ExamAuditionTurnView/txt/TurnValue", "text": "10", "active": True},
-                    {"path": "Canvas/Exam/GaugeRoot/Text/StaminaValue", "text": "40", "active": True},
-                    {"path": "Canvas/Exam/TopStrip/MyScoreValue", "text": "21000", "active": True},
-                ],
+                "examState": {
+                    "available": True,
+                    "sourceKind": "runtime_model",
+                    "examInstanceId": "inst-1",
+                    "stateSeq": 11,
+                    "remainingTurns": 10,
+                    "hp": 40,
+                    "score": 21000,
+                    "stable": True,
+                },
             },
         ]
     )
@@ -340,21 +373,31 @@ def test_prepare_frame_runs_before_progress_and_sim_executed_notifies_r2(monkeyp
         {
             "snapshotSeq": 20,
             "modalOpen": False,
-            "nodes": [
-                {"path": "Canvas/Exam/ExamAuditionTurnView/txt/TurnValue", "text": "8", "active": True},
-                {"path": "Canvas/Exam/GaugeRoot/Text/StaminaValue", "text": "35", "active": True},
-                {"path": "Canvas/Exam/TopStrip/MyScoreValue", "text": "18000", "active": True},
-            ],
+            "examState": {
+                "available": True,
+                "sourceKind": "runtime_model",
+                "examInstanceId": "inst-sim-1",
+                "stateSeq": 20,
+                "remainingTurns": 8,
+                "hp": 35,
+                "score": 18000,
+                "stable": True,
+            },
         },
-        # 喝饮料后回合数仍为 8，但 snapshotSeq 停在 20（未推进）-> 必须被拒绝并回退视觉
+        # 喝饮料后回合数仍为 8，snapshotSeq 变大但 stateSeq 停在 20（未推进）-> 必须被拒绝并回退视觉
         {
-            "snapshotSeq": 20,
+            "snapshotSeq": 21,
             "modalOpen": False,
-            "nodes": [
-                {"path": "Canvas/Exam/ExamAuditionTurnView/txt/TurnValue", "text": "8", "active": True},
-                {"path": "Canvas/Exam/GaugeRoot/Text/StaminaValue", "text": "40", "active": True},
-                {"path": "Canvas/Exam/TopStrip/MyScoreValue", "text": "18000", "active": True},
-            ],
+            "examState": {
+                "available": True,
+                "sourceKind": "runtime_model",
+                "examInstanceId": "inst-sim-1",
+                "stateSeq": 20,
+                "remainingTurns": 8,
+                "hp": 35,
+                "score": 18000,
+                "stable": True,
+            },
         },
     ]
 
@@ -457,11 +500,16 @@ def test_r2_fault_injection_triggers_once_and_recovers(monkeypatch) -> None:
         return {
             "snapshotSeq": 10 + dp,
             "modalOpen": False,
-            "nodes": [
-                {"path": "Canvas/Exam/ExamAuditionTurnView/txt/TurnValue", "text": str(10 - dp), "active": True},
-                {"path": "Canvas/Exam/GaugeRoot/Text/StaminaValue", "text": "30", "active": True},
-                {"path": "Canvas/Exam/TopStrip/MyScoreValue", "text": str(1000 * dp), "active": True},
-            ],
+            "examState": {
+                "available": True,
+                "sourceKind": "runtime_model",
+                "examInstanceId": "inst-fault-1",
+                "stateSeq": 10 + dp,
+                "remainingTurns": 10 - dp,
+                "hp": 30,
+                "score": 1000 * dp,
+                "stable": True,
+            },
         }
 
     src = SimScreenExamStateSource()
@@ -490,3 +538,173 @@ def test_r2_fault_injection_triggers_once_and_recovers(monkeypatch) -> None:
     assert src.last_r2_resolution.source == "direct"
     assert (st3.remaining_turns, st3.hp, st3.score) == (7, 30, 3000)
     assert src.r2_stats.to_dict() == {"direct": 2, "vision": 1, "fallback_reasons": {"missing_or_invalid_field:score": 1}}
+
+
+def test_p0_regression_legacy_placeholder_5_560_4256_rejected_and_dual_compare_records_diff(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """P0 回归 1：同屏 HUD 为 9/17/0 时，旧 UI 文本来源上报 5/560/4256 绝不可进入正式决策，双路对照下视觉主导并记差异。"""
+    from types import SimpleNamespace
+
+    from hiro.brain.state import ExamMemory
+    from hiro.defaults import exam_state
+    from hiro.sim.screen_source import SimScreenExamStateSource
+
+    def fake_read_screen(_img, *, skip_fields: frozenset[str] = frozenset()) -> dict:
+        return {
+            "remaining_turns": None if "remaining_turns" in skip_fields else 9,
+            "hp": None if "hp" in skip_fields else 17,
+            "my_score": None if "score" in skip_fields else 0,
+            "score": None if "score" in skip_fields else 0,
+            "genki": 0,
+            "hand": [],
+            "drinks": [],
+        }
+
+    monkeypatch.setattr(exam_state, "read_screen", fake_read_screen)
+
+    legacy_ui = {
+        "snapshotSeq": 30,
+        "modalOpen": False,
+        "nodes": [
+            {"path": "Canvas/Exam/TurnViewRoot/ExamAuditionTurnView/txt/TurnValue", "text": "5", "active": True},
+            {"path": "Canvas/Exam/GaugeRoot/Text/StaminaValue", "text": "560", "active": True},
+            {"path": "Canvas/Exam/ExamAuditionScoreRankingView/Left/ScoreRoot/Score", "text": "1000", "active": True, "rect": [10, 10, 80, 30]},
+            {"path": "Canvas/Exam/ExamAuditionScoreRankingView/Right/ScoreRoot/Score", "text": "4256", "active": True, "rect": [500, 10, 80, 30]},
+        ],
+    }
+
+    # 1. 正式模式（dual_compare=False）：旧 UI 文本来源被拒，整组回退视觉 9/17/0
+    src = SimScreenExamStateSource()
+    src.begin({"exam": "r2", "direct_provider": lambda _dp: legacy_ui, "session_key": "s-p0", "dual_compare": False})
+    f1 = SimpleNamespace(img=None, cards=[], drinks=[], remaining=9, hp=17, genki=0, raw=None)
+    src.prepare_frame(f1)
+    st1, _ = src.read(f1, ExamMemory(exam="r2"))
+    assert st1 is not None
+    assert (st1.remaining_turns, st1.hp, st1.score) == (9, 17, 0)
+    assert src.last_r2_resolution.source == "vision"
+    assert src.last_r2_resolution.fallback_reason == "untrusted_source:legacy_ui_texts"
+
+    # 2. 双路对照模式（HIRO_DMM_R2_DUAL_COMPARE=1）：视觉主导 9/17/0，并记录旧来源 5/560/4256 的差异
+    monkeypatch.setenv("HIRO_DMM_R2_DUAL_COMPARE", "1")
+    src_dc = SimScreenExamStateSource()
+    src_dc.begin({"exam": "r2", "direct_provider": lambda _dp: legacy_ui, "session_key": "s-p0"})
+    f2 = SimpleNamespace(img=None, cards=[], drinks=[], remaining=9, hp=17, genki=0, raw=None)
+    src_dc.prepare_frame(f2)
+    st2, _ = src_dc.read(f2, ExamMemory(exam="r2"))
+    assert st2 is not None
+    assert (st2.remaining_turns, st2.hp, st2.score) == (9, 17, 0)
+    assert src_dc.last_r2_resolution.source == "vision"
+    rec = src_dc.last_r2_resolution.compare_record
+    assert rec is not None
+    assert rec.direct_values == {"remaining_turns": 5, "hp": 560, "score": 4256}
+    assert rec.vision_values == {"remaining_turns": 9, "hp": 17, "score": 0}
+    assert rec.diffs == {"remaining_turns": (5, 9), "hp": (560, 17), "score": (4256, 0)}
+
+
+def test_p0_regression_action_with_same_content_and_advancing_snapshot_seq_rejected() -> None:
+    """P0 回归 2：动作后收到数值完全相同的旧内容，即使采集序号 snapshotSeq 变大，也绝不采用两次。"""
+    obs = HifR2DirectObserver(
+        session_key="pid=4242|dir=e:\\game\\gakumas",
+        exam_id="hif-finals-r2-001",
+        exam_label="r2",
+        dual_compare=False,
+    )
+    vision = {"remaining_turns": 8, "hp": 22, "score": 12000}
+
+    # 第 1 次采用：state_seq=100, snapshot_seq=10
+    _, res1 = obs.apply_to_exam_fields(
+        vision,
+        decision_point=1,
+        direct_snapshot=_snap(decision_point=1, snapshot_seq=10, state_seq=100, remaining_turns=9, hp=25, score=10000),
+    )
+    assert res1.source == "direct"
+    obs.mark_action_sent()
+
+    # 动作后：snapshot_seq 涨到 11，但 state_seq 仍为 100 且内容相同 -> 必须拒绝
+    merged2, res2 = obs.apply_to_exam_fields(
+        vision,
+        decision_point=2,
+        direct_snapshot=_snap(decision_point=2, snapshot_seq=11, state_seq=100, remaining_turns=9, hp=25, score=10000),
+    )
+    assert res2.source == "vision"
+    assert res2.fallback_reason == "stale_snapshot_after_action"
+    assert (merged2["remaining_turns"], merged2["hp"], merged2["score"]) == (8, 22, 12000)
+
+    # 即使 snapshot_seq 再涨到 12，只要 state_seq 仍未推进，仍旧拒绝
+    merged3, res3 = obs.apply_to_exam_fields(
+        vision,
+        decision_point=3,
+        direct_snapshot=_snap(decision_point=3, snapshot_seq=12, state_seq=100, remaining_turns=9, hp=25, score=10000),
+    )
+    assert res3.source == "vision"
+    assert res3.fallback_reason == "stale_snapshot_after_action"
+    assert (merged3["remaining_turns"], merged3["hp"], merged3["score"]) == (8, 22, 12000)
+
+
+def test_p0_legitimate_turn_5_and_score_0_accepted_from_trusted_runtime_model() -> None:
+    """覆盖真正的 5 回合、真正的 0 分等合法值（来自可信 runtime_model）。"""
+    obs = HifR2DirectObserver(
+        session_key="pid=4242|dir=e:\\game\\gakumas",
+        exam_id="hif-finals-r2-001",
+        exam_label="r2",
+        dual_compare=False,
+    )
+    vision = {"remaining_turns": 6, "hp": 20, "score": 100}
+    merged, res = obs.apply_to_exam_fields(
+        vision,
+        decision_point=1,
+        direct_snapshot=_snap(decision_point=1, snapshot_seq=5, state_seq=1, remaining_turns=5, hp=17, score=0),
+    )
+    assert res.source == "direct"
+    assert res.fallback_reason is None
+    assert (merged["remaining_turns"], merged["hp"], merged["score"]) == (5, 17, 0)
+
+
+def test_p0_legacy_capability_without_r2_exam_direct_falls_back_to_vision(monkeypatch: pytest.MonkeyPatch) -> None:
+    """只声明旧能力（缺少 r2_exam_direct）的设备在正式路径走现有视觉流程。"""
+    from types import SimpleNamespace
+
+    from hiro.brain.state import ExamMemory
+    from hiro.defaults import exam_state
+    from hiro.sim.screen_source import SimScreenExamStateSource
+
+    def fake_read_screen(_img, *, skip_fields: frozenset[str] = frozenset()) -> dict:
+        return {
+            "remaining_turns": None if "remaining_turns" in skip_fields else 11,
+            "hp": None if "hp" in skip_fields else 26,
+            "my_score": None if "score" in skip_fields else 500,
+            "score": None if "score" in skip_fields else 500,
+            "genki": 5,
+            "hand": [],
+            "drinks": [],
+        }
+
+    monkeypatch.setattr(exam_state, "read_screen", fake_read_screen)
+
+    class _LegacyCapDevice:
+        session_key = "pid=777|dir=e:/game/gakumas"
+        _capabilities = {"present_capture", "unity_ui_snapshot", "ui_snapshot_seq"}
+
+        def ui_snapshot(self, include_buttons: bool = False, timeout_ms: int = 2000) -> dict:
+            return {
+                "snapshotSeq": 99,
+                "examState": {
+                    "available": True,
+                    "sourceKind": "runtime_model",
+                    "stateSeq": 1,
+                    "remainingTurns": 5,
+                    "hp": 560,
+                    "score": 4256,
+                },
+            }
+
+    src = SimScreenExamStateSource()
+    src.begin({"exam": "r2", "direct_provider": _LegacyCapDevice(), "session_key": _LegacyCapDevice.session_key, "dual_compare": False})
+    f = SimpleNamespace(img=None, cards=[], drinks=[], remaining=11, hp=26, genki=5, raw=None)
+    src.prepare_frame(f)
+    st, _ = src.read(f, ExamMemory(exam="r2"))
+    assert st is not None
+    assert (st.remaining_turns, st.hp, st.score) == (11, 26, 500)
+    assert src.last_r2_resolution.source == "vision"
+    assert src.last_r2_resolution.fallback_reason == "untrusted_source:missing_r2_capability"

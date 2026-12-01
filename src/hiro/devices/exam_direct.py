@@ -18,6 +18,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Callable
 
 R2_FIELDS = ("remaining_turns", "hp", "score")
+TRUSTED_R2_SOURCE_KINDS = frozenset({"runtime_model", "committed_state"})
 
 # 已知客户端布局节点路径片段（来自 hiro.vision.hif / 客户端布局，待实机采样校准锁定）
 _TURN_PATH_HINTS = ("ExamAuditionTurnView/txt/TurnValue", "RemainingTurn", "TurnValue")
@@ -107,6 +108,11 @@ class DirectExamSnapshot:
     occluded: bool = False
     modal_open: bool = False
     http_received_at: float = 0.0
+    source_kind: str = "runtime_model"
+    state_seq: int | None = None
+    exam_instance_id: str | None = None
+    action_reflected: bool = True
+    available: bool = True
 
     def values(self) -> dict[str, int | None]:
         return {
@@ -155,6 +161,8 @@ class HifR2DirectObserver:
         self.exam_label = exam_label
         self.dual_compare = dual_compare_enabled() if dual_compare is None else bool(dual_compare)
         self._last_committed_seq: int | None = None
+        self._last_committed_state_seq: int | None = None
+        self._bound_exam_instance_id: str | None = None
         self._requires_seq_advance = False
         self.compare_log: list[DualCompareRecord] = []
         self.source_counts: dict[str, int] = {"direct": 0, "vision": 0}
@@ -191,14 +199,20 @@ class HifR2DirectObserver:
             return None, None
         fallback_reason = self._validate_snapshot(direct_snapshot, expected_decision_point=decision_point)
         if fallback_reason is None and direct_snapshot is not None:
-            self._last_committed_seq = direct_snapshot.snapshot_seq
-            self._requires_seq_advance = False
+            self._commit_accepted_snapshot(direct_snapshot)
             res = R2Resolution(values=direct_snapshot.values(), source="direct", fallback_reason=None)
             return self._record_resolution(res), None
         return None, fallback_reason
 
+    def _commit_accepted_snapshot(self, snap: DirectExamSnapshot) -> None:
+        self._last_committed_seq = snap.snapshot_seq
+        self._last_committed_state_seq = snap.state_seq
+        if snap.exam_instance_id:
+            self._bound_exam_instance_id = snap.exam_instance_id
+        self._requires_seq_advance = False
+
     def mark_action_sent(self) -> None:
-        """出牌/动作发出后，要求下一次直接读数必须有严格递增的快照序号。"""
+        """出牌/动作发出后，要求下一次直接读数必须有严格递增的逻辑状态序号（state_seq）。"""
         self._requires_seq_advance = True
 
     def _validate_snapshot(
@@ -218,14 +232,23 @@ class HifR2DirectObserver:
             return "exam_mismatch"
         if snap.decision_point != expected_decision_point:
             return "decision_point_mismatch"
+        if snap.source_kind not in TRUSTED_R2_SOURCE_KINDS:
+            return f"untrusted_source:{snap.source_kind}"
+        if not snap.available:
+            return "exam_state_unavailable"
+        if snap.exam_instance_id and self._bound_exam_instance_id and snap.exam_instance_id != self._bound_exam_instance_id:
+            return "exam_instance_mismatch"
         if snap.occluded or snap.modal_open:
             return "popup_occluded"
         if not snap.stable:
             return "snapshot_unstable"
-        if snap.snapshot_seq is None:
-            return "missing_freshness_seq"
-        if self._requires_seq_advance and self._last_committed_seq is not None:
-            if snap.snapshot_seq <= self._last_committed_seq:
+        if not snap.action_reflected:
+            return "action_not_reflected"
+        # snapshot_seq / unityFrame / ticks 仅用于诊断，不能单独证明动作已反映；必须校验逻辑 state_seq
+        if snap.state_seq is None:
+            return "missing_state_seq"
+        if self._requires_seq_advance:
+            if self._last_committed_state_seq is None or snap.state_seq <= self._last_committed_state_seq:
                 return "stale_snapshot_after_action"
 
         vals = snap.values()
@@ -247,8 +270,7 @@ class HifR2DirectObserver:
         fallback_reason = self._validate_snapshot(direct_snapshot, expected_decision_point=decision_point)
 
         if fallback_reason is None and direct_snapshot is not None:
-            self._last_committed_seq = direct_snapshot.snapshot_seq
-            self._requires_seq_advance = False
+            self._commit_accepted_snapshot(direct_snapshot)
             direct_triple = direct_snapshot.values()
         else:
             direct_triple = direct_snapshot.values() if direct_snapshot is not None else None
@@ -371,14 +393,15 @@ def extract_r2_snapshot_from_ui(
     exam_id: str,
     decision_point: int,
     http_received_at: float = 0.0,
+    allow_legacy_ui_texts: bool = False,
 ) -> DirectExamSnapshot | None:
-    """将 GakuAutoTools /ui/snapshot（或结构化 examState）解析为原子 DirectExamSnapshot。
+    """将 GakuAutoTools /ui/snapshot（结构化 examState 或仅诊断路径的旧 UI 节点）解析为原子 DirectExamSnapshot。
 
     稳定性与时序规则：
-    - 优先读取候选包提供的结构化 examState（若存在）；否则从可见 active Canvas 节点解析；
-    - 出现 modalOpen、任意目标节点 occluded、scoreAnimating/scrolling 为真、或数字文本含非数字动画符号时，
-      标记 stable=False 或 occluded=True，由 HifR2DirectObserver 触发整组视觉回退；
-    - snapshot_seq 取自 snapshotSeq / unityFrame / ticks；缺失时保持 None（不以 http_received_at 充当新鲜度）。
+    - 正式直读仅采信结构化 examState（且 sourceKind 为 runtime_model / committed_state）；
+    - 旧 Unity Canvas UI 文本节点（TMP_Text）已知存在预制体占位符与过渡帧错读，仅在诊断/双路对照显式允许时解析，
+      并标记 source_kind='legacy_ui_texts'、state_seq=None，绝不进入正式直读决策；
+    - snapshotSeq / unityFrame / ticks 仅用于诊断，不能替代逻辑 stateSeq 证明动作已反映。
     """
     if not isinstance(raw_ui, dict):
         return None
@@ -396,13 +419,19 @@ def extract_r2_snapshot_from_ui(
     if "stable" in raw_ui:
         stable = stable and bool(raw_ui.get("stable"))
 
-    # 1. 若上游候选包直接提供结构化 examState
+    # 1. 优先读取上游候选包提供的结构化 examState（运行时模型反射 / 已提交状态）
     exam_state = raw_ui.get("examState")
     if isinstance(exam_state, dict):
         if exam_state.get("scoreAnimating") or exam_state.get("transitioning"):
             stable = False
         if "stable" in exam_state:
             stable = stable and bool(exam_state.get("stable"))
+        available = bool(exam_state.get("available", True))
+        source_kind = str(exam_state.get("sourceKind") or exam_state.get("source_kind") or "unknown").strip() or "unknown"
+        state_seq = _parse_strict_int(exam_state.get("stateSeq", exam_state.get("state_seq")))
+        raw_inst = exam_state.get("examInstanceId", exam_state.get("exam_instance_id"))
+        exam_instance_id = str(raw_inst).strip() if raw_inst else None
+        action_reflected = bool(exam_state.get("actionReflected", exam_state.get("action_reflected", True)))
         return DirectExamSnapshot(
             session_key=session_key,
             exam_id=exam_id,
@@ -415,6 +444,32 @@ def extract_r2_snapshot_from_ui(
             occluded=occluded or bool(exam_state.get("occluded", False)),
             modal_open=modal_open or bool(exam_state.get("modalOpen", False)),
             http_received_at=http_received_at,
+            source_kind=source_kind,
+            state_seq=state_seq,
+            exam_instance_id=exam_instance_id,
+            action_reflected=action_reflected,
+            available=available,
+        )
+
+    # 2. 旧 Unity Canvas UI 文本节点：仅限诊断与双路对照路径
+    if not allow_legacy_ui_texts:
+        return DirectExamSnapshot(
+            session_key=session_key,
+            exam_id=exam_id,
+            decision_point=decision_point,
+            snapshot_seq=snapshot_seq,
+            remaining_turns=None,
+            hp=None,
+            score=None,
+            stable=stable,
+            occluded=occluded,
+            modal_open=modal_open,
+            http_received_at=http_received_at,
+            source_kind="legacy_ui_texts",
+            state_seq=None,
+            exam_instance_id=None,
+            action_reflected=False,
+            available=False,
         )
 
     # 2. 从 Unity Canvas nodes / texts 解析
@@ -506,6 +561,11 @@ def extract_r2_snapshot_from_ui(
         occluded=occluded,
         modal_open=modal_open,
         http_received_at=http_received_at,
+        source_kind="legacy_ui_texts",
+        state_seq=None,
+        exam_instance_id=None,
+        action_reflected=False,
+        available=True,
     )
 
 

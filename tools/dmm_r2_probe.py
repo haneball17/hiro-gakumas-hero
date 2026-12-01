@@ -79,6 +79,7 @@ def main(argv: list[str] | None = None) -> int:
             exam_id="r2-probe",
             decision_point=idx,
             http_received_at=time.monotonic(),
+            allow_legacy_ui_texts=True,
         )
         inv = inventory_extended_fields(raw_ui, card_name_index=card_index)
         vision_triple: dict[str, Any] = {}

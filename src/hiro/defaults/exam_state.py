@@ -146,21 +146,37 @@ class ScreenExamStateSource:
         if isinstance(got, DirectExamSnapshot):
             snap = got
         elif isinstance(got, dict):
-            if got.get("snapshotSeq") is None and got.get("unityFrame") is None and got.get("ticks") is None:
-                if hasattr(provider, "fetch_status"):
-                    try:
-                        st = provider.fetch_status()
-                        if isinstance(st, dict) and st.get("ticks") is not None:
-                            got = dict(got)
-                            got["ticks"] = st["ticks"]
-                    except Exception:  # noqa: BLE001
-                        pass
+            # 若设备声明了能力列表且缺少 r2_exam_direct（例如旧版 v0.1.0 / d97cc20），
+            # 非双路对照模式下直接走视觉，不采信旧来源。
+            caps: set[str] | None = None
+            raw_caps = getattr(provider, "_capabilities", None)
+            if isinstance(raw_caps, (set, frozenset, list, tuple)):
+                caps = {str(c) for c in raw_caps}
+            elif hasattr(provider, "probe_capabilities"):
+                try:
+                    caps = {str(c) for c in provider.probe_capabilities()}
+                except Exception:  # noqa: BLE001
+                    caps = None
+            if caps is not None and "r2_exam_direct" not in caps and not self._r2_observer.dual_compare:
+                return DirectExamSnapshot(
+                    session_key=self._r2_observer.session_key,
+                    exam_id=self._r2_observer.exam_id,
+                    decision_point=decision_point,
+                    snapshot_seq=got.get("snapshotSeq") if isinstance(got.get("snapshotSeq"), int) else None,
+                    remaining_turns=None,
+                    hp=None,
+                    score=None,
+                    source_kind="missing_r2_capability",
+                    state_seq=None,
+                    available=False,
+                )
             snap = extract_r2_snapshot_from_ui(
                 got,
                 session_key=self._r2_observer.session_key,
                 exam_id=self._r2_observer.exam_id,
                 decision_point=decision_point,
                 http_received_at=time.monotonic(),
+                allow_legacy_ui_texts=bool(self._r2_observer.dual_compare),
             )
         snap, self._r2_fault_injected = maybe_inject_r2_fault(
             snap,

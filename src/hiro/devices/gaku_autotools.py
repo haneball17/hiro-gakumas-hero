@@ -44,6 +44,11 @@ DEFAULT_VERIFY_TIMEOUT_S = 5.0
 DEFAULT_VERIFY_POLL_S = 0.25
 DEFAULT_TAP_HOLD_MS = 60
 DEFAULT_SWIPE_FPS = 60
+DEFAULT_LIVE_BLACK_WAIT_S = 8.0
+DEFAULT_LIVE_BLACK_POLL_S = 0.25
+DEFAULT_LIVE_CONTEXT_TTL_S = 30.0
+DEFAULT_CAPTURE_503_RETRIES = 3
+DEFAULT_CAPTURE_503_POLL_S = 0.15
 
 
 class ErrorCode(str, Enum):
@@ -438,6 +443,9 @@ class GakuAutoToolsDevice:
         require_identity: bool = False,
         identity_resolver: Callable[[int], SessionIdentity | None] | None = None,
         activate: bool | None = None,
+        keep_bottom: bool | None = None,
+        live_black_wait_s: float | None = None,
+        capture_503_retries: int = DEFAULT_CAPTURE_503_RETRIES,
     ) -> None:
         self.name = "dmm-gakuautotools"
         self.host = host or os.environ.get("HIRO_GAKU_HOST") or DEFAULT_HOST
@@ -469,6 +477,24 @@ class GakuAutoToolsDevice:
         self._last_frame_source: str | None = None
         self._last_outcome: InputOutcome | None = None
         self._capabilities: set[str] = set()
+        if keep_bottom is not None:
+            self._keep_bottom: bool | None = bool(keep_bottom)
+        else:
+            raw_kb = os.environ.get("HIRO_GAKU_KEEP_BOTTOM", "").strip().lower()
+            self._keep_bottom = True if raw_kb in ("1", "true", "yes") else (False if raw_kb in ("0", "false", "no") else None)
+        if live_black_wait_s is not None:
+            self._live_black_wait_s = max(0.0, float(live_black_wait_s))
+        else:
+            try:
+                self._live_black_wait_s = max(0.0, float(os.environ.get("HIRO_DMM_LIVE_BLACK_WAIT_S") or DEFAULT_LIVE_BLACK_WAIT_S))
+            except ValueError:
+                self._live_black_wait_s = DEFAULT_LIVE_BLACK_WAIT_S
+        self._capture_503_retries = max(0, int(capture_503_retries))
+        self._last_active_scene: str = ""
+        self._last_live_seen_at: float | None = None
+        self._was_minimized: bool = False
+        self.input_send_count: int = 0
+        self.input_send_history: list[dict[str, Any]] = []
 
     @property
     def orientation(self) -> str:
@@ -629,7 +655,7 @@ class GakuAutoToolsDevice:
                     if name in ("input.backspace", "base.input_backspace", "formation.rename_backspace"):
                         caps.add("input_backspace")
                     if name in ("exam.state", "exam.r2_snapshot", "battle.state"):
-                        caps.add("exam_direct_state")
+                        caps.update({"exam_direct_state", "r2_exam_direct"})
         except GakuDeviceError:
             pass
         self._capabilities = caps
@@ -647,6 +673,11 @@ class GakuAutoToolsDevice:
             raise PluginNotReadyError("GakuAutoTools /health 返回未就绪", details=health)
         self._connected = True
         self.probe_capabilities()
+        if self._keep_bottom is not None and not self.is_input_frozen:
+            try:
+                self.set_keep_bottom(self._keep_bottom)
+            except GakuDeviceError:
+                pass
 
     def close(self) -> None:
         """仅释放本地连接，绝不退出游戏。冻结状态按会话保留。"""
@@ -706,33 +737,89 @@ class GakuAutoToolsDevice:
         return report
 
     # ------------------------------------------------------------------ 抓帧与坐标
+    def _is_window_minimized(self, status_payload: dict[str, Any] | None) -> bool:
+        if not isinstance(status_payload, dict):
+            return False
+        if status_payload.get("windowMinimized") is True:
+            return True
+        wg = status_payload.get("windowGuard")
+        if isinstance(wg, dict) and wg.get("unityMinimized") is True:
+            return True
+        cw = _parse_optional_int(status_payload.get("clientWidth"))
+        ch = _parse_optional_int(status_payload.get("clientHeight"))
+        if (cw is not None and cw <= 0) or (ch is not None and ch <= 0):
+            return True
+        return False
+
+    def _is_live_transition_context(self) -> bool:
+        scene = self._last_active_scene.lower()
+        if "live" in scene:
+            return True
+        if self._last_live_seen_at is not None and (self._clock() - self._last_live_seen_at) <= DEFAULT_LIVE_CONTEXT_TTL_S:
+            return True
+        if self._last_frame_meta is not None and self._last_frame_meta.orientation == "landscape":
+            return True
+        # 只读查询一次 UI 快照，确认是否已进入 LIVE 场景
+        try:
+            snap = self.ui_snapshot(include_buttons=False, timeout_ms=1000)
+            if isinstance(snap, dict):
+                active_scene = str(snap.get("activeScene") or "")
+                if active_scene:
+                    self._last_active_scene = active_scene
+                if "live" in active_scene.lower():
+                    self._last_live_seen_at = self._clock()
+                    return True
+        except (GakuDeviceError, GakuConnectionLost):
+            pass
+        return False
+
     def _grab_raw_bgr(self, *, update_screen: bool = True) -> tuple[np.ndarray, FrameMeta]:
         status_payload = self.fetch_status()
+        if self._is_window_minimized(status_payload):
+            if update_screen:
+                self._invalidate_cached_frame()
+                self._was_minimized = True
+            raise FrameValidationError(
+                "游戏窗口已最小化或客户区不可用",
+                details={"kind": "window_minimized", "minimized": True},
+            )
         status_cw = _parse_optional_int(status_payload.get("clientWidth"))
         status_ch = _parse_optional_int(status_payload.get("clientHeight"))
         client_size = (status_cw, status_ch) if status_cw and status_ch else None
 
         http_status, headers, raw = self._read_request("/frame.raw")
         if http_status >= 400:
-            raise FrameValidationError(f"/frame.raw 返回 HTTP {http_status}", details={"status": http_status})
+            err_kind = "capture_503" if http_status == 503 else "capture_http_error"
+            if http_status == 503 and raw:
+                low_body = raw.decode("utf-8", errors="ignore").lower()
+                if "minimized" in low_body or "client rect" in low_body:
+                    if update_screen:
+                        self._invalidate_cached_frame()
+                        self._was_minimized = True
+                    err_kind = "window_minimized"
+            raise FrameValidationError(
+                f"/frame.raw 返回 HTTP {http_status}",
+                details={"status": http_status, "kind": err_kind},
+            )
 
         fmt = (headers.get("x-frame-format") or "").strip().lower()
         if fmt != "bgr24":
             raise FrameValidationError(
                 f"帧格式不是 bgr24：收到 {fmt!r}",
-                details={"format": fmt},
+                details={"format": fmt, "kind": "corrupt_frame"},
             )
         w = _parse_optional_int(headers.get("x-frame-width"))
         h = _parse_optional_int(headers.get("x-frame-height"))
         if not w or not h or w <= 0 or h <= 0:
             raise FrameValidationError(
-                f"帧尺寸非法：{headers.get('x-frame-width')!r}x{headers.get('x-frame-height')!r}"
+                f"帧尺寸非法：{headers.get('x-frame-width')!r}x{headers.get('x-frame-height')!r}",
+                details={"kind": "corrupt_frame"},
             )
         expected_bytes = w * h * 3
         if len(raw) != expected_bytes:
             raise FrameValidationError(
                 f"BGR24 帧字节长度不匹配：收到 {len(raw)}，应为 {expected_bytes}（{w}x{h}x3）",
-                details={"got": len(raw), "expected": expected_bytes, "width": w, "height": h},
+                details={"got": len(raw), "expected": expected_bytes, "width": w, "height": h, "kind": "corrupt_frame"},
             )
 
         # 校验帧响应头中的可选会话 PID（防止状态与帧跨进程错配）
@@ -756,7 +843,7 @@ class GakuAutoToolsDevice:
 
         img = np.frombuffer(raw, dtype=np.uint8).reshape((h, w, 3)).copy()
         if not img.any():
-            raise FrameValidationError("抓到全黑帧（像素全为 0）")
+            raise FrameValidationError("抓到全黑帧（像素全为 0）", details={"kind": "black_frame"})
 
         prev_meta = self._last_frame_meta
         is_duplicate = False
@@ -791,6 +878,9 @@ class GakuAutoToolsDevice:
             self._last_frame_source = frame_source
             self._last_client_size = client_size
             self._last_frame_meta = meta
+            if w > h:
+                self._last_live_seen_at = meta.captured_at
+            self._was_minimized = False
         return img, meta
 
     def screenshot(self) -> np.ndarray:
@@ -799,8 +889,44 @@ class GakuAutoToolsDevice:
             self.connect()
 
         def grab() -> np.ndarray:
-            img, _meta = self._grab_raw_bgr(update_screen=True)
-            return img
+            retries_503 = 0
+            black_started_at: float | None = None
+            in_live_black: bool | None = None
+            while True:
+                try:
+                    img, _meta = self._grab_raw_bgr(update_screen=True)
+                    return img
+                except FrameValidationError as exc:
+                    kind = exc.details.get("kind")
+                    if kind == "capture_503" and retries_503 < self._capture_503_retries:
+                        retries_503 += 1
+                        self._sleep(DEFAULT_CAPTURE_503_POLL_S)
+                        continue
+                    if kind == "capture_503":
+                        raise FrameValidationError(
+                            f"/frame.raw 持续返回 HTTP 503（已只读重查 {retries_503} 次）",
+                            details={"status": 503, "kind": "capture_503_exhausted", "retries": retries_503},
+                        ) from exc
+                    if kind == "black_frame":
+                        if in_live_black is None:
+                            in_live_black = self._is_live_transition_context()
+                        if not in_live_black:
+                            raise FrameValidationError(
+                                "抓到全黑帧（像素全为 0，非已确认 LIVE 转场）",
+                                details={"kind": "black_frame_outside_live"},
+                            ) from exc
+                        now = self._clock()
+                        if black_started_at is None:
+                            black_started_at = now
+                        waited = now - black_started_at
+                        if waited < self._live_black_wait_s:
+                            self._sleep(DEFAULT_LIVE_BLACK_POLL_S)
+                            continue
+                        raise FrameValidationError(
+                            f"LIVE 转场全黑帧等待超时（持续 {waited:.1f}s 全黑）",
+                            details={"kind": "black_frame_live_timeout", "waited_s": round(waited, 2)},
+                        ) from exc
+                    raise
 
         logical = settled_frame(grab, self._screen, sleep=self._sleep, clock=self._clock)
         self._last_frame_img = logical
@@ -828,7 +954,14 @@ class GakuAutoToolsDevice:
                 "timeoutMs": str(max(500, min(10000, int(timeout_ms)))),
             }
         )
-        return self._get_json(f"/ui/snapshot?{query}")
+        snap = self._get_json(f"/ui/snapshot?{query}")
+        if isinstance(snap, dict):
+            active_scene = str(snap.get("activeScene") or "")
+            if active_scene:
+                self._last_active_scene = active_scene
+                if "live" in active_scene.lower():
+                    self._last_live_seen_at = self._clock()
+        return snap
 
     def client_to_logical(self, cx: float, cy: float) -> tuple[int, int]:
         """将原生客户区像素坐标转换为逻辑坐标（720x1280 或 1280x720）。"""
@@ -846,6 +979,13 @@ class GakuAutoToolsDevice:
         if self._screen.native is None or self._last_frame_meta is None:
             raise GeometryChangedError("当前会话缺少有效截图映射，请重新抓帧定位")
         status = self.fetch_status()
+        if self._is_window_minimized(status):
+            self._invalidate_cached_frame()
+            self._was_minimized = True
+            raise GeometryChangedError(
+                "游戏窗口已最小化或客户区不可用，已作废旧坐标并拒绝发送输入",
+                details={"kind": "window_minimized"},
+            )
         cw = _parse_optional_int(status.get("clientWidth"))
         ch = _parse_optional_int(status.get("clientHeight"))
         fw, fh = self._screen.native
@@ -892,16 +1032,19 @@ class GakuAutoToolsDevice:
             raise PluginNotReadyError("设备未连接，拒绝发送输入")
         self._ensure_not_frozen(action_kind)
 
+        self.input_send_count += 1
         try:
             status, _headers, raw = self._http.request("POST", path, body=body, timeout=self.write_timeout)
         except _PreSendTransportError as exc:
             self._last_outcome = InputOutcome.PRE_SEND_REJECTED
+            self.input_send_history.append({"kind": action_kind, "outcome": InputOutcome.PRE_SEND_REJECTED.value})
             raise GakuConnectionLost(
                 ErrorCode.CONNECTION_LOST,
                 f"输入 {action_kind} 发送前连接失败（未发出）：{exc}",
             ) from exc
         except _PostSendTransportError as exc:
             frozen = self._freeze_session(action_kind, body, f"请求已发出但响应丢失/超时：{exc}")
+            self.input_send_history.append({"kind": action_kind, "outcome": InputOutcome.OUTCOME_UNKNOWN.value})
             raise InputFrozenError(
                 f"输入 {action_kind} 可能已发出但结果不明，已冻结该会话全部自动输入：{exc}",
                 outcome=InputOutcome.OUTCOME_UNKNOWN,
@@ -940,6 +1083,7 @@ class GakuAutoToolsDevice:
             raise PluginNotReadyError(f"插件在执行前拒绝了 {action_kind}：{parsed.get('error') or parsed}")
 
         self._last_outcome = InputOutcome.SUBMITTED
+        self.input_send_history.append({"kind": action_kind, "outcome": InputOutcome.SUBMITTED.value})
         return parsed if isinstance(parsed, dict) else {}
 
     def verify_frozen_outcome(
@@ -1046,6 +1190,25 @@ class GakuAutoToolsDevice:
         if count == 0:
             return
         self._post_input("/input/backspace", "backspace", {"count": count, "activate": False})
+
+    def set_keep_bottom(self, enabled: bool) -> dict[str, Any]:
+        """显式设置窗口置底守护（keepBottom），绝不解除已有的输入冻结。"""
+        if not self._connected:
+            raise PluginNotReadyError("设备未连接，无法切换 keepBottom")
+        status, _headers, raw = self._http.request(
+            "POST",
+            "/window/guard",
+            body={"keepBottom": bool(enabled)},
+            timeout=self.write_timeout,
+        )
+        if status in (401, 403):
+            raise TokenRejectedError(f"/window/guard 令牌被拒绝（HTTP {status}）")
+        if status == 404:
+            raise CapabilityMissingError("/window/guard", "插件不支持 /window/guard")
+        if status >= 400:
+            raise PluginNotReadyError(f"/window/guard 返回 HTTP {status}")
+        self._keep_bottom = bool(enabled)
+        return json.loads(raw.decode("utf-8")) if raw else {}
 
     def set_input_guard(self, enabled: bool) -> dict[str, Any]:
         """开关 Unity 线程上的物理鼠标抑制（自动任务开启，人工接管关闭）。"""

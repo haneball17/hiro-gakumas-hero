@@ -55,6 +55,11 @@ class _FakeGakuServer:
         self.drop_next_input_response = False
         self.input_500_once = False
         self.support_text_input = False
+        self.window_minimized = False
+        self.keep_bottom = False
+        self.active_scene = "Home"
+        self.frame_503_remaining = 0
+        self.frame_queue: list[bytes] = []
         self.received_inputs: list[tuple[str, dict[str, Any]]] = []
         self.request_log: list[tuple[str, str]] = []
 
@@ -103,6 +108,11 @@ class _FakeGakuServer:
                             "version": "0.1.0-candidate",
                             "virtualInputReady": True,
                             "textInputReady": parent.support_text_input,
+                            "windowMinimized": parent.window_minimized,
+                            "windowGuard": {
+                                "keepBottom": parent.keep_bottom,
+                                "unityMinimized": parent.window_minimized,
+                            },
                         },
                     )
                     return
@@ -113,10 +123,14 @@ class _FakeGakuServer:
                     self._send_json(200, {"tools": tools})
                     return
                 if self.path.startswith("/ui/snapshot"):
-                    self._send_json(200, {"activeScene": "Home", "topScreen": "Home", "nodes": []})
+                    self._send_json(200, {"activeScene": parent.active_scene, "topScreen": parent.active_scene, "nodes": []})
                     return
                 if self.path.startswith("/frame.raw"):
-                    raw = parent.frame_bytes
+                    if parent.frame_503_remaining > 0:
+                        parent.frame_503_remaining -= 1
+                        self._send_json(503, {"ok": False, "error": "present capture busy"})
+                        return
+                    raw = parent.frame_queue.pop(0) if parent.frame_queue else parent.frame_bytes
                     self.send_response(200)
                     self.send_header("Content-Type", "application/octet-stream")
                     self.send_header("Content-Length", str(len(raw)))
@@ -151,6 +165,13 @@ class _FakeGakuServer:
                 if self.path == "/input/guard":
                     parent.received_inputs.append((self.path, payload))
                     self._send_json(200, {"ok": True, "enabled": payload.get("enabled")})
+                    return
+
+                if self.path == "/window/guard":
+                    if "keepBottom" in payload:
+                        parent.keep_bottom = bool(payload["keepBottom"])
+                    parent.received_inputs.append((self.path, payload))
+                    self._send_json(200, {"ok": True, "keepBottom": parent.keep_bottom})
                     return
 
                 if self.path in ("/input/text", "/input/backspace") and not parent.support_text_input:
@@ -566,3 +587,148 @@ def test_close_game_uses_bound_exit_without_taskkill_in_gakuautotools_mode(monke
     assert ok is True
     assert bound_called == ["test"]
     assert called_taskkill == []
+
+
+def test_p2_live_transition_short_black_frame_recovers_without_exposing_black_frame(server: _FakeGakuServer) -> None:
+    fake_now = [0.0]
+
+    def clock() -> float:
+        return fake_now[0]
+
+    def sleep(dt: float) -> None:
+        fake_now[0] += dt
+
+    server.active_scene = "env_3d_live"
+    server.frame_w, server.frame_h = 1280, 720
+    server.client_w, server.client_h = 1280, 720
+    black = _solid_bgr(1280, 720, (0, 0, 0))
+    valid_live = _solid_bgr(1280, 720, (40, 80, 120))
+    # 连续 3 帧全黑转场后恢复正常画面
+    server.frame_queue = [black, black, black, valid_live, valid_live]
+    server.frame_bytes = valid_live
+
+    dev = GakuAutoToolsDevice(
+        host="127.0.0.1",
+        port=server.port,
+        token=server.token,
+        clock=clock,
+        sleep=sleep,
+        live_black_wait_s=5.0,
+    )
+    dev.connect()
+    img = dev.screenshot()
+    assert img.shape == (720, 1280, 3)
+    assert img.any()
+    assert dev.is_input_frozen is False
+    assert dev.input_send_count == 0
+
+
+def test_p2_live_persistent_black_frame_and_non_live_black_frame_distinguished(server: _FakeGakuServer) -> None:
+    fake_now = [0.0]
+
+    def clock() -> float:
+        return fake_now[0]
+
+    def sleep(dt: float) -> None:
+        fake_now[0] += dt
+
+    dev = GakuAutoToolsDevice(
+        host="127.0.0.1",
+        port=server.port,
+        token=server.token,
+        clock=clock,
+        sleep=sleep,
+        live_black_wait_s=1.0,
+    )
+    dev.connect()
+
+    # 1. 非 LIVE 场景全黑帧 -> 立即区分报错，不盲目等待
+    server.active_scene = "Home"
+    server.frame_bytes = _solid_bgr(540, 960, (0, 0, 0))
+    with pytest.raises(FrameValidationError) as non_live_exc:
+        dev.screenshot()
+    assert non_live_exc.value.details.get("kind") == "black_frame_outside_live"
+
+    # 2. LIVE 转场持续全黑超时 -> 报 black_frame_live_timeout
+    server.active_scene = "env_3d_live"
+    server.frame_w, server.frame_h = 1280, 720
+    server.client_w, server.client_h = 1280, 720
+    server.frame_bytes = _solid_bgr(1280, 720, (0, 0, 0))
+    with pytest.raises(FrameValidationError) as live_exc:
+        dev.screenshot()
+    assert live_exc.value.details.get("kind") == "black_frame_live_timeout"
+
+
+def test_p2_frame_503_readonly_retry_and_minimized_invalidates_coords_without_freezing(server: _FakeGakuServer) -> None:
+    dev = GakuAutoToolsDevice(
+        host="127.0.0.1",
+        port=server.port,
+        token=server.token,
+        sleep=lambda _s: None,
+        capture_503_retries=2,
+    )
+    dev.connect()
+    dev.screenshot()
+
+    # 1. 抓帧 503 只读重查 2 次后恢复，绝不触发 InputFrozenError
+    server.frame_503_remaining = 2
+    img = dev.screenshot()
+    assert img.any()
+    assert dev.is_input_frozen is False
+
+    # 2. 持续抓帧 503 耗尽重试 -> 报 capture_503_exhausted，仍不触发 InputFrozenError
+    server.frame_503_remaining = 10
+    with pytest.raises(FrameValidationError) as exc_503:
+        dev.screenshot()
+    assert exc_503.value.details.get("kind") == "capture_503_exhausted"
+    assert dev.is_input_frozen is False
+
+    # 3. 窗口最小化 -> 抓帧区分 window_minimized，作废旧坐标，且发送前拦截 tap（发送次数=0）
+    server.frame_503_remaining = 0
+    server.window_minimized = True
+    server.client_w, server.client_h = 0, 0
+    with pytest.raises(FrameValidationError) as min_exc:
+        dev.screenshot()
+    assert min_exc.value.details.get("kind") == "window_minimized"
+    assert dev.last_frame_meta is None
+
+    with pytest.raises(GeometryChangedError):
+        dev.tap(360, 640)
+    assert dev.input_send_count == 0
+    assert dev.is_input_frozen is False
+
+    # 4. 窗口还原并重新抓帧确认会话、几何与新画面后才允许发送输入
+    server.window_minimized = False
+    server.client_w, server.client_h = 540, 960
+    dev.screenshot()
+    dev.tap(360, 640)
+    assert dev.input_send_count == 1
+
+
+def test_p2_keep_bottom_config_and_never_unfreezes_unknown_input(server: _FakeGakuServer) -> None:
+    # 1. keep_bottom=True / False 可作为候选配置切换
+    dev_true = GakuAutoToolsDevice(host="127.0.0.1", port=server.port, token=server.token, keep_bottom=True)
+    dev_true.connect()
+    assert server.keep_bottom is True
+
+    dev_true.set_keep_bottom(False)
+    assert server.keep_bottom is False
+
+    # 2. 输入结果不明冻结后，即使窗口最小化再还原、或重连/切换 keepBottom，也绝不自动解除冻结
+    dev_true.screenshot()
+    server.drop_next_input_response = True
+    with pytest.raises(InputFrozenError):
+        dev_true.tap(360, 640)
+    assert dev_true.input_send_count == 1
+    assert dev_true.is_input_frozen is True
+
+    before_reconnect = len(server.received_inputs)
+    dev_re = GakuAutoToolsDevice(host="127.0.0.1", port=server.port, token=server.token, keep_bottom=True)
+    dev_re.connect()
+    assert dev_re.is_input_frozen is True
+    # connect 时冻结中不会主动发 /window/guard
+    assert server.received_inputs[before_reconnect:] == []
+    with pytest.raises(InputFrozenError) as blocked:
+        dev_re.tap(360, 640)
+    assert blocked.value.outcome is InputOutcome.PRE_SEND_REJECTED
+    assert dev_re.input_send_count == 0  # 未再次发出输入
