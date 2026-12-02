@@ -80,15 +80,18 @@ def maybe_inject_r2_fault(
     decision_point: int,
     already_injected: bool,
     env: dict[str, str] | None = None,
+    eligible: bool = True,
 ) -> tuple[DirectExamSnapshot | None, bool]:
-    """按 HIRO_DMM_R2_FAULT_INJECT_DP 在指定决策点单次移除一个字段，保留同会话截图与输入能力。"""
+    """按 HIRO_DMM_R2_FAULT_INJECT_DP 在首个健康决策点单次移除一个字段，保留同会话截图与输入能力。"""
     if snap is None or already_injected:
         return snap, already_injected
     spec = parse_r2_fault_inject(env)
     if spec is None:
         return snap, False
+    if not eligible:
+        return snap, False
     target_dp, target_field = spec
-    if decision_point != target_dp:
+    if decision_point < target_dp:
         return snap, False
     return replace(snap, **{target_field: None}), True
 
@@ -705,6 +708,17 @@ def inventory_extended_fields(
     }
 
 
+class _RawCachedFrame:
+    """缓存已读取的视觉 raw 字典，避免预检视觉三项后 inner.read 重复运行整帧识别。"""
+
+    def __init__(self, frame: Any, raw: dict[str, Any]) -> None:
+        self._frame = frame
+        self.raw = raw
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._frame, name)
+
+
 class _DirectOverrideFrame:
     """在直接读数通过校验时向底层 ExamStateSource 提供覆盖后的三项读数，避免三项视觉回退覆盖记账。"""
 
@@ -767,10 +781,13 @@ class DmmR2ExamStateSource:
         if isinstance(cached, dict) and cached.get("observer") is self.observer:
             return cached
         dp = self._decision_point + 1
+        raw_snap = self._fetch_snapshot(dp)
+        _, raw_reason = self.observer.can_use_direct(decision_point=dp, direct_snapshot=raw_snap)
         snap, self._fault_injected = maybe_inject_r2_fault(
-            self._fetch_snapshot(dp),
+            raw_snap,
             decision_point=dp,
             already_injected=self._fault_injected,
+            eligible=(raw_reason is None),
         )
         direct_res, _ = self.observer.try_direct_only(decision_point=dp, direct_snapshot=snap)
         prepared = {
@@ -801,10 +818,13 @@ class DmmR2ExamStateSource:
         else:
             self._decision_point += 1
             dp = self._decision_point
+            raw_snap = self._fetch_snapshot(dp)
+            _, raw_reason = self.observer.can_use_direct(decision_point=dp, direct_snapshot=raw_snap)
             snap, self._fault_injected = maybe_inject_r2_fault(
-                self._fetch_snapshot(dp),
+                raw_snap,
                 decision_point=dp,
                 already_injected=self._fault_injected,
+                eligible=(raw_reason is None),
             )
             # 1. 非双路对照模式下，先校验直接快照；通过则直接采用，不运行三项视觉回退
             direct_res, _ = self.observer.try_direct_only(decision_point=dp, direct_snapshot=snap)
@@ -829,18 +849,34 @@ class DmmR2ExamStateSource:
                 memory.last_remaining = direct_res.values["remaining_turns"]
             return state, "dmm_r2_direct"
 
-        # 2. 整组回退到同一会话的视觉识别（或双路对照模式）
-        state, why = self.inner.read(frame, memory)
-        if state is None:
-            return None, why
+        # 2. 整组回退到同一会话的视觉识别（或双路对照模式）：
+        # 必须在调用 inner.read（会推进 ExamMemory 记账与模拟器状态）前完成视觉三项完整性校验。
+        frame_for_inner = frame
         if self._vision_triple_reader is not None:
             vision_vals = self._vision_triple_reader(frame)
         else:
+            from hiro.defaults.exam_state import OVERLAY_LAYOUTS, read_screen
+
+            raw = getattr(frame, "raw", None)
+            if raw is None and getattr(frame, "img", None) is not None:
+                raw = read_screen(frame.img)
+                frame_for_inner = _RawCachedFrame(frame, raw)
+            if isinstance(raw, dict) and raw.get("hand_layout") in OVERLAY_LAYOUTS:
+                return None, "hand_overlay"
+            raw_dict = raw if isinstance(raw, dict) else {}
+            raw_score = raw_dict.get("score")
+            if raw_score is None:
+                raw_score = raw_dict.get("my_score")
             vision_vals = {
-                "remaining_turns": getattr(state, "remaining_turns", None),
-                "hp": getattr(state, "hp", None),
-                "score": getattr(state, "score", None),
+                "remaining_turns": (
+                    raw_dict.get("remaining_turns")
+                    if raw_dict.get("remaining_turns") is not None
+                    else getattr(frame, "remaining", None)
+                ),
+                "hp": raw_dict.get("hp") if raw_dict.get("hp") is not None else getattr(frame, "hp", None),
+                "score": raw_score if raw_score is not None else getattr(frame, "score", None),
             }
+
         res = self.observer.resolve(
             decision_point=dp,
             vision_fields=vision_vals,
@@ -851,6 +887,10 @@ class DmmR2ExamStateSource:
             missing = [k for k in R2_FIELDS if res.values.get(k) is None]
             if missing:
                 return None, f"r2_vision_incomplete:{','.join(missing)}"
+
+        state, why = self.inner.read(frame_for_inner, memory)
+        if state is None:
+            return None, why
         return state, why
 
     def confidence(self) -> str:

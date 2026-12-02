@@ -178,10 +178,15 @@ class ScreenExamStateSource:
                 http_received_at=time.monotonic(),
                 allow_legacy_ui_texts=bool(self._r2_observer.dual_compare),
             )
+        _, raw_reason = self._r2_observer.can_use_direct(
+            decision_point=decision_point,
+            direct_snapshot=snap,
+        )
         snap, self._r2_fault_injected = maybe_inject_r2_fault(
             snap,
             decision_point=decision_point,
             already_injected=self._r2_fault_injected,
+            eligible=(raw_reason is None),
         )
         return snap
 

@@ -847,3 +847,236 @@ def test_t1_explicit_exam_state_conditions_and_sim_conservative_fallback(monkeyp
     assert mem.last_remaining == 9
     assert src.tracker is None and src.game is None
     assert src.stats == {"tracked": 0, "rebuilt": 0, "lost": 0}
+
+
+def test_t1_dmm_r2_wrapper_rejects_incomplete_vision_before_memory_or_sim_advance(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """T1：备用 DmmR2ExamStateSource 在视觉缺 score 时必须在调用 inner.read 之前拒收，不推进记忆与模拟，且健康读数只记账一次。"""
+    from types import SimpleNamespace
+
+    from hiro.brain.state import ExamMemory
+    from hiro.defaults import exam_state
+    from hiro.devices.exam_direct import DmmR2ExamStateSource, HifR2DirectObserver
+
+    inner_reads = [0]
+    observe_turns: list[int | None] = []
+
+    class _InnerSimSource:
+        def begin(self, _ctx):
+            pass
+
+        def confidence(self):
+            return "screen"
+
+        def executed(self, _a, _r):
+            pass
+
+        def previews(self, _s):
+            return None
+
+        def end(self, _r):
+            pass
+
+        def read(self, frame, memory):
+            inner_reads[0] += 1
+            raw = getattr(frame, "raw", None) or {}
+            rem = raw.get("remaining_turns", getattr(frame, "remaining", None))
+            hp = raw.get("hp", getattr(frame, "hp", None))
+            score = raw.get("score", raw.get("my_score", getattr(frame, "score", None)))
+            memory.observe_turn(rem)
+            observe_turns.append(rem)
+            return SimpleNamespace(remaining_turns=rem, hp=hp, score=score), "screen"
+
+    obs = HifR2DirectObserver(session_key="s-wrap", exam_id="r2:wrap", exam_label="r2", dual_compare=False)
+    snapshots = [
+        # dp=1: 直读被拒（score=None）且视觉缺 score -> 不得调用 inner.read，不得推进记忆
+        _snap(session_key="s-wrap", exam_id="r2:wrap", decision_point=1, snapshot_seq=1, state_seq=1, score=None),
+        # dp=2: 下一帧视觉齐全 -> 正常回退视觉且只记账一次
+        _snap(session_key="s-wrap", exam_id="r2:wrap", decision_point=2, snapshot_seq=2, state_seq=2, score=None),
+        # dp=3: 直读恢复 -> 正常切回 direct 且只记账一次
+        _snap(
+            session_key="s-wrap",
+            exam_id="r2:wrap",
+            decision_point=3,
+            snapshot_seq=3,
+            state_seq=3,
+            remaining_turns=7,
+            hp=24,
+            score=4200,
+        ),
+    ]
+    src = DmmR2ExamStateSource(
+        _InnerSimSource(),
+        observer=obs,
+        fetch_snapshot=lambda dp: snapshots[dp - 1],
+    )
+    src.begin({"exam": "r2"})
+    mem = ExamMemory(exam="r2")
+    mem.last_remaining = 9
+
+    # 1. 直读缺 score + 视觉缺 score -> 拒收，memory.last_remaining 仍为 9，inner.read 次数为 0
+    f1 = SimpleNamespace(
+        img=None,
+        cards=[],
+        drinks=[],
+        remaining=8,
+        hp=26,
+        score=None,
+        raw={"remaining_turns": 8, "hp": 26, "score": None, "my_score": None},
+    )
+    src.prepare_frame(f1)
+    st1, why1 = src.read(f1, mem)
+    assert st1 is None
+    assert why1 == "r2_vision_incomplete:score"
+    assert inner_reads[0] == 0
+    assert mem.last_remaining == 9
+    assert observe_turns == []
+
+    # 2. 下一帧视觉齐全 -> 正常恢复并仅调用 inner.read 一次
+    f2 = SimpleNamespace(
+        img=None,
+        cards=[],
+        drinks=[],
+        remaining=8,
+        hp=26,
+        score=1200,
+        raw={"remaining_turns": 8, "hp": 26, "score": 1200, "my_score": 1200},
+    )
+    src.prepare_frame(f2)
+    st2, why2 = src.read(f2, mem)
+    assert st2 is not None
+    assert why2 == "screen"
+    assert (st2.remaining_turns, st2.hp, st2.score) == (8, 26, 1200)
+    assert inner_reads[0] == 1
+    assert mem.last_remaining == 8
+    assert observe_turns == [8]
+
+    # 3. 直读恢复 -> 仅调用 inner.read 一次
+    f3 = SimpleNamespace(img=None, cards=[], drinks=[], remaining=None, hp=None, score=None, raw=None)
+    src.prepare_frame(f3)
+    st3, why3 = src.read(f3, mem)
+    assert st3 is not None
+    assert why3 == "dmm_r2_direct"
+    assert (st3.remaining_turns, st3.hp, st3.score) == (7, 24, 4200)
+    assert inner_reads[0] == 2
+    assert mem.last_remaining == 7
+    assert observe_turns == [8, 7]
+
+    # 避免未使用警告
+    assert exam_state is not None
+
+
+def test_t1_unstable_snapshot_does_not_consume_fault_injection(monkeypatch: pytest.MonkeyPatch) -> None:
+    """T1：HIRO_DMM_R2_FAULT_INJECT_DP=2:score 下，不稳定快照不得抢先消耗注入，稳定决策点仅缺 score 并在下一帧切回。"""
+    from types import SimpleNamespace
+
+    from hiro.brain.state import ExamMemory
+    from hiro.defaults import exam_state
+    from hiro.devices.exam_direct import DmmR2ExamStateSource, HifR2DirectObserver
+    from hiro.sim.screen_source import SimScreenExamStateSource
+
+    def fake_read_screen(_img, *, skip_fields: frozenset[str] = frozenset()) -> dict:
+        return {
+            "remaining_turns": None if "remaining_turns" in skip_fields else 8,
+            "hp": None if "hp" in skip_fields else 25,
+            "my_score": None if "score" in skip_fields else 1500,
+            "score": None if "score" in skip_fields else 1500,
+            "genki": 5,
+            "hand": [],
+            "drinks": [],
+        }
+
+    monkeypatch.setattr(exam_state, "read_screen", fake_read_screen)
+    monkeypatch.setenv("HIRO_DMM_R2_FAULT_INJECT_DP", "2:score")
+
+    def make_ui(dp: int, *, stable: bool = True) -> dict:
+        return {
+            "snapshotSeq": 10 + dp,
+            "modalOpen": False,
+            "examState": {
+                "available": True,
+                "sourceKind": "runtime_model",
+                "examInstanceId": "inst-inj",
+                "stateSeq": 10 + dp,
+                "remainingTurns": 10 - dp,
+                "hp": 30,
+                "score": 1000 * dp,
+                "stable": stable,
+                "occluded": False,
+                "actionReflected": True,
+            },
+        }
+
+    # 1. 默认 SimScreenExamStateSource：dp=2 首帧 unstable，重查/下一帧稳定时才消耗注入
+    seq_sim = iter([make_ui(1, stable=True), make_ui(2, stable=False), make_ui(2, stable=True), make_ui(3, stable=True)])
+    src = SimScreenExamStateSource()
+    src.begin({"exam": "r2", "direct_provider": lambda _dp: next(seq_sim), "session_key": "s-inj", "dual_compare": False})
+    mem = ExamMemory(exam="r2")
+
+    f1 = SimpleNamespace(img=None, cards=[], drinks=[], remaining=None, hp=None, genki=5, raw=None)
+    src.prepare_frame(f1)
+    st1, _ = src.read(f1, mem)
+    assert src.last_r2_resolution.source == "direct"
+    assert (st1.remaining_turns, st1.hp, st1.score) == (9, 30, 1000)
+
+    monkeypatch.setattr("time.sleep", lambda _s: None)
+    f2 = SimpleNamespace(img=None, cards=[], drinks=[], remaining=8, hp=25, genki=5, raw=None)
+    src.prepare_frame(f2)
+    st2, _ = src.read(f2, mem)
+    assert src.last_r2_resolution.source == "vision"
+    assert src.last_r2_resolution.fallback_reason == "missing_or_invalid_field:score"
+    assert (st2.remaining_turns, st2.hp, st2.score) == (8, 25, 1500)
+
+    f3 = SimpleNamespace(img=None, cards=[], drinks=[], remaining=None, hp=None, genki=5, raw=None)
+    src.prepare_frame(f3)
+    st3, _ = src.read(f3, mem)
+    assert src.last_r2_resolution.source == "direct"
+    assert (st3.remaining_turns, st3.hp, st3.score) == (7, 30, 3000)
+
+    # 2. 备用 DmmR2ExamStateSource：dp=2 为 unstable（不消耗注入），dp=3 稳定时才消耗注入，dp=4 自动恢复
+    snaps_wrap = [
+        _snap(session_key="s-inj", exam_id="r2:inj", decision_point=1, snapshot_seq=1, state_seq=1, remaining_turns=9, hp=30, score=1000, stable=True),
+        _snap(session_key="s-inj", exam_id="r2:inj", decision_point=2, snapshot_seq=2, state_seq=2, remaining_turns=8, hp=30, score=2000, stable=False),
+        _snap(session_key="s-inj", exam_id="r2:inj", decision_point=3, snapshot_seq=3, state_seq=3, remaining_turns=7, hp=30, score=3000, stable=True),
+        _snap(session_key="s-inj", exam_id="r2:inj", decision_point=4, snapshot_seq=4, state_seq=4, remaining_turns=6, hp=30, score=4000, stable=True),
+    ]
+    obs = HifR2DirectObserver(session_key="s-inj", exam_id="r2:inj", exam_label="r2", dual_compare=False)
+    wrap = DmmR2ExamStateSource(
+        SimpleNamespace(
+            begin=lambda _c: None,
+            confidence=lambda: "screen",
+            executed=lambda _a, _r: None,
+            previews=lambda _s: None,
+            end=lambda _r: None,
+            read=lambda f, _m: (SimpleNamespace(remaining_turns=f.remaining, hp=f.hp, score=getattr(f, "score", 1500)), "screen"),
+        ),
+        observer=obs,
+        fetch_snapshot=lambda dp: snaps_wrap[dp - 1],
+    )
+    wrap.begin({"exam": "r2"})
+    mem2 = ExamMemory(exam="r2")
+
+    wf1 = SimpleNamespace(img=None, cards=[], drinks=[], remaining=None, hp=None, score=None, raw=None)
+    wrap.prepare_frame(wf1)
+    assert wrap.read(wf1, mem2)[1] == "dmm_r2_direct"
+
+    wf2 = SimpleNamespace(img=None, cards=[], drinks=[], remaining=8, hp=25, score=1500, raw={"remaining_turns": 8, "hp": 25, "score": 1500})
+    wrap.prepare_frame(wf2)
+    wrap.read(wf2, mem2)
+    assert wrap.last_resolution.source == "vision"
+    assert wrap.last_resolution.fallback_reason == "snapshot_unstable"
+    assert wrap._fault_injected is False  # 不稳定快照不得消耗注入
+
+    wf3 = SimpleNamespace(img=None, cards=[], drinks=[], remaining=7, hp=25, score=1500, raw={"remaining_turns": 7, "hp": 25, "score": 1500})
+    wrap.prepare_frame(wf3)
+    wrap.read(wf3, mem2)
+    assert wrap.last_resolution.source == "vision"
+    assert wrap.last_resolution.fallback_reason == "missing_or_invalid_field:score"
+    assert wrap._fault_injected is True
+
+    wf4 = SimpleNamespace(img=None, cards=[], drinks=[], remaining=None, hp=None, score=None, raw=None)
+    wrap.prepare_frame(wf4)
+    st4, why4 = wrap.read(wf4, mem2)
+    assert why4 == "dmm_r2_direct"
+    assert (st4.remaining_turns, st4.hp, st4.score) == (6, 30, 4000)
