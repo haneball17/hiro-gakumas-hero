@@ -18,6 +18,7 @@ import json
 import logging
 import os
 import sys
+import uuid
 from datetime import datetime
 from pathlib import Path
 
@@ -29,23 +30,39 @@ from hiro.loop.session import Session
 logger = logging.getLogger(__name__)
 
 
+def _iter_run_entries(meta: dict, trace_name: str) -> list[tuple[int, dict]]:
+    """展开单个 run.json 的顶层记录及追加的 segments，返回 (segment_index, entry) 列表。"""
+    base = {k: v for k, v in meta.items() if k != "segments"}
+    entries: list[tuple[int, dict]] = [(0, {**base, "trace": trace_name})]
+    for idx, seg in enumerate(meta.get("segments") or (), start=1):
+        if isinstance(seg, dict):
+            entries.append((idx, {**seg, "trace": trace_name}))
+    return entries
+
+
 def last_run_identity(mode: str, root: Path | None = None) -> dict | None:
-    """续跑没给 --idol 时：同一模式最近一次带偶像的 trace（run.json 的 meta）里的 idol / main_attr。
+    """续跑没给 --idol 时：同一模式最近一次带偶像的 trace（run.json 顶层或 segments）里的 idol / main_attr。
     以前 resume 不带 --idol 时考试出牌拿不到偶像（idol=null、没有偶像档案和角色提示词），11-18 选拔第 2 场因此连败。"""
     import json
 
     from hiro.contracts.trace import TRACES
 
     best = None
+    best_key = (-1.0, -1)
     for f in (root or TRACES).glob("*/run.json"):
         try:
             meta = json.loads(f.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
-        if meta.get("mode") != mode or not meta.get("idol"):
+        if not isinstance(meta, dict):
             continue
-        if best is None or (meta.get("started") or 0) > (best.get("started") or 0):
-            best = {**meta, "trace": f.parent.name}
+        for seg_idx, entry in _iter_run_entries(meta, f.parent.name):
+            if entry.get("mode") != mode or not entry.get("idol"):
+                continue
+            key = (float(entry.get("started") or 0), seg_idx)
+            if best is None or key > best_key:
+                best = entry
+                best_key = key
     return best
 
 
@@ -66,7 +83,7 @@ def resume_trace_name(prev_trace: str, root: Path | None = None) -> str:
 
 
 def find_prev_run_meta(mode: str, trace_name: str | None = None, root: Path | None = None) -> dict | None:
-    """查找续跑对应的上一段 run.json 元信息；指定 trace_name 时优先按同一局基名匹配带 r2_fault_run_id 的段。"""
+    """查找续跑对应的上一段 run.json 元信息；指定 trace_name 时按同一局基名解析顶层与 segments，并截断至最近一次 new。"""
     import re
 
     from hiro.contracts.trace import TRACES
@@ -75,8 +92,7 @@ def find_prev_run_meta(mode: str, trace_name: str | None = None, root: Path | No
     if trace_name:
         base = re.sub(r"-r\d+$", "", trace_name)
         candidates = [traces_root / base / "run.json", *sorted(traces_root.glob(f"{base}-r*/run.json"))]
-        best_with_rid = None
-        best_any = None
+        items: list[tuple[tuple[float, int, int], dict]] = []
         for f in candidates:
             if not f.is_file():
                 continue
@@ -84,18 +100,47 @@ def find_prev_run_meta(mode: str, trace_name: str | None = None, root: Path | No
                 meta = json.loads(f.read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 continue
-            item = {**meta, "trace": f.parent.name}
-            if best_any is None or (meta.get("started") or 0) >= (best_any.get("started") or 0):
-                best_any = item
-            if meta.get("r2_fault_run_id") and (
-                best_with_rid is None or (meta.get("started") or 0) >= (best_with_rid.get("started") or 0)
-            ):
-                best_with_rid = item
-        if best_with_rid is not None:
-            return best_with_rid
-        if best_any is not None:
-            return best_any
-    return last_run_identity(mode, root=traces_root)
+            if not isinstance(meta, dict):
+                continue
+            m = re.fullmatch(re.escape(base) + r"-r(\d+)", f.parent.name)
+            r_num = int(m.group(1)) if m else 0
+            for seg_idx, entry in _iter_run_entries(meta, f.parent.name):
+                if entry.get("mode") not in (None, mode):
+                    continue
+                sort_key = (float(entry.get("started") or 0), seg_idx, r_num)
+                items.append((sort_key, entry))
+        if items:
+            items.sort(key=lambda pair: pair[0])
+            ordered = [entry for _, entry in items]
+            last_new_idx = max(
+                (i for i, entry in enumerate(ordered) if entry.get("command") == "new"),
+                default=0,
+            )
+            current_run = ordered[last_new_idx:]
+            for entry in reversed(current_run):
+                if entry.get("r2_fault_run_id"):
+                    return entry
+            return current_run[-1]
+    ident = last_run_identity(mode, root=traces_root)
+    if ident is not None:
+        return ident
+    best = None
+    best_key = (-1.0, -1)
+    for f in traces_root.glob("*/run.json"):
+        try:
+            meta = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(meta, dict):
+            continue
+        for seg_idx, entry in _iter_run_entries(meta, f.parent.name):
+            if entry.get("mode") not in (None, mode):
+                continue
+            key = (float(entry.get("started") or 0), seg_idx)
+            if best is None or key > best_key:
+                best = entry
+                best_key = key
+    return best
 
 
 def resolve_r2_fault_run_id(
@@ -121,7 +166,7 @@ def resolve_r2_fault_run_id(
         ref = str((prev_meta or {}).get("trace") or trace_name)
         base = re.sub(r"-r\d+$", "", ref)
         return f"trace-{base}"
-    return f"trace-{trace_name}"
+    return f"trace-{trace_name}-{uuid.uuid4().hex[:12]}"
 
 
 def main():
@@ -199,6 +244,7 @@ def main():
 
     name = args.trace or datetime.now().strftime("%Y%m%d-%H%M%S")
     prev_meta = find_prev_run_meta(args.mode, args.trace) if args.command == "resume" else None
+    prev_fault_env = os.environ.get("HIRO_DMM_R2_FAULT_RUN_ID")
     fault_run_id = resolve_r2_fault_run_id(args.command, args.mode, name, prev_meta=prev_meta)
     if fault_run_id:
         os.environ["HIRO_DMM_R2_FAULT_RUN_ID"] = fault_run_id
@@ -225,6 +271,10 @@ def main():
     try:
         return play.run(args, session)
     finally:
+        if prev_fault_env is None:
+            os.environ.pop("HIRO_DMM_R2_FAULT_RUN_ID", None)
+        else:
+            os.environ["HIRO_DMM_R2_FAULT_RUN_ID"] = prev_fault_env
         trace.close()
         _write_report(trace, name)
 

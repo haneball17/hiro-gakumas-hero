@@ -1283,7 +1283,7 @@ def test_run_hif_persists_and_resumes_r2_fault_run_id_without_manual_env(monkeyp
     # 2. 正常 new 入口未手动指定 HIRO_DMM_R2_FAULT_RUN_ID 时，自动生成并写入 run.json
     monkeypatch.setenv("HIRO_DMM_R2_FAULT_INJECT_DP", "2:score")
     rid_new = resolve_r2_fault_run_id("new", "main", "maindmm-1")
-    assert rid_new == "trace-maindmm-1"
+    assert rid_new is not None and rid_new.startswith("trace-maindmm-1-")
     (traces_root / "maindmm-1").mkdir(parents=True)
     (traces_root / "maindmm-1" / "run.json").write_text(
         json.dumps({"mode": "main", "idol": "i_card-1", "started": 100.0, "r2_fault_run_id": rid_new}),
@@ -1322,10 +1322,232 @@ def test_run_hif_persists_and_resumes_r2_fault_run_id_without_manual_env(monkeyp
     prev_play = find_prev_run_meta("main", "maindmm-play-r1", root=traces_root)
     assert resolve_r2_fault_run_id("resume", "main", "maindmm-play-r1", prev_meta=prev_play) == "play-live-999"
 
-    # 5. 新开一局获得独立身份，不与上一局互相污染
+    # 5. 新开一局（含同名 trace）获得独立身份，不与上一局互相污染
     rid_other = resolve_r2_fault_run_id("new", "main", "maindmm-2")
-    assert rid_other == "trace-maindmm-2" and rid_other != rid_new
+    assert rid_other is not None and rid_other.startswith("trace-maindmm-2-") and rid_other != rid_new
+    rid_same = resolve_r2_fault_run_id("new", "main", "maindmm-1")
+    assert rid_same is not None and rid_same.startswith("trace-maindmm-1-") and rid_same != rid_new
     monkeypatch.setenv("HIRO_DMM_R2_FAULT_RUN_ID", rid_other)
     s_other, inj_other = maybe_inject_r2_fault(_snap(decision_point=2, snapshot_seq=301), decision_point=2, already_injected=False)
     assert inj_other is True and s_other is not None and s_other.score is None
+
+
+def test_run_hif_main_same_trace_new_gets_fresh_r2_fault_run_id_and_resumes(monkeypatch, tmp_path) -> None:
+    """T1 端到端：经 run_hif.main() 跑 new -> resume -> 同名 new -> 续跑新局，同名新开局分配独立 R2 身份并解析 segments。"""
+    import json
+    import sys
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    from hiro import formation_env, run_hif
+    from hiro.brain import guides
+    from hiro.brain.state import ExamMemory
+    from hiro.contracts import trace as trace_mod
+    from hiro.defaults import exam_state
+    from hiro.devices.exam_direct import is_r2_fault_consumed
+    from hiro.loop import manifest as manifest_mod, pause_flag
+    from hiro.runtime import play as play_mod
+    from hiro.sim.screen_source import SimScreenExamStateSource
+
+    traces_root = tmp_path / "traces"
+    state_file = tmp_path / "r2-fault-state.json"
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(trace_mod, "TRACES", traces_root)
+    monkeypatch.setattr(guides, "refresh_if_stale", lambda: None)
+    monkeypatch.setattr(formation_env, "apply_formation_plan", lambda _idol: None)
+    monkeypatch.setattr(manifest_mod, "collect", lambda: SimpleNamespace(problems=[], to_dict=lambda: {}))
+    monkeypatch.setattr(pause_flag, "wait_until_recording", lambda: None)
+    monkeypatch.setattr(run_hif, "_write_report", lambda _trace, _name: None)
+    monkeypatch.setenv("HIRO_DMM_R2_FAULT_STATE_FILE", str(state_file))
+    monkeypatch.setenv("HIRO_OFFLINE", "1")
+
+    def fake_read_screen(_img, *, skip_fields: frozenset[str] = frozenset()) -> dict:
+        return {
+            "remaining_turns": None if "remaining_turns" in skip_fields else 99,
+            "hp": None if "hp" in skip_fields else 77,
+            "my_score": None if "score" in skip_fields else 1555,
+            "score": None if "score" in skip_fields else 1555,
+            "genki": 10,
+            "hand": [],
+            "drinks": [],
+        }
+
+    monkeypatch.setattr(exam_state, "read_screen", fake_read_screen)
+
+    run_records: list[dict] = []
+
+    def _run_sim(args, session):
+        # 模拟一局内 R2 决策序列（dp=1 不稳定不消耗；dp=2 健康命中注入；dp=3 健康恢复直读）及同局再挑战
+        seq_base = len(run_records) * 100
+        snapshots = [
+            {
+                "snapshotSeq": seq_base + 1,
+                "modalOpen": False,
+                "examState": {
+                    "available": True,
+                    "sourceKind": "runtime_model",
+                    "examInstanceId": f"inst-{len(run_records)}",
+                    "stateSeq": seq_base + 1,
+                    "remainingTurns": 12,
+                    "hp": 35,
+                    "score": 1000,
+                    "stable": False,
+                    "occluded": False,
+                    "actionReflected": True,
+                },
+            },
+            {
+                "snapshotSeq": seq_base + 2,
+                "modalOpen": False,
+                "examState": {
+                    "available": True,
+                    "sourceKind": "runtime_model",
+                    "examInstanceId": f"inst-{len(run_records)}",
+                    "stateSeq": seq_base + 2,
+                    "remainingTurns": 11,
+                    "hp": 32,
+                    "score": 2000,
+                    "stable": True,
+                    "occluded": False,
+                    "actionReflected": True,
+                },
+            },
+            {
+                "snapshotSeq": seq_base + 3,
+                "modalOpen": False,
+                "examState": {
+                    "available": True,
+                    "sourceKind": "runtime_model",
+                    "examInstanceId": f"inst-{len(run_records)}",
+                    "stateSeq": seq_base + 3,
+                    "remainingTurns": 10,
+                    "hp": 30,
+                    "score": 3000,
+                    "stable": True,
+                    "occluded": False,
+                    "actionReflected": True,
+                },
+            },
+        ]
+        src = SimScreenExamStateSource()
+        src.begin(
+            {
+                "exam": "r2",
+                "session": session,
+                "direct_provider": lambda dp: snapshots[dp - 1],
+                "session_key": "pid=1|dir=e:/game/gakumas",
+                "dual_compare": False,
+            }
+        )
+        mem = ExamMemory(exam="r2")
+        steps = []
+        dummy_img = np.zeros((16, 16, 3), dtype=np.uint8)
+        for idx in range(3):
+            f = SimpleNamespace(img=dummy_img, cards=[], drinks=[], remaining=99, hp=77, genki=10, raw=None)
+            src.prepare_frame(f)
+            st, _ = src.read(f, mem)
+            steps.append(
+                (
+                    src.last_r2_resolution.source,
+                    src.last_r2_resolution.fallback_reason,
+                    (st.remaining_turns, st.hp, st.score),
+                )
+            )
+            if idx < 2:
+                src.executed("play_card", None)
+        src.end(None)
+        run_records.append(
+            {
+                "command": args.command,
+                "trace": args.trace,
+                "env_rid": run_hif.os.environ.get("HIRO_DMM_R2_FAULT_RUN_ID"),
+                "steps": steps,
+                "stats": src.r2_stats.to_dict(),
+            }
+        )
+        return 0
+
+    monkeypatch.setattr(play_mod, "run", _run_sim)
+
+    def _call_main(argv: list[str]) -> int:
+        monkeypatch.setattr(sys, "argv", ["hiro.run_hif", *argv])
+        return run_hif.main()
+
+    # 1. 开启注入：第一次 new（--trace same-demo）
+    monkeypatch.setenv("HIRO_DMM_R2_FAULT_INJECT_DP", "2:score")
+    monkeypatch.delenv("HIRO_DMM_R2_FAULT_RUN_ID", raising=False)
+    assert _call_main(["new", "--mode", "main", "--idol", "i_card-1", "--trace", "same-demo"]) == 0
+    rid1 = run_records[-1]["env_rid"]
+    assert rid1 is not None and rid1.startswith("trace-same-demo-")
+    assert run_records[-1]["steps"] == [
+        ("vision", "snapshot_unstable", (99, 77, 1555)),  # dp=1 不稳定整组回退，不消耗注入
+        ("vision", "missing_or_invalid_field:score", (99, 77, 1555)),  # dp=2 健康命中唯一注入，整组回退
+        ("direct", None, (10, 30, 3000)),  # dp=3 自动切回直读
+    ]
+    assert is_r2_fault_consumed(run_id=rid1)
+    assert "HIRO_DMM_R2_FAULT_RUN_ID" not in run_hif.os.environ
+
+    # 2. 正常续跑第一局（--trace same-demo）：写进 segments，复用 rid1，不重复注入
+    assert _call_main(["resume", "--mode", "main", "--idol", "i_card-1", "--trace", "same-demo"]) == 0
+    assert run_records[-1]["env_rid"] == rid1
+    assert run_records[-1]["steps"] == [
+        ("vision", "snapshot_unstable", (99, 77, 1555)),
+        ("direct", None, (11, 32, 2000)),
+        ("direct", None, (10, 30, 3000)),
+    ]
+
+    # 3. 复用同名 --trace same-demo 真正新开第二局：拿到独立 rid2 != rid1，并独立注入 1 次
+    assert _call_main(["new", "--mode", "main", "--idol", "i_card-1", "--trace", "same-demo"]) == 0
+    rid2 = run_records[-1]["env_rid"]
+    assert rid2 is not None and rid2.startswith("trace-same-demo-") and rid2 != rid1
+    assert run_records[-1]["steps"] == [
+        ("vision", "snapshot_unstable", (99, 77, 1555)),
+        ("vision", "missing_or_invalid_field:score", (99, 77, 1555)),
+        ("direct", None, (10, 30, 3000)),
+    ]
+    assert is_r2_fault_consumed(run_id=rid2)
+
+    # 4. 插入一个不相关模式 qualify 的更新 trace，确认不会污染 main 的续跑定位
+    assert _call_main(["new", "--mode", "qualify", "--idol", "i_card-2", "--trace", "qual-other"]) == 0
+    rid_qual = run_records[-1]["env_rid"]
+    assert rid_qual is not None and rid_qual != rid2
+
+    # 5. 不带 --trace 续跑第二局（解析 same-demo/run.json 的 segments）：必须接回 rid2 而非 rid1，且不重复注入
+    assert _call_main(["resume", "--mode", "main", "--idol", "i_card-1"]) == 0
+    assert run_records[-1]["trace"] == "same-demo-r1"
+    assert run_records[-1]["env_rid"] == rid2
+    assert run_records[-1]["steps"][1] == ("direct", None, (11, 32, 2000))
+
+    # 6. 再用同名 --trace same-demo 续跑：依然找回 rid2（穿过前面第一局的 rid1 与中间的 resume）
+    assert _call_main(["resume", "--mode", "main", "--idol", "i_card-1", "--trace", "same-demo"]) == 0
+    assert run_records[-1]["env_rid"] == rid2
+    assert run_records[-1]["steps"][1] == ("direct", None, (11, 32, 2000))
+
+    # 核对 same-demo/run.json 元数据：顶层保留 rid1，segments 依次记录 resume(rid1)、new(rid2)、resume(rid2)
+    run_meta = json.loads((traces_root / "same-demo" / "run.json").read_text(encoding="utf-8"))
+    assert run_meta["r2_fault_run_id"] == rid1
+    assert [seg["command"] for seg in run_meta["segments"]] == ["resume", "new", "resume"]
+    assert [seg["r2_fault_run_id"] for seg in run_meta["segments"]] == [rid1, rid2, rid2]
+
+    # 7. 保留既有边界：旧版无 r2_fault_run_id 的 trace 续跑退回 trace-<base>；显式 HIRO_DMM_R2_FAULT_RUN_ID（含 play-...）原样保留
+    (traces_root / "legacy-run").mkdir(parents=True)
+    (traces_root / "legacy-run" / "run.json").write_text(
+        json.dumps({"mode": "main", "idol": "i_card-1", "started": 1.0}),
+        encoding="utf-8",
+    )
+    assert _call_main(["resume", "--mode", "main", "--idol", "i_card-1", "--trace", "legacy-run-r1"]) == 0
+    assert run_records[-1]["env_rid"] == "trace-legacy-run"
+
+    monkeypatch.setenv("HIRO_DMM_R2_FAULT_RUN_ID", "play-explicit-777")
+    assert _call_main(["new", "--mode", "main", "--idol", "i_card-1", "--trace", "play-trace"]) == 0
+    assert run_records[-1]["env_rid"] == "play-explicit-777"
+
+    # 8. 关闭演练时不写 r2_fault_run_id
+    monkeypatch.delenv("HIRO_DMM_R2_FAULT_INJECT_DP", raising=False)
+    monkeypatch.delenv("HIRO_DMM_R2_FAULT_RUN_ID", raising=False)
+    assert _call_main(["new", "--mode", "main", "--idol", "i_card-1", "--trace", "fault-off"]) == 0
+    assert run_records[-1]["env_rid"] is None
+    off_meta = json.loads((traces_root / "fault-off" / "run.json").read_text(encoding="utf-8"))
+    assert "r2_fault_run_id" not in off_meta
 
