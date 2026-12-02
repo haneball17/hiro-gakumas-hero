@@ -33,6 +33,7 @@ class _FakeRefillUI:
         post_confirm_stays_confirm: bool = False,
         post_confirm_always_empty: bool = False,
         post_confirm_mode: str = "list",
+        list_slide_in: bool = False,
     ):
         self.gap = gap
         self.max_stock = max_stock
@@ -46,6 +47,7 @@ class _FakeRefillUI:
         self.post_confirm_stays_confirm = post_confirm_stays_confirm
         self.post_confirm_always_empty = post_confirm_always_empty
         self.post_confirm_mode = post_confirm_mode
+        self.list_slide_in = list_slide_in
         self.stage = "shortfall"
         self.count = 1
         self.clicks: list[tuple[int, int]] = []
@@ -53,6 +55,7 @@ class _FakeRefillUI:
         self.cancel_clicks = 0
         self.logs: list[str] = []
         self._after_polls = 0
+        self._list_polls = 0
 
     def shoot(self):
         return None
@@ -61,7 +64,10 @@ class _FakeRefillUI:
         if self.stage == "shortfall":
             return [_box(f"APが{self.gap}不足しています", 360, 600), _box("回復する", 500, 900)]
         if self.stage == "list":
-            return [_box("APドリンク", 200, 600), _box("使う", 550, 600), _box("閉じる", 360, 1100)]
+            self._list_polls += 1
+            if self.list_slide_in and self._list_polls == 1:
+                return [_box("APドリンク", 200, 1210), _box("使う", 550, 1210), _box("閉じる", 360, 1260)]
+            return [_box("APドリンク", 200, 938), _box("使う", 550, 938), _box("閉じる", 360, 1100)]
         if self.stage == "confirm":
             boxes = [_box("APドリンクを消費して、APを回復しますか？", 360, 500)]
             if self.inject_jewel:
@@ -99,7 +105,7 @@ class _FakeRefillUI:
         self.clicks.append((x, y))
         if self.stage == "shortfall" and y == 900:
             self.stage = "list"
-        elif self.stage == "list" and x == 550 and y == 600:
+        elif self.stage == "list" and x == 550 and y == 938:
             self.stage = "confirm"
         elif self.stage == "confirm":
             if (x, y) == ap_refill.PLUS_TAP:
@@ -205,4 +211,14 @@ def test_refill_continuous_empty_ocr_stops_safely():
     _, clock, sleep = _clock()
     r = ap_refill.refill(ui.shoot, ui.click, ui.ocr, extra_ap=0, sleep=sleep, clock=clock, log=ui.logs.append)
     assert not r["ok"] and r["drinks"] == 0 and "禁止重复提交" in (r["error"] or "")
+    assert ui.submit_clicks == 1 and ui.cancel_clicks == 0
+
+
+def test_refill_waits_for_ap_list_slide_in_before_clicking_use():
+    ui = _FakeRefillUI(gap=9, list_slide_in=True, post_confirm_mode="toast")
+    _, clock, sleep = _clock()
+    r = ap_refill.refill(ui.shoot, ui.click, ui.ocr, extra_ap=20, sleep=sleep, clock=clock, log=ui.logs.append)
+    assert r == {"ok": True, "drinks": 2, "shortfall": 9, "error": None}
+    assert (550, 1210) not in ui.clicks
+    assert (550, 938) in ui.clicks
     assert ui.submit_clicks == 1 and ui.cancel_clicks == 0

@@ -182,6 +182,22 @@ def refill(shoot: Callable, click: Callable[[int, int], None], ocr: Callable, *,
                 return None
             sleep(POLL)
 
+    def wait_stable_pos(finder, extra_pred=None, *, max_delta: int = 6):
+        """等待底部滑入弹窗按钮位置在连续两帧内稳定（位移 <= max_delta），防止动画中途点空。"""
+        deadline = clock() + STEP_TIMEOUT
+        prev_pos = None
+        while True:
+            t = look()
+            ok_extra = True if extra_pred is None else bool(extra_pred(t))
+            pos = finder(t) if ok_extra else None
+            if pos is not None and prev_pos is not None:
+                if abs(pos[0] - prev_pos[0]) <= max_delta and abs(pos[1] - prev_pos[1]) <= max_delta:
+                    return t, pos
+            prev_pos = pos
+            if clock() >= deadline:
+                return None, None
+            sleep(POLL)
+
     def fail(why, texts=None):
         out["error"] = why
         texts = texts or look()
@@ -192,7 +208,10 @@ def refill(shoot: Callable, click: Callable[[int, int], None], ocr: Callable, *,
         return out
 
     # 1. AP不足
-    t = wait_for(lambda t: shortfall(t) is not None)
+    t, btn = wait_stable_pos(
+        lambda ts: _lowest(ts, "回復する"),
+        lambda ts: shortfall(ts) is not None,
+    )
     if t is None:
         return fail("没看到「AP不足」弹窗")
     if any(JEWEL in s or "ジユエル" in s for s, _, _ in t):
@@ -201,19 +220,21 @@ def refill(shoot: Callable, click: Callable[[int, int], None], ocr: Callable, *,
     if gap is None or gap <= 0:
         return fail(f"AP 缺口无效：{gap}", t)
     need = max(1, min(max_drinks, math.ceil((gap + max(0, extra_ap)) / AP_PER_DRINK)))
-    btn = _lowest(t, "回復する")
     if btn is None:
         return fail("AP不足弹窗没有「回復する」", t)
     click(*btn)
 
-    # 2. AP回復 列表 → APドリンク 的「使う」
-    t = wait_for(lambda t: drink_use_button(t) is not None)
-    if t is None:
+    # 2. AP回復 列表 → APドリンク 的「使う」（等滑入动画稳定后再点）
+    t, use_btn = wait_stable_pos(drink_use_button)
+    if t is None or use_btn is None:
         return fail("AP回復列表里没找到 APドリンク 的「使う」")
-    click(*drink_use_button(t))
+    click(*use_btn)
 
-    # 3. 确认框：加到 need 瓶，点击前重读确认框，核对无ジュエル且使用数明确等于 need 才提交
-    t = wait_for(lambda t: any("APドリンクを消費" in s for s, _, _ in t))
+    # 3. 确认框：等滑入稳定后再加到 need 瓶，点击前重读确认框，核对无ジュエル且使用数明确等于 need 才提交
+    t, _ = wait_stable_pos(
+        lambda ts: _lowest(ts, "回復する", min_y=1000),
+        lambda ts: any("APドリンクを消費" in s for s, _, _ in ts),
+    )
     if t is None:
         return fail("没看到「APドリンクを消費して…」确认框")
     for _ in range(need - 1):
