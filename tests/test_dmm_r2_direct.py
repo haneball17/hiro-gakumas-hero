@@ -1080,3 +1080,44 @@ def test_t1_unstable_snapshot_does_not_consume_fault_injection(monkeypatch: pyte
     st4, why4 = wrap.read(wf4, mem2)
     assert why4 == "dmm_r2_direct"
     assert (st4.remaining_turns, st4.hp, st4.score) == (6, 30, 4000)
+
+
+def test_t6_report_summarizes_r2_direct_and_fallback_reasons() -> None:
+    """T6：运行报告从 steps.notes 汇总 R2 直读/视觉回退次数与原因分布，无 R2 记录时保持向后兼容。"""
+    from types import SimpleNamespace
+
+    from hiro.loop.report import markdown, r2_direct_summary, summarize
+
+    def _step(notes: list[str], *, page: str = "HIF_EXAM"):
+        return SimpleNamespace(
+            notes=notes,
+            decision=None,
+            timings_ms={},
+            execution=None,
+            observation=None,
+            state=SimpleNamespace(
+                page=SimpleNamespace(name=page),
+                exam_session=SimpleNamespace(label="r2", turn=1),
+                exam=None,
+            ),
+        )
+
+    assert r2_direct_summary([_step(["other"])]) is None
+
+    steps = [
+        _step(["H.I.F R2 数值来源=direct（seq=5，turns=12、hp=35、score=0）"]),
+        _step([
+            "H.I.F R2 数值来源=vision（回退原因=missing_or_invalid_field:score，turns=12、hp=35、score=0）",
+            "H.I.F R2 数值来源=direct（seq=9，turns=12、hp=35、score=0）",
+        ]),
+        _step(["H.I.F R2 数值来源=vision（回退原因=snapshot_unstable，turns=11、hp=35、score=0）"]),
+    ]
+    out = summarize(steps, {})
+    assert out["r2_direct"] == {
+        "direct": 2,
+        "vision": 2,
+        "fallback_reasons": {"missing_or_invalid_field:score": 1, "snapshot_unstable": 1},
+    }
+    md = markdown(out)
+    assert "R2 直读：direct 2 次，vision 回退 2 次" in md
+    assert "missing_or_invalid_field:score" in md
