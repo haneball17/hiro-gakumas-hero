@@ -184,7 +184,18 @@ def resolve_overflow(
     img = r.shoot()
     r.snap(img, "open")
     boxes = r.ocr(img)
+    do_swipe = swipe or (lambda x1, y1, x2, y2: device.swipe(x1, y1, x2, y2, duration=0.5))
     header = find_text(boxes, OVERFLOW_HEADER)
+    if header is None and find_text(boxes, ("所持上限", "保持しておく")) is not None:
+        # 列表可能已停在底部（上一次失败或滚过头）：先往下滑回顶部露出「手持ち」与「受け取った」
+        for _ in range(OWNED_SCROLL_TRIES):
+            do_swipe(*OWNED_SCROLL[2:], *OWNED_SCROLL[:2])
+            r.sleep(OWNED_SCROLL_SETTLE)
+            img = r.shoot()
+            boxes = r.ocr(img)
+            header = find_text(boxes, OVERFLOW_HEADER)
+            if header is not None:
+                break
     if header is None:
         return r.result(False, "认不出饮料溢出页（没读到「手持ちのドリンク」）")
     cbs = checkboxes(img)
@@ -206,14 +217,20 @@ def resolve_overflow(
     if [i for i in discards if not 0 <= i < len(owned)]:
         # 新饮料的说明很长时（センブリソーダ 四行），已有饮料的最后一行被对话框底边切掉、勾选框找不到
         # （DMM 单局测试 dmmt2 选拔：要丢第 [2] 瓶，只看到 2 瓶，重试一次照样停机）。往上滑一点再找，取消要丢的那几瓶，再滑回来勾新饮料
-        do_swipe = swipe or (lambda x1, y1, x2, y2: device.swipe(x1, y1, x2, y2, duration=0.5))
         n0 = len(owned)
+        scrolled_times = 0
         for _ in range(OWNED_SCROLL_TRIES):
             do_swipe(*OWNED_SCROLL)
+            scrolled_times += 1
             r.sleep(OWNED_SCROLL_SETTLE)
             img = r.shoot()
             h = find_text(r.ocr(img), OVERFLOW_HEADER)
-            owned = [y for y, _ in checkboxes(img) if h is not None and y > h[1]]
+            cbs_scrolled = checkboxes(img)
+            if h is not None:
+                owned = [y for y, _ in cbs_scrolled if y > h[1]]
+            else:
+                # 往上滑后「手持ちのドリンク」标题可能滚出视口顶部（20261202-163730 实机帧）：此时可见勾选框均为已有饮料（新饮料未勾）
+                owned = [y for y, on in cbs_scrolled if on]
             if not [i for i in discards if not 0 <= i < len(owned)]:
                 break
         r.snap(img, "scrolled")
@@ -223,8 +240,9 @@ def resolve_overflow(
         for i in discards:
             if err := _toggle(r, owned[i], False, f"已有第 {i} 瓶"):
                 return r.result(False, err)
-        do_swipe(*OWNED_SCROLL[2:], *OWNED_SCROLL[:2])  # 滑回去：新饮料那一行要看得到
-        r.sleep(OWNED_SCROLL_SETTLE)
+        for _ in range(scrolled_times):
+            do_swipe(*OWNED_SCROLL[2:], *OWNED_SCROLL[:2])  # 滑回去：新饮料那一行要看得到
+            r.sleep(OWNED_SCROLL_SETTLE)
         img = r.shoot()
         h = find_text(r.ocr(img), OVERFLOW_HEADER)
         cbs = checkboxes(img)

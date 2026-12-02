@@ -213,3 +213,105 @@ def test_swap_propagates_input_frozen_and_device_gone_without_retry(exc: Excepti
             calib=False,
         )
     assert ui.discard_clicks == 1
+
+
+def _paint_checkbox(img: np.ndarray, y: int, on: bool) -> None:
+    color = (20, 140, 240) if on else (180, 180, 180)
+    img[y - 13 : y + 13, 616:642] = color
+
+
+class _FakeOverflowScrollUI:
+    def __init__(self, *, start_at_bottom: bool = False):
+        self.scroll = 1 if start_at_bottom else 0
+        self.new_on = False
+        self.owned_on = [True, True, True, True]
+        self.done = False
+
+    def shoot(self) -> np.ndarray:
+        img = np.zeros((1280, 720, 3), dtype=np.uint8)
+        if self.done:
+            return img
+        if self.scroll == 0:
+            _paint_checkbox(img, 360, self.new_on)
+            _paint_checkbox(img, 720, self.owned_on[0])
+        else:
+            for i, y in enumerate((340, 560, 740, 910)):
+                _paint_checkbox(img, y, self.owned_on[i])
+        return img
+
+    def ocr(self, _img: np.ndarray) -> list:
+        if self.done:
+            return []
+        left = 4 - (sum(self.owned_on) + int(self.new_on))
+        if self.scroll == 0:
+            return [
+                _box("Pドリンク所持上限", 200, 90, w=260),
+                _box("手持ちのドリンク", 200, 580, w=240),
+                _box(f"あと{left}個選択", 360, 1180, w=160),
+                _box("残す", 360, 1140, w=140),
+            ]
+        return [
+            _box("Pドリンク所持上限", 200, 90, w=260),
+            _box("保持しておくドリンクを選んでください。", 260, 190, w=400),
+            _box(f"あと{left}個選択", 360, 1180, w=160),
+            _box("残す", 360, 1140, w=140),
+        ]
+
+    def click(self, x: int, y: int) -> None:
+        if self.scroll == 0:
+            if abs(y - 360) <= 25 and x > 580:
+                self.new_on = not self.new_on
+            elif abs(y - 720) <= 25 and x > 580:
+                self.owned_on[0] = not self.owned_on[0]
+            elif abs(y - 1140) <= 30:
+                if self.new_on and sum(self.owned_on) == 3:
+                    self.done = True
+        else:
+            for i, cy in enumerate((340, 560, 740, 910)):
+                if abs(y - cy) <= 25 and x > 580:
+                    self.owned_on[i] = not self.owned_on[i]
+
+    def swipe(self, _x1: int, y1: int, _x2: int, y2: int) -> None:
+        if y2 < y1:
+            self.scroll = 1
+        elif y2 > y1:
+            self.scroll = 0
+
+
+def test_overflow_scrolls_past_header_and_back_successfully() -> None:
+    ui = _FakeOverflowScrollUI(start_at_bottom=False)
+    clock, sleep = _clock()
+    res = drink_swap.resolve_overflow(
+        1,
+        shoot=ui.shoot,
+        click=ui.click,
+        swipe=ui.swipe,
+        clock=clock,
+        sleep=sleep,
+        ocr=ui.ocr,
+        calib=False,
+    )
+    assert res.ok is True
+    assert ui.done is True
+    assert ui.owned_on == [True, False, True, True]
+    assert ui.new_on is True
+
+
+def test_overflow_recovers_when_initially_scrolled_to_bottom() -> None:
+    ui = _FakeOverflowScrollUI(start_at_bottom=True)
+    clock, sleep = _clock()
+    res = drink_swap.resolve_overflow(
+        1,
+        shoot=ui.shoot,
+        click=ui.click,
+        swipe=ui.swipe,
+        clock=clock,
+        sleep=sleep,
+        ocr=ui.ocr,
+        calib=False,
+    )
+    assert res.ok is True
+    assert ui.done is True
+    assert ui.owned_on == [True, False, True, True]
+    assert ui.new_on is True
+
