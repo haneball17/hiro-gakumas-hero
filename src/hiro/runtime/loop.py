@@ -145,10 +145,21 @@ class Runtime:
     ] = ()  # 模式自带的弹窗危险词（GuardedDevice 第 3 条；偶像之路用 hiro.runtime.tower.DIALOG_WORDS）
     rescue: bool = False  # 没有处理器的页长时间没操作时交 LLM 看图（hiro.loop.rescue）；各模式按 --no-llm 传，HIRO_RESCUE_LLM=0 也关
     rescuer: _Rescuer | None = None  # 测试注入；None 且 rescue 开着时按本局的截图 / OCR / 带拦截的点击建一个
+    handoff: object | None = None  # GakuAutoTools 人工接管控制器（hiro.devices.unity_menu.HandoffController）
+    menu_navigator: object | None = None  # GakuAutoTools Unity 菜单导航器（按设备类型懒初始化）
 
     def __post_init__(self) -> None:
         self.screen = Screen(self.raw_device, self.clock)
         self.device = GuardedDevice(self.raw_device, self.screen, self.dialog_words)
+        from hiro.devices import is_gaku_autotools_device
+
+        if is_gaku_autotools_device(self.raw_device):
+            from hiro.devices.unity_menu import HandoffController, navigator_for_runtime
+
+            if self.handoff is None:
+                self.handoff = HandoffController()
+            if self.menu_navigator is None:
+                self.menu_navigator = navigator_for_runtime(self)
         self._unknown_since: float | None = None
         self._download_pct: float | None = None  # 资源下载页上次读到的百分比
         self._base: tuple[str, object, float] | None = None  # 进展看门狗的基准：(页面, 缩略图, 时刻)
@@ -158,6 +169,20 @@ class Runtime:
         self._err: tuple[str, int] | None = None  # 上一个接住的异常（签名, 连续次数）
         if self.rescuer is None and self.rescue:
             self.rescuer = _make_rescuer(self)
+
+    def begin_handoff(self, reason: str = "manual_handoff") -> None:
+        """进入人工接管：暂停主循环流控，并在 GakuAutoTools 控制器上保留操作权、禁止自动输入。"""
+        self.flow.request_pause()
+        if self.handoff is not None:
+            session_key = getattr(self.raw_device, "session_key", "")
+            self.handoff.begin(session_key=session_key, reason=reason)
+
+    def end_handoff(self) -> None:
+        """结束人工接管：按当前会话归属核对交回，标记需要从当前画面重新定位，并恢复主循环流控。"""
+        if self.handoff is not None:
+            session_key = getattr(self.raw_device, "session_key", "")
+            self.handoff.resume(current_session_key=session_key)
+        self.flow.request_resume()
 
     # ---------------------------------------------------------------- 等待
     def checkpoint(self) -> None:
@@ -342,7 +367,11 @@ class Runtime:
         if out.kind != "stay" or (self.landscape is not None and self.landscape.in_live(f.img)):
             # 按处理器返回时的时刻记（LIVE 演出里本来就不点：不算没进展）。原来记的是进处理器前那帧的时刻：考试处理器跑了 5 分钟，
             # 出来第一帧是结算后的过场，马上判成「284s 没有任何操作」停机（初 PRO 最終 11-18）
-            self._mark_acted(self.clock() if handler is not None else f.t)
+            now = self.clock() if handler is not None else f.t
+            self._mark_acted(now)
+            if handler is not None and out.kind != "stay" and now - f.t >= 10.0:
+                # 长耗时处理器（如整场考试后点再挑戦重开同一页面）已完成多步交互，重置看门狗基准避免重入相似画面被 STALL_S 误杀
+                self._base = None
             if self.rescuer is not None:
                 self.rescuer.progressed()
         elif handler is None and self._rescue(f, hit):

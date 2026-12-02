@@ -6,6 +6,7 @@ LLM 调用次数与 token、故障恢复次数、页面切换、每场考试结�
 
 import argparse
 import json
+import re
 import statistics  # noqa: F401
 import sys
 from collections import Counter
@@ -59,6 +60,30 @@ def exam_settle(steps: list[Step]) -> dict:
             "redo": total("phase_redo_n")}  # fmt: skip
 
 
+_R2_FALLBACK_RE = re.compile(r"回退原因=([^，）]+)")
+
+
+def r2_direct_summary(steps: list[Step]) -> dict | None:
+    """从 steps.notes 汇总 Windows DMM H.I.F 本战 R2 直读/回退次数与原因分布。"""
+    direct = 0
+    vision = 0
+    reasons: Counter = Counter()
+    for s in steps:
+        for n in getattr(s, "notes", None) or ():
+            if not isinstance(n, str):
+                continue
+            if n.startswith("H.I.F R2 数值来源=direct"):
+                direct += 1
+            elif n.startswith("H.I.F R2 数值来源=vision"):
+                vision += 1
+                m = _R2_FALLBACK_RE.search(n)
+                if m:
+                    reasons[m.group(1)] += 1
+    if direct == 0 and vision == 0:
+        return None
+    return {"direct": direct, "vision": vision, "fallback_reasons": dict(sorted(reasons.items()))}
+
+
 def summarize(steps: list[Step], run_meta: dict | None = None) -> dict:
     decisions = [s for s in steps if s.decision is not None]
     exam_lat = [s.timings_ms["shot_to_tap"] for s in steps if "shot_to_tap" in s.timings_ms]
@@ -93,7 +118,7 @@ def summarize(steps: list[Step], run_meta: dict | None = None) -> dict:
             if rnd in (1, 2):
                 exams.setdefault(f"r{rnd}", {"decisions": 0, "turns": 0, "score": None})["score"] = f["round_score"]
     execs = [s.execution for s in steps if s.execution is not None]
-    return {
+    out = {
         "run": run_meta or {},
         "steps": len(steps),
         "decisions": len(decisions),
@@ -115,6 +140,9 @@ def summarize(steps: list[Step], run_meta: dict | None = None) -> dict:
         },
         "exams": exams,
     }  # fmt: skip
+    if (r2 := r2_direct_summary(steps)) is not None:
+        out["r2_direct"] = r2
+    return out
 
 
 def _by_decider_source(decisions) -> dict:
@@ -184,6 +212,11 @@ def markdown(r: dict) -> str:
         f"- 执行：{r['execution']}",
         f"- 考试：{r['exams']}",
     ]
+    if (r2 := r.get("r2_direct")) is not None:
+        lines.append(
+            f"- R2 直读：direct {r2['direct']} 次，vision 回退 {r2['vision']} 次"
+            + (f"（原因 {r2['fallback_reasons']}）" if r2.get("fallback_reasons") else "")
+        )
     if (pl := _plugins_line(r)) is not None:
         lines.append(pl)
     return "\n".join(lines)

@@ -106,7 +106,10 @@ def goto_contest(rt) -> bool:
 
     def step(f):
         if (m := nav.find(f, BUTTON)) is not None:
-            nav.tap_match(rt, m)
+            from hiro.devices.unity_menu import try_click_rule
+
+            if not try_click_rule(rt, "home.nav.contest"):
+                nav.tap_match(rt, m)
             return None
         if nav.find(f, ROAD) is not None:  # 竞赛 Tab
             if (m := nav.find(f, LAST_ONGOING)) is not None:

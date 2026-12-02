@@ -40,3 +40,10 @@ def test_goto_home_walks_photo_page_and_confirm():
 def test_goto_home_leaves_photo_to_player_when_they_pick(monkeypatch):
     monkeypatch.setenv("HIRO_PHOTO_PICK", "stop")
     assert nav._photo_step(types.SimpleNamespace(texts=PHOTO)) is None
+
+
+def test_should_wait_false_when_confirm_overlays_photo_page(monkeypatch):
+    monkeypatch.setenv("HIRO_PHOTO_PICK", "stop")
+    both = [t.text for t in PHOTO + CONFIRM]
+    assert photo_pick.is_photo_confirm(both)
+    assert photo_pick.should_wait(both, now=999999.0) is False

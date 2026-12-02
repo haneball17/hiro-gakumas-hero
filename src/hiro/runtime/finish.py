@@ -48,6 +48,13 @@ def leave_title(rt) -> None:
 
     logger.info("续跑：游戏在标题页，先回首页")
 
+    from hiro.devices.gaku_autotools import CapabilityMissingError
+    from hiro.devices.unity_menu import MissingTargetError, UnknownMenuPathError, try_click_rule
+
+    try:
+        try_click_rule(rt, "title.tap_to_start")
+    except (MissingTargetError, UnknownMenuPathError, CapabilityMissingError) as exc:
+        logger.debug("标题页 Unity 节点不可用，退回视觉恢复：%s", exc)
     ok = date_change.recover_to_home(
         lambda: rt.screen.shot().img, rt.device.tap, ocr_boxes, lambda img: classify(img).name == "home"
     )
@@ -154,6 +161,41 @@ def finish_produce_end(rt, *, go_home: bool = False, timeout: float = FINISH_TIM
     """培育结束后的结算画面（プロデュース完了、获得道具、升级、活动积分、回忆照片…）点回首页。返回 True：回到首页，或停在了
     开始确认页（go_home=False 时到此为止，是否开下一局由上层决定）。超时抛 ResumeBlocked。"""
     t = {"home_icon": (85, 1185)}
+    photo_state = {"confirmed": False, "noted_confirm": False}
+    memory_gen = {"clicked": False, "saved_result": False}
+
+    def _note_photo_saved() -> None:
+        if photo_state["confirmed"] and (s := getattr(rt, "session", None)) is not None:
+            s.note("结算：回忆照片已确认保存并离开结算页")
+        if memory_gen["clicked"] and (s := getattr(rt, "session", None)) is not None:
+            s.note("结算：回忆生成流程已完成并离开结算页")
+
+    def _record_memory_result(f, texts: list[str]) -> None:
+        if not memory_gen["clicked"] or memory_gen["saved_result"]:
+            return
+        if not texts or all("NOWLOADING" in t.upper() for t in texts):
+            return
+        if nav.find(f, "InProduce.End.ButtonGenerate") is not None:
+            return
+        summary = " / ".join(texts[:12])
+        logger.info("结算：观测到回忆生成结果页：%s", summary)
+        s = getattr(rt, "session", None)
+        if s is not None:
+            s.note(f"结算：观测到回忆生成结果页：{summary}")
+            trace_dir = getattr(getattr(s, "trace", None), "dir", None)
+            img = getattr(f, "img", None)
+            if trace_dir is not None and img is not None:
+                try:
+                    import cv2
+
+                    out_path = trace_dir / "frames" / "memory_generated_result.jpg"
+                    out_path.parent.mkdir(parents=True, exist_ok=True)
+                    ok_enc, buf = cv2.imencode(".jpg", img)
+                    if ok_enc:
+                        out_path.write_bytes(buf.tobytes())
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("结算：保存回忆生成结果页帧失败：%s", exc)
+        memory_gen["saved_result"] = True
 
     def first(f, words, *, exact=True, min_y=0):
         for b in f.texts:
@@ -166,9 +208,11 @@ def finish_produce_end(rt, *, go_home: bool = False, timeout: float = FINISH_TIM
     def step(f):
         if nav.at_home(f):
             logger.info("结算画面已点完，回到首页")
+            _note_photo_saved()
             _farm_result(rt)
             return True
         texts = _texts(f)
+        _record_memory_result(f, texts)
         if go_home and rr.is_home_move_confirm(texts):
             ok = next((b for b in f.texts if "OK" in b.text.upper() and b.rect.center.y > 1000), None)
             rt.device.tap(
@@ -178,6 +222,7 @@ def finish_produce_end(rt, *, go_home: bool = False, timeout: float = FINISH_TIM
         if any("開始確認" in s or "本戦へ" in s for s in texts):
             if not go_home:
                 logger.info("结算后到了培育开始确认页，停止点击（是否开局由上层决定）")
+                _note_photo_saved()
                 _farm_result(rt)  # 这个出口也是这局结束：刷回忆结果照样记（CodeRabbit #219）
                 return True
             if (m := nav.find(f, "Common.ButtonHome")) is not None:
@@ -194,6 +239,20 @@ def finish_produce_end(rt, *, go_home: bool = False, timeout: float = FINISH_TIM
             rt.device.tap(*xy)  # 刷回忆：回忆不是目标就再生成一次（确认框有钻石 / 不是免费一律取消）
             rt.sleep(1.0)
             return None
+        if photo_pick.is_photo_confirm(texts):
+            logger.info("结算：回忆照片保存确认框，点「決定」")
+            photo_state["confirmed"] = True
+            if not photo_state["noted_confirm"] and (s := getattr(rt, "session", None)) is not None:
+                s.note("结算：回忆照片保存确认框，已点「決定」")
+                photo_state["noted_confirm"] = True
+            ok = first(f, ("決定",), min_y=700) or first(f, ("決定",), exact=False, min_y=700)
+            if ok is not None:
+                rt.device.tap(*ok.rect.center)
+            elif (m := nav.find(f, "Produce.SaveMemoPic.ButtonConfirm")) is not None:
+                nav.tap_match(rt, m)
+            else:
+                rt.device.tap(500, 1157)
+            return None
         if photo_pick.should_wait(texts):
             photo_pick.wait(
                 texts=lambda: _texts(rt.screen.shot())
@@ -201,13 +260,8 @@ def finish_produce_end(rt, *, go_home: bool = False, timeout: float = FINISH_TIM
             return None
         if photo_pick.is_photo_page(texts):
             logger.info("结算：选回忆照片页，用选中的那张点「次へ」")  # N50：这两个分支原来不写日志，卡住时看不出点没点
-            nxt = first(f, ("次へ",))
+            nxt = first(f, ("次へ",), min_y=700) or first(f, ("次へ",), exact=False, min_y=700)
             rt.device.tap(*(nxt.rect.center if nxt is not None else (360, 1157)))  # 选回忆照片：默认第一张
-            return None
-        if photo_pick.is_photo_confirm(texts):
-            logger.info("结算：回忆照片保存确认框，点「決定」")
-            ok = first(f, ("決定",))
-            rt.device.tap(*(ok.rect.center if ok is not None else (500, 1157)))
             return None
         if go_home:
             # 编成页 / 偶像一览 / 设置这类菜单页：左下工具栏的 ⌂ 是 Common.ButtonToolbarHome（Mac 账号 2 的メモリー編成页 0.87，
@@ -221,6 +275,11 @@ def finish_produce_end(rt, *, go_home: bool = False, timeout: float = FINISH_TIM
         for name in ("InProduce.End.ButtonGenerate", "Produce.SaveMemoPic.ButtonConfirm", "Common.ButtonIconClose",
                      "InProduce.ButtonNextNoIcon", "Common.ButtonNext"):  # fmt: skip
             if (m := nav.find(f, name)) is not None:
+                if name == "InProduce.End.ButtonGenerate":
+                    memory_gen["clicked"] = True
+                    logger.info("结算：点击回忆「生成」")
+                    if (s := getattr(rt, "session", None)) is not None:
+                        s.note("结算：已点击回忆「生成」")
                 nav.tap_match(rt, m)
                 return None
         if (hit := first(f, rr.END_BUTTON_TEXTS, min_y=700)) is not None:

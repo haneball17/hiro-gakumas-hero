@@ -4,7 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
 	"sync"
 	"time"
 
@@ -265,5 +269,40 @@ func settingsDeps(d appDeps, cache *settingsCache) settings.Deps {
 		Runtime:            runtimeInfo(d.Home),
 		MarkRuntimeUpgrade: markRuntimeUpgrade(d.Home),
 		TakeRuntimeUpgrade: takeRuntimeUpgrade(d.Home),
+		DmmComponent:       dmmComponentFunc(d.Home),
+	}
+}
+
+func dmmComponentFunc(home string) func(context.Context, string, string, bool) (settings.DmmComponentStatus, error) {
+	if runtime.GOOS != "windows" {
+		return nil
+	}
+	return func(ctx context.Context, action, gameDir string, takeover bool) (settings.DmmComponentStatus, error) {
+		py := venvPython(home, runtime.GOOS)
+		if _, err := os.Stat(py); err != nil {
+			return settings.DmmComponentStatus{}, errors.New("运行环境尚未安装，请先在「运行环境」完成初始化")
+		}
+		argv := []string{"-m", "hiro.devices.dmm_components", action, "--ledger-dir", filepath.Join(home, "dmm-ledger"), "--json"}
+		if dir := strings.TrimSpace(gameDir); dir != "" {
+			argv = append(argv, "--game-dir", dir)
+		}
+		if takeover && action == "install" {
+			argv = append(argv, "--takeover-conflicts")
+		}
+		cmd := exec.CommandContext(ctx, py, argv...)
+		cmd.Dir = filepath.Join(home, "src")
+		cmd.Env = append(os.Environ(), "PYTHONPATH="+filepath.Join(home, "src", "src"), "PYTHONUTF8=1", "HIRO_HOME="+home)
+		out, err := cmd.CombinedOutput()
+		var st settings.DmmComponentStatus
+		if jErr := json.Unmarshal(out, &st); jErr == nil {
+			if err != nil && st.Error == "" {
+				st.Error = err.Error()
+			}
+			return st, nil
+		}
+		if err != nil {
+			return st, errors.New(strings.TrimSpace(string(out)))
+		}
+		return st, nil
 	}
 }

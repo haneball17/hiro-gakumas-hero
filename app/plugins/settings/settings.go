@@ -66,6 +66,8 @@ type Settings struct {
 	StorageCap    string `json:"storage_cap,omitempty"`
 	// BetaUpdates：「检查更新」也看测试版（rc，GitHub 上的预发布）；缺省只收正式版（update.go）
 	BetaUpdates bool `json:"beta_updates,omitempty"`
+	// DmmGameDir：Windows DMM 版游戏安装目录。
+	DmmGameDir string `json:"dmm_game_dir,omitempty"`
 }
 
 // permLevels 是「操作权限」的四档（11-25 review，参考 dsh）。
@@ -129,6 +131,21 @@ type Deps struct {
 	// 取到了且运行环境和界面不一致，就自动「更新运行环境」。
 	MarkRuntimeUpgrade func()
 	TakeRuntimeUpgrade func() bool
+	// DmmComponent 在 Windows 上调用 hiro.devices.dmm_components（status / preflight / verify / recover / rollback）。
+	DmmComponent func(ctx context.Context, action, gameDir string, takeover bool) (DmmComponentStatus, error)
+}
+
+// DmmComponentStatus 是 DMM 组件事务管理 CLI 的返回摘要。
+type DmmComponentStatus struct {
+	OK             bool     `json:"ok"`
+	Action         string   `json:"action"`
+	GameDir        string   `json:"game_dir,omitempty"`
+	Status         string   `json:"status,omitempty"`
+	ManifestID     string   `json:"manifest_id,omitempty"`
+	Conflicts      []string `json:"conflicts,omitempty"`
+	NonJpConflicts []string `json:"non_jp_conflicts,omitempty"`
+	Error          string   `json:"error,omitempty"`
+	ErrorType      string   `json:"error_type,omitempty"`
 }
 
 var providerName = map[string]string{
@@ -204,6 +221,15 @@ type S struct {
 	opened time.Time
 	// 游戏数据（data.go）
 	data dataState
+
+	// Windows DMM 组件配置与事务状态
+	dmmDirLoaded bool
+	dmmDir       string
+	dmmStatus    *DmmComponentStatus
+	dmmBusy      bool
+	dmmNote      string
+	dmmNoteBad   bool
+	dmmTakeover  bool
 }
 
 type doctorItem struct {
@@ -731,6 +757,104 @@ func (s *S) deviceLine(c *ui.Context, h plugin.Host) {
 	}
 }
 
+func (s *S) runDmmAction(h plugin.Host, action string) {
+	if s.d.DmmComponent == nil || s.dmmBusy {
+		return
+	}
+	s.dmmBusy = true
+	s.dmmNote, s.dmmNoteBad = "", false
+	dir := strings.TrimSpace(s.dmmDir)
+	takeover := s.dmmTakeover
+	h.Go(func() func() {
+		st, err := s.d.DmmComponent(context.Background(), action, dir, takeover)
+		return func() {
+			s.dmmBusy = false
+			s.dmmStatus = &st
+			if err != nil {
+				s.dmmNote, s.dmmNoteBad = err.Error(), true
+				return
+			}
+			if !st.OK {
+				msg := st.Error
+				if msg == "" && (len(st.Conflicts) > 0 || len(st.NonJpConflicts) > 0) {
+					msg = "存在冲突文件：" + strings.Join(append(append([]string{}, st.Conflicts...), st.NonJpConflicts...), "、")
+				}
+				if msg == "" {
+					msg = "操作未完成（状态：" + st.Status + "）"
+				}
+				s.dmmNote, s.dmmNoteBad = msg, true
+				return
+			}
+			s.dmmNoteBad = false
+			if st.Status != "" {
+				s.dmmNote = "当前组件状态：" + st.Status
+			} else {
+				s.dmmNote = "检查完成"
+			}
+		}
+	})
+}
+
+func (s *S) dmmSection(c *ui.Context, h plugin.Host) {
+	if !s.dmmDirLoaded {
+		s.dmmDirLoaded = true
+		s.dmmDir = s.d.Settings().DmmGameDir
+	}
+	ui.Row(c).Gap(8).Children(func() {
+		ui.TextInput(c, &s.dmmDir).Placeholder("自动读取 dmmgame.cnf，也可填游戏目录如 E:\\game\\gakumas").FontSize(kit.FSmall).Grow(1)
+		if kit.Secondary(c, "保存游戏目录").Key("save-dmm-dir").Disabled(s.dmmBusy).Clicked() {
+			st := s.d.Settings()
+			st.DmmGameDir = strings.TrimSpace(s.dmmDir)
+			if err := s.d.Save(st, ""); err != nil {
+				s.dmmNote, s.dmmNoteBad = err.Error(), true
+			} else {
+				s.dmmNote, s.dmmNoteBad = "已保存 DMM 游戏目录", false
+			}
+		}
+	})
+	if s.d.DmmComponent == nil {
+		return
+	}
+	if s.dmmStatus != nil {
+		label := "账本状态：" + s.dmmStatus.Status
+		if s.dmmStatus.ManifestID != "" {
+			label += "（" + s.dmmStatus.ManifestID + "）"
+		}
+		col := kit.Ink2
+		if s.dmmStatus.Status == "committed" {
+			col = kit.Good
+		} else if s.dmmStatus.Status == "pending_verify" || s.dmmStatus.Status == "applying" {
+			col = kit.WarnInk
+		}
+		ui.Text(c, label).FontSize(kit.FSmall).TextColor(col).Wrap()
+	}
+	hasJob := h.LiveJob() != ""
+	ui.Row(c).Gap(6).Wrap().Children(func() {
+		if kit.Secondary(c, "检查组件状态").Key("dmm-status").Disabled(s.dmmBusy).Clicked() {
+			s.runDmmAction(h, "status")
+		}
+		if kit.Secondary(c, "安装前检查").Key("dmm-preflight").Disabled(s.dmmBusy || hasJob).Clicked() {
+			s.runDmmAction(h, "preflight")
+		}
+		if kit.Secondary(c, "验证并提交").Key("dmm-verify").Disabled(s.dmmBusy || hasJob).Clicked() {
+			s.runDmmAction(h, "verify")
+		}
+		if kit.Secondary(c, "恢复未完成事务").Key("dmm-recover").Disabled(s.dmmBusy || hasJob).Clicked() {
+			s.runDmmAction(h, "recover")
+		}
+		if kit.Secondary(c, "回滚组件版本").Key("dmm-rollback").Disabled(s.dmmBusy || hasJob).Clicked() {
+			s.runDmmAction(h, "rollback")
+		}
+	})
+	if s.dmmNote != "" {
+		col := kit.Good
+		if s.dmmNoteBad {
+			col = kit.Bad
+		}
+		ui.Text(c, s.dmmNote).FontSize(kit.FSmall).TextColor(col).Wrap()
+	}
+}
+
 // ---- 环境 ----
 
 func (s *S) envSection(c *ui.Context, h plugin.Host) {
@@ -1194,6 +1318,10 @@ func (s *S) panel(c *ui.Context, h plugin.Host, route string) {
 		s.deviceLine(c, h)
 		if kit.Secondary(c, "检测连接").Key("probe").Disabled(s.probing || h.LiveJob() != "").Clicked() {
 			s.Probe(h)
+		}
+		if runtime.GOOS == "windows" || s.d.DmmComponent != nil {
+			ui.Text(c, "Windows DMM 目录与组件").FontSize(15).FontWeight(650).TextColor(kit.Ink).Padding(10, 0, 0, 0)
+			s.dmmSection(c, h)
 		}
 		ui.Text(c, "游戏账号密码（可选）").FontSize(15).FontWeight(650).TextColor(kit.Ink).Padding(10, 0, 0, 0)
 		s.secretsSection(c, h)

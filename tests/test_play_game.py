@@ -48,6 +48,49 @@ def test_icon_right_edge_synthetic():
     assert icon_right_edge(img, (55, 5, 150, 55)) is None  # 框从数字开始：没有图标
 
 
+def test_parse_memory_img_splits_merged_wide_box_and_ignores_percent():
+    import numpy as np
+    from play_game import parse_memory_img
+
+    img = np.full((1280, 720, 3), 40, np.uint8)
+    # 三个属性图标（左到右：x 356..386, 468..498, 590..622）
+    img[478:508, 356:386] = (120, 60, 230)
+    img[478:508, 468:498] = (230, 140, 40)
+    img[478:508, 590:622] = (40, 180, 240)
+    # 25.1% 前的小箭头
+    img[510:530, 359:371] = (180, 80, 220)
+
+    def fake_ocr(crop):
+        w = crop.shape[1] // 2
+        if 60 <= w <= 85:
+            # 第一段（954）和第三段（1407）宽度接近，用像素均值区分
+            if crop[:, :, 0].mean() > 39:
+                return [("954", 0.99, (0, 0, w, 30))]
+            return [("1407", 0.99, (0, 0, w, 30))]
+        if w > 85:
+            return [("2376", 0.99, (0, 0, w, 30))]
+        return []
+
+    # 在 468..498 放一点像素特征以区分第一段和第三段，或者用不同的图像特征
+    img[478:508, 387:457] = (45, 40, 40)  # 第一段均值略高
+    img[478:508, 623:700] = (35, 40, 40)  # 第三段均值略低
+    boxes = [
+        ("县954", 0.8, (356, 477, 457, 511)),
+        ("23761407", 0.99, (461, 477, 700, 509)),
+        ("25.1%", 0.99, (353, 508, 447, 533)),
+    ]
+    assert parse_memory_img(img, boxes, fake_ocr) == (954, 2376, 1407)
+
+    # 反例：缺少第三个数字时安全返回 None
+    img_incomplete = img.copy()
+    img_incomplete[478:508, 590:622] = 40  # 只有 2 个图标
+    boxes_incomplete = [
+        ("县954", 0.8, (356, 477, 457, 511)),
+        ("2376", 0.99, (461, 477, 580, 509)),
+    ]
+    assert parse_memory_img(img_incomplete, boxes_incomplete, lambda c: [("954", 0.9, (0, 0, 50, 20))]) is None
+
+
 def test_home_move_confirm_variants():
     """第十八局：标题读不全、按钮读成「→OK」也要认出「ホーム移動確認」。"""
     from hiro.loop.resume_rules import is_home_move_confirm

@@ -567,8 +567,12 @@ def _guard_dialog_loop(img, session, memory, last_action, exam) -> None:
     session.note("blunder:repeat_no_effect " + msg)
 
 
+_DIRECT_R2_STATE = {"active": False}
+
+
 def _lite_sig(img):
-    """(剩余回合, 体力, 元気, 手牌字母角标位置)；剩余回合读不到或没有手牌时 None（动画 / 结算中）。"""
+    """(剩余回合, 体力, 元気, 手牌字母角标位置)；剩余回合读不到或没有手牌时 None（动画 / 结算中）。
+    DMM R2 直读激活时，视觉剩余回合读不到不挡住手牌位置与签名比对。"""
     from hiro.vision import hif
     from hiro.vision.hand_slots import card_letters
 
@@ -580,20 +584,27 @@ def _lite_sig(img):
         letters = tuple(sorted((int(r.x1) // 8, int(r.y1) // 8) for r in card_letters(img)))
     except Exception:
         return None
-    if hud[0] is None or not letters:
+    if not letters:
         return None
+    if hud[0] is None:
+        if not _DIRECT_R2_STATE["active"]:
+            return None
+        hud = (-1, hud[1], hud[2])
     return hud, letters
 
 
 def _lite_same(a, b) -> bool:
     """手牌位置一致、剩余回合一致；体力 / 元気 一边读成 None（加分特效压暗）也算一致。"""
     (ha, la), (hb, lb) = a, b
-    return la == lb and ha[0] == hb[0] and all(x == y or x is None or y is None for x, y in zip(ha[1:], hb[1:]))
+    turns_ok = ha[0] == hb[0] or (
+        _DIRECT_R2_STATE["active"] and (ha[0] == -1 or hb[0] == -1)
+    )
+    return la == lb and turns_ok and all(x == y or x is None or y is None for x, y in zip(ha[1:], hb[1:]))
 
 
 def _usable_fast(f) -> bool:
     """同 _usable，但手牌为空时不做「0枚」OCR（约 1s）：等静阶段手牌为空就当作还没稳。"""
-    return f.remaining is not None and bool(f.cards)
+    return (f.remaining is not None or _DIRECT_R2_STATE["active"]) and bool(f.cards)
 
 
 def _anim_tap(img) -> bool:
@@ -689,7 +700,7 @@ def _handle_dialogs(img=None, *, slow: bool = False, select: bool = True) -> boo
 
 
 def _usable(f: Frame) -> bool:
-    return f.remaining is not None and (
+    return (f.remaining is not None or _DIRECT_R2_STATE["active"]) and (
         bool(f.cards) or find_text(f.img, "0枚", rect=box("InProduce.BoxNoSkillCard")) is not None
     )
 
@@ -1430,6 +1441,21 @@ def run_exam(
         from hiro.defaults.exam_bridge import ObservationExamStateSource
 
         source = ObservationExamStateSource(source)
+    # Windows DMM H.I.F 本战 R2 首批考试数值直读主来源包装（已内建 R2 直读的 ScreenExamStateSource 不重复包装）
+    from hiro.defaults.exam_state import ScreenExamStateSource
+    from hiro.devices.exam_direct import DmmR2ExamStateSource, HifR2DirectObserver, is_hif_r2
+
+    if (
+        source is not None
+        and not isinstance(source, (DmmR2ExamStateSource, ScreenExamStateSource))
+        and is_hif_r2(exam)
+    ):
+        r2_fetcher = getattr(device, "read_r2_exam_snapshot", None)
+        if callable(r2_fetcher):
+            sess_key = getattr(device, "session_key", "") or "dmm-session"
+            exam_uid = f"{exam}:{id(session) if session is not None else id(rec)}"
+            obs_r2 = HifR2DirectObserver(session_key=sess_key, exam_id=exam_uid, exam_label=exam)
+            source = DmmR2ExamStateSource(source, observer=obs_r2, fetch_snapshot=lambda dp: r2_fetcher(exam_uid, dp))
     if source is None or advisor is None:
         raise RuntimeError("考试需要 ExamStateSource 与 ExamAdvisor 插件（hiro.plugins），一个都没拿到")
     memory = brain.new_memory(exam)
@@ -1447,15 +1473,20 @@ def run_exam(
             )
             session.note(f"读回本场考试记忆（{restored.name}）：T{memory.turn}")
     seed_max_hp(memory, session, rec, brain.profile)
-    source.begin(
-        {
-            "exam": exam,
-            "profile": brain.profile,
-            "target_score": target_score,
-            "session": session,
-            "brain": brain,
-            "rec": rec,
-        }
+    begin_ctx = {
+        "exam": exam,
+        "profile": brain.profile,
+        "target_score": target_score,
+        "session": session,
+        "brain": brain,
+        "rec": rec,
+    }
+    if callable(getattr(device, "ui_snapshot", None)) or callable(getattr(device, "read_r2_exam_snapshot", None)):
+        begin_ctx["direct_provider"] = device
+    source.begin(begin_ctx)
+    _DIRECT_R2_STATE["active"] = bool(
+        is_hif_r2(exam)
+        and (getattr(source, "_r2_observer", None) is not None or isinstance(source, DmmR2ExamStateSource))
     )
     advisor.on_round_start(round_no if round_no is not None else (2 if exam == "r2" else 1),
                            {"exam": exam, "idol": brain.profile.idol_id if brain.profile else None, "brain": brain, "max_hp": getattr(memory, "max_hp", None),
@@ -1520,6 +1551,8 @@ def run_exam(
                     unusable_since = time.monotonic()
                 continue
             unusable_since = None
+            if callable(getattr(source, "prepare_frame", None)):
+                source.prepare_frame(frame)
             if frame.remaining is not None and frame.remaining != progress_remaining:
                 progress_t, progress_remaining = time.monotonic(), frame.remaining
             if UNPLAYABLE.pop("hit", False) and last_action is not None:
@@ -1609,8 +1642,19 @@ def run_exam(
             legal = [Action.from_legal(a) for a in state.legal_actions()]
             contract = advisor.decide(state, memory, previews, legal)
             d = contract.to_battle()
+            r2_res = getattr(source, "last_r2_resolution", None) or getattr(source, "last_resolution", None)
+            extra_r2 = (
+                {"r2_source": r2_res.source, "r2_fallback_reason": r2_res.fallback_reason}
+                if r2_res is not None
+                else {}
+            )
             rec.log(
-                "battle_decision", image=frame.img, exam=exam, source=source.confidence(), contract=contract.to_dict()
+                "battle_decision",
+                image=frame.img,
+                exam=exam,
+                source=source.confidence(),
+                contract=contract.to_dict(),
+                **extra_r2,
             )
             logger.info("[%s T%s] %s ← %s：%s", exam, memory.turn, d.action, d.source, d.reason)
             todo = d
@@ -1719,6 +1763,7 @@ def run_exam(
         if not stalled:
             result_info = {"exam": exam, "turns": memory.turn, "history": memory.history}
     finally:
+        _DIRECT_R2_STATE["active"] = False
         rec.log("exam_brain_end", exam=exam, turns=memory.turn, history=memory.history)
         if last_state is not None:  # 本战 R1：剩下的饮料和三属性倍率记进 finals_context，轮间 / R2 决策用（只记 r1）
             from hiro.state.finals_context import CONTEXT, note_exam

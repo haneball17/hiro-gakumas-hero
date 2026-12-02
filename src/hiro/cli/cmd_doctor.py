@@ -54,7 +54,7 @@ def _platform(probe: bool) -> dict:
     dev = (os.environ.get("HIRO_DEVICE") or "auto").lower()
     if dev in ("mumu", "adb", "leidian"):
         label, testing = {"mumu": "MuMu 模拟器", "adb": "安卓设备（adb）", "leidian": "雷电模拟器"}[dev], True
-    elif dev == "dmm" or (dev == "auto" and sys.platform == "win32"):
+    elif dev in ("dmm", "dmm-gaku", "dmm-win32") or (dev == "auto" and sys.platform == "win32"):
         label, testing = "Windows · DMM 版", False
     elif sys.platform == "darwin":
         label, testing = "Mac · PlayCover", False
@@ -79,6 +79,35 @@ def _platform(probe: bool) -> dict:
         from hiro.devices import open_device
 
         d = open_device("dmm" if dev == "auto" and sys.platform == "win32" else None)
+        if hasattr(d, "diagnose_readiness"):
+            report = d.diagnose_readiness()
+            d.close()
+            detail = (
+                f"{label}{suffix}：UI树={'就绪' if report.ui_readable else '未就绪'}、"
+                f"抓帧={'就绪' if report.first_frame_valid else '未就绪'}"
+                + (f"({report.frame_source})" if report.frame_source else "")
+                + f"、虚拟输入={'就绪' if report.virtual_input_ready else '未就绪'}"
+                + f"、改名输入={'就绪' if report.text_input_ready else '未就绪'}"
+            )
+            it = _item(
+                "platform",
+                "游戏平台",
+                report.ready,
+                detail if report.ready else f"{detail}（{'; '.join(report.errors) or '组件未完全就绪'}）",
+                "" if report.ready else "请检查 GakuLoader / GakuAutoTools 版本、游戏窗口及本地令牌配置",
+            )
+            it["readiness"] = {
+                "plugin_healthy": report.plugin_healthy,
+                "window_found": report.window_found,
+                "ui_readable": report.ui_readable,
+                "first_frame_valid": report.first_frame_valid,
+                "virtual_input_ready": report.virtual_input_ready,
+                "text_input_ready": report.text_input_ready,
+                "session_bound": report.session_bound,
+                "version": report.version,
+                "frame_source": report.frame_source,
+            }
+            return it
         d.connect()
         img = d.screenshot()
         d.close()

@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -253,6 +255,25 @@ func recoverSwap(home string) {
 		return
 	}
 	log.Printf("恢复了上次没更新完的运行环境（%s → src），会重跑一遍安装", filepath.Base(latest))
+	recoverDmmComponents(home, venvPython(home, runtime.GOOS))
+}
+
+func recoverDmmComponents(home, py string) {
+	if runtime.GOOS != "windows" {
+		return
+	}
+	if _, err := os.Stat(dmmLedgerFile(home)); err != nil {
+		return
+	}
+	if _, err := os.Stat(py); err != nil {
+		return
+	}
+	cmd := exec.Command(py, "-m", "hiro.devices.dmm_components", "recover", "--ledger-dir", filepath.Join(home, "dmm-ledger"), "--json")
+	cmd.Dir = filepath.Join(home, "src")
+	cmd.Env = append(os.Environ(), "PYTHONPATH="+filepath.Join(home, "src", "src"), "PYTHONUTF8=1")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		log.Printf("恢复 DMM 组件事务未完全成功：%v (%s)", err, strings.TrimSpace(string(out)))
+	}
 }
 
 // waitServiceGone 等后台服务真的退出：服务退出时会删掉自己的 service.json（hiro.cli.service），最多等 timeout。
@@ -339,6 +360,7 @@ func (b *Bootstrap) Upgrade(ctx context.Context, send func(Progress)) error {
 		},
 	}, say)
 	if err != nil {
+		recoverDmmComponents(b.Home, venvPython(b.Home, runtime.GOOS))
 		return err
 	}
 	if b.Hiro != nil {

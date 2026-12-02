@@ -1,0 +1,547 @@
+"""Windows DMM 统一游戏生命周期、会话归属绑定与跨进程操作权管理（任务 4）。
+
+设计要点：
+- 桌面任务、独立 CLI、scripts/play.ps1 按规范化游戏安装目录共用同一跨进程操作权锁；
+- 启动、退出、组件变更与自动任务互斥；同一任务内部启动与收尾沿用同一操作权；只读预览不抢占写锁；
+- 人工接管期间保留操作权占位，阻止其他自动任务抢占；
+- 常规启动路径由程序全程自动处理；仅当必须由本人完成系统/认证交互（安全桌面 UAC、验证码、二次验证）
+  或有界检查后仍无法安全继续时，抛出 ManualInterventionRequired，并支持完成后自动重查会话续跑；
+- 正常退出只针对已绑定的游戏实例（PID + 启动时间 + 安装目录），禁用强制终止与注册表清理，
+  DMM 的 game 与 emulator 均只关游戏、DMM Game Player 保持运行；插件离线后继续等待已绑定 PID 真实退出。
+"""
+
+from __future__ import annotations
+
+import hashlib
+import logging
+import os
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from hiro.cli.lock import FileLock
+from hiro.devices.gaku_autotools import (
+    ErrorCode,
+    GakuDeviceError,
+    ReadinessReport,
+    SessionIdentity,
+    SessionMismatchError,
+    normalize_install_dir,
+)
+from hiro.loop.errors import ResumeBlocked
+
+logger = logging.getLogger(__name__)
+
+
+DEFAULT_DMM_LAUNCH_URI = "dmmgameplayer://play/GCL/gakumas/cl/win"
+
+
+def _resolve_dmm_player_exe() -> str | None:
+    if os.name != "nt":
+        return None
+    try:
+        import winreg
+
+        with winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, r"dmmgameplayer\shell\open\command") as k:
+            cmd, _ = winreg.QueryValueEx(k, "")
+        exe = cmd.split("%1")[0].strip().strip('"')
+        if exe and os.path.isfile(exe):
+            return exe
+    except Exception:  # noqa: BLE001
+        pass
+    default_exe = r"C:\Program Files\DMMGamePlayer\DMMGamePlayer.exe"
+    return default_exe if os.path.isfile(default_exe) else None
+
+
+def _default_dmm_launch_target() -> str:
+    explicit = (os.environ.get("HIRO_DMM_LAUNCH_LNK") or os.environ.get("HIRO_DMM_LAUNCH_URI") or "").strip()
+    if explicit:
+        return explicit
+    desktop_lnk = Path(os.path.expanduser("~")) / "Desktop" / "gakumas.lnk"
+    if os.name == "nt" and desktop_lnk.is_file():
+        return str(desktop_lnk)
+    return DEFAULT_DMM_LAUNCH_URI
+
+
+def launch_official_dmm(uri: str | None = None, *, opener: Callable[[str], None] | None = None) -> str:
+    """通过用户快捷方式 / 官方 DMM Game Player URI 协议启动《学园偶像大师》（不直接双开 gakumas.exe）。"""
+    import subprocess
+
+    target = (uri or _default_dmm_launch_target()).strip()
+    if opener is not None:
+        opener(target)
+        return target
+    if os.name == "nt":
+        if target.lower().endswith(".lnk") or os.path.isfile(target):
+            os.startfile(target)  # type: ignore[attr-defined]
+            return target
+        if exe := _resolve_dmm_player_exe():
+            subprocess.Popen([exe, target], close_fds=True)  # noqa: S603
+            return target
+        os.startfile(target)  # type: ignore[attr-defined]
+        return target
+    raise RuntimeError("官方 DMM URI 启动仅支持 Windows")
+
+
+class OperationLeaseBusyError(GakuDeviceError):
+    """同一 DMM 游戏安装目录正由其他任务/进程持有操作权。"""
+
+    def __init__(self, install_dir: str, owner: str = ""):
+        msg = f"DMM 游戏目录 {install_dir} 的操作权正被其他任务占用" + (f"（{owner}）" if owner else "")
+        super().__init__(ErrorCode.PLUGIN_NOT_READY, msg, details={"install_dir": install_dir, "owner": owner})
+
+
+class ManualInterventionRequired(ResumeBlocked):
+    """必须由玩家本人完成的系统/认证交互或无法安全自动继续的场景。"""
+
+    def __init__(self, step: str, action_required: str, *, resumable: bool = True):
+        super().__init__(f"需要玩家介入（{step}）：{action_required}")
+        self.step = step
+        self.action_required = action_required
+        self.resumable = resumable
+
+
+class GracefulExitTimeoutError(GakuDeviceError):
+    """已发送正常退出请求但绑定进程在限时内未退出，交由玩家处理。"""
+
+    def __init__(self, identity: SessionIdentity, timeout_s: float):
+        super().__init__(
+            ErrorCode.PLUGIN_NOT_READY,
+            f"已绑定游戏进程 PID={identity.pid} 在 {timeout_s:.1f} 秒内未退出，请玩家手动关闭",
+            details={"pid": identity.pid, "timeout_s": timeout_s},
+        )
+
+
+def lease_lock_path(install_dir: str | Path, lock_root: Path | None = None) -> Path:
+    """按规范化游戏安装目录计算跨进程操作权锁文件路径。"""
+    norm = normalize_install_dir(install_dir)
+    digest = hashlib.sha256(norm.encode("utf-8")).hexdigest()[:16]
+    root = lock_root or (Path(os.environ.get("HIRO_HOME") or (Path.home() / ".hiro")) / "locks")
+    return root / f"dmm-op-{digest}.lock"
+
+
+class DmmOperationLease:
+    """跨进程 DMM 操作权租约，支持同一任务内按 owner_token 重入。"""
+
+    _ACTIVE_IN_PROCESS: dict[str, tuple[str, int]] = {}
+
+    def __init__(
+        self,
+        install_dir: str | Path,
+        *,
+        owner_token: str,
+        lock_root: Path | None = None,
+    ) -> None:
+        self.install_dir = normalize_install_dir(install_dir)
+        self.owner_token = owner_token
+        self.lock_path = lease_lock_path(self.install_dir, lock_root=lock_root)
+        self._file_lock = FileLock(self.lock_path)
+        self._acquired = False
+        self._reentrant = False
+
+    def acquire(self, *, blocking: bool = False, timeout: float = 0.0) -> bool:
+        key = str(self.lock_path)
+        active = self._ACTIVE_IN_PROCESS.get(key)
+        if active is not None:
+            owner, depth = active
+            if owner == self.owner_token:
+                self._ACTIVE_IN_PROCESS[key] = (owner, depth + 1)
+                self._acquired = True
+                self._reentrant = True
+                return True
+            if not blocking:
+                return False
+
+        if not self._file_lock.acquire(blocking=blocking, timeout=timeout):
+            return False
+        self._ACTIVE_IN_PROCESS[key] = (self.owner_token, 1)
+        self._acquired = True
+        self._reentrant = False
+        return True
+
+    def release(self) -> None:
+        if not self._acquired:
+            return
+        key = str(self.lock_path)
+        active = self._ACTIVE_IN_PROCESS.get(key)
+        if active is not None:
+            owner, depth = active
+            if depth > 1:
+                self._ACTIVE_IN_PROCESS[key] = (owner, depth - 1)
+                self._acquired = False
+                return
+            self._ACTIVE_IN_PROCESS.pop(key, None)
+        if not self._reentrant:
+            self._file_lock.release()
+        self._acquired = False
+
+    def __enter__(self) -> DmmOperationLease:
+        if not self.acquire(blocking=False):
+            raise OperationLeaseBusyError(self.install_dir)
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        self.release()
+
+
+@dataclass
+class LaunchStepResult:
+    """官方 DMM 启动流程中每一步的观测结果。"""
+
+    stage: str  # ready | launching | confirm_dialog | updating | title_screen | safety_popup | uac | captcha | mfa | unknown
+    message: str = ""
+    identity: SessionIdentity | None = None
+    auto_handled: bool = False
+
+
+@dataclass
+class BoundExitResult:
+    """绑定实例正常退出的结果记录。"""
+
+    exited: bool
+    pid: int | None
+    dmm_player_kept_running: bool = True
+    forced_kill_used: bool = False
+    registry_cleaned: bool = False
+    reason: str = ""
+
+
+class DmmLifecycleManager:
+    """统一管理 DMM 官方入口启动、会话就绪校验与绑定实例正常退出。"""
+
+    def __init__(
+        self,
+        install_dir: str | Path,
+        *,
+        lock_root: Path | None = None,
+        clock: Callable[[], float] | None = None,
+        sleep: Callable[[float], None] | None = None,
+    ) -> None:
+        self.install_dir = normalize_install_dir(install_dir)
+        self.lock_root = lock_root
+        self._clock = clock or time.monotonic
+        self._sleep = sleep or time.sleep
+
+    def lease(self, owner_token: str) -> DmmOperationLease:
+        return DmmOperationLease(self.install_dir, owner_token=owner_token, lock_root=self.lock_root)
+
+    def ensure_ready(
+        self,
+        *,
+        owner_token: str,
+        probe_existing: Callable[[], tuple[SessionIdentity | None, ReadinessReport | None]],
+        launch_official: Callable[[], None],
+        poll_launch_step: Callable[[], LaunchStepResult],
+        handle_routine_step: Callable[[LaunchStepResult], None] | None = None,
+        timeout_s: float = 120.0,
+        poll_s: float = 0.5,
+    ) -> tuple[SessionIdentity, ReadinessReport]:
+        """确保目标安装目录的 DMM 会话已绑定且完全就绪。
+
+        - 复用已存在且归属匹配的就绪会话；
+        - 端口有响应但无法确认归属时直接抛 SessionMismatchError；
+        - 常规启动阶段（确认框、更新加载、标题页、安全弹窗）全程自动处理；
+        - 遇到必须本人完成的交互（uac / captcha / mfa）或超时未识别时抛 ManualInterventionRequired。
+        """
+        with self.lease(owner_token):
+            existing_id, existing_report = probe_existing()
+            if existing_id is not None:
+                if existing_id.install_dir and normalize_install_dir(existing_id.install_dir) != self.install_dir:
+                    raise SessionMismatchError(
+                        f"现有会话安装目录不匹配：期望 {self.install_dir}，实际 {existing_id.install_dir}"
+                    )
+                if not existing_id.is_bound():
+                    raise SessionMismatchError("端口有响应但无法确认游戏进程归属，拒绝复用")
+                if existing_report is not None and existing_report.ready:
+                    return existing_id, existing_report
+            else:
+                launch_official()
+
+            deadline = self._clock() + max(0.0, timeout_s)
+            while True:
+                step = poll_launch_step()
+                if step.stage == "ready":
+                    bound_id, report = probe_existing()
+                    if bound_id is None or not bound_id.is_bound():
+                        raise SessionMismatchError("启动后端口有响应但无法确认游戏进程归属")
+                    if bound_id.install_dir and normalize_install_dir(bound_id.install_dir) != self.install_dir:
+                        raise SessionMismatchError(
+                            f"启动后会话目录不匹配：期望 {self.install_dir}，实际 {bound_id.install_dir}"
+                        )
+                    if report is not None and report.ready:
+                        return bound_id, report
+                elif step.stage in ("confirm_dialog", "title_screen", "safety_popup"):
+                    if handle_routine_step is not None:
+                        handle_routine_step(step)
+                elif step.stage in ("launching", "updating"):
+                    pass
+                elif step.stage == "uac":
+                    raise ManualInterventionRequired(
+                        "系统 UAC 提权确认",
+                        step.message or "请在安全桌面 UAC 弹窗中确认启动 DMM 游戏，完成后任务将自动续跑",
+                        resumable=True,
+                    )
+                elif step.stage in ("captcha", "mfa"):
+                    raise ManualInterventionRequired(
+                        "DMM 账号认证" if step.stage == "mfa" else "人机验证码",
+                        step.message or "请在 DMM Game Player 完成本人认证，完成后任务将自动续跑",
+                        resumable=True,
+                    )
+                else:
+                    if self._clock() >= deadline:
+                        raise ManualInterventionRequired(
+                            f"未知启动状态（{step.stage}）",
+                            step.message or "有界检查后仍无法安全继续，请玩家确认启动器/游戏状态",
+                            resumable=True,
+                        )
+
+                if self._clock() >= deadline:
+                    raise ManualInterventionRequired(
+                        f"等待会话就绪超时（当前阶段：{step.stage}）",
+                        step.message or "游戏在限时内未进入就绪状态，请玩家检查 DMM 启动器与游戏窗口",
+                        resumable=True,
+                    )
+                self._sleep(poll_s)
+
+    def graceful_exit(
+        self,
+        bound: SessionIdentity,
+        *,
+        owner_token: str,
+        verify_process: Callable[[SessionIdentity], bool],
+        send_graceful_close: Callable[[SessionIdentity], None],
+        is_process_alive: Callable[[int], bool],
+        timeout_s: float = 20.0,
+        poll_s: float = 0.25,
+    ) -> BoundExitResult:
+        """仅针对已绑定的游戏进程执行正常退出，保持 DMM Game Player 运行。
+
+        - 发送前重核进程归属（PID + start_time + install_dir）；
+        - 禁用强制终止与注册表清理；
+        - 即使插件先离线，仍持续轮询已绑定 PID 直至进程真正退出才报告成功。
+        """
+        if not bound.is_bound() or bound.pid is None:
+            raise SessionMismatchError("缺少已绑定的游戏进程标识，拒绝执行退出")
+        if bound.install_dir and normalize_install_dir(bound.install_dir) != self.install_dir:
+            raise SessionMismatchError(
+                f"退出目标目录不匹配：期望 {self.install_dir}，绑定 {bound.install_dir}"
+            )
+
+        with self.lease(owner_token):
+            if not is_process_alive(bound.pid):
+                return BoundExitResult(exited=True, pid=bound.pid, reason="already_exited")
+            if not verify_process(bound):
+                raise SessionMismatchError(
+                    f"发送退出前核验失败：PID={bound.pid} 已不再归属原绑定会话，拒绝关闭"
+                )
+
+            try:
+                send_graceful_close(bound)
+            except Exception as exc:  # noqa: BLE001  插件可能在收到关闭后立刻离线，继续等待 PID 退出
+                logger.info("发送正常退出后插件已断开（继续等待 PID=%s 退出）：%s", bound.pid, exc)
+
+            deadline = self._clock() + max(0.0, timeout_s)
+            while True:
+                if not is_process_alive(bound.pid):
+                    return BoundExitResult(
+                        exited=True,
+                        pid=bound.pid,
+                        dmm_player_kept_running=True,
+                        forced_kill_used=False,
+                        registry_cleaned=False,
+                        reason="exited_gracefully",
+                    )
+                if self._clock() >= deadline:
+                    raise GracefulExitTimeoutError(bound, timeout_s)
+                self._sleep(poll_s)
+
+
+# ------------------------------------------------------------------ Windows 绑定实例适配层（禁用强杀与注册表清理）
+def _windows_process_info(pid: int) -> tuple[bool, str | None, str]:
+    """查询 Windows 进程是否存活、启动时间 FILETIME 字符串与所在目录。"""
+    if os.name != "nt" or pid <= 0:
+        return False, None, ""
+    import ctypes
+    from ctypes import wintypes
+
+    PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    STILL_ACTIVE = 259
+    kernel32 = ctypes.windll.kernel32
+    handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+    if not handle:
+        return False, None, ""
+    try:
+        code = wintypes.DWORD(0)
+        alive = bool(kernel32.GetExitCodeProcess(handle, ctypes.byref(code))) and code.value == STILL_ACTIVE
+        start_str: str | None = None
+        ct, et, kt, ut = (wintypes.FILETIME(), wintypes.FILETIME(), wintypes.FILETIME(), wintypes.FILETIME())
+        if kernel32.GetProcessTimes(handle, ctypes.byref(ct), ctypes.byref(et), ctypes.byref(kt), ctypes.byref(ut)):
+            ft = (ct.dwHighDateTime << 32) | ct.dwLowDateTime
+            if ft > 0:
+                start_str = str(ft)
+        install_dir = ""
+        buf_len = wintypes.DWORD(32768)
+        path_buf = ctypes.create_unicode_buffer(buf_len.value)
+        if kernel32.QueryFullProcessImageNameW(handle, 0, path_buf, ctypes.byref(buf_len)):
+            install_dir = normalize_install_dir(Path(path_buf.value).parent)
+        return alive, start_str, install_dir
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def is_windows_process_alive(pid: int) -> bool:
+    alive, _start, _dir = _windows_process_info(pid)
+    return alive
+
+
+def verify_windows_process(bound: SessionIdentity) -> bool:
+    """核验指定 PID 仍存活且启动时间、安装目录与已绑定会话一致。"""
+    if not bound.is_bound() or bound.pid is None:
+        return False
+    alive, start_str, install_dir = _windows_process_info(bound.pid)
+    if not alive:
+        return False
+    observed = SessionIdentity(pid=bound.pid, start_time=start_str, install_dir=install_dir)
+    return bound.matches(observed)
+
+
+def send_windows_graceful_close(
+    bound: SessionIdentity,
+    *,
+    http_post: Callable[[str, dict[str, Any]], tuple[int, bytes]] | None = None,
+    base_url: str | None = None,
+    allow_wm_close: bool = True,
+) -> None:
+    """优先通过插件内进程端点 `/lifecycle/exit`（核对 PID/启动时间/目录）正常退出，否则对已绑定 PID 顶层窗口发 WM_CLOSE；严禁强杀或改注册表。"""
+    if not bound.is_bound() or bound.pid is None:
+        raise SessionMismatchError("仅支持对已绑定 PID 发送正常关闭")
+    payload: dict[str, Any] = {"pid": int(bound.pid)}
+    if bound.start_time:
+        payload["startTime"] = bound.start_time
+    if bound.install_dir:
+        payload["installDir"] = bound.install_dir
+
+    if http_post is not None or os.name == "nt":
+        try:
+            if http_post is not None:
+                status, raw = http_post("/lifecycle/exit", payload)
+            else:
+                from urllib.parse import urlparse
+
+                from hiro.devices.gaku_autotools import (
+                    DEFAULT_HOST,
+                    DEFAULT_PORT,
+                    GakuDeviceError,
+                    _LocalHttpTransport,
+                )
+
+                host = os.environ.get("HIRO_DMM_GAKU_HOST", DEFAULT_HOST)
+                port = int(os.environ.get("HIRO_DMM_GAKU_PORT", str(DEFAULT_PORT)))
+                if base_url:
+                    parsed = urlparse(base_url)
+                    if parsed.hostname:
+                        host = parsed.hostname
+                    if parsed.port:
+                        port = int(parsed.port)
+                token = os.environ.get("HIRO_DMM_GAKU_TOKEN")
+                client = _LocalHttpTransport(host, port, token=token)
+                status, _headers, raw = client.request("POST", "/lifecycle/exit", body=payload, timeout=3.0)
+            if status in (200, 202):
+                import json
+
+                data = json.loads(raw.decode("utf-8")) if raw else {}
+                if data.get("ok", True):
+                    return
+            if status == 409:
+                raise SessionMismatchError("插件 /lifecycle/exit 拒绝退出：会话归属不匹配")
+        except SessionMismatchError:
+            raise
+        except (OSError, ValueError, RuntimeError) as exc:  # v0.1.0 无此端点或连接已断开时退回 WM_CLOSE
+            logger.debug("POST /lifecycle/exit 不可用，退回 WM_CLOSE：%s", exc)
+
+    if os.name != "nt" or not allow_wm_close:
+        return
+    import ctypes
+    from ctypes import wintypes
+
+    WM_CLOSE = 0x0010
+    user32 = ctypes.windll.user32
+    target_pid = int(bound.pid)
+    hwnds: list[int] = []
+
+    EnumWindowsProc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+    def _cb(hwnd: int, _lparam: int) -> bool:
+        proc_id = wintypes.DWORD(0)
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(proc_id))
+        if int(proc_id.value) == target_pid and user32.GetWindow(hwnd, 4) == 0:  # GW_OWNER == 0
+            hwnds.append(int(hwnd))
+        return True
+
+    user32.EnumWindows(EnumWindowsProc(_cb), 0)
+    for hwnd in hwnds:
+        user32.PostMessageW(hwnd, WM_CLOSE, 0, 0)
+
+
+def prepare_gaku_task_device(
+    device: Any,
+    *,
+    owner_prefix: str = "task",
+    allow_launch: bool | None = None,
+) -> DmmOperationLease | None:
+    """统一为任务连接设备：对 GakuAutoTools 设备先校验任务准入与跨进程操作权租约，按需走官方 DMM 拉起再 connect。"""
+    from hiro.devices import is_gaku_autotools_device
+    from hiro.devices.dmm_components import assert_dmm_tasks_allowed
+    from hiro.devices.gaku_autotools import GameNotRunningError
+
+    if not is_gaku_autotools_device(device):
+        device.connect()
+        return None
+
+    assert_dmm_tasks_allowed()
+    install_dir = getattr(device, "install_dir", "") or os.environ.get("HIRO_DMM_GAME_DIR", "") or "dmm-default"
+    owner_token = os.environ.get("HIRO_DMM_OWNER_TOKEN") or f"{owner_prefix}-{os.getpid()}"
+    lease = DmmOperationLease(install_dir, owner_token=owner_token)
+    lease.__enter__()
+    auto_launch = (os.environ.get("HIRO_DMM_AUTO_LAUNCH", "0") == "1") if allow_launch is None else bool(allow_launch)
+    try:
+        try:
+            device.connect()
+        except GameNotRunningError:
+            if not auto_launch:
+                raise
+            mgr = DmmLifecycleManager(install_dir)
+            launched = [False]
+
+            def _launch() -> None:
+                launched[0] = True
+                launch_official_dmm()
+
+            def _probe() -> tuple[Any, Any]:
+                if not launched[0]:
+                    return None, None
+                resolver = getattr(device, "identity_resolver", None)
+                ident = resolver() if callable(resolver) else None
+                diag = getattr(device, "diagnose_readiness", None)
+                rep = diag() if callable(diag) else None
+                return ident, rep
+
+            def _poll() -> LaunchStepResult:
+                try:
+                    device.connect()
+                    return LaunchStepResult(stage="ready")
+                except GameNotRunningError:
+                    return LaunchStepResult(stage="launching")
+
+            mgr.ensure_ready(
+                owner_token=owner_token,
+                probe_existing=_probe,
+                launch_official=_launch,
+                poll_launch_step=_poll,
+            )
+        return lease
+    except Exception:
+        lease.release()
+        raise

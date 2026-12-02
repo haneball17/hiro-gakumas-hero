@@ -982,3 +982,34 @@ func TestWizardAccessibilityRecheckStopsAfterWait(t *testing.T) {
 		t.Fatalf("点了按钮后应重新开始重测：%d", len(pending))
 	}
 }
+
+func TestDmmGameDirAndComponentControls(t *testing.T) {
+	f := &fake{secrets: map[string]string{}, ready: true}
+	f.s = Settings{WizardDone: true, DmmGameDir: `E:\game\gakumas`}
+	h := plugintest.New(map[string]string{"doctor": `{"items":[]}`, "doctor --probe": `{"items":[]}`})
+	d := f.deps()
+	var actions []string
+	d.DmmComponent = func(_ context.Context, action, gameDir string, _ bool) (DmmComponentStatus, error) {
+		actions = append(actions, action+":"+gameDir)
+		return DmmComponentStatus{OK: true, Action: action, GameDir: gameDir, Status: "committed"}, nil
+	}
+	s := New(d)
+	p := s.Plugin()
+	tt := ui.NewTester(plugintest.PanelView(func(c *ui.Context) { p.Panel(c, h, "game") }), 620, 1200)
+	s.dmmDir = `D:\games\gakumas`
+	if err := plugintest.ClickButton(tt, "保存游戏目录"); err != nil {
+		t.Fatalf("%v %q", err, tt.Texts())
+	}
+	if f.s.DmmGameDir != `D:\games\gakumas` {
+		t.Fatalf("保存 DmmGameDir 失败：%q", f.s.DmmGameDir)
+	}
+	for _, btn := range []string{"检查组件状态", "验证并提交", "回滚组件版本"} {
+		if err := plugintest.ClickButton(tt, btn); err != nil {
+			t.Fatalf("%s: %v %q", btn, err, tt.Texts())
+		}
+		tt.Frame()
+	}
+	if len(actions) != 3 || actions[0] != `status:D:\games\gakumas` || actions[1] != `verify:D:\games\gakumas` || actions[2] != `rollback:D:\games\gakumas` {
+		t.Fatalf("组件动作回调不符合预期：%v", actions)
+	}
+}

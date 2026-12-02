@@ -113,6 +113,7 @@ def _run_with(monkeypatch, new_effects, run_effects, command="new"):
 
         return f
 
+    monkeypatch.setenv("HIRO_DEVICE", "mumu")
     monkeypatch.setattr(formation_env, "apply_formation_plan", lambda idol: None)
     monkeypatch.setattr(formation_env, "SUPPORT_SET", 4)
     monkeypatch.setattr(formation_env, "MEMORY_SET", 5)
@@ -242,3 +243,42 @@ def test_segment_too_many_date_changes_stops(monkeypatch):
 
     with pytest.raises(ResumeBlocked, match="日切换"):
         _segment(monkeypatch, ["date"] * 5, ["ok"])
+
+
+def test_leave_title_falls_back_cleanly_when_unity_rule_missing(monkeypatch):
+    from hiro.devices.unity_menu import MissingTargetError
+    from hiro.loop import date_change
+    from hiro.runtime import finish
+
+    rt = FakeRt()
+    called = []
+    monkeypatch.setattr("hiro.devices.unity_menu.try_click_rule", lambda _rt, _rule: (_ for _ in ()).throw(MissingTargetError("missing")))
+    monkeypatch.setattr(date_change, "recover_to_home", lambda *a, **kw: called.append("recover") or True)
+    finish.leave_title(rt)
+    assert called == ["recover"]
+
+
+def test_play_ps1_and_fit_dmm_window_backend_selection(monkeypatch):
+    """T1：scripts/play.ps1 仅旧版 dmm-win32 才走 UAC 提权和 win_window；fit_dmm_window 与 doctor 覆盖 dmm/dmm-gaku/dmm-win32。"""
+    from pathlib import Path
+    import sys
+    from hiro.cli import cmd_doctor
+
+    ps1 = (Path(__file__).resolve().parents[1] / "scripts" / "play.ps1").read_text(encoding="utf-8")
+    assert "$useLegacyDmmWin32" in ps1
+    assert "if ($Device -eq \"dmm\" -and $useLegacyDmmWin32 -and" in ps1
+    assert "if ($Device -eq \"dmm\" -and $useLegacyDmmWin32)" in ps1
+
+    notes = []
+    fake_session = NS(note=lambda m: notes.append(m))
+    fake_dev = NS(fit_window=lambda: ((720, 1280), (1080, 1920)))
+    for name in ("dmm", "dmm-gaku", "dmm-win32"):
+        monkeypatch.setenv("HIRO_DEVICE", name)
+        assert play.fit_dmm_window(fake_dev, fake_session) is None
+    assert len(notes) == 3
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    for dev_env in ("auto", "dmm", "dmm-gaku", "dmm-win32"):
+        monkeypatch.setenv("HIRO_DEVICE", dev_env)
+        it = cmd_doctor._platform(probe=False)
+        assert "Windows · DMM" in it["detail"]

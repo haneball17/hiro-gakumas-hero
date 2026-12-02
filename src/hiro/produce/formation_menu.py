@@ -197,9 +197,14 @@ def _counter(texts):
 def rename(dev: Device, name: str, ours: tuple[str, ...] = ()) -> str:
     """把当前编成页的编成名改成 name（只能英文、数字、空格）。返回 "renamed" / "same"，没改成时返回原因（中文）：
     改名框打不开、打进去的字读回来不对时点キャンセル，不保存。不抛错（卡已经写好了，名字没改成不算失败）：
-    中途出错也先关掉改名框、回到编成页（11-28 review：原来没找到「決定」/ 等编成页超时会让整个写编成停下）。"""
+    中途出错也先关掉改名框、回到编成页（11-28 review：原来没找到「決定」/ 等编成页超时会让整个写编成停下）。
+    若设备层抛出 InputFrozenError（输入结果不明已冻结），必须直接透传停机，不得吞掉或再点キャンセル。"""
+    from hiro.devices.gaku_autotools import InputFrozenError
+
     try:
         return _rename(dev, name, ours)
+    except InputFrozenError:
+        raise
     except Exception as e:  # noqa: BLE001  改名是顺带的
         logger.warning("改编成名出错：%r", e)
         with contextlib.suppress(Exception):
@@ -259,7 +264,7 @@ def _rename(dev: Device, name: str, ours: tuple[str, ...] = ()) -> str:
     c = _counter(texts)
     fy = int((c[1][1] + c[1][3]) / 2) - FIELD_ABOVE_COUNTER if c else NAME_FIELD[1]
     typed = " ".join(t for t, b in sorted(texts, key=lambda tb: tb[1][0])
-                     if abs((b[1] + b[3]) / 2 - fy) < 25 and 150 <= (b[0] + b[2]) / 2 <= 560)  # fmt: skip
+                     if abs((b[1] + b[3]) / 2 - fy) < 25 and 150 <= (b[0] + b[2]) / 2 <= 485)  # fmt: skip
     count_ok = c is not None and c[0] == f"{len(name)}/14"
     if not (count_ok and same_name(typed, name)):
         dev.snap(img, "rename-typed-wrong")
@@ -367,11 +372,23 @@ class Menu:
                 self.dev.click(*_center(item))
                 return self.wait_menu(why="プロデュース編成页")[1]
             if panel is not None and (not tapped_panel or (panel_wait >= RETAP_AFTER and tapped_panel < RETAP_MAX)):
+                menu_nav = getattr(self.dev, "menu_navigator", None)
+                if menu_nav is not None:
+                    from hiro.devices.unity_menu import MENU_MIGRATION_RULES
+
+                    menu_nav.click_rule(MENU_MIGRATION_RULES["formation.open"])
+                    return self.wait_menu(why="プロデュース編成页")[1]
                 self.dev.click(*_center(panel))  # 打开子菜单
                 tapped_panel, panel_wait = tapped_panel + 1, 0
             elif panel is None and (not tapped_idol or (idol_wait >= RETAP_AFTER and tapped_idol < RETAP_MAX)):
-                idol = _find(texts, "アイドル", y_min=1050)
-                self.dev.click(*(_center(idol) if idol else IDOL_TAB))
+                menu_nav = getattr(self.dev, "menu_navigator", None)
+                if menu_nav is not None:
+                    from hiro.devices.unity_menu import MENU_MIGRATION_RULES
+
+                    menu_nav.click_rule(MENU_MIGRATION_RULES["home.nav.idol"])
+                else:
+                    idol = _find(texts, "アイドル", y_min=1050)
+                    self.dev.click(*(_center(idol) if idol else IDOL_TAB))
                 tapped_idol, idol_wait = tapped_idol + 1, 0
             else:
                 panel_wait += panel is not None
@@ -415,7 +432,17 @@ class Menu:
         name = TAB_NAMES.get(tab, tab)
         for attempt in range(ARROW_RETRIES + 1):
             # DMM 后台点击偶尔丢一下（同翻编成号）：页签没切过去就再点（N52，G3 第 4 轮 11-26 Windows：只点一次，14 秒就停）
-            self.dev.click(*m["buttons"][f"{tab}_tab"])
+            menu_nav = getattr(self.dev, "menu_navigator", None)
+            rule_id = f"formation.tab.{tab}"
+            if menu_nav is not None:
+                from hiro.devices.unity_menu import MENU_MIGRATION_RULES
+
+                if rule_id in MENU_MIGRATION_RULES:
+                    menu_nav.click_rule(MENU_MIGRATION_RULES[rule_id])
+                else:
+                    self.dev.click(*m["buttons"][f"{tab}_tab"])
+            else:
+                self.dev.click(*m["buttons"][f"{tab}_tab"])
             try:
                 return self.wait_menu(lambda x: x["tab"] == tab, why=f"「{name}」页签")[1]
             except FormationWriteError:

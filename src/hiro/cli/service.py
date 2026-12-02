@@ -103,6 +103,14 @@ class Manager:
     def start(self, kind: str, params: dict, llm_env: dict | None = None) -> dict:
         if kind not in KINDS:
             return _err("bad_args", f"没有这种任务：{kind}", "可选：" + "、".join(KINDS))
+        dev_opt = str(params.get("device") or os.environ.get("HIRO_DEVICE") or "").strip().lower()
+        if sys.platform == "win32" and dev_opt not in ("mumu", "adb", "leidian", "maatools"):
+            from hiro.devices.dmm_components import PendingVerificationBlockedError, assert_dmm_tasks_allowed
+
+            try:
+                assert_dmm_tasks_allowed(self.home)
+            except PendingVerificationBlockedError as e:
+                return _err("dmm_pending_verify", str(e), "请先完成 DMM 组件验证或回滚")
         with self.lock:
             cur = self.current
             if cur and cur.state in LIVE + ("stopping",):

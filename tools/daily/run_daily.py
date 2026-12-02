@@ -106,12 +106,16 @@ def run_own(names: list[str], timeout: float | None, out: Path) -> list[dict]:
     from hiro.daily import TASKS as OWN
     from hiro.daily import Deadline, Popup, TaskTimeout, make_runtime
     from hiro.daily.common import PartialStop
-    from hiro.devices import open_device
+    from hiro.devices import device_name, open_device
+    from hiro.devices.dmm_components import assert_dmm_tasks_allowed
+    from hiro.devices.dmm_lifecycle import prepare_gaku_task_device
 
     import cv2
 
+    if device_name() in ("dmm", "dmm-gaku"):
+        assert_dmm_tasks_allowed()
     dev = open_device()
-    dev.connect()
+    lease = prepare_gaku_task_device(dev, owner_prefix="daily")
     popups: list[dict] = []
     current = {"task": ""}
 
@@ -140,36 +144,41 @@ def run_own(names: list[str], timeout: float | None, out: Path) -> list[dict]:
         return str(p)
 
     summary = []
-    for n in names:
-        current["task"] = n
-        popups.clear()
-        rec = {"task": n, "impl": "own", "before": shot(f"{n}-before")}
-        t0 = time.monotonic()
-        # 商店按名字买 + 免费刷新 + 体力商店，一项就可能超过 300 秒（按名字买一轮实测约 205 秒）：给它多一倍（#122 review）
-        deadline.seconds = SHOP_TIMEOUT if n == "shop" and not explicit else timeout
-        deadline.start()
-        try:
-            rec["result"] = OWN[n](rt)
-            rec["ok"] = True
-        except PartialStop as e:  # 做到一半停下：已经做了的照样报（结果行），这一项算失败
-            rec["ok"] = False
-            rec["result"], rec["error"] = e.result, e.reason
-            rec["stop_all"] = e.stop_all  # 画面可能还停在框 / 抽卡结果页上：后面的项都不跑，交给人（CodeRabbit #197）
-        except TaskTimeout:
-            rec["ok"] = False
-            rec["error"] = f"超时 {deadline.seconds:.0f}s，已打断"
-            rec["timeout_shot"] = shot(f"{n}-timeout")
-        except Exception as e:  # noqa: BLE001  一项失败（ResumeBlocked / DangerBlocked …）记下来，继续下一项
-            rec["ok"] = False
-            _error(rec, e)
-            rec["stop_all"] = getattr(e, "stop_all", False)  # 画面上留着关不掉的框（商店免费刷新后）：后面的项都不跑
-        if popups:
-            rec["popups"] = list(popups)
-        rec["seconds"] = round(time.monotonic() - t0, 1)
-        rec["after"] = shot(f"{n}-after")
-        _finish(rec, summary)  # 弹框截图、耗时、完成截图都先记下，再按 stop_all 停（CodeRabbit #122）
-        if rec.get("stop_all", False):  # summary.json 里留着这个标记（CodeRabbit #122）
-            break
+    try:
+        for n in names:
+            current["task"] = n
+            popups.clear()
+            rec = {"task": n, "impl": "own", "before": shot(f"{n}-before")}
+            t0 = time.monotonic()
+            # 商店按名字买 + 免费刷新 + 体力商店，一项就可能超过 300 秒（按名字买一轮实测约 205 秒）：给它多一倍（#122 review）
+            deadline.seconds = SHOP_TIMEOUT if n == "shop" and not explicit else timeout
+            deadline.start()
+            try:
+                rec["result"] = OWN[n](rt)
+                rec["ok"] = True
+            except PartialStop as e:  # 做到一半停下：已经做了的照样报（结果行），这一项算失败
+                rec["ok"] = False
+                rec["result"], rec["error"] = e.result, e.reason
+                rec["stop_all"] = e.stop_all  # 画面可能还停在框 / 抽卡结果页上：后面的项都不跑，交给人（CodeRabbit #197）
+            except TaskTimeout:
+                rec["ok"] = False
+                rec["error"] = f"超时 {deadline.seconds:.0f}s，已打断"
+                rec["timeout_shot"] = shot(f"{n}-timeout")
+            except Exception as e:  # noqa: BLE001  一项失败（ResumeBlocked / DangerBlocked …）记下来，继续下一项
+                rec["ok"] = False
+                _error(rec, e)
+                rec["stop_all"] = getattr(e, "stop_all", False)  # 画面上留着关不掉的框（商店免费刷新后）：后面的项都不跑
+            if popups:
+                rec["popups"] = list(popups)
+            rec["seconds"] = round(time.monotonic() - t0, 1)
+            rec["after"] = shot(f"{n}-after")
+            _finish(rec, summary)  # 弹框截图、耗时、完成截图都先记下，再按 stop_all 停（CodeRabbit #122）
+            if rec.get("stop_all", False):  # summary.json 里留着这个标记（CodeRabbit #122）
+                break
+    finally:
+        dev.close()
+        if lease is not None:
+            lease.release()
     return summary
 
 

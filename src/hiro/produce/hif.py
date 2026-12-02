@@ -722,7 +722,18 @@ class HifCore:
             )
             sleep(1.0)
             return
-        if not 0 <= i < len(options):  # 决策和社区兜底都没给出可拿的卡：停下，不拿第 0 张（用户规则 3c）
+        if not 0 <= i < len(options):
+            cur_img = device.screenshot()
+            if cur_img is not None:
+                from hiro.vision.classify import classify
+
+                cur_page = classify(cur_img).name
+                if cur_page != "SELECT_CARD":
+                    self._short_reads = 0
+                    assert self.s is not None
+                    self.s.recover("page_misjudged", f"选卡候选未识别，复核当前页已是 {cur_page}，交回主循环")
+                    return
+            # 决策和社区兜底都没给出可拿的卡：停下，不拿第 0 张（用户规则 3c）
             self._stop("SELECT_CARD", f"决策没给出可拿的候选（{d.action}，来源 {d.source}）", obs=obs, decision=d)
         self._short_reads = 0
         self._rerolls_this_page = 0
@@ -1217,12 +1228,17 @@ class HifCore:
             return self.on_pdrink_max_confirm(ctx)
         if getattr(self, "_skip_incoming_drink", False):
             # 刚决定不要新饮料、点过「残す」：等确认框，不重新决策（决策已经执行了）
+            cur_img = None
             for _ in range(self.PDRINK_CONFIRM_WAIT_TRIES):
                 sleep(self.SELECT_RETRY_WAIT)
-                if _confirm_on_top(device.screenshot()):
+                cur_img = device.screenshot()
+                if _confirm_on_top(cur_img):
                     logger.info("饮料溢出：刚点过「残す」，「報酬スキップ」确认弹出，交给确认处理")
                     return self.on_pdrink_max_confirm(ctx)
-            self._skip_incoming_drink = False  # 确认框一直没出来：「残す」多半没点到，按画面重新决策
+            self._skip_incoming_drink = False
+            if cur_img is not None and not drink_swap.on_overflow_page(cur_img):
+                logger.info("饮料溢出：已离开 PDRINK_MAX 页面，跳过已生效，交回主循环")
+                return None
         obs = self.s.observe(scene="PDRINK_MAX")
         # 溢出页刚出现、还没在状态里稳定时（state.page 仍是上一页，page_fields 是上一页的），决策器读不到持有 / 新饮料，
         # 会兜底「不换」点「残す」放弃新饮料（qualifyverify4：上一页是主动查看牌组的 DECK_LIST）。先等它稳定
@@ -1295,6 +1311,14 @@ class HifCore:
         self._skip_incoming_drink = True
         for _ in range(self.PDRINK_SKIP_TRIES):
             if drink_swap.skip_incoming():
+                return
+            cur_img = device.screenshot()
+            if _confirm_on_top(cur_img):
+                logger.info("饮料溢出：「報酬スキップ」确认已弹出，交给确认处理")
+                return self.on_pdrink_max_confirm(ctx)
+            if not drink_swap.on_overflow_page(cur_img):
+                self._skip_incoming_drink = False
+                logger.info("饮料溢出：已离开 PDRINK_MAX 页面，点「離れる」/「残す」已生效，交回主循环")
                 return
             sleep(self.SELECT_RETRY_WAIT)
         self._stop(
@@ -2119,10 +2143,42 @@ class HifCore:
         else:
             self._change_cancels = 0
         card_id = None if cancel else args.get("remove_card_id")
+        failed_ids = set(getattr(self, "_change_failed_ids", set()))
+        if not cancel and card_id in failed_ids:
+            from hiro.brain.deciders import choose_card_to_change
+
+            vis_cards = [
+                c for c in (self.s.state.page_fields.get("cards") or [])
+                if (c.get("card_id") if isinstance(c, dict) else getattr(c, "card_id", None)) not in failed_ids
+            ]
+            alt = choose_card_to_change(vis_cards, None)
+            if alt is None:
+                ps = self.deciders.produce_state(self.s.state)
+                ledger = list(ps.deck) if ps is not None and ps.deck else [
+                    c if isinstance(c, dict) else {"card_id": getattr(c, "card_id", None), "upgrade": getattr(c, "upgrade", 0)}
+                    for c in (self.s.state.produce or {}).get("deck") or []
+                ]
+                ledger = [
+                    c for c in ledger
+                    if (c.get("card_id") if isinstance(c, dict) else getattr(c, "card_id", None)) not in failed_ids
+                ]
+                alt = choose_card_to_change(ledger, None) if ledger else None
+            if alt is None or getattr(self, "_change_fail_count", 0) >= 2 + self.CHANGE_FORCED_MAX:
+                self._stop(
+                    "SKILL_CARD_CHANGE_2",
+                    f"换卡目标核对不符且无其他可换出的非保护卡（已跳过 {sorted(failed_ids)}）",
+                    obs=obs,
+                    decision=d,
+                )
+            d.warnings.append(f"上次换卡目标 {card_id} 核对不符，改换出 {alt}")
+            args = {**args, "remove_card_id": alt, "remove_index": None, "remove_upgrade": None}
+            card_id = alt
         # 整副扫描过（多屏）时 remove_index 是牌组序号、不是这一屏的格子号：只按 card_id + 强化次数找（翻屏）
         changed = change_stage2(None, 0, card_id=card_id, cancel=cancel, remove_index=None if cancel or scanned else args.get("remove_index"),
                                     remove_upgrade=None if cancel else args.get("remove_upgrade"))  # 自带确认框处理；取消 / 不符时点キャンセル 返回 False  # fmt: skip
         if changed and not cancel:
+            self._change_failed_ids = set()
+            self._change_fail_count = 0
             # 记账按记录的动作出 CARD_CHANGE：强制换出时决策还是「取消」（mainz3 r3 04:16 换成了、账本没记），改成实际执行的换卡；
             # 换出卡的强化次数取执行侧实际点到的那张（决策 / 账本给不出时）
             from hiro.produce import card_ops
@@ -2138,6 +2194,13 @@ class HifCore:
             }
             if d.action.kind is not ActionKind.CHANGE_CARD or d.action.args != act_args:
                 d = replace(d, action=Action(ActionKind.CHANGE_CARD, act_args))
+        elif not cancel and not changed:
+            self._change_fail_count = getattr(self, "_change_fail_count", 0) + 1
+            if card_id:
+                if not hasattr(self, "_change_failed_ids"):
+                    self._change_failed_ids = set()
+                self._change_failed_ids.add(card_id)
+            self.s.recover("tap_no_effect", f"换卡目标 {card_id} 未完成，下次跳过该目标（第 {self._change_fail_count} 次）")
         result = self.s.verify(d.action, page_before="SKILL_CARD_CHANGE_2", taps=[], retries=0)
         result = replace(
             result,
@@ -2197,6 +2260,14 @@ class HifCore:
                 pf = self.s.state.page_fields
                 self.s.state.page_fields = {**pf, "shelf": [dict(it, purchased=True) if it.get("index") in blocked else it
                                                             for it in pf.get("shelf") or []]}  # fmt: skip
+            if done_services:
+                pf = self.s.state.page_fields
+                svcs = dict(pf.get("services") or {})
+                for svc_name in done_services:
+                    cur = dict(svcs.get(svc_name) or {})
+                    cur["available"] = False
+                    svcs[svc_name] = cur
+                self.s.state.page_fields = {**pf, "services": svcs}
             d = self.deciders.decide("CONSULT", self.s.state)
             d = self._consult_open_dialog(d, done_services)
             action = d.action if step < self.MAX_SHOP_STEPS - 1 else Action(ActionKind.SHOP_END)

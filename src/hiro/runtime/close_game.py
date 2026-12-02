@@ -77,6 +77,16 @@ def mumu_manager(env: Mapping[str, str] | None = None, exists: Callable[[str], b
     return next((c for c in cands if c and exists(c)), None)
 
 
+def _use_gaku_graceful_exit(kind: str, env: Mapping[str, str]) -> bool:
+    if kind == "dmm-gaku":
+        return True
+    if kind == "dmm":
+        from hiro.devices import dmm_backend_name
+
+        return dmm_backend_name(env) == "gaku-autotools"
+    return False
+
+
 def commands(
     kind: str, what: str, env: Mapping[str, str] | None = None, exists: Callable[[str], bool] = os.path.exists
 ) -> list[list[str]]:
@@ -84,6 +94,9 @@ def commands(
     env = env if env is not None else os.environ
     inst = _instance(env)
     adb = env.get("HIRO_ADB_PATH") or "adb"
+    if _use_gaku_graceful_exit(kind, env):
+        # GakuAutoTools 模式下禁用 taskkill /f 与注册表清理，由 close_gaku_bound_game 对已绑定实例正常退出
+        return []
     if kind == "dmm":
         cmds = [["taskkill", "/f", "/im", DMM_GAME_EXE]]
         return cmds + ([["taskkill", "/f", "/im", DMM_PLAYER_EXE]] if what == "emulator" else [])
@@ -124,6 +137,84 @@ def _run(cmd: list[str]) -> int:
     return r.returncode
 
 
+def close_gaku_bound_game(
+    *,
+    env: Mapping[str, str] | None = None,
+    lifecycle_factory: Callable[..., object] | None = None,
+    bound_identity: object | None = None,
+    verify_process: Callable[..., bool] | None = None,
+    send_graceful_close: Callable[..., None] | None = None,
+    is_process_alive: Callable[[int], bool] | None = None,
+) -> bool:
+    """GakuAutoTools DMM 绑定实例正常退出（game 与 emulator 均只关游戏，DMM Game Player 保持运行，禁用强杀）。"""
+    env = env if env is not None else os.environ
+    install_dir = env.get("HIRO_DMM_GAME_DIR") or ""
+    if bound_identity is None or verify_process is None or send_graceful_close is None or is_process_alive is None:
+        logger.warning("GakuAutoTools 正常退出缺少已绑定会话或进程核验句柄，不执行强制终止")
+        return False
+    from hiro.devices.dmm_lifecycle import DmmLifecycleManager
+
+    mgr = (
+        lifecycle_factory(install_dir)
+        if lifecycle_factory is not None
+        else DmmLifecycleManager(install_dir or getattr(bound_identity, "install_dir", ""))
+    )
+    res = mgr.graceful_exit(
+        bound_identity,
+        owner_token=f"close_game:{os.getpid()}",
+        verify_process=verify_process,
+        send_graceful_close=send_graceful_close,
+        is_process_alive=is_process_alive,
+    )
+    return bool(res.exited)
+
+
+def _close_dmm_bound_instance(env: Mapping[str, str], *, why: str = "") -> bool:
+    """GakuAutoTools 模式下 DMM 绑定实例正常退出（game 与 emulator 均只关游戏、保持 DMM Game Player 运行、禁强杀）。"""
+    from hiro.devices.dmm_lifecycle import (
+        DmmLifecycleManager,
+        is_windows_process_alive,
+        send_windows_graceful_close,
+        verify_windows_process,
+    )
+    from hiro.devices.gaku_autotools import (
+        DEFAULT_PORT,
+        GakuAutoToolsDevice,
+        resolve_local_port_identity,
+    )
+
+    port = int(env.get("HIRO_GAKU_PORT") or DEFAULT_PORT)
+    install_dir = env.get("HIRO_DMM_GAME_DIR") or ""
+    bound = resolve_local_port_identity(port)
+    if bound is None or not bound.is_bound():
+        try:
+            dev = GakuAutoToolsDevice(
+                port=port,
+                token=env.get("HIRO_GAKU_TOKEN") or "",
+                install_dir=install_dir,
+                identity_resolver=resolve_local_port_identity,
+            )
+            dev.fetch_status()
+            bound = dev.session_identity
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("无法解析已绑定的 DMM 游戏实例，跳过关闭：%s", exc)
+            return False
+    if bound is None or not bound.is_bound():
+        logger.warning("未找到已绑定的 DMM 游戏实例，拒绝按进程名强杀")
+        return False
+
+    mgr = DmmLifecycleManager(install_dir or bound.install_dir)
+    logger.warning("正常退出已绑定 DMM 游戏实例 PID=%s（保持 DMM Game Player 运行）%s", bound.pid, f"：{why}" if why else "")
+    res = mgr.graceful_exit(
+        bound,
+        owner_token=f"close-game-{os.getpid()}",
+        verify_process=verify_windows_process,
+        send_graceful_close=send_windows_graceful_close,
+        is_process_alive=is_windows_process_alive,
+    )
+    return res.exited
+
+
 def close(what: str | None = None, *, why: str = "", env: Mapping[str, str] | None = None, run: Runner = _run,
           exists: Callable[[str], bool] = os.path.exists) -> bool:  # fmt: skip
     """按 what（缺省读 HIRO_CLOSE_GAME）关游戏 / 模拟器。what 为 off 时什么都不做。返回有没有至少一条命令成功。"""
@@ -132,6 +223,8 @@ def close(what: str | None = None, *, why: str = "", env: Mapping[str, str] | No
     if what == "off":
         return False
     kind = device_kind(env)
+    if _use_gaku_graceful_exit(kind, env):
+        return _close_dmm_bound_instance(env, why=why)
     cmds = commands(kind, what, env, exists)
     if not cmds:
         return False

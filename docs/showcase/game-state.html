@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<!-- show-me: slug=game-state | topic=游戏状态获取 | updated=2026-12-01 | facts=src/hiro/runtime/loop.py;src/hiro/vision/observe.py;src/hiro/loop/session.py;src/hiro/loop/reduce.py;src/hiro/loop/events.py;src/hiro/defaults/exam_state.py;src/hiro/exec/exam.py;src/hiro/sim/screen_source.py;docs/plugins.md | summary=截图判页、按页提取、跨帧记账、考试局面与模拟校准 -->
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>游戏状态怎么读 · 数字小广</title>
+<style>
+  :root{--ink:#241e36;--muted:#574e67;--paper:#f6f3f9;--line:#dfd6e9;--white:#fff;--violet:#563688;--tint:#eee6f8;--mint:#d9f6eb;--deep:#2b2040}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.65 system-ui,"Microsoft YaHei UI",sans-serif}
+  .wrap{width:min(1130px,100%);margin:auto;padding-inline:28px}
+  header{background:var(--white);border-bottom:1px solid var(--line)}
+  header .wrap{min-height:58px;display:flex;justify-content:space-between;align-items:center;gap:10px 22px;flex-wrap:wrap}
+  nav,.links{display:flex;gap:9px 19px;flex-wrap:wrap}
+  a{color:var(--violet);text-underline-offset:4px}
+  a:focus-visible,button:focus-visible{outline:3px solid #007562;outline-offset:3px}
+  main{padding-block:36px 48px}
+  h1,h2,h3,p,figure{margin:0}
+  h1{font-size:clamp(37px,6vw,66px);line-height:1.12;letter-spacing:-.045em}
+  h2{font-size:28px;line-height:1.3}
+  h3{font-size:17px;line-height:1.4}
+  .lede{max-width:66ch;color:var(--muted);font-size:18px;margin-top:12px}
+  section{margin-top:34px}
+  code{font:0.89em Consolas,monospace;overflow-wrap:anywhere}
+  .flow{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:19px;margin:23px 0 0;padding:0;list-style:none}
+  .flow li{position:relative;background:var(--white);border:1px solid var(--line);border-radius:13px;padding:14px 15px}
+  .flow li:not(:last-child)::after{content:"→";position:absolute;top:14px;right:-18px;color:var(--violet);font-weight:750}
+  .flow b{display:block;font-size:17px}
+  .flow code{display:block;color:var(--violet);margin:3px 0 6px}
+  .flow p,.card p{color:var(--muted);font-size:15px}
+  .examples{background:var(--deep);color:#fff;border-radius:15px;padding:19px;margin-top:13px}
+  .actions{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px}
+  button{border:1px solid #ae9bc6;border-radius:8px;background:transparent;color:#faf4ff;cursor:pointer;font:inherit;font-size:14px;padding:6px 11px}
+  button[aria-pressed="true"]{background:var(--mint);color:#133d31;border-color:var(--mint);font-weight:700}
+  .snapshot{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:10px}
+  .snapshot div{padding:10px 12px;border:1px solid #736487;border-radius:8px;background:#392b50}
+  .snapshot dt{color:#e0d2f0;font-size:13px}
+  .snapshot dd{margin:5px 0 0}
+  .snapshot code{color:#c9f7e7}
+  .example-note{color:#ece3f7;margin-top:10px;font-size:15px}
+  .branches{margin-top:13px;display:grid;grid-template-columns:1fr 1fr;gap:13px}
+  .card{border:1px solid var(--line);background:var(--white);border-radius:12px;padding:17px 19px}
+  .card h3{color:var(--violet);font-size:20px;margin-bottom:7px}
+  .card p+p{margin-top:9px}
+  .extras{margin-top:13px;display:grid;grid-template-columns:1fr 1fr;gap:13px}
+  footer{border-top:1px solid var(--line);padding-top:14px;margin-top:30px;color:var(--muted);font-size:14px}
+  footer .links{margin-top:7px}
+  @media(max-width:760px){.wrap{padding-inline:16px}.flow{grid-template-columns:1fr 1fr}.flow li:nth-child(2)::after{content:none}.flow li:nth-child(3)::before{content:"↓";position:absolute;top:-23px;color:var(--violet);font-weight:750}}
+  @media(max-width:560px){.flow,.snapshot,.branches,.extras{grid-template-columns:1fr}.flow li:not(:last-child)::after{content:"↓";left:16px;top:auto;bottom:-23px}.flow li:nth-child(3)::before{content:none}.examples{padding:14px}}
+</style>
+</head>
+<body>
+<header><div class="wrap">
+  <a href="project-overview.html">数字小广 · 项目总览</a>
+  <nav aria-label="本页"><a href="#examples">看三帧示例</a><a href="#states">培育与考试</a><a href="#plugins">模拟与插件</a></nav>
+</div></header>
+<main class="wrap">
+  <h1>游戏状态怎么读</h1>
+  <p class="lede">开源默认从截图判页，按页面读出数字、文字、卡片和图标。单帧读数成为 <code>Observation</code>。全局状态跨帧更新，考试决策另外结合本场行动记忆。</p>
+  <ol class="flow" aria-label="截图到状态的处理顺序">
+    <li><b>截取画面</b><code>Device → Frame</code><p>设备输出统一坐标的 BGR 图，竖屏 720 × 1280。运行时给画面附上时间。</p></li>
+    <li><b>判断页面</b><code>classify(img) → PageHit</code><p>先走快速判页，再走完整判页。模板、像素特征和局部 OCR 识别当前是选行动、选卡还是考试。</p></li>
+    <li><b>提取页面字段</b><code>Session.observe() → Observation</code><p>判页能顺手读到的字段直接复用，更细的内容由对应处理器读取。观测记录字段、来源和序号。</p></li>
+    <li><b>核对并更新</b><code>reduce_checked() → GameState</code><p>互验会拦下判定为读错的值。弱证据或转移图之外的跳页需连续 3 帧确认。</p></li>
+  </ol>
+
+  <section id="examples">
+    <h2>三个场景里的状态变化</h2>
+    <div class="examples">
+      <div class="actions" role="group" aria-label="选择状态变化示例">
+        <button type="button" data-example="missing" aria-controls="missing" aria-pressed="true">体力漏读</button>
+        <button type="button" data-example="card" aria-controls="card" aria-pressed="false">获得技能卡</button>
+        <button type="button" data-example="overlay" aria-controls="overlay" aria-pressed="false">考试过场白光</button>
+      </div>
+      <div id="missing" class="example">
+        <h3>选行动页的体力暂时没读到</h3>
+        <dl class="snapshot">
+          <div><dt>前一帧已有记录</dt><dd><code>produce.stamina = 31</code></dd></div>
+          <div><dt>本帧观测</dt><dd>体力字段无有效读数</dd></div>
+          <div><dt>更新后的全局状态</dt><dd><code>produce.stamina = 31</code></dd></div>
+        </dl>
+        <p class="example-note">空读数不会覆盖已知值。旧值仍带着上次写入的来源和序号。</p>
+      </div>
+      <div id="card" class="example" hidden>
+        <h3>动作与获得弹窗指向同一张卡</h3>
+        <dl class="snapshot">
+          <div><dt>已确认的动作</dt><dd>选卡事件记录入牌组</dd></div>
+          <div><dt>后续画面</dt><dd>获得弹窗读到同一张卡</dd></div>
+          <div><dt>更新后的全局状态</dt><dd>后一条事件用于确认，牌组只计一次</dd></div>
+        </dl>
+        <p class="example-note">牌组有疑点时，运行时可主动打开牌组一览，滚动截图并拼接。读不全就继续标记待复核。</p>
+      </div>
+      <div id="overlay" class="example" hidden>
+        <h3>白光经过手牌，亮暗暂时失真</h3>
+        <dl class="snapshot">
+          <div><dt>本帧画面</dt><dd>过场把原本压暗的手牌抬亮</dd></div>
+          <div><dt>考试观测</dt><dd><code>hand_layout = "overlay"</code></dd></div>
+          <div><dt>考试局面接口</dt><dd><code>(None, "hand_overlay")</code></dd></div>
+        </dl>
+        <p class="example-note">执行器跳过白光帧，等待并换帧重读。等到超时时会记录原因，再继续找可用帧。</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="states">
+    <h2>培育和考试分别读什么</h2>
+    <div class="branches">
+      <article class="card">
+        <h3>培育过程 · GameState</h3>
+        <p>选行动页按区域读取体力、培育 P 点、Vo / Da / Vi 和当周选项。跨页保留的字段进入 <code>produce</code>，候选项等页面字段放在 <code>page_fields</code>，换页清空。</p>
+        <p>牌组会随确认过的获得、删除、替换、强化事件更新。画面读数和动作后的预期互验，必要时打开牌组复核。</p>
+        <p><a href="../../src/hiro/vision/action.py">选行动页识别</a> · <a href="../../src/hiro/loop/events.py">事件记账与互验</a> · <a href="../../src/hiro/produce/deck_review.py">牌组复核</a></p>
+      </article>
+      <article class="card">
+        <h3>考试回合 · BattleState</h3>
+        <p>HUD 数字模板读剩余回合和体力，卡角标定位手牌槽位，再识别卡面。图标读取饮料、P 道具和状态效果，局部 OCR 辅助读属性、倍率和突破线。</p>
+        <p>默认考试来源优先取当前帧写入的读数，再用执行器的手牌定位与 HUD 读数补齐。<code>ExamMemory</code> 记住本场已执行动作和回合变化。仍读不到的值留空，牌库顺序未知。</p>
+        <p><a href="../../src/hiro/vision/hif.py">考试画面识别</a> · <a href="../../src/hiro/defaults/exam_state.py">局面组装</a> · <a href="../../src/hiro/brain/state.py">考试记忆</a></p>
+      </article>
+    </div>
+  </section>
+
+  <section id="plugins">
+    <h2>模拟校准与额外数据</h2>
+    <div class="extras">
+      <article class="card"><h3>画面跟踪模拟器</h3><p><code>SimScreenExamStateSource</code> 用已记账的牌组、画面和开考配置建立模拟局面，随已执行动作推进，再用实机手牌和数值校准。校不回来时，该步不给预演。未知抽牌顺序用多个采样世界评估。</p><p><a href="../../src/hiro/sim/screen_source.py">模拟跟踪实现</a></p></article>
+      <article class="card"><h3>外部观测插件</h3><p>配置 <code>observation_source</code> 后，插件可以补读页面允许的字段。页面仍由画面判定，读数按时间和可信度合并。插件提供的不可见字段进入 <code>hidden</code>，本段对局标记 <code>uses_hidden</code>。</p><p><a href="../../docs/plugins.md">插件合并规则</a></p></article>
+    </div>
+  </section>
+
+  <footer>
+    <p>示例数值为演示用。本页按当前源码核对。设备如何拿到第一张图可看 <a href="dmm-control.html">DMM 窗口操控</a>。</p>
+    <div class="links">
+      <a href="../../src/hiro/runtime/loop.py">运行时入口</a>
+      <a href="../../src/hiro/vision/classify.py">判页</a>
+      <a href="../../src/hiro/vision/observe.py">字段适配</a>
+      <a href="../../src/hiro/loop/session.py">观测会话</a>
+      <a href="../../src/hiro/loop/reduce.py">状态归约</a>
+      <a href="../../src/hiro/exec/exam.py">考试稳帧与执行</a>
+    </div>
+  </footer>
+</main>
+<script>
+  const buttons = [...document.querySelectorAll('[data-example]')];
+  const examples = [...document.querySelectorAll('.example')];
+  for (const button of buttons) {
+    button.addEventListener('click', () => {
+      for (const choice of buttons) {
+        choice.setAttribute('aria-pressed', String(choice === button));
+      }
+      for (const example of examples) {
+        example.hidden = example.id !== button.dataset.example;
+      }
+    });
+  }
+</script>
+</body>
+</html>

@@ -471,6 +471,7 @@ class SimScreenExamStateSource(ScreenExamStateSource):
         return out or None
 
     def executed(self, action, result) -> None:
+        super().executed(action, result)
         if self.tracker is None or self.game is None:
             return
         try:

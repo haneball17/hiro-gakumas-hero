@@ -119,6 +119,8 @@ type Settings struct {
 	StorageCap    string `json:"storage_cap,omitempty"`
 	// BetaUpdates：「检查更新」也看测试版（设置插件的同名字段，update.go）；两边字段要对上，convert 经 JSON 往返
 	BetaUpdates bool `json:"beta_updates,omitempty"`
+	// DmmGameDir：Windows DMM 版游戏目录，供启动引导、组件事务管理与回滚使用。
+	DmmGameDir string `json:"dmm_game_dir,omitempty"`
 }
 
 // DefaultDeepSeek 是 DeepSeek 的缺省地址和模型。

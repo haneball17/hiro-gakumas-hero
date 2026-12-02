@@ -3518,7 +3518,7 @@ class ProduceDeciders:
         ]  # 执行侧离开前的体力检查用同一个目标（第十二局：决策 24、收尾 17 不一致）
         if hp < res["target_hp"] and recover.get("available", True) and p >= per2:
             return done(
-                Action(ActionKind.INTERVAL_BUY, {"service": "recover"}),
+                Action(ActionKind.INTERVAL_BUY, {"service": "recover", "target_hp": int(res["target_hp"])}),
                 f"回体力 {hp} → 目标 {res['target_hp']}/{max_hp}",
             )
         shelf = {it["index"]: it for k in ("cards", "drinks") for it in items.get(k) or []}
@@ -3964,7 +3964,8 @@ class ProduceDeciders:
             (it["price"] for it in shelf if not it.get("purchased") and it.get("price") is not None), default=None
         )
         if recover_ok and (cheapest is None or budget < cheapest):
-            return done(Action(ActionKind.INTERVAL_BUY, {"service": "recover"}),
+            self.interval_target_hp = int(target)
+            return done(Action(ActionKind.INTERVAL_BUY, {"service": "recover", "target_hp": int(target)}),
                         f"体力 {hp}/{max_hp}，回到目标 {target} 要 {need}P、现有 {p}P：P 点不够兼顾时先回体力（R1 消耗只能在轮间回复）")  # fmt: skip
         from hiro.brain import drinks as dk
 
@@ -4023,8 +4024,10 @@ class ProduceDeciders:
                     f"强化核心卡 {up[1]}（{upgrade['price']}P）",
                 )
         if recover_ok:
+            self.interval_target_hp = int(target)
             return done(
-                Action(ActionKind.INTERVAL_BUY, {"service": "recover"}), f"回体力到目标 {target}（{hp}/{max_hp}）"
+                Action(ActionKind.INTERVAL_BUY, {"service": "recover", "target_hp": int(target)}),
+                f"回体力到目标 {target}（{hp}/{max_hp}）",
             )
         return done(Action(ActionKind.INTERVAL_END), f"没有要买的（剩 {p}P，体力 {hp}/{max_hp}，目标 {target}）")
 
@@ -4107,7 +4110,8 @@ class ProduceDeciders:
                             warnings=[skipped, "没有回复体力（社区：R1 消耗的体力只能在轮间回复）"], decider="interval")  # fmt: skip
         if hp < max_hp and p >= cr.interval_recover_price(1):
             need = cr.interval_recover_price(max_hp - hp)
-            return Decision(Action(ActionKind.INTERVAL_BUY, {"service": "recover"}),
+            self.interval_target_hp = int(max_hp)
+            return Decision(Action(ActionKind.INTERVAL_BUY, {"service": "recover", "target_hp": int(max_hp)}),
                             f"货架未识别，先回体力：{hp}/{max_hp}，回满要 {need}P、现有 {p}P（R1 消耗的体力只能在轮间回复，R2 开局不会自动回）",
                             "rule", 0.7, warnings=[skipped], decider="interval")  # fmt: skip
         why = "体力已满" if hp >= max_hp else f"P 点 {p} 不够回复（每 2 体力 10P）"

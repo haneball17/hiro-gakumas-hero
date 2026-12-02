@@ -1145,16 +1145,22 @@ def read_genki(img: MatLike) -> int | None:
     return white
 
 
-def read_hif_exam(img: MatLike, *, cache: RegionCache | None = EXAM_CACHE) -> dict:
+def read_hif_exam(
+    img: MatLike,
+    *,
+    cache: RegionCache | None = EXAM_CACHE,
+    skip_fields: frozenset[str] = frozenset(),
+) -> dict:
     """考试画面完整读取。cache 为区域缓存：整帧与上次几乎相同时直接返回上次结果；
-    否则只重读变了的区域（状态栏槽位、手牌、P 道具、饮料、文字、HUD 数字、排名栏）。"""
-    if cache is None:
-        return _read_hif_exam(img, None)
+    否则只重读变了的区域（状态栏槽位、手牌、P 道具、饮料、文字、HUD 数字、排名栏）。
+    skip_fields 非空时（如 DMM H.I.F R2 首批三项数值采用直接读取），跳过对应字段的视觉识别回退。"""
+    if cache is None or skip_fields:
+        return _read_hif_exam(img, cache, skip_fields=skip_fields)
     return cached(cache, "frame", cv2.resize(img, (img.shape[1] // 2, img.shape[0] // 2), interpolation=cv2.INTER_AREA),
                   lambda: _read_hif_exam(img, cache))  # fmt: skip
 
 
-def _read_hif_exam(img: MatLike, cache: RegionCache | None) -> dict:
+def _read_hif_exam(img: MatLike, cache: RegionCache | None, *, skip_fields: frozenset[str] = frozenset()) -> dict:
     letters = sorted(card_letters(img), key=lambda r: r.x1)
     finals = is_finals_strip(img)  # 本战：没有突破线，顶部是 3 人名次条
     texts = _texts(
@@ -1171,17 +1177,28 @@ def _read_hif_exam(img: MatLike, cache: RegionCache | None) -> dict:
 
     x1, y1, x2, y2 = RANK_STRIP
     drink_slots = read_drink_slots(img, cache=cache)
+    remaining_turns = (
+        None
+        if "remaining_turns" in skip_fields
+        else _with_extra(num("turns", BOX_TURNS), read_extra_turns(img, cache))
+    )
+    ranking = (
+        {"my_score": None, "score": None, "rank": None, "ranking": None}
+        if "score" in skip_fields
+        else cached(cache, "ranking", img[y1:y2, x1:x2], lambda: read_ranking(img))
+    )
+    hp_val = None if "hp" in skip_fields else num("hp", BOX_HP)
     out = {
-        "remaining_turns": _with_extra(num("turns", BOX_TURNS), read_extra_turns(img, cache)),  # 含「+n」额外回合
+        "remaining_turns": remaining_turns,  # 含「+n」额外回合
         **_parse_attr(texts["attr"]),
         "finals_round": None,  # 本战时由 read_finals_ranking 覆盖为 1 / 2
-        **cached(cache, "ranking", img[y1:y2, x1:x2], lambda: read_ranking(img)),
+        **ranking,
         **(_parse_breakthrough(texts["break"]) if not finals else {"rank_line": None, "participants": None}),
         "finals": finals,
         "genki": cached(
             cache, "num:genki", img[BOX_GENKI[1] : BOX_GENKI[3], BOX_GENKI[0] : BOX_GENKI[2]], lambda: read_genki(img)
         ),
-        "hp": num("hp", BOX_HP),
+        "hp": hp_val,
         "deck_count": None,  # 画面上没有山札张数（旧版读的是 P 道具剩余次数，见 pitem_charges）
         "pitem_charges": num("pitem_charges", BOX_PITEM_CHARGES),
         "drinks": [

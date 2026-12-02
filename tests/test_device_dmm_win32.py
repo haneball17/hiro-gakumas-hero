@@ -152,7 +152,7 @@ def test_open_device_dmm_has_no_maa():
 
     from hiro.devices import open_device
 
-    assert open_device("dmm").name == "dmm-win32"
+    assert open_device("dmm-win32").name == "dmm-win32"
     code = (
         "import sys, hiro.devices, hiro.devices.dmm_win32;"
         "bad = sorted(m for m in sys.modules if m.split('.')[0] in ('maa', 'kotonebot', 'kaa'));"
