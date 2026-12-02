@@ -559,10 +559,29 @@ def prepare(rt, mode: str, *, idol: str, support_set: int | None = None, memory_
     return False
 
 
+def _is_ap_insufficient(f) -> bool:
+    if nav.find(f, "Produce.TextAPInsufficient") is not None:
+        return True
+    return any("AP不足" in t.text.replace(" ", "") or "不足しています" in t.text.replace(" ", "") for t in f.texts)
+
+
 def _press_finals_start(rt) -> bool:
-    """「開始確認」页核对过选拔回忆后点「H.I.F本戦へ」（按钮模板，退路 OCR 字），等离开这一页。返回 True（本战已开始，不用再点プロデュース開始）。"""
+    """「開始確認」页核对过选拔回忆后点「H.I.F本戦へ」（按钮模板，退路 OCR 字），等离开这一页。
+    若因 AP 不足弹出「AP不足」弹窗，先喝 APドリンク 补足（extra_ap=0）再点「H.I.F本戦へ」。返回 True（本战已开始）。"""
+    from hiro.loop import ap_refill
+
+    refilled = {"done": False}
 
     def press(f):
+        if _is_ap_insufficient(f):
+            if refilled["done"]:
+                raise ResumeBlocked("喝过 APドリンク 后仍然 AP 不足，停下")
+            r = ap_refill.refill(lambda: rt.screen.shot().img, rt.device.tap, _ocr, extra_ap=0, sleep=rt.sleep,
+                                 clock=rt.clock, log=logger.warning)  # fmt: skip
+            if not r["ok"]:
+                raise ResumeBlocked(f"AP 不足，APドリンク 没补上：{r['error']}")
+            refilled["done"] = True
+            return None
         if not _finals_start(f):
             return True  # 离开开始确认页了（之后的设置框 / 教程 / 选行动由中断层和主循环接）
         if (pos := _finals_button(f)) is not None:

@@ -660,3 +660,32 @@ def test_step2_next_not_retapped_during_transition(monkeypatch):
     t["now"] += opening.STEP1_RETAP_S
     assert opening._tap_next_once(rt, s2, "Produce.TextStepIndicator2", m, 2)  # 真没换页：隔一会儿再点
     assert rt.raw_device.taps == [(353, 1093), (353, 1093)]
+
+
+def test_press_finals_start_refills_ap_and_resumes(monkeypatch):
+    """「開始確認」页点「H.I.F本戦へ」后弹「AP不足」：先喝 APドリンク 补足，再点一次「H.I.F本戦へ」进入本战。"""
+    calls = []
+
+    def refill(shoot, click, ocr, **kw):
+        calls.append(kw["extra_ap"])
+        click(500, 1150)  # 模拟喝完药点閉じる回到開始確認页
+        return {"ok": True, "drinks": 1, "shortfall": 15, "error": None}
+
+    monkeypatch.setattr("hiro.loop.ap_refill.refill", refill)
+    start_page = frame({opening.FINALS_START_BUTTON: (360, 1078)})
+    ap_dlg = frame({"Produce.TextAPInsufficient": (360, 972)})
+    in_main = frame({})
+    seq = [ap_dlg, start_page, in_main]
+    rt, _ = rig(monkeypatch, [start_page], on_tap=lambda taps: [seq[min(len(taps) - 1, 2)]])
+    assert opening._press_finals_start(rt) is True
+    assert calls == [0]
+    assert rt.raw_device.taps == [(360, 1078), (500, 1150), (360, 1078)]
+
+
+def test_press_finals_start_stops_if_still_insufficient_after_refill(monkeypatch):
+    monkeypatch.setattr("hiro.loop.ap_refill.refill", lambda *a, **k: {"ok": True, "drinks": 1, "shortfall": 15, "error": None})
+    start_page = frame({opening.FINALS_START_BUTTON: (360, 1078)})
+    ap_dlg = frame({"Produce.TextAPInsufficient": (360, 972)})
+    rt, _ = rig(monkeypatch, [start_page], on_tap=lambda taps: [ap_dlg])
+    with pytest.raises(ResumeBlocked, match="仍然 AP 不足"):
+        opening._press_finals_start(rt)
