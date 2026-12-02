@@ -170,7 +170,7 @@ def fit_dmm_window(device, session) -> str | None:
 
     from hiro.devices import device_name
 
-    if device_name() not in ("dmm", "dmm-gaku") or os.environ.get("HIRO_DMM_FIT") == "0":
+    if device_name() not in ("dmm", "dmm-gaku", "dmm-win32") or os.environ.get("HIRO_DMM_FIT") == "0":
         return None
     if hasattr(device, "fit_window"):
         try:

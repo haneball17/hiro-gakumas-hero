@@ -258,3 +258,26 @@ def test_finish_taps_end_button_read_with_arrow(monkeypatch):
     rt, _ = rig(monkeypatch, [pages[0]], on_tap=lambda taps: [pages[len(taps)]])
     assert finish.finish_produce_end(rt)
     assert rt.raw_device.taps == [(360, 1160)]
+
+
+def test_finish_photo_confirm_overlay_taps_decide_not_next(monkeypatch):
+    """T1：保存确认框覆盖在「メモリーにするフォト」页之上时，必须优先点「決定」并记录已保存，不能死循环点「次へ」。"""
+    photo_page = frame({}, [T("メモリーにするフォトを選んでください", 360, 430), T("次へ", 360, 1160)])
+    overlay_confirm = frame(
+        {},
+        [
+            T("メモリーにするフォトを選んでください", 360, 430),
+            T("次へ", 360, 1160),
+            T("選択したフォトをメモリーとして保存しますか？", 360, 560),
+            T("キャンセル", 200, 1160),
+            T("決定", 520, 1160),
+        ],
+    )
+    pages = [photo_page, overlay_confirm, frame(HOME)]
+    rt, _ = rig(monkeypatch, [pages[0]], on_tap=lambda taps: [pages[len(taps)]])
+    notes = []
+    rt.session = type("S", (), {"note": lambda _self, msg: notes.append(msg)})()
+    assert finish.finish_produce_end(rt) is True
+    assert rt.raw_device.taps == [(360, 1160), (520, 1160)]
+    assert any("決定" in n for n in notes)
+    assert any("已确认保存" in n for n in notes)

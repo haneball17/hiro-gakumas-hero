@@ -323,6 +323,10 @@ class ScreenExamStateSource:
                         f"H.I.F R2 数值来源=vision（回退原因={res.fallback_reason or 'dual_compare'}，"
                         f"turns={res.values['remaining_turns']}、hp={res.values['hp']}、score={res.values['score']}）"
                     )
+            if res.source == "vision":
+                missing = [k for k in R2_FIELDS if res.values.get(k) is None]
+                if missing:
+                    return None, f"r2_vision_incomplete:{','.join(missing)}"
 
         conflicts = self.session.state.conflicts if self.session is not None else None
         state = screen_state(memory, self.profile, fields, frame, target_score=self.target_score, conflicts=conflicts)

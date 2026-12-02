@@ -11,9 +11,9 @@
 #   -Memory      本战要核对的选拔回忆 Vo,Da,Vi；不给就在开始确认页读
 #   -Tag         trace 名里的局号
 #   -SupportSet / -MemorySet  支援卡 / 回忆编成号（缺省 4 / 5，见 AGENTS.md「开局编成」）
-#   -Device      HIRO_DEVICE（缺省 mumu；也可 adb / leidian / dmm）。dmm = DMM 版：游戏以管理员身份运行，
-#                本脚本会自己申请管理员权限（弹一次 UAC）后在新窗口里开局；先关掉 localify 一类改界面文字的插件
-#   主循环只有 hiro.runtime（不用 KAA；-Device dmm 时设备走 hiro.devices.dmm_win32，自己调 Win32）。原来的 -Runtime kaa 和 -AllowDiscard
+#   -Device      HIRO_DEVICE（缺省 mumu；也可 adb / leidian / dmm）。dmm = DMM 版：缺省走 GakuAutoTools（同权限，不提权），
+#                仅显式设 HIRO_DMM_BACKEND=dmm-win32（或 win32/legacy）时走旧 Win32 提权与 win_window 适配；先关掉 localify 一类改界面文字的插件
+#   主循环只有 hiro.runtime（不用 KAA；-Device dmm 缺省走 gaku-autotools，回退 dmm-win32 时自己调 Win32）。原来的 -Runtime kaa 和 -AllowDiscard
 #   2026-11-24 随 KAA 主循环删了：别的端末有进行中的培育时开局一律停下（退出码 3），破不破弃由你在游戏里自己定
 #   -Llm         HIRO_LLM（缺省 codex；用 Claude Code 写 claude:sonnet）
 #   -Proxy       给 LLM 调用设 HTTPS_PROXY / HTTP_PROXY（国内网络通常要）
@@ -70,8 +70,10 @@ param(
     [int]$LiveTimeout = 60
 )
 $ErrorActionPreference = "Stop"
-# DMM 版游戏以管理员身份运行，普通权限的进程截图可以、点击会被系统挡掉（UIPI）：不是管理员就带着同样的参数提权重开
-if ($Device -eq "dmm" -and -not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+$dmmBackendRaw = if ($env:HIRO_DMM_BACKEND) { $env:HIRO_DMM_BACKEND.Trim().ToLowerInvariant() } else { "" }
+$useLegacyDmmWin32 = $dmmBackendRaw -in @("win32", "dmm-win32", "dmm_win32", "legacy")
+# 仅旧版 dmm-win32 后端要求管理员提权；缺省 GakuAutoTools 候选路径不触发 UAC
+if ($Device -eq "dmm" -and $useLegacyDmmWin32 -and -not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     $pass = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$PSCommandPath`"")
     foreach ($kv in $PSBoundParameters.GetEnumerator()) {
         if ($kv.Value -is [switch]) { if ($kv.Value) { $pass += "-$($kv.Key)" } }
@@ -97,8 +99,8 @@ if ($Device -eq "mumu" -and -not $env:HIRO_SCREENSHOT) { $env:HIRO_SCREENSHOT = 
 # DMM 版截图很快（PrintWindow 约 0.19s），考试稳帧 3 次读数不到 1 秒，会在两段动画之间判稳、回合没切完就决策：要求一致读数持续 1.5s
 if ($Device -eq "dmm" -and -not $env:HIRO_SETTLE_MIN_S) { $env:HIRO_SETTLE_MIN_S = "1.5" }
 # DMM 窗口（用户 11-14）：游戏客户区按显示器自适应，9:16，高 = 工作区高 - 外框高，上限 1080x1920，下限 540x960。
-# 开局时由 hiro.runtime.play.fit_dmm_window 核对、不对就调（要管理员，本脚本已提权）；HIRO_DMM_FIT=0 关掉
-if ($Device -eq "dmm" -and ($env:HIRO_DMM_BACKEND -notin @("gaku", "gaku_autotools", "gaku-autotools", "gakuautotools"))) {
+# 仅旧版 dmm-win32 在启动阶段调用 hiro.devices.win_window；缺省 GakuAutoTools 由开局 fit_dmm_window 调插件 /window/fit；HIRO_DMM_FIT=0 关掉
+if ($Device -eq "dmm" -and $useLegacyDmmWin32) {
     & "$Py" -m hiro.devices.win_window 2>&1 | Write-Host
 }
 # 外部暂停旗标（hiro.loop.pause_flag）：文件在就停在下一个检查点，删掉就继续。缺省放在普通用户能写的目录，

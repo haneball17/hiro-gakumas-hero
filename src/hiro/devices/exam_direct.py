@@ -104,14 +104,14 @@ class DirectExamSnapshot:
     remaining_turns: int | None
     hp: int | None
     score: int | None
-    stable: bool = True
-    occluded: bool = False
+    stable: bool | None = True
+    occluded: bool | None = False
     modal_open: bool = False
     http_received_at: float = 0.0
     source_kind: str = "runtime_model"
     state_seq: int | None = None
     exam_instance_id: str | None = None
-    action_reflected: bool = True
+    action_reflected: bool | None = True
     available: bool = True
 
     def values(self) -> dict[str, int | None]:
@@ -237,17 +237,27 @@ class HifR2DirectObserver:
             return f"untrusted_source:{snap.source_kind}"
         if not snap.available:
             return "exam_state_unavailable"
-        if snap.exam_instance_id and self._bound_exam_instance_id and snap.exam_instance_id != self._bound_exam_instance_id:
+        if not snap.exam_instance_id:
+            return "missing_exam_instance_id"
+        if self._bound_exam_instance_id and snap.exam_instance_id != self._bound_exam_instance_id:
             return "exam_instance_mismatch"
+        if snap.occluded is None or not isinstance(snap.occluded, bool):
+            return "missing_or_invalid_occluded"
         if snap.occluded or snap.modal_open:
             return "popup_occluded"
+        if snap.stable is None or not isinstance(snap.stable, bool):
+            return "missing_or_invalid_stable"
         if not snap.stable:
             return "snapshot_unstable"
+        if snap.action_reflected is None or not isinstance(snap.action_reflected, bool):
+            return "missing_or_invalid_action_reflected"
         if not snap.action_reflected:
             return "action_not_reflected"
         # snapshot_seq / unityFrame / ticks 仅用于诊断，不能单独证明动作已反映；必须校验逻辑 state_seq
         if snap.state_seq is None:
             return "missing_state_seq"
+        if isinstance(snap.state_seq, bool) or not isinstance(snap.state_seq, int) or snap.state_seq <= 0:
+            return "invalid_state_seq"
         if self._requires_seq_advance and self._last_committed_state_seq is not None:
             if snap.state_seq <= self._last_committed_state_seq:
                 return "stale_snapshot_after_action"
@@ -423,16 +433,31 @@ def extract_r2_snapshot_from_ui(
     # 1. 优先读取上游候选包提供的结构化 examState（运行时模型反射 / 已提交状态）
     exam_state = raw_ui.get("examState")
     if isinstance(exam_state, dict):
-        if exam_state.get("scoreAnimating") or exam_state.get("transitioning"):
-            stable = False
-        if "stable" in exam_state:
-            stable = stable and bool(exam_state.get("stable"))
+        raw_stable = exam_state.get("stable")
+        es_stable: bool | None = raw_stable if isinstance(raw_stable, bool) else None
+        if es_stable is not None:
+            if raw_ui.get("stable") is False or bool(raw_ui.get("scoreAnimating", False)) or bool(
+                raw_ui.get("scrolling", False)
+            ) or bool(exam_state.get("scoreAnimating")) or bool(exam_state.get("transitioning")):
+                es_stable = False
+
+        raw_occ_es = exam_state.get("occluded")
+        raw_occ_ui = raw_ui.get("occluded")
+        es_occluded: bool | None
+        if isinstance(raw_occ_es, bool) or isinstance(raw_occ_ui, bool):
+            es_occluded = (raw_occ_es is True) or (raw_occ_ui is True)
+        else:
+            es_occluded = None
+
+        has_ar = "actionReflected" in exam_state or "action_reflected" in exam_state
+        raw_ar = exam_state.get("actionReflected", exam_state.get("action_reflected")) if has_ar else None
+        action_reflected: bool | None = raw_ar if isinstance(raw_ar, bool) else None
+
         available = bool(exam_state.get("available", True))
         source_kind = str(exam_state.get("sourceKind") or exam_state.get("source_kind") or "unknown").strip() or "unknown"
         state_seq = _parse_strict_int(exam_state.get("stateSeq", exam_state.get("state_seq")))
         raw_inst = exam_state.get("examInstanceId", exam_state.get("exam_instance_id"))
-        exam_instance_id = str(raw_inst).strip() if raw_inst else None
-        action_reflected = bool(exam_state.get("actionReflected", exam_state.get("action_reflected", True)))
+        exam_instance_id = raw_inst.strip() if isinstance(raw_inst, str) and raw_inst.strip() else None
         return DirectExamSnapshot(
             session_key=session_key,
             exam_id=exam_id,
@@ -441,8 +466,8 @@ def extract_r2_snapshot_from_ui(
             remaining_turns=_parse_strict_int(exam_state.get("remainingTurns", exam_state.get("remaining_turns"))),
             hp=_parse_strict_int(exam_state.get("hp", exam_state.get("stamina"))),
             score=_parse_strict_int(exam_state.get("score")),
-            stable=stable,
-            occluded=occluded or bool(exam_state.get("occluded", False)),
+            stable=es_stable,
+            occluded=es_occluded,
             modal_open=modal_open or bool(exam_state.get("modalOpen", False)),
             http_received_at=http_received_at,
             source_kind=source_kind,
@@ -822,6 +847,10 @@ class DmmR2ExamStateSource:
             direct_snapshot=snap,
         )
         self.last_resolution = res
+        if res.source == "vision":
+            missing = [k for k in R2_FIELDS if res.values.get(k) is None]
+            if missing:
+                return None, f"r2_vision_incomplete:{','.join(missing)}"
         return state, why
 
     def confidence(self) -> str:

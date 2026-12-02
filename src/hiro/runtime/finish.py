@@ -161,6 +161,11 @@ def finish_produce_end(rt, *, go_home: bool = False, timeout: float = FINISH_TIM
     """培育结束后的结算画面（プロデュース完了、获得道具、升级、活动积分、回忆照片…）点回首页。返回 True：回到首页，或停在了
     开始确认页（go_home=False 时到此为止，是否开下一局由上层决定）。超时抛 ResumeBlocked。"""
     t = {"home_icon": (85, 1185)}
+    photo_state = {"confirmed": False, "noted_confirm": False}
+
+    def _note_photo_saved() -> None:
+        if photo_state["confirmed"] and (s := getattr(rt, "session", None)) is not None:
+            s.note("结算：回忆照片已确认保存并离开结算页")
 
     def first(f, words, *, exact=True, min_y=0):
         for b in f.texts:
@@ -173,6 +178,7 @@ def finish_produce_end(rt, *, go_home: bool = False, timeout: float = FINISH_TIM
     def step(f):
         if nav.at_home(f):
             logger.info("结算画面已点完，回到首页")
+            _note_photo_saved()
             _farm_result(rt)
             return True
         texts = _texts(f)
@@ -185,6 +191,7 @@ def finish_produce_end(rt, *, go_home: bool = False, timeout: float = FINISH_TIM
         if any("開始確認" in s or "本戦へ" in s for s in texts):
             if not go_home:
                 logger.info("结算后到了培育开始确认页，停止点击（是否开局由上层决定）")
+                _note_photo_saved()
                 _farm_result(rt)  # 这个出口也是这局结束：刷回忆结果照样记（CodeRabbit #219）
                 return True
             if (m := nav.find(f, "Common.ButtonHome")) is not None:
@@ -201,6 +208,20 @@ def finish_produce_end(rt, *, go_home: bool = False, timeout: float = FINISH_TIM
             rt.device.tap(*xy)  # 刷回忆：回忆不是目标就再生成一次（确认框有钻石 / 不是免费一律取消）
             rt.sleep(1.0)
             return None
+        if photo_pick.is_photo_confirm(texts):
+            logger.info("结算：回忆照片保存确认框，点「決定」")
+            photo_state["confirmed"] = True
+            if not photo_state["noted_confirm"] and (s := getattr(rt, "session", None)) is not None:
+                s.note("结算：回忆照片保存确认框，已点「決定」")
+                photo_state["noted_confirm"] = True
+            ok = first(f, ("決定",), min_y=700) or first(f, ("決定",), exact=False, min_y=700)
+            if ok is not None:
+                rt.device.tap(*ok.rect.center)
+            elif (m := nav.find(f, "Produce.SaveMemoPic.ButtonConfirm")) is not None:
+                nav.tap_match(rt, m)
+            else:
+                rt.device.tap(500, 1157)
+            return None
         if photo_pick.should_wait(texts):
             photo_pick.wait(
                 texts=lambda: _texts(rt.screen.shot())
@@ -208,13 +229,8 @@ def finish_produce_end(rt, *, go_home: bool = False, timeout: float = FINISH_TIM
             return None
         if photo_pick.is_photo_page(texts):
             logger.info("结算：选回忆照片页，用选中的那张点「次へ」")  # N50：这两个分支原来不写日志，卡住时看不出点没点
-            nxt = first(f, ("次へ",))
+            nxt = first(f, ("次へ",), min_y=700) or first(f, ("次へ",), exact=False, min_y=700)
             rt.device.tap(*(nxt.rect.center if nxt is not None else (360, 1157)))  # 选回忆照片：默认第一张
-            return None
-        if photo_pick.is_photo_confirm(texts):
-            logger.info("结算：回忆照片保存确认框，点「決定」")
-            ok = first(f, ("決定",))
-            rt.device.tap(*(ok.rect.center if ok is not None else (500, 1157)))
             return None
         if go_home:
             # 编成页 / 偶像一览 / 设置这类菜单页：左下工具栏的 ⌂ 是 Common.ButtonToolbarHome（Mac 账号 2 的メモリー編成页 0.87，

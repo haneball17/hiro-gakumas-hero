@@ -56,9 +56,30 @@ def test_unreachable_game_says_why(run_cli, monkeypatch):
     assert "找不到游戏窗口" in env["error"]["message"]
 
 
-def test_refused_while_job_runs(run_cli, monkeypatch):
+def test_refused_while_job_runs_on_legacy_win32(run_cli, monkeypatch):
+    import hiro.devices as devices
     from hiro.cli import client
 
+    monkeypatch.setenv("HIRO_DEVICE", "dmm")
+    monkeypatch.setenv("HIRO_DMM_BACKEND", "dmm-win32")
     monkeypatch.setattr(client, "data", lambda op, body=None: {"current": {"id": "j1", "state": "running"}})
+    monkeypatch.setattr(devices, "open_device", lambda name=None: FakeDev())
     code, env = run_cli("game", "screen")
     assert code == 1 and env["error"]["code"] == "busy"
+
+
+def test_readonly_preview_allowed_while_job_runs_on_gaku_autotools(run_cli, monkeypatch, hiro_home):
+    import hiro.devices as devices
+    from hiro.cli import client
+
+    class FakePreviewDev:
+        def preview_screenshot(self):
+            return np.full((1280, 720, 3), 90, np.uint8), {"frame_source": "present"}
+
+    monkeypatch.setenv("HIRO_DEVICE", "dmm")
+    monkeypatch.delenv("HIRO_DMM_BACKEND", raising=False)
+    monkeypatch.setattr(client, "data", lambda op, body=None: {"current": {"id": "j1", "state": "running"}})
+    monkeypatch.setattr(devices, "open_device", lambda name=None: FakePreviewDev())
+    code, env = run_cli("game", "screen")
+    assert code == 0, env
+    assert env["data"]["width"] == 720 and env["data"]["height"] == 1280

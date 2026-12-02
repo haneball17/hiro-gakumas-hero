@@ -246,6 +246,8 @@ def test_screen_exam_state_source_r2_direct_fallback_and_recovery(monkeypatch: p
                     "hp": 44,
                     "score": 15200,
                     "stable": True,
+                    "occluded": False,
+                    "actionReflected": True,
                 },
             },
             # 决策 2（出牌后）：snapshotSeq 递增但逻辑 stateSeq 未推进 -> 整组回退视觉（不混拼）
@@ -261,6 +263,8 @@ def test_screen_exam_state_source_r2_direct_fallback_and_recovery(monkeypatch: p
                     "hp": 44,
                     "score": 15200,
                     "stable": True,
+                    "occluded": False,
+                    "actionReflected": True,
                 },
             },
             # 决策 3：主来源恢复并给出新 stateSeq 稳定快照 -> 自动切回直接读数
@@ -276,6 +280,8 @@ def test_screen_exam_state_source_r2_direct_fallback_and_recovery(monkeypatch: p
                     "hp": 40,
                     "score": 21000,
                     "stable": True,
+                    "occluded": False,
+                    "actionReflected": True,
                 },
             },
         ]
@@ -382,6 +388,8 @@ def test_prepare_frame_runs_before_progress_and_sim_executed_notifies_r2(monkeyp
                 "hp": 35,
                 "score": 18000,
                 "stable": True,
+                "occluded": False,
+                "actionReflected": True,
             },
         },
         # 喝饮料后回合数仍为 8，snapshotSeq 变大但 stateSeq 停在 20（未推进）-> 必须被拒绝并回退视觉
@@ -397,6 +405,8 @@ def test_prepare_frame_runs_before_progress_and_sim_executed_notifies_r2(monkeyp
                 "hp": 35,
                 "score": 18000,
                 "stable": True,
+                "occluded": False,
+                "actionReflected": True,
             },
         },
     ]
@@ -509,6 +519,8 @@ def test_r2_fault_injection_triggers_once_and_recovers(monkeypatch) -> None:
                 "hp": 30,
                 "score": 1000 * dp,
                 "stable": True,
+                "occluded": False,
+                "actionReflected": True,
             },
         }
 
@@ -740,3 +752,98 @@ def test_unstable_initial_snapshot_does_not_lock_out_future_direct_after_action(
     )
     assert r2.source == "direct"
     assert (merged2["remaining_turns"], merged2["hp"], merged2["score"]) == (8, 22, 3500)
+
+
+def test_t1_explicit_exam_state_conditions_and_sim_conservative_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+    """T1：显式校验考试实例、稳定性、动作反映、遮挡、有效 stateSeq、缺字段，且视觉也不足时 SimScreenExamStateSource 不推进记账/模拟。"""
+    from types import SimpleNamespace
+
+    from hiro.brain.state import ExamMemory
+    from hiro.defaults import exam_state
+    from hiro.devices.exam_direct import extract_r2_snapshot_from_ui
+    from hiro.sim.screen_source import SimScreenExamStateSource
+
+    def _base_es(**over):
+        d = {
+            "available": True,
+            "sourceKind": "runtime_model",
+            "examInstanceId": "exam-0x1000",
+            "stateSeq": 1,
+            "remainingTurns": 9,
+            "hp": 28,
+            "score": 1000,
+            "stable": True,
+            "occluded": False,
+            "actionReflected": True,
+        }
+        d.update(over)
+        return d
+
+    # 1. 缺显式字段或无效值均拒收
+    cases = [
+        ("missing_exam_instance_id", {"examInstanceId": ""}),
+        ("missing_or_invalid_stable", {"stable": None}),
+        ("missing_or_invalid_occluded", {"occluded": None}),
+        ("popup_occluded", {"occluded": True}),
+        ("missing_or_invalid_action_reflected", {"actionReflected": None}),
+        ("action_not_reflected", {"actionReflected": False}),
+        ("invalid_state_seq", {"stateSeq": 0}),
+        ("missing_state_seq", {"stateSeq": None}),
+        ("missing_or_invalid_field:remaining_turns", {"remainingTurns": None}),
+        ("missing_or_invalid_field:hp", {"hp": None}),
+        ("missing_or_invalid_field:score", {"score": None}),
+    ]
+    for expected_reason, over in cases:
+        obs = HifR2DirectObserver(session_key="s-t1", exam_id="r2:t1", exam_label="r2", dual_compare=False)
+        raw_ui = {"snapshotSeq": 5, "examState": _base_es(**over)}
+        snap = extract_r2_snapshot_from_ui(raw_ui, session_key="s-t1", exam_id="r2:t1", decision_point=1)
+        merged, res = obs.apply_to_exam_fields(
+            {"remaining_turns": 7, "hp": 20, "score": 500},
+            decision_point=1,
+            direct_snapshot=snap,
+        )
+        assert res.source == "vision", over
+        assert res.fallback_reason == expected_reason, (over, res.fallback_reason)
+        assert (merged["remaining_turns"], merged["hp"], merged["score"]) == (7, 20, 500)
+
+    # 2. 错场次（examInstanceId 切换）拒收
+    obs_inst = HifR2DirectObserver(session_key="s-t1", exam_id="r2:t1", exam_label="r2", dual_compare=False)
+    s1 = extract_r2_snapshot_from_ui({"snapshotSeq": 1, "examState": _base_es(examInstanceId="exam-A", stateSeq=1)}, session_key="s-t1", exam_id="r2:t1", decision_point=1)
+    s2 = extract_r2_snapshot_from_ui({"snapshotSeq": 2, "examState": _base_es(examInstanceId="exam-B", stateSeq=2)}, session_key="s-t1", exam_id="r2:t1", decision_point=2)
+    assert obs_inst.apply_to_exam_fields({"remaining_turns": 9, "hp": 28, "score": 1000}, decision_point=1, direct_snapshot=s1)[1].source == "direct"
+    res_wrong = obs_inst.apply_to_exam_fields({"remaining_turns": 9, "hp": 28, "score": 1000}, decision_point=2, direct_snapshot=s2)[1]
+    assert res_wrong.source == "vision" and res_wrong.fallback_reason == "exam_instance_mismatch"
+
+    # 3. 沿真实 SimScreenExamStateSource：直读被拒且视觉也缺字段时返回 None，不推进 ExamMemory 与模拟器
+    monkeypatch.setattr(
+        exam_state,
+        "read_screen",
+        lambda _img, *, skip_fields=frozenset(): {
+            "remaining_turns": None,
+            "hp": None,
+            "my_score": None,
+            "score": None,
+            "genki": 0,
+            "hand": [],
+            "drinks": [],
+        },
+    )
+    src = SimScreenExamStateSource()
+    src.begin(
+        {
+            "exam": "r2",
+            "direct_provider": lambda _dp: {"snapshotSeq": 10, "examState": _base_es(score=None)},
+            "session_key": "s-t1",
+            "dual_compare": False,
+        }
+    )
+    mem = ExamMemory(exam="r2")
+    mem.last_remaining = 9
+    f = SimpleNamespace(img=None, cards=[], drinks=[], remaining=None, hp=None, genki=0, raw=None)
+    src.prepare_frame(f)
+    st, why = src.read(f, mem)
+    assert st is None
+    assert why.startswith("r2_vision_incomplete:")
+    assert mem.last_remaining == 9
+    assert src.tracker is None and src.game is None
+    assert src.stats == {"tracked": 0, "rebuilt": 0, "lost": 0}
