@@ -1,6 +1,6 @@
 # Windows DMM 最小验收清单与跨版本证据模板
 
-> 基于 2026-12-02 Windows DMM 首稳版最终候选（`hiro` `e86ac3fb` + `GakuAutoTools` `0.2.0-candidate`）与历史分段基线（`hiro` `0061eb64` / `4261f2ce` / `acfab9ad`）沉淀。原始截图、trace、安装账本与账号信息均留在本机，本模板仅记录脱敏结果与本机定位方式。
+> 基于 2026-12-02 Windows DMM 首稳版最终候选（`hiro` `41963a57` + `GakuAutoTools` `0.2.0-candidate`）与历史分段基线（`hiro` `0061eb64` / `4261f2ce` / `acfab9ad` / `e86ac3fb`）沉淀。原始截图、trace、安装账本与账号信息均留在本机，本模板仅记录脱敏结果与本机定位方式。
 
 ---
 
@@ -35,11 +35,11 @@
 ## 3. 执行过的最小验收清单（首发 & 跨版本通用）
 
 ### 3.1 离线与发布回归门槛
-- [x] **离线** R2 默认（`SimScreenExamStateSource`）与备用（`DmmR2ExamStateSource`）路径单测及整局单次注入单测通过（`tests/test_dmm_r2_direct.py`：`19 passed`，不稳定/过期/遮挡/已缺字段不消耗注入，同局再挑战及跨进程续跑不重复注入）。
-- [x] **离线** 满格换饮料滑入稳态与名称核对、溢出页滚出页头恢复（`src/hiro/produce/drink_swap.py`、`tests/test_drink_swap.py` + `tests/test_drink_overflow_scroll.py`：`7 passed, 2 skipped`）、AP 补药弹窗滑入稳态与确认后正向可见证据校验（`src/hiro/loop/ap_refill.py`、`tests/test_ap_refill.py`）通过。
-- [x] **离线** 定向 DMM 回归全绿（15 文件：`test_drink_swap.py`、`test_drink_overflow_scroll.py`、`test_ap_refill.py`、`test_ap_open_hif.py`、`test_dmm_r2_direct.py`、`test_opening.py`、`test_photo_page_home.py`、`test_finish.py`、`test_gaku_autotools_device.py`、`test_runtime_play.py`、`test_dmm_lifecycle.py`、`test_dmm_components.py`、`test_play_game.py`、`test_support_event_interrupt.py`、`test_runtime.py`：`189 passed, 38 skipped`，含 `deciders.py` 修复后 `test_interval.py` 等 `40 passed, 22 skipped`）。
-- [x] **离线** Python 全量回归（`66f568f1`：`3424 passed, 1079 skipped, 28 failed`，较基线新增 11 passed、零新增失败）& `app/` Go 检查（`go vet ./...` / `go build ./...` 退出码 `0`；`go test ./...` 18 失败与 Windows 基线一致；`go test ./hiroapi ./plugins/start ./plugins/settings` `107 passed`）。
-- [x] **可复用历史** 插件如有改动，插件本地构建与单测通过（本轮插件未改动，沿用 `6F87A0C4...`）。
+- [x] **离线** R2 默认（`SimScreenExamStateSource`）与备用（`DmmR2ExamStateSource`）路径单测及整局单次注入、正常 `new`/`resume` 入口持久化续用单测通过（`tests/test_dmm_r2_direct.py` + `test_play_game.py` + `test_runtime_play.py`：`44 passed, 2 skipped`，不稳定/过期/遮挡/已缺字段不消耗注入，同局再挑战及不带手工环境变量的独立进程 `resume` 均不重复注入）。
+- [x] **离线** 满格换饮料滑入稳态、名称核对、单次确认提交（漏读后弹窗仍在不重发、延迟成功、未知结果安全停机）与溢出页滚出页头恢复（`src/hiro/produce/drink_swap.py`、`tests/test_drink_swap.py` + `tests/test_drink_overflow_scroll.py`：`12 passed, 2 skipped`）；AP 补药弹窗滑入稳态与确认后正向可对账证据校验（阻断堆叠弹窗背景误认与模糊页面词，覆盖延迟 toast 与 AP 对账，`src/hiro/loop/ap_refill.py`、`tests/test_ap_refill.py` + `test_ap_open_hif.py` + `test_opening.py`：`56 passed, 11 skipped`）。
+- [x] **离线** 定向 DMM 回归全绿（17 文件：`213 passed, 60 skipped`，含 `deciders.py` 补齐 `target_hp` 后 `tests/test_interval_sim.py` + `tests/test_interval.py`：`14 passed, 22 skipped`，覆盖 `27/35`→`35` 不被 `18` 覆盖及既有兜底契约）。
+- [x] **离线** 最终候选 `41963a57` 统一 Windows UTF-8（`PYTHONUTF8=1 PYTHONIOENCODING=utf-8 PYTHONPATH=src`）Python 全量回归：`3438 passed, 1079 skipped, 28 failed`（较 `66f568f1` 基线新增 14 passed、零新增失败，28 失败与既有 Windows 基线一致）；`app/` Go 检查：`go vet ./...` / `go build ./...` 退出码 `0`，`go test ./hiroapi ./plugins/start ./plugins/settings` `107 passed`，`go test ./...` `526 passed, 18 failed, 20 skipped`（18 失败同基线）。
+- [x] **可复用历史** 插件如有改动，插件本地构建与单测通过（本轮插件未改动，沿用 `6F87A0C4D9E449C6DCCB56E6BBD04BB8A79DCC442F42C7BB34705F2F2D46C02A`）。
 
 ### 3.2 实机入口与短场景门槛
 - [x] **本轮实机** **四入口核对**：Windows `auto`（`open_device('auto')` → `GakuAutoToolsDevice`）、DMM CLI（`python -m hiro.cli.main doctor` / `game screen` 出图 `720×1280`）、初星助手 `app` 后端对齐（`107 passed`）、正常入口 `tools/play_game.py`（走 `GakuAutoToolsDevice`）。
@@ -57,7 +57,7 @@
 - [x] **本轮实机** 选拔结束后 `tools/play_game.py --probe memory` 自动读出 3 项选拔回忆 `(913, 1199, 1928)` 交接本战。
 - [x] **本轮实机** 关闭双路对照（`HIRO_DMM_R2_DUAL_COMPARE=0`），设置 `HIRO_DMM_R2_FAULT_INJECT_DP=3:score` 与 `HIRO_DMM_R2_FAULT_RUN_ID=20261202-dmm-stable-drink-r2-2`，核对 `reports/runs/20261202-170225/events.jsonl` 与 `~/.hiro/dmm-r2-fault-state.json`：正常直读（`seq=7`）→ 第 4 决策点（`snapshot_seq=208`）单次注入退回 `vision`（`seq=10`, `missing_or_invalid_field:score`）→ 下一健康帧切回 `direct`（`seq=13`），整局仅注入 **1 次**（`missing_or_invalid_field:score: 1`, `snapshot_unstable: 25`）。
 - [x] **本轮实机** 核对回忆保存证据：选拔结算 `finish.py` 确认保存选拔回忆照片；本战结算 `traces/maindmm-stable-r2-final2-r1/frames/00224.jpg`–`00225.jpg` 观测到 `MEMORY / HIF / 姫崎莉波 / 生成` 页面，随后 `finish.py` 确认「结算画面已点完，回到首页」（`PRODUCE_END`），赛后首页 `screen-1796202381652.jpg` 干净无遗留培育。
-- [ ] **全自动零人工操作整局口径（`0/1`）**：本轮共经历 3 次代码修复后从断点 `resume` 完赛（选拔开局 `ap_refill` 滑入、选拔 `PDRINK_MAX` 滚出页头需下划复位并 `resume`、本战轮间 `target_hp` 错配后 `resume`）；虽然三项主修复验证后均未再人工点游戏主流程按钮，但因存在 1 次溢出页手动下划复位与中途代码修复续跑，按工程样本严格口径记 `0/1`（选拔与本战在最终候选 `e86ac3fb` 上尚未从头单次零中断重跑一整局）。
+- [ ] **全自动零人工操作整局口径（`0/1` → 待最终候选 `41963a57` 实机 `1/1`）**：`e86ac3fb` 上一轮经历 3 次代码修复后从断点 `resume` 完赛且有 1 次溢出页手动下划复位，按工程样本严格口径记 `0/1`；本轮离线修复 `41963a57` 已就绪，但受限于离线授权边界未执行实机短场景补证（初星助手正常入口、`pending_verify` 实际退出、LIVE 短黑/抓帧异常与冻结恢复的候选重验）及最终候选零中断整局重跑（含本战回忆保存完成确认）。**放行结论：保留候选 `41963a57` + `0.2.0-candidate`，暂不切换正式默认或发布**；获实机与发布授权后，需在 `41963a57` 上补齐缺失实机短场景并完成 `1/1` 零中断整局（含本战回忆保存完成页/记录）后方可放行。
 
 ### 3.4 正常入口门禁与回滚复启门槛
 - [x] **本轮实机** `rollback_to_previous()` 恢复旧版 `v0.1.0` DLL（SHA256 `C5B4F123...`），官方 `gakumas.lnk` 拉起 `/health`（`version='0.1.0'`）与基本抓帧 `(1280, 720, 3)` 正常。
