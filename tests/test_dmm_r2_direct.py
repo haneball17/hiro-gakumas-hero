@@ -1121,3 +1121,146 @@ def test_t6_report_summarizes_r2_direct_and_fallback_reasons() -> None:
     md = markdown(out)
     assert "R2 直读：direct 2 次，vision 回退 2 次" in md
     assert "missing_or_invalid_field:score" in md
+
+
+def test_r2_fault_inject_once_per_run_across_retry_and_resume(monkeypatch, tmp_path) -> None:
+    """T3：受控缺分注入在同局再挑战与进程续跑时只触发一次，换新 run_id 独立触发，关闭注入不写状态文件。"""
+    from types import SimpleNamespace
+
+    from hiro.devices.exam_direct import (
+        DmmR2ExamStateSource,
+        HifR2DirectObserver,
+        is_r2_fault_consumed,
+        maybe_inject_r2_fault,
+    )
+
+    state_file = tmp_path / "r2-fault-state.json"
+    monkeypatch.setenv("HIRO_DMM_R2_FAULT_STATE_FILE", str(state_file))
+
+    # 1. 默认关闭注入：不写状态文件
+    monkeypatch.delenv("HIRO_DMM_R2_FAULT_INJECT_DP", raising=False)
+    monkeypatch.setenv("HIRO_DMM_R2_FAULT_RUN_ID", "run-off")
+    s0, inj0 = maybe_inject_r2_fault(_snap(decision_point=3), decision_point=3, already_injected=False)
+    assert inj0 is False and s0.score == 54320
+    assert not state_file.exists()
+
+    # 2. 开启注入 2:score，固定 run_id="run-1"
+    monkeypatch.setenv("HIRO_DMM_R2_FAULT_INJECT_DP", "2:score")
+    monkeypatch.setenv("HIRO_DMM_R2_FAULT_RUN_ID", "run-1")
+
+    class _Inner:
+        def begin(self, _ctx):
+            pass
+
+        def read(self, frame, _mem):
+            raw = getattr(frame, "raw", None) or {}
+            return SimpleNamespace(
+                remaining_turns=raw.get("remaining_turns"),
+                hp=raw.get("hp"),
+                score=raw.get("score"),
+            ), "inner"
+
+        def confidence(self):
+            return "sim"
+
+        def executed(self, _a, _r):
+            pass
+
+        def previews(self, _s):
+            return None
+
+        def end(self, _r):
+            pass
+
+    notes: list[str] = []
+    sess = SimpleNamespace(note=notes.append)
+    snaps = iter([
+        _snap(exam_id="r2:1", decision_point=1, snapshot_seq=1, state_seq=1, remaining_turns=12, hp=30, score=100),
+        _snap(exam_id="r2:1", decision_point=2, snapshot_seq=2, state_seq=2, remaining_turns=11, hp=28, score=200, stable=False),
+        _snap(exam_id="r2:1", decision_point=3, snapshot_seq=3, state_seq=3, remaining_turns=10, hp=28, score=300),
+        _snap(exam_id="r2:1", decision_point=4, snapshot_seq=4, state_seq=4, remaining_turns=9, hp=27, score=400),
+    ])
+
+    def _fetch(_dp):
+        return next(snaps)
+
+    def _vision(frame):
+        return dict(frame.raw)
+
+    obs1 = HifR2DirectObserver(session_key="pid=4242|dir=e:\\game\\gakumas", exam_id="r2:1", exam_label="r2", dual_compare=False)
+    wrap1 = DmmR2ExamStateSource(_Inner(), observer=obs1, fetch_snapshot=_fetch, vision_triple_reader=_vision)
+    wrap1.begin({"session": sess, "rec": None})
+    mem = SimpleNamespace(last_remaining=None)
+
+    # dp=1: 未到序号，正常直读
+    f1 = SimpleNamespace(raw={"remaining_turns": 12, "hp": 30, "score": 100})
+    wrap1.prepare_frame(f1)
+    st1, why1 = wrap1.read(f1, mem)
+    assert why1 == "dmm_r2_direct" and st1.score == 100
+
+    # dp=2: 不稳定快照不消耗注入
+    f2 = SimpleNamespace(raw={"remaining_turns": 11, "hp": 28, "score": 200})
+    wrap1.prepare_frame(f2)
+    wrap1.read(f2, mem)
+    assert wrap1.last_resolution.fallback_reason == "snapshot_unstable"
+    assert not is_r2_fault_consumed(run_id="run-1")
+
+    # dp=3: 健康帧，触发唯一一次注入，仅移除 score -> 整组回退 vision
+    f3 = SimpleNamespace(raw={"remaining_turns": 10, "hp": 28, "score": 300})
+    wrap1.prepare_frame(f3)
+    wrap1.read(f3, mem)
+    assert wrap1.last_resolution.source == "vision"
+    assert wrap1.last_resolution.fallback_reason == "missing_or_invalid_field:score"
+    assert is_r2_fault_consumed(run_id="run-1")
+
+    # dp=4: 下一健康帧切回直读
+    f4 = SimpleNamespace(raw={"remaining_turns": 9, "hp": 27, "score": 400})
+    wrap1.prepare_frame(f4)
+    st4, why4 = wrap1.read(f4, mem)
+    assert why4 == "dmm_r2_direct" and st4.score == 400
+
+    # 3. 同局再挑战（同 session 重建来源）-> 不得重复注入
+    snaps_retry = iter([_snap(exam_id="r2:1b", decision_point=1, snapshot_seq=10, state_seq=10, remaining_turns=12, hp=30, score=500)])
+    obs_retry = HifR2DirectObserver(session_key="pid=4242|dir=e:\\game\\gakumas", exam_id="r2:1b", exam_label="r2", dual_compare=False)
+    wrap_retry = DmmR2ExamStateSource(
+        _Inner(), observer=obs_retry, fetch_snapshot=lambda _dp: next(snaps_retry), vision_triple_reader=_vision
+    )
+    wrap_retry.begin({"session": sess, "rec": None})
+    fr = SimpleNamespace(raw={"remaining_turns": 12, "hp": 30, "score": 500})
+    wrap_retry.prepare_frame(fr)
+    str_, whyr = wrap_retry.read(fr, mem)
+    assert whyr == "dmm_r2_direct" and str_.score == 500
+
+    # 4. 模拟进程续跑（新 session、新来源实例、相同 run_id="run-1"）-> 不得重复注入
+    snaps_resume = iter([_snap(exam_id="r2:2", decision_point=1, snapshot_seq=20, state_seq=20, remaining_turns=8, hp=25, score=600)])
+    obs2 = HifR2DirectObserver(session_key="pid=4242|dir=e:\\game\\gakumas", exam_id="r2:2", exam_label="r2", dual_compare=False)
+    wrap2 = DmmR2ExamStateSource(
+        _Inner(), observer=obs2, fetch_snapshot=lambda _dp: next(snaps_resume), vision_triple_reader=_vision
+    )
+    wrap2.begin({"session": SimpleNamespace(note=notes.append), "rec": None})
+    fres = SimpleNamespace(raw={"remaining_turns": 8, "hp": 25, "score": 600})
+    wrap2.prepare_frame(fres)
+    stres, whyres = wrap2.read(fres, mem)
+    assert whyres == "dmm_r2_direct" and stres.score == 600
+
+    # 5. 独立新局（run_id="run-2"）-> 正常独立触发一次
+    monkeypatch.setenv("HIRO_DMM_R2_FAULT_RUN_ID", "run-2")
+    snaps_new = iter([
+        _snap(exam_id="r2:3", decision_point=1, snapshot_seq=30, state_seq=30, remaining_turns=12, hp=30, score=700),
+        _snap(exam_id="r2:3", decision_point=2, snapshot_seq=31, state_seq=31, remaining_turns=11, hp=29, score=800),
+    ])
+    obs3 = HifR2DirectObserver(session_key="pid=4242|dir=e:\\game\\gakumas", exam_id="r2:3", exam_label="r2", dual_compare=False)
+    wrap3 = DmmR2ExamStateSource(
+        _Inner(), observer=obs3, fetch_snapshot=lambda _dp: next(snaps_new), vision_triple_reader=_vision
+    )
+    wrap3.begin({"session": SimpleNamespace(note=notes.append), "rec": None})
+    fn1 = SimpleNamespace(raw={"remaining_turns": 12, "hp": 30, "score": 700})
+    wrap3.prepare_frame(fn1)
+    assert wrap3.read(fn1, mem)[1] == "dmm_r2_direct"
+    fn2 = SimpleNamespace(raw={"remaining_turns": 11, "hp": 29, "score": 800})
+    wrap3.prepare_frame(fn2)
+    wrap3.read(fn2, mem)
+    assert wrap3.last_resolution.source == "vision"
+    assert wrap3.last_resolution.fallback_reason == "missing_or_invalid_field:score"
+    assert is_r2_fault_consumed(run_id="run-2")
+

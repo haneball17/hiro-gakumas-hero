@@ -29,6 +29,10 @@ class _FakeRefillUI:
         confirm_never_closes: bool = False,
         merged_count_box: bool = False,
         raise_on_submit: Exception | None = None,
+        post_confirm_empty_frames: int = 0,
+        post_confirm_stays_confirm: bool = False,
+        post_confirm_always_empty: bool = False,
+        post_confirm_mode: str = "list",
     ):
         self.gap = gap
         self.max_stock = max_stock
@@ -38,12 +42,17 @@ class _FakeRefillUI:
         self.confirm_never_closes = confirm_never_closes
         self.merged_count_box = merged_count_box
         self.raise_on_submit = raise_on_submit
+        self.post_confirm_empty_frames = post_confirm_empty_frames
+        self.post_confirm_stays_confirm = post_confirm_stays_confirm
+        self.post_confirm_always_empty = post_confirm_always_empty
+        self.post_confirm_mode = post_confirm_mode
         self.stage = "shortfall"
         self.count = 1
         self.clicks: list[tuple[int, int]] = []
         self.submit_clicks = 0
         self.cancel_clicks = 0
         self.logs: list[str] = []
+        self._after_polls = 0
 
     def shoot(self):
         return None
@@ -66,7 +75,24 @@ class _FakeRefillUI:
             boxes.extend([_box("キャンセル", 200, 1080), _box("回復する", 500, 1080)])
             return boxes
         if self.stage == "after_confirm":
-            return [_box("閉じる", 360, 1100)]
+            self._after_polls += 1
+            if self.post_confirm_always_empty or self._after_polls <= self.post_confirm_empty_frames:
+                return []
+            if self.post_confirm_stays_confirm:
+                return [
+                    _box("APドリンクを消費して、APを回復しますか？", 360, 500),
+                    _box("使用数", 160, 900),
+                    _box(str(self.count), 450, 900),
+                    _box("回復する", 500, 1080),
+                ]
+            if self.post_confirm_mode == "toast":
+                return [
+                    _box("開始確認", 80, 50),
+                    _box("持ち物を使用しました", 360, 620),
+                    _box("H.I.F本戦へ", 360, 1100),
+                    _box("25→5", 360, 1140),
+                ]
+            return [_box("AP回復", 160, 200), _box("APドリンク", 200, 600), _box("閉じる", 360, 1100)]
         return []
 
     def click(self, x: int, y: int):
@@ -156,3 +182,27 @@ def test_refill_propagates_input_guard_error_without_retry():
     with pytest.raises(_Frozen, match="unknown input outcome"):
         ap_refill.refill(ui.shoot, ui.click, ui.ocr, extra_ap=0, sleep=sleep, clock=clock, log=ui.logs.append)
     assert ui.submit_clicks == 1
+
+
+def test_refill_empty_ocr_then_positive_evidence_succeeds():
+    ui = _FakeRefillUI(gap=15, post_confirm_empty_frames=1, post_confirm_mode="toast")
+    _, clock, sleep = _clock()
+    r = ap_refill.refill(ui.shoot, ui.click, ui.ocr, extra_ap=0, sleep=sleep, clock=clock, log=ui.logs.append)
+    assert r == {"ok": True, "drinks": 1, "shortfall": 15, "error": None}
+    assert ui.submit_clicks == 1 and ui.cancel_clicks == 0
+
+
+def test_refill_empty_ocr_then_still_on_confirm_does_not_report_ok():
+    ui = _FakeRefillUI(gap=15, post_confirm_empty_frames=1, post_confirm_stays_confirm=True)
+    _, clock, sleep = _clock()
+    r = ap_refill.refill(ui.shoot, ui.click, ui.ocr, extra_ap=0, sleep=sleep, clock=clock, log=ui.logs.append)
+    assert not r["ok"] and r["drinks"] == 0 and "禁止重复提交" in (r["error"] or "")
+    assert ui.submit_clicks == 1 and ui.cancel_clicks == 0
+
+
+def test_refill_continuous_empty_ocr_stops_safely():
+    ui = _FakeRefillUI(gap=15, post_confirm_always_empty=True)
+    _, clock, sleep = _clock()
+    r = ap_refill.refill(ui.shoot, ui.click, ui.ocr, extra_ap=0, sleep=sleep, clock=clock, log=ui.logs.append)
+    assert not r["ok"] and r["drinks"] == 0 and "禁止重复提交" in (r["error"] or "")
+    assert ui.submit_clicks == 1 and ui.cancel_clicks == 0

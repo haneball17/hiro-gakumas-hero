@@ -12,10 +12,17 @@
 
 from __future__ import annotations
 
+import json
+import logging
 import os
 import re
+import time
 from dataclasses import dataclass, field, replace
+from pathlib import Path
 from typing import Any, Callable
+
+logger = logging.getLogger(__name__)
+DEFAULT_FAULT_STATE_FILE = Path.home() / ".hiro" / "dmm-r2-fault-state.json"
 
 R2_FIELDS = ("remaining_turns", "hp", "score")
 TRUSTED_R2_SOURCE_KINDS = frozenset({"runtime_model", "committed_state"})
@@ -74,6 +81,82 @@ def parse_r2_fault_inject(env: dict[str, str] | None = None) -> tuple[int, str] 
     return dp, target_field
 
 
+def r2_fault_run_id(env: dict[str, str] | None = None) -> str | None:
+    """获取整局 R2 故障注入验收身份 HIRO_DMM_R2_FAULT_RUN_ID；未设置返回 None。"""
+    src = os.environ if env is None else env
+    raw = (src.get("HIRO_DMM_R2_FAULT_RUN_ID") or "").strip()
+    return raw or None
+
+
+def r2_fault_state_path(env: dict[str, str] | None = None) -> Path:
+    """获取 R2 单次注入持久化状态文件路径。"""
+    src = os.environ if env is None else env
+    raw = (src.get("HIRO_DMM_R2_FAULT_STATE_FILE") or "").strip()
+    return Path(raw) if raw else DEFAULT_FAULT_STATE_FILE
+
+
+def is_r2_fault_consumed(
+    *,
+    run_id: str | None = None,
+    session: Any = None,
+    env: dict[str, str] | None = None,
+) -> bool:
+    """检查当前验收局（或当前 session）是否已消耗过一次受控 R2 故障注入。"""
+    if session is not None and getattr(session, "_r2_fault_injected_done", False):
+        return True
+    rid = run_id if run_id is not None else r2_fault_run_id(env)
+    if not rid:
+        return False
+    path = r2_fault_state_path(env)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, OSError, json.JSONDecodeError):
+        return False
+    runs = data.get("runs") if isinstance(data, dict) else None
+    return isinstance(runs, dict) and rid in runs
+
+
+def mark_r2_fault_consumed(
+    *,
+    run_id: str | None = None,
+    session: Any = None,
+    decision_point: int,
+    field_name: str,
+    snapshot_seq: int | None = None,
+    env: dict[str, str] | None = None,
+) -> None:
+    """记录当前验收局（及 session）已消耗本局唯一的 R2 故障注入。"""
+    if session is not None:
+        try:
+            session._r2_fault_injected_done = True
+        except Exception:  # noqa: BLE001
+            pass
+    rid = run_id if run_id is not None else r2_fault_run_id(env)
+    if not rid:
+        return
+    path = r2_fault_state_path(env)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            data = {}
+    except (FileNotFoundError, OSError, json.JSONDecodeError):
+        data = {}
+    runs = data.get("runs")
+    if not isinstance(runs, dict):
+        runs = {}
+    runs[rid] = {
+        "decision_point": decision_point,
+        "field": field_name,
+        "snapshot_seq": snapshot_seq,
+        "at": time.time(),
+    }
+    data["runs"] = runs
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(f".tmp-{os.getpid()}")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, path)
+
+
 def maybe_inject_r2_fault(
     snap: DirectExamSnapshot | None,
     *,
@@ -81,18 +164,38 @@ def maybe_inject_r2_fault(
     already_injected: bool,
     env: dict[str, str] | None = None,
     eligible: bool = True,
+    run_id: str | None = None,
+    session: Any = None,
 ) -> tuple[DirectExamSnapshot | None, bool]:
-    """按 HIRO_DMM_R2_FAULT_INJECT_DP 在首个健康决策点单次移除一个字段，保留同会话截图与输入能力。"""
-    if snap is None or already_injected:
-        return snap, already_injected
+    """按 HIRO_DMM_R2_FAULT_INJECT_DP 在首个健康决策点单次移除一个字段，整局只触发一次。"""
     spec = parse_r2_fault_inject(env)
     if spec is None:
+        return snap, already_injected
+    rid = run_id if run_id is not None else r2_fault_run_id(env)
+    if already_injected or is_r2_fault_consumed(run_id=rid, session=session, env=env):
+        return snap, True
+    if snap is None:
         return snap, False
     if not eligible:
         return snap, False
     target_dp, target_field = spec
     if decision_point < target_dp:
         return snap, False
+    mark_r2_fault_consumed(
+        run_id=rid,
+        session=session,
+        decision_point=decision_point,
+        field_name=target_field,
+        snapshot_seq=snap.snapshot_seq,
+        env=env,
+    )
+    logger.info(
+        "R2 受控单次故障注入已触发：run_id=%s, dp=%d, field=%s, snapshot_seq=%s",
+        rid or "<session>",
+        decision_point,
+        target_field,
+        snap.snapshot_seq,
+    )
     return replace(snap, **{target_field: None}), True
 
 
@@ -763,7 +866,8 @@ class DmmR2ExamStateSource:
         self._fetch_snapshot = fetch_snapshot
         self._vision_triple_reader = vision_triple_reader
         self._decision_point = 0
-        self._fault_injected = False
+        self._fault_run_id: str | None = r2_fault_run_id()
+        self._fault_injected = is_r2_fault_consumed(run_id=self._fault_run_id)
         self.last_resolution: R2Resolution | None = None
         self._rec: Any = None
         self._session: Any = None
@@ -772,7 +876,9 @@ class DmmR2ExamStateSource:
         ctx = context or {}
         self._rec = ctx.get("rec")
         self._session = ctx.get("session")
-        self._fault_injected = False
+        self._decision_point = 0
+        self._fault_run_id = r2_fault_run_id()
+        self._fault_injected = is_r2_fault_consumed(run_id=self._fault_run_id, session=self._session)
         self.inner.begin(context)
 
     def prepare_frame(self, frame: Any) -> Any:
@@ -783,12 +889,17 @@ class DmmR2ExamStateSource:
         dp = self._decision_point + 1
         raw_snap = self._fetch_snapshot(dp)
         _, raw_reason = self.observer.can_use_direct(decision_point=dp, direct_snapshot=raw_snap)
+        was_injected = self._fault_injected
         snap, self._fault_injected = maybe_inject_r2_fault(
             raw_snap,
             decision_point=dp,
             already_injected=self._fault_injected,
             eligible=(raw_reason is None),
+            run_id=self._fault_run_id,
+            session=self._session,
         )
+        if not was_injected and self._fault_injected and self._session is not None and hasattr(self._session, "note"):
+            self._session.note(f"R2 受控单次故障注入触发（dp={dp}，run_id={self._fault_run_id or 'session'}）")
         direct_res, _ = self.observer.try_direct_only(decision_point=dp, direct_snapshot=snap)
         prepared = {
             "observer": self.observer,
@@ -820,12 +931,17 @@ class DmmR2ExamStateSource:
             dp = self._decision_point
             raw_snap = self._fetch_snapshot(dp)
             _, raw_reason = self.observer.can_use_direct(decision_point=dp, direct_snapshot=raw_snap)
+            was_injected = self._fault_injected
             snap, self._fault_injected = maybe_inject_r2_fault(
                 raw_snap,
                 decision_point=dp,
                 already_injected=self._fault_injected,
                 eligible=(raw_reason is None),
+                run_id=self._fault_run_id,
+                session=self._session,
             )
+            if not was_injected and self._fault_injected and self._session is not None and hasattr(self._session, "note"):
+                self._session.note(f"R2 受控单次故障注入触发（dp={dp}，run_id={self._fault_run_id or 'session'}）")
             # 1. 非双路对照模式下，先校验直接快照；通过则直接采用，不运行三项视觉回退
             direct_res, _ = self.observer.try_direct_only(decision_point=dp, direct_snapshot=snap)
 

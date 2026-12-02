@@ -74,6 +74,53 @@ def use_count(texts) -> int | None:
     return None
 
 
+def _confirm_after_ap(texts) -> int | None:
+    """确认框「AP X → Y」里的补药后 AP（Y）；读不到返回 None。"""
+    row = _lowest(texts, "AP", exact=True)
+    if row is None:
+        return None
+    nums = [(x, int(t)) for t, x, y in texts if t.isdigit() and abs(y - row[1]) <= 15 and x > row[0]]
+    if nums:
+        return max(nums)[1]
+    row_texts = [t for t, _, y in texts if abs(y - row[1]) <= 15]
+    for rt in row_texts:
+        if m := re.search(r"(?:→|->)\s*(\d+)\s*$", rt):
+            return int(m.group(1))
+    return None
+
+
+def _post_refill_evidence(texts, *, expected_ap: int | None = None) -> str | None:
+    """确认框提交后的正向可见证据；OCR 读空或确认框仍在时一律返回 None。"""
+    if not texts:
+        return None
+    joined = [s for s, _, _ in texts]
+    if any("APドリンクを消費" in s for s in joined):
+        return None
+    if any(JEWEL in s or "ジユエル" in s for s in joined):
+        return None
+
+    # 1. 道具消耗完成提示（实机 frames/00005.jpg：「持ち物を使用しました」）
+    if any(k in s for s in joined for k in ("持ち物を使用", "APを回復しました", "回復しました")):
+        return "toast_used"
+
+    # 2. 回到 AP回復 列表且确认框已关
+    if any(s == "閉じる" or "閉じる" in s for s in joined) and any("AP回復" in s or "APドリンク" in s for s in joined):
+        return "ap_list"
+
+    # 3. 回到开局/开始确认页且无 AP不足
+    if not any("AP不足" in s or "不足しています" in s for s in joined) and any(
+        k in s for s in joined for k in ("開始確認", "本戦", "選抜試験", "プロデュース開始", "育成情報", "次へ")
+    ):
+        if expected_ap is not None:
+            for s in joined:
+                if m := re.search(r"(\d+)\s*(?:→|->)\s*\d+", s):
+                    if int(m.group(1)) < expected_ap:
+                        return None
+        return "returned_page"
+
+    return None
+
+
 HIF_BUTTON_TEXT = {"main": "本戦", "qualify": "選抜試験"}
 HIF_BUTTON_Y = (800, 1000)  # H.I.F 页两个大按钮的文字行（720×1280：選抜試験 / 本戦 y≈890）
 OPEN_TIMEOUT = 8.0
@@ -187,20 +234,30 @@ def refill(shoot: Callable, click: Callable[[int, int], None], ocr: Callable, *,
         return fail("确认框读不到「使用数」，拒绝提交", t)
     if n != need or n < 1 or n > max_drinks:
         return fail(f"使用数读到 {n}，与预期 {need} 瓶不符（可能受库存或上限 {max_drinks} 限制）", t)
+    expected_ap = _confirm_after_ap(t)
     btn = _lowest(t, "回復する", min_y=1000)
     if btn is None:
         return fail("确认框没有「回復する」", t)
     click(*btn)  # 只提交一次；若抛出输入冻结等异常直接向上传播，不重试
 
-    # 4. 等待确认框消失；超时结果不明则安全停止，禁止重复提交或瞎点
-    t = wait_for(lambda t: not any("APドリンクを消費" in s for s, _, _ in t))
+    # 4. 等待正向可见证据（消耗完成提示 / 回到列表 / 回到开局页）；OCR 读空或无证据一律不判成功，禁止重复提交
+    evidence = [None]
+
+    def _confirmed(ts):
+        ev = _post_refill_evidence(ts, expected_ap=expected_ap)
+        if ev is None:
+            return False
+        evidence[0] = ev
+        return True
+
+    t = wait_for(_confirmed)
     if t is None:
-        out["error"] = "点击「回復する」后确认框未消失（结果不明），安全停止，禁止重复提交"
+        out["error"] = "点击「回復する」后未观测到可确认的补药结果（结果不明），安全停止，禁止重复提交"
         log(f"AP 补充不确定：{out['error']}")
         return out
     if close := _lowest(t, "閉じる"):
         click(*close)
     out["drinks"] = n
     out["ok"] = True
-    log(f"AP 补充：缺 {gap}（预留 {extra_ap}，预期 {need} 瓶），实测使用数 {n} 瓶")
+    log(f"AP 补充：缺 {gap}（预留 {extra_ap}，预期 {need} 瓶），实测使用数 {n} 瓶（证据 {evidence[0]}）")
     return out

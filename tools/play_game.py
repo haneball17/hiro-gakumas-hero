@@ -292,6 +292,11 @@ def _main(argv: list[str]) -> int:
     # 设备操作前：外部暂停旗标在就等。也放子进程里：导入 hiro 包会连带 cv2 / kotonebot，Windows 上包装进程因此常驻约 500 MB（第二十局）
     import os  # noqa: F401
 
+    if (os.environ.get("HIRO_DMM_R2_FAULT_INJECT_DP") or "").strip() and not (
+        os.environ.get("HIRO_DMM_R2_FAULT_RUN_ID") or ""
+    ).strip():
+        os.environ["HIRO_DMM_R2_FAULT_RUN_ID"] = f"play-{args.tag or 'run'}-{datetime.now():%Y%m%d-%H%M%S}-{os.getpid()}"
+
     subprocess.call([PY, "-c", "from hiro.loop import pause_flag; pause_flag.wait_until_recording()"], cwd=ROOT,
                     env=child_env())  # fmt: skip
     if not args.no_settings_check:

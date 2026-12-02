@@ -17,7 +17,9 @@
 
 import logging
 import time
+import unicodedata
 from collections.abc import Callable
+from difflib import SequenceMatcher
 
 from hiro.contracts import Action, ActionKind, ExecutionResult
 from hiro.devices.active import device
@@ -301,7 +303,73 @@ def occupied(img: np.ndarray, slots: list[dict] | None = None) -> int:
     return sum(not slot_empty(img, bar_center(i, slots)) for i in range(len(BAR_X)))
 
 
-def discard_owned(r: Run, slot: int, slots: list[dict] | None = None) -> str | None:
+def _wait_text_settled(
+    r: Run,
+    needles,
+    *,
+    region=None,
+    timeout: float = 2.5,
+    max_delta: int = 6,
+) -> tuple[tuple[int, int] | None, np.ndarray, list]:
+    """轮询 OCR，直到目标文字在连续两帧出现且中心坐标位移 <= max_delta，返回 (pos, img, boxes)。"""
+    t0 = r.clock()
+    prev_pos: tuple[int, int] | None = None
+    last_img = r.shoot()
+    last_boxes: list = []
+    while True:
+        boxes = r.ocr(last_img)
+        last_boxes = boxes
+        pos = find_text(boxes, needles, region=region)
+        if pos is not None and prev_pos is not None:
+            if abs(pos[0] - prev_pos[0]) <= max_delta and abs(pos[1] - prev_pos[1]) <= max_delta:
+                r.waited += r.clock() - t0
+                return pos, last_img, boxes
+        prev_pos = pos
+        if r.clock() - t0 >= timeout:
+            r.waited += r.clock() - t0
+            return None, last_img, last_boxes
+        r.sleep(0.15)
+        last_img = r.shoot()
+
+
+def _norm_drink_name(s: str) -> str:
+    s = unicodedata.normalize("NFKC", s or "")
+    for ch in (" ", "\u3000", "・", "･", "「", "」", "『", "』"):
+        s = s.replace(ch, "")
+    return s.lower()
+
+
+def _detail_name_matches(boxes: list, detail_y: int, expected_name: str) -> bool:
+    """核对「Pドリンク詳細」弹窗内的饮料名是否与 expected_name 一致；弹窗内读不到候选标题文字时不误拦。"""
+    exp = _norm_drink_name(expected_name)
+    if not exp:
+        return True
+    candidates = []
+    for text, _, (x1, y1, x2, y2) in boxes:
+        cx, cy = (x1 + x2) // 2, (y1 + y2) // 2
+        if not (detail_y + 15 <= cy <= detail_y + 180 and x1 < 540):
+            continue
+        nt = _norm_drink_name(text)
+        if not nt or any(k in nt for k in ("ドリンク詳細", "捨てる", "キャンセル", "使う")):
+            continue
+        candidates.append(nt)
+    if not candidates:
+        return True
+    for nt in candidates:
+        if exp in nt or nt in exp:
+            return True
+        if SequenceMatcher(None, exp, nt).ratio() >= 0.6:
+            return True
+    return False
+
+
+def discard_owned(
+    r: Run,
+    slot: int,
+    slots: list[dict] | None = None,
+    *,
+    expected_name: str | None = None,
+) -> str | None:
     """点饮料栏第 slot 格 →「Pドリンク詳細」→「捨てる」→「廃棄確認」点「はい」→ 非空格数减 1。返回错误说明，成功 None。
 
     游戏丢掉一瓶后会把剩下的往左挤，空出来的是最右边那格，不是被丢的那格（q8-r1 calib 20261101-050220：丢第 1 格，
@@ -327,10 +395,29 @@ def discard_owned(r: Run, slot: int, slots: list[dict] | None = None) -> str | N
             pos, img = r.until_text(DISCARD_TEXT + DETAIL_TITLE, DETAIL_TIMEOUT)
         except Exception as e:  # noqa: BLE001
             logger.warning("真实鼠标点击失败：%r", e)
-    r.snap(img, "drink-detail")
     if pos is None:
+        r.snap(img, "drink-detail")
         return f"点饮料栏第 {slot} 格后 {DETAIL_TIMEOUT:.0f}s 内没出现「Pドリンク詳細」"
-    discard_at = find_text(r.ocr(img), DISCARD_TEXT) or DISCARD_TAP
+
+    # 详情框从底部滑入，等连续两帧位置稳定后再存帧和取按钮坐标（防止点到动画中途坐标）
+    settled_pos, settled_img, boxes = _wait_text_settled(r, DETAIL_TITLE, timeout=2.5)
+    if settled_pos is not None:
+        img = settled_img
+        detail_pos = settled_pos
+    else:
+        boxes = r.ocr(img)
+        detail_pos = find_text(boxes, DETAIL_TITLE) or pos
+    r.snap(img, "drink-detail")
+
+    if expected_name and not _detail_name_matches(boxes, detail_pos[1], expected_name):
+        if cancel := find_text(boxes, CANCEL_TEXT, region=DIALOG_BUTTONS) or find_text(boxes, CANCEL_TEXT):
+            r.tap(cancel)
+        return f"「Pドリンク詳細」显示的饮料与指定丢弃的「{expected_name}」不符，已取消"
+
+    discard_at = find_text(boxes, DISCARD_TEXT)
+    if discard_at is None:
+        # 若稳定帧中 OCR 偶发漏掉「捨てる」，按稳定后的「Pドリンク詳細」标题 y 相对偏移兜底
+        discard_at = (DISCARD_TAP[0], detail_pos[1] + 77)
 
     def confirm_up(im):
         b = r.ocr(im)
@@ -344,7 +431,13 @@ def discard_owned(r: Run, slot: int, slots: list[dict] | None = None) -> str | N
     if not ok:
         return f"点「捨てる」后 {STEP_TIMEOUT:.0f}s 没出「廃棄確認」（真实鼠标也试过：{r.real_taps > 0}）"
     b = r.ocr(img)
-    if (yes := find_text(b, CONFIRM_TEXTS, region=DIALOG_BUTTONS)) is not None:
+    yes = find_text(b, CONFIRM_TEXTS, region=DIALOG_BUTTONS)
+    if yes is not None:
+        settled_yes, settled_confirm_img, settled_b = _wait_text_settled(
+            r, CONFIRM_TEXTS, region=DIALOG_BUTTONS, timeout=2.0
+        )
+        if settled_yes is not None:
+            yes, img, b = settled_yes, settled_confirm_img, settled_b
         r.snap(img, "discard-confirm")
 
         def closed(im):
@@ -355,18 +448,25 @@ def discard_owned(r: Run, slot: int, slots: list[dict] | None = None) -> str | N
             return f"点「廃棄確認」的「はい」后 {STEP_TIMEOUT:.0f}s 弹窗没关"
 
     confirmed = [yes is not None]
+    gone_since = [r.clock() if confirmed[0] else None]
 
     def settled(im):
         b = r.ocr(im)
         dialogs_gone = find_text(b, DETAIL_TITLE + CONFIRM_TITLE) is None
-        # 点过「廃棄確認」的「はい」且弹窗都关了就算丢掉：空格的杯子轮廓叠在彩色背景上时饱和度判成「有饮料」
-        # （main13 第 7 天：已剩 3 瓶，occupied 仍读 4，误判失败停机；calib 20261102-032839-饮料替换/04）
-        if dialogs_gone and (confirmed[0] or occupied(im, slots) == before - 1):
-            return True
+        if dialogs_gone:
+            if occupied(im, slots) < before:
+                return True
+            if confirmed[0]:
+                if gone_since[0] is None:
+                    gone_since[0] = r.clock()
+                # 给底栏留短暂刷新窗口（1.2s），若因彩色背景饱和度误判（main13 第 7 天），且已点过「はい」弹窗全关则放行
+                if r.clock() - gone_since[0] >= 1.2:
+                    return True
         if btn := find_text(b, CONFIRM_TEXTS, region=DIALOG_BUTTONS):
             r.snap(im, "discard-confirm")
             r.tap(btn)
             confirmed[0] = True
+            gone_since[0] = None
         return False
 
     ok, img = r.until(settled, DISCARD_TIMEOUT)
@@ -383,6 +483,7 @@ def swap_receive(
     discard: int,
     *,
     slots: list[dict] | None = None,
+    expected_name: str | None = None,
     action: Action | None = None,
     shoot: Callable[[], np.ndarray] | None = None,
     click: Callable[[int, int], None] | None = None,
@@ -401,7 +502,7 @@ def swap_receive(
     r.snap(r.shoot(), "open")
     if not 0 <= pick < len(OFFER_CENTERS):
         return r.result(False, f"没有第 {pick} 个候选饮料")
-    if err := discard_owned(r, discard, slots):
+    if err := discard_owned(r, discard, slots, expected_name=expected_name):
         return r.result(False, err)
     img = r.shoot()
     base_val = button_sv(img, RECEIVE_BTN)[1]
@@ -485,7 +586,7 @@ def discard_then_receive(
                 "drink_id": h.get("drink_id"),
             }
     logger.info("饮料替换：丢底栏第 %d 瓶「%s」，收第 %d 个候选", held_index, entry.get("name"), pick_slot)
-    return swap_receive(pick_slot, held_index, slots=slots, action=act, shoot=shoot, click=click, clock=clock, sleep=sleep,
+    return swap_receive(pick_slot, held_index, slots=slots, expected_name=entry.get("name"), action=act, shoot=shoot, click=click, clock=clock, sleep=sleep,
                         ocr=ocr, calib=calib)  # fmt: skip
 
 

@@ -100,6 +100,7 @@ class ScreenExamStateSource:
         self._r2_observer: Any = None
         self._r2_provider: Any = None
         self._r2_decision_point: int = 0
+        self._r2_fault_run_id: str | None = None
         self._r2_fault_injected: bool = False
         self.r2_stats: Any = None
         self.last_r2_resolution: Any = None
@@ -182,17 +183,24 @@ class ScreenExamStateSource:
             decision_point=decision_point,
             direct_snapshot=snap,
         )
+        was_injected = self._r2_fault_injected
         snap, self._r2_fault_injected = maybe_inject_r2_fault(
             snap,
             decision_point=decision_point,
             already_injected=self._r2_fault_injected,
             eligible=(raw_reason is None),
+            run_id=self._r2_fault_run_id,
+            session=self.session,
         )
+        if not was_injected and self._r2_fault_injected and self.session is not None and hasattr(self.session, "note"):
+            self.session.note(
+                f"R2 受控单次故障注入触发（dp={decision_point}，run_id={self._r2_fault_run_id or 'session'}）"
+            )
         return snap
 
     def begin(self, context: dict[str, Any]) -> None:
         """context：profile（IdolProfile）/ target_score / session（hiro.loop.session.Session，可选）/ exam。"""
-        from hiro.devices.exam_direct import HifR2DirectObserver, R2SourceStats, is_hif_r2
+        from hiro.devices.exam_direct import HifR2DirectObserver, R2SourceStats, is_hif_r2, is_r2_fault_consumed, r2_fault_run_id
 
         ctx = context or {}
         self.profile = ctx.get("profile")
@@ -202,7 +210,8 @@ class ScreenExamStateSource:
         self._r2_observer = None
         self._r2_provider = None
         self._r2_decision_point = 0
-        self._r2_fault_injected = False
+        self._r2_fault_run_id = r2_fault_run_id()
+        self._r2_fault_injected = is_r2_fault_consumed(run_id=self._r2_fault_run_id, session=self.session)
         self.r2_stats = R2SourceStats()
         self.last_r2_resolution = None
 
