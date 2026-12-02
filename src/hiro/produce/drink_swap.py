@@ -449,6 +449,7 @@ def discard_owned(
     if not ok:
         return f"点「捨てる」后 {STEP_TIMEOUT:.0f}s 没出「廃棄確認」（真实鼠标也试过：{r.real_taps > 0}）"
     b = r.ocr(img)
+    state = {"confirm_sent": False, "confirm_still_visible": False}
     yes = find_text(b, CONFIRM_TEXTS, region=DIALOG_BUTTONS)
     if yes is not None:
         settled_yes, settled_confirm_img, settled_b = _wait_text_settled(
@@ -457,42 +458,36 @@ def discard_owned(
         if settled_yes is not None:
             yes, img, b = settled_yes, settled_confirm_img, settled_b
         r.snap(img, "discard-confirm")
-
-        def closed(im):
-            return find_text(r.ocr(im), DETAIL_TITLE + CONFIRM_TITLE) is None
-
-        ok, img = r.tap_confirmed(yes, closed, STEP_TIMEOUT, what="はい")
-        if not ok:
-            return f"点「廃棄確認」的「はい」后 {STEP_TIMEOUT:.0f}s 弹窗没关"
-
-    confirmed = [yes is not None]
-    gone_since = [r.clock() if confirmed[0] else None]
+        r.tap(yes)
+        state["confirm_sent"] = True
 
     def settled(im):
-        b = r.ocr(im)
-        dialogs_gone = find_text(b, DETAIL_TITLE + CONFIRM_TITLE) is None
-        if dialogs_gone:
+        b_now = r.ocr(im)
+        has_dialog = (
+            find_text(b_now, DETAIL_TITLE + CONFIRM_TITLE) is not None
+            or find_text(b_now, CONFIRM_TEXTS, region=DIALOG_BUTTONS) is not None
+        )
+        if not has_dialog:
             if occupied(im, slots) < before:
                 return True
-            if confirmed[0]:
-                if gone_since[0] is None:
-                    gone_since[0] = r.clock()
-                # 给底栏留短暂刷新窗口（1.2s），若因彩色背景饱和度误判（main13 第 7 天），且已点过「はい」弹窗全关则放行
-                if r.clock() - gone_since[0] >= 1.2:
-                    return True
-        if btn := find_text(b, CONFIRM_TEXTS, region=DIALOG_BUTTONS):
-            r.snap(im, "discard-confirm")
-            r.tap(btn)
-            confirmed[0] = True
-            gone_since[0] = None
+            return False
+        state["confirm_still_visible"] = True
+        if not state["confirm_sent"]:
+            if btn := find_text(b_now, CONFIRM_TEXTS, region=DIALOG_BUTTONS):
+                r.snap(im, "discard-confirm")
+                r.tap(btn)
+                state["confirm_sent"] = True
         return False
 
     ok, img = r.until(settled, DISCARD_TIMEOUT)
     r.snap(img, "after-discard")
+    if ok:
+        return None
+    if state["confirm_still_visible"]:
+        return f"点「廃棄確認」的「はい」后 {DISCARD_TIMEOUT:.0f}s 弹窗没关（结果不明，禁止重复提交）"
     return (
-        None
-        if ok
-        else f"点「捨てる」后 {DISCARD_TIMEOUT:.0f}s 内饮料没少一瓶（之前 {before} 瓶，现在 {occupied(img, slots)} 瓶）"
+        f"点「捨てる」后 {DISCARD_TIMEOUT:.0f}s 内饮料没少一瓶（之前 {before} 瓶，现在 {occupied(img, slots)} 瓶；"
+        "结果不明，禁止重复提交）"
     )
 
 

@@ -41,16 +41,25 @@ class _FakeDrinkSwapUI:
         *,
         detail_name: str = "アイスコーヒー",
         confirm_never_closes: bool = False,
+        confirm_empty_polls_after_yes: int = 0,
+        confirm_delayed_success_polls: int = 0,
+        confirm_always_empty_after_yes: bool = False,
         raise_on_discard: Exception | None = None,
+        raise_on_yes: Exception | None = None,
     ):
         self.detail_name = detail_name
         self.confirm_never_closes = confirm_never_closes
+        self.confirm_empty_polls_after_yes = confirm_empty_polls_after_yes
+        self.confirm_delayed_success_polls = confirm_delayed_success_polls
+        self.confirm_always_empty_after_yes = confirm_always_empty_after_yes
         self.raise_on_discard = raise_on_discard
+        self.raise_on_yes = raise_on_yes
         self.stage = "select"
         self.occupied_slots = 4
         self.receive_lit = False
         self.detail_poll = 0
         self.confirm_poll = 0
+        self.post_yes_poll = 0
         self.clicks: list[tuple[int, int]] = []
         self.discard_clicks = 0
         self.yes_clicks = 0
@@ -82,6 +91,24 @@ class _FakeDrinkSwapUI:
                 _box("いいえ", 238, 1161 + dy, w=120),
                 _box("はい", 521, 1161 + dy, w=120),
             ]
+        if self.stage == "confirm_after_yes":
+            self.post_yes_poll += 1
+            if self.confirm_always_empty_after_yes:
+                return []
+            if self.post_yes_poll <= self.confirm_empty_polls_after_yes:
+                return []
+            return [
+                _box("廃棄確認", 164, 860, w=160),
+                _box("いいえ", 238, 1161, w=120),
+                _box("はい", 521, 1161, w=120),
+            ]
+        if self.stage == "delayed_success":
+            self.post_yes_poll += 1
+            if self.post_yes_poll <= self.confirm_delayed_success_polls:
+                return []
+            self.occupied_slots = 3
+            self.stage = "select"
+            return []
         return []
 
     def click(self, x: int, y: int) -> None:
@@ -108,10 +135,16 @@ class _FakeDrinkSwapUI:
                 self.confirm_poll = 0
             elif abs(x - 238) <= 80 and abs(y - 1160) <= 30:
                 self.stage = "select"
-        elif self.stage == "confirm":
+        elif self.stage in ("confirm", "confirm_after_yes"):
             if abs(x - 521) <= 60 and abs(y - 1161) <= 25:
                 self.yes_clicks += 1
-                if not self.confirm_never_closes:
+                if self.raise_on_yes is not None:
+                    raise self.raise_on_yes
+                if self.confirm_always_empty_after_yes or self.confirm_empty_polls_after_yes > 0:
+                    self.stage = "confirm_after_yes"
+                elif self.confirm_delayed_success_polls > 0:
+                    self.stage = "delayed_success"
+                elif not self.confirm_never_closes:
                     self.occupied_slots = 3
                     self.stage = "select"
 
@@ -213,6 +246,106 @@ def test_swap_propagates_input_frozen_and_device_gone_without_retry(exc: Excepti
             calib=False,
         )
     assert ui.discard_clicks == 1
+
+
+@pytest.mark.parametrize("exc", [InputFrozenError("frozen"), DeviceGone("gone")])
+def test_swap_propagates_input_frozen_and_device_gone_on_confirm_yes_without_retry(exc: Exception) -> None:
+    ui = _FakeDrinkSwapUI(detail_name="アイスコーヒー", raise_on_yes=exc)
+    clock, sleep = _clock()
+    held = [
+        {"index": i, "drink_id": f"d{i}", "name": "アイスコーヒー" if i == 3 else f"drink{i}", "center": [drink_swap.BAR_X[i], 1213]}
+        for i in range(4)
+    ]
+    with pytest.raises(type(exc)):
+        drink_swap.discard_then_receive(
+            3,
+            2,
+            held=held,
+            shoot=ui.shoot,
+            click=ui.click,
+            clock=clock,
+            sleep=sleep,
+            ocr=ui.ocr,
+            calib=False,
+        )
+    assert ui.discard_clicks == 1
+    assert ui.yes_clicks == 1
+
+
+def test_swap_never_resubmits_when_ocr_misses_then_confirm_still_visible() -> None:
+    ui = _FakeDrinkSwapUI(detail_name="アイスコーヒー", confirm_empty_polls_after_yes=2)
+    clock, sleep = _clock()
+    held = [
+        {"index": i, "drink_id": f"d{i}", "name": "アイスコーヒー" if i == 3 else f"drink{i}", "center": [drink_swap.BAR_X[i], 1213]}
+        for i in range(4)
+    ]
+    res = drink_swap.discard_then_receive(
+        3,
+        2,
+        held=held,
+        shoot=ui.shoot,
+        click=ui.click,
+        clock=clock,
+        sleep=sleep,
+        ocr=ui.ocr,
+        calib=False,
+    )
+    assert res.ok is False
+    assert "禁止重复提交" in (res.error or "")
+    assert ui.discard_clicks == 1
+    assert ui.yes_clicks == 1
+    assert ui.occupied_slots == 4
+    assert ui.stage == "confirm_after_yes"
+
+
+def test_swap_succeeds_after_delayed_ocr_and_slot_reduction() -> None:
+    ui = _FakeDrinkSwapUI(detail_name="アイスコーヒー", confirm_delayed_success_polls=2)
+    clock, sleep = _clock()
+    held = [
+        {"index": i, "drink_id": f"d{i}", "name": "アイスコーヒー" if i == 3 else f"drink{i}", "center": [drink_swap.BAR_X[i], 1213]}
+        for i in range(4)
+    ]
+    res = drink_swap.discard_then_receive(
+        3,
+        2,
+        held=held,
+        shoot=ui.shoot,
+        click=ui.click,
+        clock=clock,
+        sleep=sleep,
+        ocr=ui.ocr,
+        calib=False,
+    )
+    assert res.ok is True
+    assert ui.discard_clicks == 1
+    assert ui.yes_clicks == 1
+    assert ui.occupied_slots == 3
+    assert ui.stage == "done"
+
+
+def test_swap_stops_safely_when_post_yes_ocr_always_empty_and_slots_unchanged() -> None:
+    ui = _FakeDrinkSwapUI(detail_name="アイスコーヒー", confirm_always_empty_after_yes=True)
+    clock, sleep = _clock()
+    held = [
+        {"index": i, "drink_id": f"d{i}", "name": "アイスコーヒー" if i == 3 else f"drink{i}", "center": [drink_swap.BAR_X[i], 1213]}
+        for i in range(4)
+    ]
+    res = drink_swap.discard_then_receive(
+        3,
+        2,
+        held=held,
+        shoot=ui.shoot,
+        click=ui.click,
+        clock=clock,
+        sleep=sleep,
+        ocr=ui.ocr,
+        calib=False,
+    )
+    assert res.ok is False
+    assert "禁止重复提交" in (res.error or "")
+    assert ui.discard_clicks == 1
+    assert ui.yes_clicks == 1
+    assert ui.occupied_slots == 4
 
 
 def _paint_checkbox(img: np.ndarray, y: int, on: bool) -> None:

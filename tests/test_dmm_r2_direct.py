@@ -1264,3 +1264,68 @@ def test_r2_fault_inject_once_per_run_across_retry_and_resume(monkeypatch, tmp_p
     assert wrap3.last_resolution.fallback_reason == "missing_or_invalid_field:score"
     assert is_r2_fault_consumed(run_id="run-2")
 
+
+def test_run_hif_persists_and_resumes_r2_fault_run_id_without_manual_env(monkeypatch, tmp_path) -> None:
+    """T4：正常 new/resume 入口持久化并续用同一局 R2 注入身份，独立进程续跑（不设 HIRO_DMM_R2_FAULT_RUN_ID）不重复注入。"""
+    import json
+    from hiro.devices.exam_direct import maybe_inject_r2_fault
+    from hiro.run_hif import find_prev_run_meta, resolve_r2_fault_run_id, resume_trace_name
+
+    state_file = tmp_path / "r2-fault-state.json"
+    traces_root = tmp_path / "traces"
+    monkeypatch.setenv("HIRO_DMM_R2_FAULT_STATE_FILE", str(state_file))
+
+    # 1. 未开启注入时返回 None，不生成身份
+    monkeypatch.delenv("HIRO_DMM_R2_FAULT_INJECT_DP", raising=False)
+    monkeypatch.delenv("HIRO_DMM_R2_FAULT_RUN_ID", raising=False)
+    assert resolve_r2_fault_run_id("new", "main", "maindmm-1") is None
+
+    # 2. 正常 new 入口未手动指定 HIRO_DMM_R2_FAULT_RUN_ID 时，自动生成并写入 run.json
+    monkeypatch.setenv("HIRO_DMM_R2_FAULT_INJECT_DP", "2:score")
+    rid_new = resolve_r2_fault_run_id("new", "main", "maindmm-1")
+    assert rid_new == "trace-maindmm-1"
+    (traces_root / "maindmm-1").mkdir(parents=True)
+    (traces_root / "maindmm-1" / "run.json").write_text(
+        json.dumps({"mode": "main", "idol": "i_card-1", "started": 100.0, "r2_fault_run_id": rid_new}),
+        encoding="utf-8",
+    )
+
+    # 模拟第一局在第 2 决策点健康帧触发 1 次注入
+    monkeypatch.setenv("HIRO_DMM_R2_FAULT_RUN_ID", rid_new)
+    s_dp2, inj = maybe_inject_r2_fault(_snap(decision_point=2, snapshot_seq=101), decision_point=2, already_injected=False)
+    assert inj is True and s_dp2 is not None and s_dp2.score is None
+
+    # 3. 模拟独立进程正常 resume（清空 HIRO_DMM_R2_FAULT_RUN_ID），分别验证不带 --trace 与带 --trace <base>-r1
+    monkeypatch.delenv("HIRO_DMM_R2_FAULT_RUN_ID", raising=False)
+    prev_auto = find_prev_run_meta("main", None, root=traces_root)
+    next_trace = resume_trace_name(prev_auto["trace"], root=traces_root)
+    assert next_trace == "maindmm-1-r1"
+    rid_resume_auto = resolve_r2_fault_run_id("resume", "main", next_trace, prev_meta=prev_auto)
+    assert rid_resume_auto == rid_new
+
+    prev_explicit = find_prev_run_meta("main", "maindmm-1-r1", root=traces_root)
+    rid_resume_explicit = resolve_r2_fault_run_id("resume", "main", "maindmm-1-r1", prev_meta=prev_explicit)
+    assert rid_resume_explicit == rid_new
+
+    # 在续跑进程第一个达到目标序号（dp=2）的健康决策点，不得重复注入
+    monkeypatch.setenv("HIRO_DMM_R2_FAULT_RUN_ID", rid_resume_auto)
+    s_res, inj_res = maybe_inject_r2_fault(_snap(decision_point=2, snapshot_seq=202), decision_point=2, already_injected=False)
+    assert inj_res is True and s_res is not None and s_res.score == 54320
+
+    # 4. 验证通过 play_game.py 生成的 play-... 身份写入 run.json 后，独立 resume 也能接回
+    monkeypatch.delenv("HIRO_DMM_R2_FAULT_RUN_ID", raising=False)
+    (traces_root / "maindmm-play").mkdir(parents=True)
+    (traces_root / "maindmm-play" / "run.json").write_text(
+        json.dumps({"mode": "main", "idol": "i_card-1", "started": 200.0, "r2_fault_run_id": "play-live-999"}),
+        encoding="utf-8",
+    )
+    prev_play = find_prev_run_meta("main", "maindmm-play-r1", root=traces_root)
+    assert resolve_r2_fault_run_id("resume", "main", "maindmm-play-r1", prev_meta=prev_play) == "play-live-999"
+
+    # 5. 新开一局获得独立身份，不与上一局互相污染
+    rid_other = resolve_r2_fault_run_id("new", "main", "maindmm-2")
+    assert rid_other == "trace-maindmm-2" and rid_other != rid_new
+    monkeypatch.setenv("HIRO_DMM_R2_FAULT_RUN_ID", rid_other)
+    s_other, inj_other = maybe_inject_r2_fault(_snap(decision_point=2, snapshot_seq=301), decision_point=2, already_injected=False)
+    assert inj_other is True and s_other is not None and s_other.score is None
+

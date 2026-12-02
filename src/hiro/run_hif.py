@@ -65,6 +65,65 @@ def resume_trace_name(prev_trace: str, root: Path | None = None) -> str:
     return f"{base}-r{max(used, default=0) + 1}"
 
 
+def find_prev_run_meta(mode: str, trace_name: str | None = None, root: Path | None = None) -> dict | None:
+    """查找续跑对应的上一段 run.json 元信息；指定 trace_name 时优先按同一局基名匹配带 r2_fault_run_id 的段。"""
+    import re
+
+    from hiro.contracts.trace import TRACES
+
+    traces_root = root or TRACES
+    if trace_name:
+        base = re.sub(r"-r\d+$", "", trace_name)
+        candidates = [traces_root / base / "run.json", *sorted(traces_root.glob(f"{base}-r*/run.json"))]
+        best_with_rid = None
+        best_any = None
+        for f in candidates:
+            if not f.is_file():
+                continue
+            try:
+                meta = json.loads(f.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            item = {**meta, "trace": f.parent.name}
+            if best_any is None or (meta.get("started") or 0) >= (best_any.get("started") or 0):
+                best_any = item
+            if meta.get("r2_fault_run_id") and (
+                best_with_rid is None or (meta.get("started") or 0) >= (best_with_rid.get("started") or 0)
+            ):
+                best_with_rid = item
+        if best_with_rid is not None:
+            return best_with_rid
+        if best_any is not None:
+            return best_any
+    return last_run_identity(mode, root=traces_root)
+
+
+def resolve_r2_fault_run_id(
+    command: str,
+    mode: str,
+    trace_name: str,
+    *,
+    prev_meta: dict | None = None,
+    env: dict[str, str] | None = None,
+) -> str | None:
+    """为正常 new/resume 入口解析同一局共享的 R2 故障注入身份；未开启注入时返回 None。"""
+    import re
+
+    from hiro.devices.exam_direct import parse_r2_fault_inject, r2_fault_run_id
+
+    if parse_r2_fault_inject(env) is None:
+        return None
+    if explicit := r2_fault_run_id(env):
+        return explicit
+    if command == "resume":
+        if prev_meta and prev_meta.get("r2_fault_run_id"):
+            return str(prev_meta["r2_fault_run_id"])
+        ref = str((prev_meta or {}).get("trace") or trace_name)
+        base = re.sub(r"-r\d+$", "", ref)
+        return f"trace-{base}"
+    return f"trace-{trace_name}"
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("command", choices=["resume", "new"])
@@ -139,8 +198,24 @@ def main():
             return 2
 
     name = args.trace or datetime.now().strftime("%Y%m%d-%H%M%S")
-    trace = TraceWriter(name=name, meta={"command": args.command, "mode": args.mode, "idol": args.idol, "llm": None if args.no_llm else (args.llm or "env/default"), "main_attr": args.main_attr, "debug_recog": os.environ.get("HIRO_DEBUG_RECOG") == "1",
-                                         "strategy": "hiro.produce.hif:HifCore", "runtime": "own", "manifest": manifest.to_dict()})  # fmt: skip
+    prev_meta = find_prev_run_meta(args.mode, args.trace) if args.command == "resume" else None
+    fault_run_id = resolve_r2_fault_run_id(args.command, args.mode, name, prev_meta=prev_meta)
+    if fault_run_id:
+        os.environ["HIRO_DMM_R2_FAULT_RUN_ID"] = fault_run_id
+    meta = {
+        "command": args.command,
+        "mode": args.mode,
+        "idol": args.idol,
+        "llm": None if args.no_llm else (args.llm or "env/default"),
+        "main_attr": args.main_attr,
+        "debug_recog": os.environ.get("HIRO_DEBUG_RECOG") == "1",
+        "strategy": "hiro.produce.hif:HifCore",
+        "runtime": "own",
+        "manifest": manifest.to_dict(),
+    }
+    if fault_run_id:
+        meta["r2_fault_run_id"] = fault_run_id
+    trace = TraceWriter(name=name, meta=meta)
     session = Session(trace)
     from hiro.loop import pause_flag
     from hiro.runtime import play
