@@ -562,3 +562,48 @@ def test_slot_empty_handles_main_差し入れ_tinted_empty_slot_around_sat_51() 
     assert drink_swap.slot_empty(img, (cx, cy)) is True
     assert drink_swap.occupied(img, None) == 3
 
+
+def test_swap_waits_for_confirm_dialog_ready_before_tapping_yes() -> None:
+    ui = _FakeDrinkSwapUI(detail_name="フレッシュビネガー")
+    t = [0.0]
+    confirm_seen_time: list[float] = []
+    yes_click_time: list[float] = []
+
+    def clock() -> float:
+        return t[0]
+
+    def sleep(dt: float) -> None:
+        t[0] += dt
+
+    def tracking_ocr(img: np.ndarray) -> list:
+        boxes = ui.ocr(img)
+        if ui.stage == "confirm" and not confirm_seen_time:
+            confirm_seen_time.append(t[0])
+        return boxes
+
+    def tracking_click(x: int, y: int) -> None:
+        if ui.stage == "confirm" and 460 <= x <= 590 and 1110 <= y <= 1210:
+            yes_click_time.append(t[0])
+        ui.click(x, y)
+
+    held = [
+        {"index": i, "drink_id": f"d{i}", "name": "フレッシュビネガー" if i == 2 else f"drink{i}", "center": [drink_swap.BAR_X[i], 1213]}
+        for i in range(4)
+    ]
+    res = drink_swap.discard_then_receive(
+        2,
+        1,
+        held=held,
+        shoot=ui.shoot,
+        click=tracking_click,
+        clock=clock,
+        sleep=sleep,
+        ocr=tracking_ocr,
+        calib=False,
+    )
+    assert res.ok is True
+    assert ui.yes_clicks == 1
+    assert confirm_seen_time and yes_click_time
+    assert yes_click_time[0] - confirm_seen_time[0] >= drink_swap.CONFIRM_READY_DELAY
+
+

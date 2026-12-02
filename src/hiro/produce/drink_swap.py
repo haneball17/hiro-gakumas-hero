@@ -65,6 +65,7 @@ ROW_MERGE = 45
 DETAIL_TIMEOUT = 8.0  # 第二十三局（录像、负载高）：详情框 3 秒后才出
 STEP_TIMEOUT = 3.0  # 「捨てる / はい / 受け取る」点了等画面反应；没反应改用真实鼠标（Run.tap_confirmed）
 DISCARD_TIMEOUT = 8.0
+CONFIRM_READY_DELAY = 0.9
 TOGGLE_TIMEOUT = 2.0
 LIT_TIMEOUT = 3.0
 LEAVE_TIMEOUT = 5.0
@@ -449,7 +450,7 @@ def discard_owned(
     if not ok:
         return f"点「捨てる」后 {STEP_TIMEOUT:.0f}s 没出「廃棄確認」（真实鼠标也试过：{r.real_taps > 0}）"
     b = r.ocr(img)
-    state = {"confirm_sent": False, "confirm_still_visible": False}
+    state: dict[str, object] = {"confirm_sent": False, "confirm_still_visible": False, "confirm_seen_at": None}
     yes = find_text(b, CONFIRM_TEXTS, region=DIALOG_BUTTONS)
     if yes is not None:
         settled_yes, settled_confirm_img, settled_b = _wait_text_settled(
@@ -457,6 +458,10 @@ def discard_owned(
         )
         if settled_yes is not None:
             yes, img, b = settled_yes, settled_confirm_img, settled_b
+        r.sleep(CONFIRM_READY_DELAY)
+        img = r.shoot()
+        b = r.ocr(img)
+        yes = find_text(b, CONFIRM_TEXTS, region=DIALOG_BUTTONS) or yes
         r.snap(img, "discard-confirm")
         r.tap(yes)
         state["confirm_sent"] = True
@@ -475,9 +480,14 @@ def discard_owned(
         state["confirm_still_visible"] = True
         if not state["confirm_sent"]:
             if btn := find_text(b_now, CONFIRM_TEXTS, region=DIALOG_BUTTONS):
-                r.snap(im, "discard-confirm")
-                r.tap(btn)
-                state["confirm_sent"] = True
+                seen_at = state["confirm_seen_at"]
+                if seen_at is None:
+                    state["confirm_seen_at"] = r.clock()
+                    return False
+                if r.clock() - float(seen_at) >= CONFIRM_READY_DELAY:
+                    r.snap(im, "discard-confirm")
+                    r.tap(btn)
+                    state["confirm_sent"] = True
         return False
 
     ok, img = r.until(settled, DISCARD_TIMEOUT)
