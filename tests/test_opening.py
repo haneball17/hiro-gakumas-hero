@@ -153,6 +153,15 @@ def test_choose_mode_refills_ap_once(monkeypatch):
     monkeypatch.setattr("hiro.loop.ap_refill.refill", lambda *a, **k: {"ok": False, "error": "确认框有ジュエル"})
     with pytest.raises(ResumeBlocked, match="ジュエル"):
         opening.choose_mode(rt, "main")
+    # 补药返回 ok=True 后仍提示 AP 不足：开局守卫安全停机，不二次喝药
+    monkeypatch.setattr("hiro.loop.ap_refill.refill", lambda *a, **k: {"ok": True, "drinks": 1, "shortfall": 5, "error": None})
+    rt2, _ = rig(
+        monkeypatch,
+        [frame({"Produce.TextAPInsufficient": (360, 600)})],
+        on_tap=lambda taps: [frame({"Produce.TextAPInsufficient": (360, 600)})],
+    )
+    with pytest.raises(ResumeBlocked, match="仍然 AP 不足"):
+        opening.choose_mode(rt2, "main")
 
 
 def test_start_presses_start_then_skip_commu(monkeypatch):

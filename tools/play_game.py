@@ -47,42 +47,89 @@ def parse_memory(boxes) -> tuple[int, int, int] | None:
 ICON_SCAN = 48  # 属性图标在数字框左端的最大宽度（720x1280）
 
 
-def icon_right_edge(img, box) -> int | None:
-    """数字框左端的属性图标（粉 / 蓝 / 橙的实心圆，高饱和高亮）右缘 x；左端没有图标返回 None。
-    DMM 版 RapidOCR 把图标读成数字：1459 → 91459、865 → 89865（图标占一位或两位，只看文字分不出）。"""
+def icon_spans(img, box) -> list[tuple[int, int]]:
+    """找出区域内所有属性图标（高饱和高亮实心圆）的水平区间 [(left_x, right_x), ...]。"""
     import cv2
     import numpy as np
 
     x1, y1, x2, y2 = (int(v) for v in box)
-    roi = img[max(0, y1) : y2, max(0, x1) : min(x2, x1 + ICON_SCAN)]
+    x1, y1 = max(0, x1), max(0, y1)
+    x2, y2 = min(img.shape[1], x2), min(img.shape[0], y2)
+    roi = img[y1:y2, x1:x2]
     if roi.size == 0:
-        return None
+        return []
     hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
     colored = ((hsv[:, :, 1] >= 120) & (hsv[:, :, 2] >= 150)).sum(axis=0) >= max(4, roi.shape[0] // 4)
     cols = np.flatnonzero(colored)
-    if cols.size < 8:  # 图标约 30 像素宽，零星几列是数字描边 / 背景
+    if cols.size == 0:
+        return []
+    spans: list[tuple[int, int]] = []
+    start = prev = int(cols[0])
+    for col in cols[1:]:
+        c = int(col)
+        if c - prev <= 3:  # 允许图标内部抗锯齿/渐变有 1-2px 间断
+            prev = c
+        else:
+            if prev - start + 1 >= 8:
+                spans.append((x1 + start, x1 + prev + 1))
+            start = prev = c
+    if prev - start + 1 >= 8:
+        spans.append((x1 + start, x1 + prev + 1))
+    return spans
+
+
+def icon_right_edge(img, box) -> int | None:
+    """数字框左端的属性图标（粉 / 蓝 / 橙的实心圆，高饱和高亮）右缘 x；左端没有图标返回 None。
+    DMM 版 RapidOCR 把图标读成数字：1459 → 91459、865 → 89865（图标占一位或两位，只看文字分不出）。"""
+    x1, y1, x2, y2 = (int(v) for v in box)
+    spans = icon_spans(img, (x1, y1, min(x2, x1 + ICON_SCAN), y2))
+    return spans[0][1] if spans else None
+
+
+def _ocr_digits_in_crop(img, ocr, x1: int, y1: int, x2: int, y2: int) -> str | None:
+    import cv2
+
+    if x2 - x1 <= 20 or y2 <= y1:
         return None
-    return x1 + int(cols.max()) + 1
+    crop = cv2.resize(img[y1:y2, x1:x2], None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
+    parts = [tt.replace(",", "").replace(" ", "") for tt, _, _ in ocr(crop)]
+    if any("%" in p or "." in p for p in parts):
+        return None
+    digits = "".join(re.sub(r"\D", "", p) for p in parts)
+    return digits if 3 <= len(digits) <= 4 else None
 
 
 def parse_memory_img(img, boxes, ocr) -> tuple[int, int, int] | None:
-    """parse_memory 加一步：数字框左端有属性图标就把图标裁掉，只放大 OCR 数字部分。ocr(img) → [(text, conf, box)]。"""
-    import cv2
-
+    """parse_memory 加一步：数字框左端或内部有属性图标就把图标裁掉并拆分合并宽框，只放大 OCR 数字部分。ocr(img) → [(text, conf, box)]。"""
     fixed = []
     for t, c, (x1, y1, x2, y2) in boxes:
         cy = (y1 + y2) // 2
-        if PARAM_BAND[0] <= cy <= PARAM_BAND[1] and x1 > 330:
-            edge = icon_right_edge(img, (x1, y1, x2, y2))
-            if edge is not None and x2 - edge > 20:
-                crop = cv2.resize(
-                    img[int(y1) : int(y2), edge + 1 : int(x2)], None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC
-                )
-                digits = "".join(re.sub(r"\D", "", tt) for tt, _, _ in ocr(crop))
-                if 3 <= len(digits) <= 4:
-                    t = digits
+        if PARAM_BAND[0] <= cy <= PARAM_BAND[1] and x1 > 330 and "%" not in t and "." not in t:
+            spans = icon_spans(img, (x1, y1, x2, y2))
+            if spans:
+                for idx, (_, right_edge) in enumerate(spans):
+                    seg_right = spans[idx + 1][0] if idx + 1 < len(spans) else int(x2)
+                    digits = _ocr_digits_in_crop(img, ocr, right_edge + 1, int(y1), seg_right, int(y2))
+                    if digits is not None:
+                        fixed.append((digits, c, (right_edge + 1, y1, seg_right, y2)))
+                    elif len(spans) == 1:
+                        fixed.append((t, c, (x1, y1, x2, y2)))
+                continue
         fixed.append((t, c, (x1, y1, x2, y2)))
-    return parse_memory(fixed)
+    parsed = parse_memory(fixed)
+    if parsed is not None:
+        return parsed
+    band_spans = icon_spans(img, (330, PARAM_BAND[0], img.shape[1], PARAM_BAND[1]))
+    if len(band_spans) == 3:
+        vals: list[int] = []
+        for idx, (_, right_edge) in enumerate(band_spans):
+            seg_right = band_spans[idx + 1][0] if idx + 1 < len(band_spans) else img.shape[1]
+            digits = _ocr_digits_in_crop(img, ocr, right_edge + 1, PARAM_BAND[0], seg_right, PARAM_BAND[1])
+            if digits is None:
+                return None
+            vals.append(int(digits))
+        return tuple(vals)
+    return None
 
 
 def read_memory() -> tuple[int, int, int] | None:

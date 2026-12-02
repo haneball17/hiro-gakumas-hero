@@ -1,0 +1,158 @@
+"""AP 药补充（hiro.loop.ap_refill.refill）离线合成验收用例：
+覆盖正常缺口、预留本战 AP、读不到使用数、使用数不符/库存受限、ジュエル拦阻、结果不明不重提、输入冻结透传。"""
+
+from __future__ import annotations
+
+import pytest
+
+from hiro.loop import ap_refill
+
+
+def _clock():
+    t = [0.0]
+    return t, (lambda: t[0]), (lambda s: t.__setitem__(0, t[0] + s))
+
+
+def _box(text: str, x: int, y: int):
+    return (text, 0.99, (x - 30, y - 15, x + 30, y + 15))
+
+
+class _FakeRefillUI:
+    def __init__(
+        self,
+        *,
+        gap: int = 5,
+        max_stock: int = 5,
+        hide_count: bool = False,
+        override_count: int | None = None,
+        inject_jewel: bool = False,
+        confirm_never_closes: bool = False,
+        merged_count_box: bool = False,
+        raise_on_submit: Exception | None = None,
+    ):
+        self.gap = gap
+        self.max_stock = max_stock
+        self.hide_count = hide_count
+        self.override_count = override_count
+        self.inject_jewel = inject_jewel
+        self.confirm_never_closes = confirm_never_closes
+        self.merged_count_box = merged_count_box
+        self.raise_on_submit = raise_on_submit
+        self.stage = "shortfall"
+        self.count = 1
+        self.clicks: list[tuple[int, int]] = []
+        self.submit_clicks = 0
+        self.cancel_clicks = 0
+        self.logs: list[str] = []
+
+    def shoot(self):
+        return None
+
+    def ocr(self, _img):
+        if self.stage == "shortfall":
+            return [_box(f"APが{self.gap}不足しています", 360, 600), _box("回復する", 500, 900)]
+        if self.stage == "list":
+            return [_box("APドリンク", 200, 600), _box("使う", 550, 600), _box("閉じる", 360, 1100)]
+        if self.stage == "confirm":
+            boxes = [_box("APドリンクを消費して、APを回復しますか？", 360, 500)]
+            if self.inject_jewel:
+                boxes.append(_box("ジュエルを消費します", 360, 650))
+            shown = self.override_count if self.override_count is not None else self.count
+            if not self.hide_count:
+                if self.merged_count_box:
+                    boxes.append(_box(f"使用数 0→{shown}", 300, 900))
+                else:
+                    boxes.extend([_box("使用数", 160, 900), _box("0 →", 300, 900), _box(str(shown), 450, 900)])
+            boxes.extend([_box("キャンセル", 200, 1080), _box("回復する", 500, 1080)])
+            return boxes
+        if self.stage == "after_confirm":
+            return [_box("閉じる", 360, 1100)]
+        return []
+
+    def click(self, x: int, y: int):
+        self.clicks.append((x, y))
+        if self.stage == "shortfall" and y == 900:
+            self.stage = "list"
+        elif self.stage == "list" and x == 550 and y == 600:
+            self.stage = "confirm"
+        elif self.stage == "confirm":
+            if (x, y) == ap_refill.PLUS_TAP:
+                if self.count < self.max_stock:
+                    self.count += 1
+            elif y >= 1000 and x >= 360:  # 回復する
+                self.submit_clicks += 1
+                if self.raise_on_submit is not None:
+                    raise self.raise_on_submit
+                if not self.confirm_never_closes:
+                    self.stage = "after_confirm"
+            elif y >= 1000 and x < 360:  # キャンセル
+                self.cancel_clicks += 1
+                self.stage = "after_confirm"
+        elif self.stage == "after_confirm" and y == 1100:
+            self.stage = "done"
+
+
+def test_refill_normal_shortfall_1_drink():
+    ui = _FakeRefillUI(gap=10, merged_count_box=True)
+    _, clock, sleep = _clock()
+    r = ap_refill.refill(ui.shoot, ui.click, ui.ocr, extra_ap=0, sleep=sleep, clock=clock, log=ui.logs.append)
+    assert r == {"ok": True, "drinks": 1, "shortfall": 10, "error": None}
+    assert ui.submit_clicks == 1 and ui.cancel_clicks == 0 and ui.stage == "done"
+
+
+def test_refill_qualify_reserves_extra_ap_2_drinks():
+    ui = _FakeRefillUI(gap=5)
+    _, clock, sleep = _clock()
+    r = ap_refill.refill(ui.shoot, ui.click, ui.ocr, extra_ap=20, sleep=sleep, clock=clock, log=ui.logs.append)
+    assert r == {"ok": True, "drinks": 2, "shortfall": 5, "error": None}
+    assert ui.submit_clicks == 1 and ui.cancel_clicks == 0 and ui.stage == "done"
+
+
+def test_refill_cancels_when_use_count_unreadable():
+    ui = _FakeRefillUI(gap=5, hide_count=True)
+    _, clock, sleep = _clock()
+    r = ap_refill.refill(ui.shoot, ui.click, ui.ocr, extra_ap=20, sleep=sleep, clock=clock, log=ui.logs.append)
+    assert not r["ok"] and r["drinks"] == 0 and "使用数" in (r["error"] or "")
+    assert ui.submit_clicks == 0 and ui.cancel_clicks == 1
+
+
+def test_refill_cancels_when_count_mismatches_or_stock_limited():
+    # 库存只有 1 瓶，需要 2 瓶
+    ui_stock = _FakeRefillUI(gap=5, max_stock=1)
+    _, clock, sleep = _clock()
+    r1 = ap_refill.refill(ui_stock.shoot, ui_stock.click, ui_stock.ocr, extra_ap=20, sleep=sleep, clock=clock, log=ui_stock.logs.append)
+    assert not r1["ok"] and r1["drinks"] == 0 and "不符" in (r1["error"] or "")
+    assert ui_stock.submit_clicks == 0 and ui_stock.cancel_clicks == 1
+
+    # 读到 3 瓶但预期 2 瓶
+    ui_over = _FakeRefillUI(gap=5, override_count=3)
+    _, clock, sleep = _clock()
+    r2 = ap_refill.refill(ui_over.shoot, ui_over.click, ui_over.ocr, extra_ap=20, sleep=sleep, clock=clock, log=ui_over.logs.append)
+    assert not r2["ok"] and r2["drinks"] == 0 and ui_over.submit_clicks == 0 and ui_over.cancel_clicks == 1
+
+
+def test_refill_cancels_on_jewel_in_confirm():
+    ui = _FakeRefillUI(gap=5, inject_jewel=True)
+    _, clock, sleep = _clock()
+    r = ap_refill.refill(ui.shoot, ui.click, ui.ocr, extra_ap=20, sleep=sleep, clock=clock, log=ui.logs.append)
+    assert not r["ok"] and r["drinks"] == 0 and "ジュエル" in (r["error"] or "")
+    assert ui.submit_clicks == 0 and ui.cancel_clicks == 1
+
+
+def test_refill_stops_without_resubmit_if_confirm_does_not_close():
+    ui = _FakeRefillUI(gap=5, confirm_never_closes=True)
+    _, clock, sleep = _clock()
+    r = ap_refill.refill(ui.shoot, ui.click, ui.ocr, extra_ap=20, sleep=sleep, clock=clock, log=ui.logs.append)
+    assert not r["ok"] and r["drinks"] == 0 and "禁止重复提交" in (r["error"] or "")
+    assert ui.submit_clicks == 1
+
+
+def test_refill_propagates_input_guard_error_without_retry():
+    class _Frozen(RuntimeError):
+        pass
+
+    ui = _FakeRefillUI(gap=5, raise_on_submit=_Frozen("unknown input outcome"))
+    _, clock, sleep = _clock()
+    with pytest.raises(_Frozen, match="unknown input outcome"):
+        ap_refill.refill(ui.shoot, ui.click, ui.ocr, extra_ap=0, sleep=sleep, clock=clock, log=ui.logs.append)
+    assert ui.submit_clicks == 1

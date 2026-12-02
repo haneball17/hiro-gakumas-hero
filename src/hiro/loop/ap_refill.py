@@ -60,12 +60,18 @@ def drink_use_button(texts) -> tuple[int, int] | None:
 
 
 def use_count(texts) -> int | None:
-    """确认框「使用数 0 → n」的 n：「使用数」那一行最右边的数字。"""
+    """确认框「使用数 0 → n」的 n：优先取「使用数」同行最右边的数字；若合并在同一框（如「使用数0→2」），取箭头右侧数字。"""
     row = _lowest(texts, "使用数")
     if row is None:
         return None
     nums = [(x, int(t)) for t, x, y in texts if t.isdigit() and abs(y - row[1]) <= 15 and x > row[0]]
-    return max(nums)[1] if nums else None
+    if nums:
+        return max(nums)[1]
+    row_texts = [t for t, _, y in texts if abs(y - row[1]) <= 15]
+    for rt in row_texts:
+        if m := re.search(r"(?:→|->)\s*(\d+)\s*$", rt):
+            return int(m.group(1))
+    return None
 
 
 HIF_BUTTON_TEXT = {"main": "本戦", "qualify": "選抜試験"}
@@ -142,9 +148,11 @@ def refill(shoot: Callable, click: Callable[[int, int], None], ocr: Callable, *,
     t = wait_for(lambda t: shortfall(t) is not None)
     if t is None:
         return fail("没看到「AP不足」弹窗")
-    if any(JEWEL in s for s, _, _ in t):
+    if any(JEWEL in s or "ジユエル" in s for s, _, _ in t):
         return fail("AP不足弹窗里有ジュエル字样", t)
     out["shortfall"] = gap = shortfall(t)
+    if gap is None or gap <= 0:
+        return fail(f"AP 缺口无效：{gap}", t)
     need = max(1, min(max_drinks, math.ceil((gap + max(0, extra_ap)) / AP_PER_DRINK)))
     btn = _lowest(t, "回復する")
     if btn is None:
@@ -157,7 +165,7 @@ def refill(shoot: Callable, click: Callable[[int, int], None], ocr: Callable, *,
         return fail("AP回復列表里没找到 APドリンク 的「使う」")
     click(*drink_use_button(t))
 
-    # 3. 确认框：加到 need 瓶，核对文字，无ジュエル才回復
+    # 3. 确认框：加到 need 瓶，点击前重读确认框，核对无ジュエル且使用数明确等于 need 才提交
     t = wait_for(lambda t: any("APドリンクを消費" in s for s, _, _ in t))
     if t is None:
         return fail("没看到「APドリンクを消費して…」确认框")
@@ -166,26 +174,33 @@ def refill(shoot: Callable, click: Callable[[int, int], None], ocr: Callable, *,
         sleep(0.3)
     t = look()
     n = use_count(t)
-    if n is not None and n != need:
-        for _ in range(max(0, need - n)):
+    if n is not None and 0 < n < need:
+        for _ in range(need - n):
             click(*PLUS_TAP)
             sleep(0.3)
-        t = look()
-        n = use_count(t)
-    if not any("APドリンクを消費" in s for s, _, _ in t) or any(JEWEL in s for s, _, _ in t):
+    # 提交前重读当前确认框进行最终校验
+    t = look()
+    if not any("APドリンクを消費" in s for s, _, _ in t) or any(JEWEL in s or "ジユエル" in s for s, _, _ in t):
         return fail("确认框不是「APドリンクを消費」或出现ジュエル", t)
-    if n is not None and n > max_drinks:
-        return fail(f"使用数读到 {n}，超过上限 {max_drinks}", t)
+    n = use_count(t)
+    if n is None:
+        return fail("确认框读不到「使用数」，拒绝提交", t)
+    if n != need or n < 1 or n > max_drinks:
+        return fail(f"使用数读到 {n}，与预期 {need} 瓶不符（可能受库存或上限 {max_drinks} 限制）", t)
     btn = _lowest(t, "回復する", min_y=1000)
     if btn is None:
         return fail("确认框没有「回復する」", t)
-    click(*btn)
-    out["drinks"] = n if n is not None else need
+    click(*btn)  # 只提交一次；若抛出输入冻结等异常直接向上传播，不重试
 
-    # 4. 关掉 AP回復 列表
+    # 4. 等待确认框消失；超时结果不明则安全停止，禁止重复提交或瞎点
     t = wait_for(lambda t: not any("APドリンクを消費" in s for s, _, _ in t))
-    if t is not None and (close := _lowest(t, "閉じる")):
+    if t is None:
+        out["error"] = "点击「回復する」后确认框未消失（结果不明），安全停止，禁止重复提交"
+        log(f"AP 补充不确定：{out['error']}")
+        return out
+    if close := _lowest(t, "閉じる"):
         click(*close)
+    out["drinks"] = n
     out["ok"] = True
-    log(f"AP 补充：缺 {gap}，喝 APドリンク {out['drinks']} 瓶")
+    log(f"AP 补充：缺 {gap}（预留 {extra_ap}，预期 {need} 瓶），实测使用数 {n} 瓶")
     return out

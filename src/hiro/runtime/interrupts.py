@@ -368,6 +368,51 @@ def use_limit(frame, rt) -> str | None:
 LIVE_SETTING_DECIDE = (500, 1160)  # 「…ライブ設定」框右下「決定」（读不到字时）
 
 
+SUPPORT_EVENT_INFO_TITLE = "サポートイベント効果"
+SUPPORT_EVENT_INFO_BLOCK = (
+    "キャンセル",
+    "購入",
+    "ジュエル",
+    "ジユエル",
+    "破棄",
+    "削除",
+    "リタイア",
+    "決定",
+    "使う",
+    "捨てる",
+)
+
+
+def support_event_info(frame, rt) -> str | None:
+    """本战/育成中「サポートイベント効果」纯说明弹窗（只有「OK」/「× OK」）：点 OK 继续。
+    有キャンセル / ジュエル / 危险词或找不到 OK 时不点。"""
+    if not frame.has_dialog or (d := frame.dialog) is None or d.get("danger"):
+        return None
+    title = (d.get("title") or "").replace(" ", "")
+    if SUPPORT_EVENT_INFO_TITLE not in title:
+        return None
+    texts = [t.text.replace(" ", "") for t in frame.texts]
+    if any(w in t for t in texts for w in SUPPORT_EVENT_INFO_BLOCK):
+        return None
+    min_y = max(1050, int(d.get("y") or 0) + 120)
+    ok_btn = next(
+        (
+            t
+            for t in frame.texts
+            if t.rect.center.y > min_y
+            and t.text.replace(" ", "").lstrip("×X").upper() in ("OK", "0K")
+        ),
+        None,
+    )
+    if ok_btn is None:
+        return None
+    if _recently(rt, "support_event_info"):
+        return "サポートイベント効果：刚点过 OK，等框关"
+    rt.device.tap(*ok_btn.rect.center)
+    _tapped(rt, "support_event_info")
+    return "サポートイベント効果：点 OK"
+
+
 def live_setting(frame, rt) -> str | None:
     """N.I.A 第一次进第 2 步时弹的「NEXT IDOL AUDITIONライブ設定」（LIVE 演出用 Campus mode!! 还是 Pアイドル楽曲）：
     默认选项不改，点「決定」（协调 11-17：原来没处理，「第 1 步点次へ」20 秒超时停机）。"""
@@ -605,6 +650,7 @@ DEFAULT: tuple[Interrupt, ...] = (
     stop_notice,
     date_changed,
     settings,
+    support_event_info,
     customize_confirm,
     tutorial,
     reroll_confirm,
