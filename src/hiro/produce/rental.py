@@ -368,7 +368,7 @@ def _pick_once(
                         c = row["card"]
                         if (c.get("level") or 0) >= TOP_LEVEL:
                             _tap_and_decide(row, ctrl)
-                            return c.get("name")
+                            return c.get("name") or f"unknown:{c.get('attr') or attr}:Lv{c.get('level')}"
                         key = (0.0, c.get("level") or 0, c.get("breaks") or 0)
                         if best is None or key > best[:3]:
                             best = (*key, page, screen, row.get("player"), _card_sig(row))
@@ -437,4 +437,5 @@ def _pick_once(
             _LAST_FAILURE = {"reason": "refind_failed", "refreshes": refreshes_done, "max_refreshes": max_refreshes}
         return None
     _tap_and_decide(row, ctrl)
-    return row["card"].get("name")
+    c = row["card"]
+    return c.get("name") or f"unknown:{c.get('attr') or attr}:Lv{c.get('level')}"

@@ -26,3 +26,31 @@ def test_decide_not_repeated_when_list_closed(monkeypatch):
     monkeypatch.setattr("hiro.vision.ocr.screen_texts", lambda img: [_t("次へ", 1090)])
     rental._tap_and_decide({"card": {"name": "x"}, "center": (360, 870)}, {})
     assert clicks == [(360, 870), (497, 1157)]
+
+
+def test_pick_rental_succeeds_when_card_name_is_none(monkeypatch):
+    """T6：当租借卡已识别出 Da Lv60 但卡名未收录（name=None）时，选中后 pick_rental 不得误判为未找到卡。"""
+    clicks = []
+    monkeypatch.setattr(rental, "device", NS(click=lambda x, y: clicks.append((x, y)), swipe=lambda *a: None, screenshot=lambda: None))
+    monkeypatch.setattr(rental, "_sleep", lambda s: None)
+    monkeypatch.setattr(rental, "_ensure_plan_fit", lambda: None)
+    monkeypatch.setattr(rental, "_list_still_open", lambda: False)
+    monkeypatch.setattr(rental, "rental_mismatch", lambda: False)
+    monkeypatch.setattr(
+        rental,
+        "_rows",
+        lambda: {
+            "rows": [
+                {
+                    "player": "Wii",
+                    "covered": False,
+                    "center": (150, 700),
+                    "card": {"name": None, "attr": "Da", "level": 60, "breaks": 4},
+                }
+            ],
+            "controls": {"decide": (497, 1157)},
+            "pager": {"pages": 1},
+        },
+    )
+    assert rental.pick_rental("Da") is True
+    assert clicks == [rental.RENTAL_SLOT, (150, 700), (497, 1157)]
