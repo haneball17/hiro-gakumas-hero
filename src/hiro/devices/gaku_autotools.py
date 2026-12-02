@@ -46,6 +46,7 @@ DEFAULT_TAP_HOLD_MS = 60
 DEFAULT_SWIPE_FPS = 60
 DEFAULT_LIVE_BLACK_WAIT_S = 8.0
 DEFAULT_LIVE_BLACK_POLL_S = 0.25
+DEFAULT_NON_LIVE_BLACK_WAIT_S = 1.5
 DEFAULT_LIVE_CONTEXT_TTL_S = 30.0
 DEFAULT_CAPTURE_503_RETRIES = 3
 DEFAULT_CAPTURE_503_POLL_S = 0.15
@@ -445,6 +446,7 @@ class GakuAutoToolsDevice:
         activate: bool | None = None,
         keep_bottom: bool | None = None,
         live_black_wait_s: float | None = None,
+        non_live_black_wait_s: float | None = None,
         capture_503_retries: int = DEFAULT_CAPTURE_503_RETRIES,
     ) -> None:
         self.name = "dmm-gakuautotools"
@@ -489,6 +491,15 @@ class GakuAutoToolsDevice:
                 self._live_black_wait_s = max(0.0, float(os.environ.get("HIRO_DMM_LIVE_BLACK_WAIT_S") or DEFAULT_LIVE_BLACK_WAIT_S))
             except ValueError:
                 self._live_black_wait_s = DEFAULT_LIVE_BLACK_WAIT_S
+        if non_live_black_wait_s is not None:
+            self._non_live_black_wait_s = max(0.0, float(non_live_black_wait_s))
+        else:
+            try:
+                self._non_live_black_wait_s = max(
+                    0.0, float(os.environ.get("HIRO_DMM_NON_LIVE_BLACK_WAIT_S") or DEFAULT_NON_LIVE_BLACK_WAIT_S)
+                )
+            except ValueError:
+                self._non_live_black_wait_s = DEFAULT_NON_LIVE_BLACK_WAIT_S
         self._capture_503_retries = max(0, int(capture_503_retries))
         self._last_active_scene: str = ""
         self._last_live_seen_at: float | None = None
@@ -910,15 +921,18 @@ class GakuAutoToolsDevice:
                     if kind == "black_frame":
                         if in_live_black is None:
                             in_live_black = self._is_live_transition_context()
-                        if not in_live_black:
-                            raise FrameValidationError(
-                                "抓到全黑帧（像素全为 0，非已确认 LIVE 转场）",
-                                details={"kind": "black_frame_outside_live"},
-                            ) from exc
                         now = self._clock()
                         if black_started_at is None:
                             black_started_at = now
                         waited = now - black_started_at
+                        if not in_live_black:
+                            if waited < self._non_live_black_wait_s:
+                                self._sleep(DEFAULT_LIVE_BLACK_POLL_S)
+                                continue
+                            raise FrameValidationError(
+                                "抓到全黑帧（像素全为 0，非已确认 LIVE 转场）",
+                                details={"kind": "black_frame_outside_live", "waited_s": round(waited, 2)},
+                            ) from exc
                         if waited < self._live_black_wait_s:
                             self._sleep(DEFAULT_LIVE_BLACK_POLL_S)
                             continue

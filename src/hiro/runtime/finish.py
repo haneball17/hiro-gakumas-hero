@@ -162,10 +162,40 @@ def finish_produce_end(rt, *, go_home: bool = False, timeout: float = FINISH_TIM
     开始确认页（go_home=False 时到此为止，是否开下一局由上层决定）。超时抛 ResumeBlocked。"""
     t = {"home_icon": (85, 1185)}
     photo_state = {"confirmed": False, "noted_confirm": False}
+    memory_gen = {"clicked": False, "saved_result": False}
 
     def _note_photo_saved() -> None:
         if photo_state["confirmed"] and (s := getattr(rt, "session", None)) is not None:
             s.note("结算：回忆照片已确认保存并离开结算页")
+        if memory_gen["clicked"] and (s := getattr(rt, "session", None)) is not None:
+            s.note("结算：回忆生成流程已完成并离开结算页")
+
+    def _record_memory_result(f, texts: list[str]) -> None:
+        if not memory_gen["clicked"] or memory_gen["saved_result"]:
+            return
+        if not texts or all("NOWLOADING" in t.upper() for t in texts):
+            return
+        if nav.find(f, "InProduce.End.ButtonGenerate") is not None:
+            return
+        summary = " / ".join(texts[:12])
+        logger.info("结算：观测到回忆生成结果页：%s", summary)
+        s = getattr(rt, "session", None)
+        if s is not None:
+            s.note(f"结算：观测到回忆生成结果页：{summary}")
+            trace_dir = getattr(getattr(s, "trace", None), "dir", None)
+            img = getattr(f, "img", None)
+            if trace_dir is not None and img is not None:
+                try:
+                    import cv2
+
+                    out_path = trace_dir / "frames" / "memory_generated_result.jpg"
+                    out_path.parent.mkdir(parents=True, exist_ok=True)
+                    ok_enc, buf = cv2.imencode(".jpg", img)
+                    if ok_enc:
+                        out_path.write_bytes(buf.tobytes())
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("结算：保存回忆生成结果页帧失败：%s", exc)
+        memory_gen["saved_result"] = True
 
     def first(f, words, *, exact=True, min_y=0):
         for b in f.texts:
@@ -182,6 +212,7 @@ def finish_produce_end(rt, *, go_home: bool = False, timeout: float = FINISH_TIM
             _farm_result(rt)
             return True
         texts = _texts(f)
+        _record_memory_result(f, texts)
         if go_home and rr.is_home_move_confirm(texts):
             ok = next((b for b in f.texts if "OK" in b.text.upper() and b.rect.center.y > 1000), None)
             rt.device.tap(
@@ -244,6 +275,11 @@ def finish_produce_end(rt, *, go_home: bool = False, timeout: float = FINISH_TIM
         for name in ("InProduce.End.ButtonGenerate", "Produce.SaveMemoPic.ButtonConfirm", "Common.ButtonIconClose",
                      "InProduce.ButtonNextNoIcon", "Common.ButtonNext"):  # fmt: skip
             if (m := nav.find(f, name)) is not None:
+                if name == "InProduce.End.ButtonGenerate":
+                    memory_gen["clicked"] = True
+                    logger.info("结算：点击回忆「生成」")
+                    if (s := getattr(rt, "session", None)) is not None:
+                        s.note("结算：已点击回忆「生成」")
                 nav.tap_match(rt, m)
                 return None
         if (hit := first(f, rr.END_BUTTON_TEXTS, min_y=700)) is not None:

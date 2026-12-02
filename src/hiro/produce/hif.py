@@ -1217,12 +1217,17 @@ class HifCore:
             return self.on_pdrink_max_confirm(ctx)
         if getattr(self, "_skip_incoming_drink", False):
             # 刚决定不要新饮料、点过「残す」：等确认框，不重新决策（决策已经执行了）
+            cur_img = None
             for _ in range(self.PDRINK_CONFIRM_WAIT_TRIES):
                 sleep(self.SELECT_RETRY_WAIT)
-                if _confirm_on_top(device.screenshot()):
+                cur_img = device.screenshot()
+                if _confirm_on_top(cur_img):
                     logger.info("饮料溢出：刚点过「残す」，「報酬スキップ」确认弹出，交给确认处理")
                     return self.on_pdrink_max_confirm(ctx)
-            self._skip_incoming_drink = False  # 确认框一直没出来：「残す」多半没点到，按画面重新决策
+            self._skip_incoming_drink = False
+            if cur_img is not None and not drink_swap.on_overflow_page(cur_img):
+                logger.info("饮料溢出：已离开 PDRINK_MAX 页面，跳过已生效，交回主循环")
+                return None
         obs = self.s.observe(scene="PDRINK_MAX")
         # 溢出页刚出现、还没在状态里稳定时（state.page 仍是上一页，page_fields 是上一页的），决策器读不到持有 / 新饮料，
         # 会兜底「不换」点「残す」放弃新饮料（qualifyverify4：上一页是主动查看牌组的 DECK_LIST）。先等它稳定
@@ -1295,6 +1300,14 @@ class HifCore:
         self._skip_incoming_drink = True
         for _ in range(self.PDRINK_SKIP_TRIES):
             if drink_swap.skip_incoming():
+                return
+            cur_img = device.screenshot()
+            if _confirm_on_top(cur_img):
+                logger.info("饮料溢出：「報酬スキップ」确认已弹出，交给确认处理")
+                return self.on_pdrink_max_confirm(ctx)
+            if not drink_swap.on_overflow_page(cur_img):
+                self._skip_incoming_drink = False
+                logger.info("饮料溢出：已离开 PDRINK_MAX 页面，点「離れる」/「残す」已生效，交回主循环")
                 return
             sleep(self.SELECT_RETRY_WAIT)
         self._stop(
@@ -2197,6 +2210,14 @@ class HifCore:
                 pf = self.s.state.page_fields
                 self.s.state.page_fields = {**pf, "shelf": [dict(it, purchased=True) if it.get("index") in blocked else it
                                                             for it in pf.get("shelf") or []]}  # fmt: skip
+            if done_services:
+                pf = self.s.state.page_fields
+                svcs = dict(pf.get("services") or {})
+                for svc_name in done_services:
+                    cur = dict(svcs.get(svc_name) or {})
+                    cur["available"] = False
+                    svcs[svc_name] = cur
+                self.s.state.page_fields = {**pf, "services": svcs}
             d = self.deciders.decide("CONSULT", self.s.state)
             d = self._consult_open_dialog(d, done_services)
             action = d.action if step < self.MAX_SHOP_STEPS - 1 else Action(ActionKind.SHOP_END)

@@ -448,3 +448,107 @@ def test_overflow_recovers_when_initially_scrolled_to_bottom() -> None:
     assert ui.owned_on == [True, False, True, True]
     assert ui.new_on is True
 
+
+def test_discard_owned_handles_slow_dialog_close_over_4s_and_clears_flag() -> None:
+    """点击「はい」后前几帧弹窗仍在（>4s），8s 内关闭且槽位减少判成功且只发 1 次确认。"""
+    clock, sleep = _clock()
+    taps: list[tuple[int, int]] = []
+    # 0: bar, 1..2: detail, 3: confirm, 4..7: 仍见 confirm (>4s), 8+: 弹窗关闭且槽位减 1 并领新饮料
+    ocr_seq = [
+        [],
+        [_box("Pドリンク詳細", 160, 560), _box("テスト飲料", 300, 630), _box("捨てる", 590, 637)],
+        [_box("Pドリンク詳細", 160, 560), _box("テスト飲料", 300, 630), _box("捨てる", 590, 637)],
+        [_box("廃棄確認", 130, 960), _box("はい", 520, 1160)],
+        [_box("廃棄確認", 130, 960), _box("はい", 520, 1160)],
+        [_box("廃棄確認", 130, 960), _box("はい", 520, 1160)],
+        [_box("廃棄確認", 130, 960), _box("はい", 520, 1160)],
+        [_box("廃棄確認", 130, 960), _box("はい", 520, 1160)],
+        [_box("受け取る", 360, 1094)],
+    ]
+    idx = {"i": 0}
+    yes_sent = {"done": False}
+    received = {"done": False}
+
+    def shoot():
+        if received["done"]:
+            return _make_frame(occupied_slots=4, receive_lit=False, stage="done")
+        cur = min(idx["i"], len(ocr_seq) - 1)
+        if cur >= 8:
+            return _make_frame(occupied_slots=3, receive_lit=True, stage="select")
+        return _make_frame(occupied_slots=4, receive_lit=False, stage="select")
+
+    def ocr(_im):
+        if received["done"]:
+            return []
+        cur = min(idx["i"], len(ocr_seq) - 1)
+        if cur >= 3 and not yes_sent["done"]:
+            return ocr_seq[3]
+        idx["i"] += 1
+        return ocr_seq[cur]
+
+    def click(x, y):
+        taps.append((x, y))
+        if abs(x - 520) <= 50 and abs(y - 1160) <= 30:
+            yes_sent["done"] = True
+        elif yes_sent["done"] and abs(x - drink_swap.RECEIVE_TAP[0]) <= 80 and abs(y - drink_swap.RECEIVE_TAP[1]) <= 40:
+            received["done"] = True
+
+    def _slow_sleep(dt: float):
+        sleep(dt + 0.9)
+
+    res = drink_swap.discard_then_receive(
+        0,
+        2,
+        held=[{"index": 0, "name": "テスト飲料", "center": [drink_swap.BAR_X[0], 1213]}],
+        shoot=shoot,
+        click=click,
+        clock=clock,
+        sleep=_slow_sleep,
+        ocr=ocr,
+        calib=False,
+    )
+    assert res.ok is True
+    assert taps.count((520, 1160)) == 1  # 绝不重复提交「はい」
+
+
+def test_on_pdrink_max_returns_cleanly_when_already_left_overflow_page(monkeypatch) -> None:
+    """PDRINK_MAX 点「離れる」后画面已离开溢出页（如切回 ACTION_SELECT），不再误报 3 次没点到停机。"""
+    from hiro.contracts import Action, ActionKind, Decision, GameState, Observation
+    from hiro.produce import hif as hif_mod
+
+    class _DummySession:
+        def __init__(self):
+            self.state = GameState(page="PDRINK_MAX", page_fields={"held": [], "incoming": []})
+            self.recorded = []
+
+        def observe(self, scene=None):
+            return Observation(seq=1, t=0.0, page=scene or "PDRINK_MAX", fields={})
+
+        def record(self, obs, decision=None, timings_ms=None):
+            self.recorded.append((obs, decision))
+
+        def note(self, msg):
+            pass
+
+    class _DummyDeciders:
+        def decide(self, scene, state):
+            return Decision(action=Action(ActionKind.DISCARD_DRINK, {"slot": None}), source="rule", reason="不换")
+
+    core = object.__new__(hif_mod.HifCore)
+    core.s = _DummySession()
+    core.deciders = _DummyDeciders()
+    core._skip_incoming_drink = False
+    stopped = []
+    core._stop = lambda page, reason, **kw: stopped.append((page, reason))
+
+    monkeypatch.setattr(hif_mod, "_confirm_on_top", lambda _im: False)
+    monkeypatch.setattr(hif_mod, "_pending_only", lambda _st, _sc: False)
+    monkeypatch.setattr(hif_mod, "sleep", lambda _s: None)
+    monkeypatch.setattr(hif_mod, "device", type("D", (), {"screenshot": lambda _s: np.zeros((1280, 720, 3), dtype=np.uint8)})())
+    monkeypatch.setattr(drink_swap, "skip_incoming", lambda **_kw: False)
+    monkeypatch.setattr(drink_swap, "on_overflow_page", lambda _im: False)
+
+    core.on_pdrink_max()
+    assert stopped == []
+    assert core._skip_incoming_drink is False
+

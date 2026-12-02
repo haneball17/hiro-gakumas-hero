@@ -64,7 +64,7 @@ ROW_MERGE = 45
 
 DETAIL_TIMEOUT = 8.0  # 第二十三局（录像、负载高）：详情框 3 秒后才出
 STEP_TIMEOUT = 3.0  # 「捨てる / はい / 受け取る」点了等画面反应；没反应改用真实鼠标（Run.tap_confirmed）
-DISCARD_TIMEOUT = 4.0
+DISCARD_TIMEOUT = 8.0
 TOGGLE_TIMEOUT = 2.0
 LIT_TIMEOUT = 3.0
 LEAVE_TIMEOUT = 5.0
@@ -468,6 +468,7 @@ def discard_owned(
             or find_text(b_now, CONFIRM_TEXTS, region=DIALOG_BUTTONS) is not None
         )
         if not has_dialog:
+            state["confirm_still_visible"] = False
             if occupied(im, slots) < before:
                 return True
             return False
@@ -601,6 +602,16 @@ def discard_then_receive(
     logger.info("饮料替换：丢底栏第 %d 瓶「%s」，收第 %d 个候选", held_index, entry.get("name"), pick_slot)
     return swap_receive(pick_slot, held_index, slots=slots, expected_name=entry.get("name"), action=act, shoot=shoot, click=click, clock=clock, sleep=sleep,
                         ocr=ocr, calib=calib)  # fmt: skip
+
+
+def on_overflow_page(img: np.ndarray | None) -> bool:
+    """只读判断当前画面是否仍在饮料溢出页（PDRINK_MAX）。"""
+    if img is None:
+        return True
+    from hiro.produce.ops import ocr_boxes
+    from hiro.vision.ui_templates import tpl
+
+    return find_text(ocr_boxes(img), OVERFLOW_HEADER) is not None or tpl("InProduce.TextPDrinkMax").exists(img)
 
 
 def skip_incoming(*, sleep_s=_sleep) -> bool:

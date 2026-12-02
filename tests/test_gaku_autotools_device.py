@@ -734,3 +734,67 @@ def test_p2_keep_bottom_config_and_never_unfreezes_unknown_input(server: _FakeGa
         dev_re.tap(360, 640)
     assert blocked.value.outcome is InputOutcome.PRE_SEND_REJECTED
     assert dev_re.input_send_count == 0  # 未再次发出输入
+
+
+def test_non_live_transient_black_frame_recovers_and_persistent_fails(server: _FakeGakuServer) -> None:
+    fake_now = [100.0]
+
+    def clock() -> float:
+        return fake_now[0]
+
+    def sleep(dt: float) -> None:
+        fake_now[0] += dt
+
+    dev = GakuAutoToolsDevice(
+        host="127.0.0.1",
+        port=server.port,
+        token=server.token,
+        clock=clock,
+        sleep=sleep,
+        non_live_black_wait_s=0.6,
+    )
+    dev.connect()
+
+    # 1. 非 LIVE 过场瞬时全黑（前 2 次全黑，第 3 次恢复正常帧）-> 自动恢复不冻结
+    server.active_scene = "Home"
+    normal_frame = _solid_bgr(540, 960, (12, 34, 56))
+    black_frame = _solid_bgr(540, 960, (0, 0, 0))
+    calls = {"n": 0}
+    orig_frame = server.frame_bytes
+
+    def _next_bytes():
+        calls["n"] += 1
+        return black_frame if calls["n"] <= 2 else normal_frame
+
+    class _SeqServer:
+        def __init__(self, srv):
+            self.srv = srv
+
+        def __enter__(self):
+            self.orig = self.srv.frame_bytes
+            return self
+
+        def __exit__(self, *args):
+            self.srv.frame_bytes = self.orig
+
+    orig_grab = dev._grab_raw_bgr
+
+    def _seq_grab(*, update_screen: bool = True):
+        calls["n"] += 1
+        if calls["n"] <= 2:
+            raise FrameValidationError("抓到全黑帧（像素全为 0）", details={"kind": "black_frame"})
+        return orig_grab(update_screen=update_screen)
+
+    dev._grab_raw_bgr = _seq_grab
+    img = dev.screenshot()
+    assert img.any()
+    assert calls["n"] >= 3
+    assert dev.is_input_frozen is False
+
+    # 2. 非 LIVE 持续全黑超过 non_live_black_wait_s -> 仍抛出 black_frame_outside_live
+    dev._grab_raw_bgr = orig_grab
+    server.frame_bytes = black_frame
+    with pytest.raises(FrameValidationError) as exc:
+        dev.screenshot()
+    assert exc.value.details.get("kind") == "black_frame_outside_live"
+    server.frame_bytes = orig_frame
