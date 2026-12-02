@@ -1,6 +1,6 @@
 # Windows DMM 最小验收清单与跨版本证据模板
 
-> 基于 2026-12-02 Windows DMM 首稳版最终候选（`hiro` `41963a57` + `GakuAutoTools` `0.2.0-candidate`）与历史分段基线（`hiro` `0061eb64` / `4261f2ce` / `acfab9ad` / `e86ac3fb`）沉淀。原始截图、trace、安装账本与账号信息均留在本机，本模板仅记录脱敏结果与本机定位方式。
+> 基于 2026-12-02 Windows DMM 首稳版最终候选（`hiro` `807071cb`，延续自 `41963a57` / `195fee58` + `GakuAutoTools` `0.2.0-candidate`）与历史分段基线（`hiro` `0061eb64` / `4261f2ce` / `acfab9ad` / `e86ac3fb`）沉淀。原始截图、trace、安装账本与账号信息均留在本机，本模板仅记录脱敏结果与本机定位方式。本轮（`807071cb`）仅完成离线修复、回归与只读资产核对，未执行实机操作。
 
 ---
 
@@ -35,34 +35,35 @@
 ## 3. 执行过的最小验收清单（首发 & 跨版本通用）
 
 ### 3.1 离线与发布回归门槛
-- [x] **离线** R2 默认（`SimScreenExamStateSource`）与备用（`DmmR2ExamStateSource`）路径单测及整局单次注入、正常 `new`/`resume` 入口持久化续用单测通过（`tests/test_dmm_r2_direct.py` + `test_play_game.py` + `test_runtime_play.py`：`44 passed, 2 skipped`，不稳定/过期/遮挡/已缺字段不消耗注入，同局再挑战及不带手工环境变量的独立进程 `resume` 均不重复注入）。
-- [x] **离线** 满格换饮料滑入稳态、名称核对、单次确认提交（漏读后弹窗仍在不重发、延迟成功、未知结果安全停机）与溢出页滚出页头恢复（`src/hiro/produce/drink_swap.py`、`tests/test_drink_swap.py` + `tests/test_drink_overflow_scroll.py`：`12 passed, 2 skipped`）；AP 补药弹窗滑入稳态与确认后正向可对账证据校验（阻断堆叠弹窗背景误认与模糊页面词，覆盖延迟 toast 与 AP 对账，`src/hiro/loop/ap_refill.py`、`tests/test_ap_refill.py` + `test_ap_open_hif.py` + `test_opening.py`：`56 passed, 11 skipped`）。
-- [x] **离线** 定向 DMM 回归全绿（17 文件：`213 passed, 60 skipped`，含 `deciders.py` 补齐 `target_hp` 后 `tests/test_interval_sim.py` + `tests/test_interval.py`：`14 passed, 22 skipped`，覆盖 `27/35`→`35` 不被 `18` 覆盖及既有兜底契约）。
-- [x] **离线** 最终候选 `41963a57` 统一 Windows UTF-8（`PYTHONUTF8=1 PYTHONIOENCODING=utf-8 PYTHONPATH=src`）Python 全量回归：`3438 passed, 1079 skipped, 28 failed`（较 `66f568f1` 基线新增 14 passed、零新增失败，28 失败与既有 Windows 基线一致）；`app/` Go 检查：`go vet ./...` / `go build ./...` 退出码 `0`，`go test ./hiroapi ./plugins/start ./plugins/settings` `107 passed`，`go test ./...` `526 passed, 18 failed, 20 skipped`（18 失败同基线）。
-- [x] **可复用历史** 插件如有改动，插件本地构建与单测通过（本轮插件未改动，沿用 `6F87A0C4D9E449C6DCCB56E6BBD04BB8A79DCC442F42C7BB34705F2F2D46C02A`）。
+- [x] **离线（`807071cb`）** R2 默认（`SimScreenExamStateSource`）与备用（`DmmR2ExamStateSource`）路径单测及整局单次注入、正常 `new`/`resume` 入口持久化续用（含 `new → resume → 同名 new → 续跑新局` 独立身份分配与 `segments` 解析）单测通过（`tests/test_dmm_r2_direct.py` + `test_play_game.py` + `test_runtime_play.py` + `test_exam_max_hp.py`：`58 passed, 2 skipped`，不稳定/过期/遮挡/已缺字段不消耗注入，同局再挑战、不带手工环境变量的独立进程 `resume` 均不重复注入，同名 `--trace` 新开局独立分配身份并正确续跑）。
+- [x] **离线（复用 `41963a57` 并经 `807071cb` 定向复核）** 满格换饮料滑入稳态、名称核对、单次确认提交（漏读后弹窗仍在不重发、延迟成功、未知结果安全停机）与溢出页滚出页头恢复（`src/hiro/produce/drink_swap.py`、`tests/test_drink_swap.py` + `tests/test_drink_overflow_scroll.py`）；AP 补药弹窗滑入稳态与确认后正向可对账证据校验（阻断堆叠弹窗背景误认与模糊页面词，覆盖延迟 toast 与 AP 对账，`src/hiro/loop/ap_refill.py`、`tests/test_ap_refill.py` + `test_ap_open_hif.py` + `test_opening.py`）。
+- [x] **离线（`807071cb`）** 定向 DMM 回归全绿（18 文件：`227 passed, 60 skipped`，含 `test_exam_max_hp.py` 及 `deciders.py` `target_hp` 回归）。
+- [x] **离线（`807071cb`）** 最终候选 `807071cb` 统一 Windows UTF-8（`PYTHONUTF8=1 PYTHONIOENCODING=utf-8 PYTHONPATH=src`）Python 全量回归：`3439 passed, 1079 skipped, 28 failed`（较 `41963a57` 新增 1 passed、零新增失败，28 失败与既有 Windows 基线一致）；`app/` Go 检查：`go vet ./...` / `go build ./...` 退出码 `0`，`go test ./hiroapi ./plugins/start ./plugins/settings` `107 passed`，`go test ./...` `526 passed, 18 failed, 20 skipped`（18 失败同基线）。
+- [x] **历史复用** 插件如有改动，插件本地构建与单测通过（本轮插件未改动，沿用 `6F87A0C4D9E449C6DCCB56E6BBD04BB8A79DCC442F42C7BB34705F2F2D46C02A` / `0.2.0-candidate`）。
 
 ### 3.2 实机入口与短场景门槛
-- [x] **本轮实机** **四入口核对**：Windows `auto`（`open_device('auto')` → `GakuAutoToolsDevice`）、DMM CLI（`python -m hiro.cli.main doctor` / `game screen` 出图 `720×1280`）、初星助手 `app` 后端对齐（`107 passed`）、正常入口 `tools/play_game.py`（走 `GakuAutoToolsDevice`）。
-- [x] **可复用历史 + 本轮实机** **后台点击与滑动 / 编成改名取消 / 最小化与还原**：版本一致可复用实机证据（`0.2.0-candidate`），且本轮整局开局与选拔/本战均完成后台点击与滑动。
-- [x] **可复用历史** **`keepBottom`**：`set_keep_bottom(True)` 置底后 `preview_screenshot()` 正常（`1280×720`, `frame_source='present'`），本轮 `/status` 核对 `keepBottom=true`。
-- [x] **可复用历史** **并行只读预览与人工接管**：`DmmOperationLease` 占位阻断竞争自动任务（`OperationLeaseBusyError`），只读预览不受阻塞。
-- [x] **本轮实机** **未知输入冻结**：遇 `_PostSendTransportError` 仅发 1 次请求（`calls=1`）即触发 `InputFrozenError` 冻结后续输入，`confirm_manual_recovery()` 后恢复抓帧 `(1280, 720, 3)`。
-- [x] **离线 + 本轮实机** **LIVE 两类异常与持续抓帧异常**：LIVE 短黑自动恢复与持续黑帧区分由 `test_gaku_autotools_device.py` 离线覆盖（本轮实机第 3 名未自然进 LIVE）；持续抓帧异常在实机 `GakuAutoToolsDevice` 触发 `FrameValidationError` 安全停机且恢复后可抓帧 `(1280, 720, 3)`。
-- [x] **本轮实机** **绑定正常退出**：`close_at_exit`（`HIRO_CLOSE_GAME=game`）正常退出绑定 `PID=59532` 且保持 `DMMGamePlayer` 运行，随后官方 `C:\Users\haneball\Desktop\gakumas.lnk` 拉起就绪。
+- [x] **历史复用（`e86ac3fb` / `0.2.0-candidate`）** **三入口核对（CLI / auto / play_game）**：Windows `auto`（`open_device('auto')` → `GakuAutoToolsDevice`）、DMM CLI（`python -m hiro.cli.main doctor` / `game screen` 出图 `720×1280`）、正常入口 `tools/play_game.py`（走 `GakuAutoToolsDevice`）。
+- [ ] **未验证（待新候选 `807071cb` 实机）** **初星助手 `app` 正常入口**：`app/` 后端仅完成离线 `107 passed`，尚缺通过初星助手实际发起正常任务的实机验证。
+- [x] **历史复用（`0.2.0-candidate` / `e86ac3fb`）** **后台点击与滑动 / 编成改名取消 / 最小化与还原**：历史版本一致实机证据可用；`807071cb` 整局实机时随局复验。
+- [x] **历史复用（`0.2.0-candidate`）** **`keepBottom`**：`set_keep_bottom(True)` 置底后 `preview_screenshot()` 正常（`1280×720`, `frame_source='present'`），`/status` 核对 `keepBottom=true`。
+- [x] **历史复用（`0.2.0-candidate`）** **并行只读预览与人工接管**：`DmmOperationLease` 占位阻断竞争自动任务（`OperationLeaseBusyError`），只读预览不受阻塞。
+- [ ] **历史复用 + 待新候选实机补测** **未知输入冻结与确认恢复**：旧候选在 `0.2.0-candidate` 上验证过 `_PostSendTransportError` 仅发 1 次请求（`calls=1`）触发 `InputFrozenError` 并在 `confirm_manual_recovery()` 后恢复抓帧 `(1280, 720, 3)`；待在 `807071cb` 实机现场补齐复验。
+- [ ] **离线（`807071cb`）+ 未验证（待新候选实机）** **LIVE 两类异常与持续抓帧异常**：LIVE 短黑自动恢复与持续黑帧区分由 `test_gaku_autotools_device.py` 离线覆盖（历史 `e86ac3fb` 第 3 名未自然进 LIVE）；旧候选曾实机验证持续抓帧异常触发 `FrameValidationError` 安全停机；**LIVE 短黑恢复及持续异常安全停机**仍待 `807071cb` 实机补齐。
+- [x] **历史复用（`0.2.0-candidate`）** **绑定正常退出**：`close_at_exit`（`HIRO_CLOSE_GAME=game`）正常退出绑定 `PID=59532` 且保持 `DMMGamePlayer` 运行，随后官方 `C:\Users\haneball\Desktop\gakumas.lnk` 拉起就绪。
 
 ### 3.3 整局 H.I.F、自动补 AP 与 R2 故障注入门槛
-- [x] **本轮实机** 开局前 `tools/check_settings.py` 5 项快进/跳过全 `ON`，游戏处于干净首页（`AP 11/100`）且无遗留未完成培育。
-- [x] **本轮实机** 选拔开局自然触发 AP 不足（`11/100`，缺口 9，预留 20）：`ap_refill.refill()` 等待弹窗滑入稳态，核对使用数 2 瓶后提交，凭正向证据 `toast_used` 确认消耗并进入选拔；赛后首页 `AP 14/100`（`11 + 40 - 20 - 20 + ~3` 自然恢复）。
-- [x] **本轮实机** 选拔第 16 天 `SELECT_DRINK` 满格换饮料零人工接管 4.9s 自动完成（丢第 3 瓶「初星ブーストエナジー」，收第 2 个候选「パワフル漢方ドリンク」，calib `20261202-163529-饮料替换`）。
-- [x] **本轮实机** 选拔结束后 `tools/play_game.py --probe memory` 自动读出 3 项选拔回忆 `(913, 1199, 1928)` 交接本战。
-- [x] **本轮实机** 关闭双路对照（`HIRO_DMM_R2_DUAL_COMPARE=0`），设置 `HIRO_DMM_R2_FAULT_INJECT_DP=3:score` 与 `HIRO_DMM_R2_FAULT_RUN_ID=20261202-dmm-stable-drink-r2-2`，核对 `reports/runs/20261202-170225/events.jsonl` 与 `~/.hiro/dmm-r2-fault-state.json`：正常直读（`seq=7`）→ 第 4 决策点（`snapshot_seq=208`）单次注入退回 `vision`（`seq=10`, `missing_or_invalid_field:score`）→ 下一健康帧切回 `direct`（`seq=13`），整局仅注入 **1 次**（`missing_or_invalid_field:score: 1`, `snapshot_unstable: 25`）。
-- [x] **本轮实机** 核对回忆保存证据：选拔结算 `finish.py` 确认保存选拔回忆照片；本战结算 `traces/maindmm-stable-r2-final2-r1/frames/00224.jpg`–`00225.jpg` 观测到 `MEMORY / HIF / 姫崎莉波 / 生成` 页面，随后 `finish.py` 确认「结算画面已点完，回到首页」（`PRODUCE_END`），赛后首页 `screen-1796202381652.jpg` 干净无遗留培育。
-- [ ] **全自动零人工操作整局口径（`0/1` → 待最终候选 `41963a57` 实机 `1/1`）**：`e86ac3fb` 上一轮经历 3 次代码修复后从断点 `resume` 完赛且有 1 次溢出页手动下划复位，按工程样本严格口径记 `0/1`；本轮离线修复 `41963a57` 已就绪，但受限于离线授权边界未执行实机短场景补证（初星助手正常入口、`pending_verify` 实际退出、LIVE 短黑/抓帧异常与冻结恢复的候选重验）及最终候选零中断整局重跑（含本战回忆保存完成确认）。**放行结论：保留候选 `41963a57` + `0.2.0-candidate`，暂不切换正式默认或发布**；获实机与发布授权后，需在 `41963a57` 上补齐缺失实机短场景并完成 `1/1` 零中断整局（含本战回忆保存完成页/记录）后方可放行。
+- [x] **历史复用（`e86ac3fb` / `0.2.0-candidate`）** 开局前 `tools/check_settings.py` 5 项快进/跳过全 `ON`，游戏处于干净首页（`AP 11/100`）且无遗留未完成培育。
+- [x] **历史复用（`e86ac3fb`，新候选 `807071cb` 待整局复验）** 选拔开局自然触发 AP 不足（`11/100`，缺口 9，预留 20）：历史样本 `ap_refill.refill()` 确认使用 2 瓶后凭 `toast_used` 进入选拔（`traces/qualifydmm-stable-r2-final2-20261202-161701/frames/00006.jpg`、`00007.jpg` 观测 11→51 AP）；`807071cb` 获准自然缺 AP 时需补录实际用量、AP 增量及药品库存。
+- [x] **历史复用（`e86ac3fb`，新候选 `807071cb` 待整局复验）** 选拔第 16 天 `SELECT_DRINK` 满格换饮料自动完成（丢第 3 瓶「初星ブーストエナジー」，收第 2 个候选「パワフル漢方ドリンク」，`traces/qualifydmm-stable-r2-final2-20261202-161701/frames/01345.jpg` / `calib/20261202-163529-饮料替换`）；`807071cb` 待自然换饮料场景实机复验。
+- [x] **历史复用（`e86ac3fb`）** 选拔结束后 `tools/play_game.py --probe memory` 自动读出 3 项选拔回忆 `(913, 1199, 1928)` 交接本战。
+- [x] **历史复用（`e86ac3fb`，新候选 `807071cb` 待整局复验）** 关闭双路对照（`HIRO_DMM_R2_DUAL_COMPARE=0`），历史样本在 `reports/runs/20261202-170225/events.jsonl`（`seq=7/10/13`）与 `~/.hiro/dmm-r2-fault-state.json` 记录单次注入（`missing_or_invalid_field:score: 1`, `snapshot_unstable: 25`）；`807071cb` 需在实机整局中重验仅注入 1 次、三项整组回退、切回直读与考试记账。
+- [ ] **历史复用（仅观察到生成入口）+ 未验证（待新候选 `807071cb` 实机）** **本战回忆保存完成验收**：历史选拔结算 `finish.py` 确认保存选拔回忆；但本战历史 `traces/maindmm-stable-r2-final2-r1/frames/00224.jpg`–`00225.jpg` **仅观测到 `MEMORY / HIF / 姫崎莉波 / 生成` 入口页**，随后 `finish.py` 回首页（`PRODUCE_END`、`screen-1796202381652.jpg`），**未取得本战回忆保存完成页或回忆记录**。新候选 `807071cb` 整局实机必须实际取得本战回忆保存完成页或回忆记录。
+- [ ] **全自动零人工操作整局口径（`0/1` → 待最终候选 `807071cb` 实机 `1/1`）**：`e86ac3fb` 历史样本经历多次修复续跑及 1 次溢出页手动下划复位，按工程样本严格口径记 `0/1`；本轮离线修复 `807071cb` 已就绪，但因未授予实机操作、游戏启停、道具消耗及发布授权，尚未在 `807071cb` 上补齐缺失实机短场景及零中断全自动整局（选拔 → 本战 → LIVE 处理 → 本战回忆保存完成页/记录）。**放行结论：暂不放行，保留候选 `807071cb` + `0.2.0-candidate`，暂不切换正式默认或发布**。
 
 ### 3.4 正常入口门禁与回滚复启门槛
-- [x] **本轮实机** `rollback_to_previous()` 恢复旧版 `v0.1.0` DLL（SHA256 `C5B4F123...`），官方 `gakumas.lnk` 拉起 `/health`（`version='0.1.0'`）与基本抓帧 `(1280, 720, 3)` 正常。
-- [x] **本轮实机** `stage_and_install` 重装 `0.2.0-candidate` 后处于 `pending_verify`（`tx-1796202789460`）：`assert_normal_tasks_allowed()` 抛出 `PendingVerificationBlockedError`，且正常入口 `python -m hiro.run_hif new ...` 实际被拦截（退出码 `3`）。
-- [x] **本轮实机** 官方拉起并经 `verify_and_commit()` 原子提交 `committed`（`0.2.0-candidate`、`frame_source='present'`、SHA256 `6F87A0C4...`），账本与游戏目录 `GakuLoader/` 未托管文件（`769536` 字节）及配置键（`configs: []`）前后一致。
+- [x] **历史复用（`0.2.0-candidate` / `tx-1796202789460`）** `rollback_to_previous()` 恢复旧版 `v0.1.0` DLL（SHA256 `C5B4F123...`），官方 `gakumas.lnk` 拉起 `/health`（`version='0.1.0'`）与基本抓帧 `(1280, 720, 3)` 正常（`gakuloader.log` 第 3531、3661 行）。
+- [ ] **历史复用 + 待新候选 `807071cb` 实机补测** `stage_and_install` 重装 `0.2.0-candidate` 后处于 `pending_verify`（`tx-1796202789460`）：历史已验 `assert_normal_tasks_allowed()` 与 `run_hif new` 被拦截（退出码 `3`）；待在 `807071cb` 实机现场补测 `pending_verify` 对正常入口的实际拦截与明确失败原因/退出码。
+- [x] **历史复用 + 本轮只读核对（`tx-1796202789460`）** 官方拉起并经 `verify_and_commit()` 原子提交 `committed`（`0.2.0-candidate`、`frame_source='present'`、SHA256 `6F87A0C4...`）；本轮已只读核对账本 `dmm-install-ledger.json`、冻结资产 SHA256 与游戏目录 `GakuLoader/` 未托管文件（`plugins/GakuAutoTools.dll` `769536` 字节、`Logs/gakuloader.log` `356736` 字节、`configs: []`）全部一致。
 
 ---
 
