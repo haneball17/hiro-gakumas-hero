@@ -3518,7 +3518,7 @@ class ProduceDeciders:
         ]  # 执行侧离开前的体力检查用同一个目标（第十二局：决策 24、收尾 17 不一致）
         if hp < res["target_hp"] and recover.get("available", True) and p >= per2:
             return done(
-                Action(ActionKind.INTERVAL_BUY, {"service": "recover"}),
+                Action(ActionKind.INTERVAL_BUY, {"service": "recover", "target_hp": int(res["target_hp"])}),
                 f"回体力 {hp} → 目标 {res['target_hp']}/{max_hp}",
             )
         shelf = {it["index"]: it for k in ("cards", "drinks") for it in items.get(k) or []}
@@ -4023,8 +4023,10 @@ class ProduceDeciders:
                     f"强化核心卡 {up[1]}（{upgrade['price']}P）",
                 )
         if recover_ok:
+            self.interval_target_hp = int(target)
             return done(
-                Action(ActionKind.INTERVAL_BUY, {"service": "recover"}), f"回体力到目标 {target}（{hp}/{max_hp}）"
+                Action(ActionKind.INTERVAL_BUY, {"service": "recover", "target_hp": int(target)}),
+                f"回体力到目标 {target}（{hp}/{max_hp}）",
             )
         return done(Action(ActionKind.INTERVAL_END), f"没有要买的（剩 {p}P，体力 {hp}/{max_hp}，目标 {target}）")
 
