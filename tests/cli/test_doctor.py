@@ -147,3 +147,40 @@ def test_doctor_ocr_item_on_mac_follows_engine_auto_rule(monkeypatch, tmp_path):
     monkeypatch.setattr(simd_deps, "unusable_reason", lambda deps: "缺少 .NET 10 Runtime")
     monkeypatch.setattr(cmd_doctor, "_vision_installed", lambda: False)
     assert cmd_doctor._ocr()["detail"].startswith("RapidOCR")
+
+
+def test_platform_says_need_accessibility_on_mac(monkeypatch, tmp_path):
+    """N101（11-29 Mac G1r8）：连上游戏但初星助手没有「辅助功能」权限（横屏 LIVE 进全屏要用）：连接这一项不过，标 need_accessibility；
+    有权限或判断不了（None）时照常算连上。"""
+    import hiro.devices
+    from hiro.cli import cmd_doctor
+    from hiro.devices import mac_access
+
+    import numpy as np
+
+    class Live:
+        def connect(self):
+            pass
+
+        def screenshot(self):
+            return np.zeros((1280, 720, 3), np.uint8)
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(cmd_doctor.sys, "platform", "darwin")
+    monkeypatch.delenv("HIRO_DEVICE", raising=False)
+    monkeypatch.setattr(cmd_doctor, "Path", lambda p: type("P", (), {"exists": lambda self: True})())
+    monkeypatch.setattr(hiro.devices, "open_device", lambda name=None: Live())
+    monkeypatch.setattr(mac_access, "trusted", lambda: False)
+    it = cmd_doctor._platform(True)
+    assert it["ok"] is False and it.get("need_accessibility") is True and "辅助功能" in it["detail"]
+    for t in (True, None):
+        monkeypatch.setattr(mac_access, "trusted", lambda t=t: t)
+        it = cmd_doctor._platform(True)
+        assert it["ok"] is True and not it.get("need_accessibility")
+    # Mac 上用模拟器（MuMu 等）：不切全屏，不要这个权限（N101 审查）
+    monkeypatch.setattr(mac_access, "trusted", lambda: False)
+    monkeypatch.setenv("HIRO_DEVICE", "mumu")
+    it = cmd_doctor._platform(True)
+    assert not it.get("need_accessibility")

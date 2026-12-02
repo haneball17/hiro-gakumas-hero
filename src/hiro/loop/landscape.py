@@ -56,7 +56,22 @@ tell application "System Events" to tell (first process whose unix id is {pid})
   return "none"
 end tell"""
     r = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=20)
+    global _LAST_ERR
+    _LAST_ERR = r.stderr or ""
     return r.stdout.strip() == "ok"
+
+
+_LAST_ERR = ""  # 上一次 osascript 的报错（看是不是没有「自动化」权限：-1743）
+AUTOMATION_HINT = "系统设置 → 隐私与安全性 → 自动化 → 初星助手，打开「System Events」"
+
+
+def _automation_denied() -> bool:
+    """上一次点菜单被系统拒绝发送 Apple 事件（没有「自动化」权限控制 System Events，osascript 报 -1743）。"""
+    return (
+        "-1743" in _LAST_ERR
+        or "Not authorized to send Apple events" in _LAST_ERR
+        or "不允许发送 Apple 事件" in _LAST_ERR
+    )
 
 
 def frozen_exit_enabled() -> bool:
@@ -155,6 +170,21 @@ class LandscapeGuard:
             self.prev_front = None
             return True
         logger.warning("横屏 LIVE 黑屏 %.0fs：进入全屏让窗口重新布局（%s）", self.BLACK_S, "成功" if ok else "失败")
+        if not ok:
+            from hiro.devices import mac_access
+            from hiro.loop.errors import ResumeBlocked
+
+            if mac_access.trusted() is False:
+                # N101（11-29 Mac G1r8）：没有辅助功能权限，点不了菜单，原来每 3 秒再试、黑屏 3 分钟后停机报 LOADING。
+                # 立刻停下说清楚；开好权限后「继续当前培育」，LIVE 还黑着会再进全屏
+                raise ResumeBlocked(
+                    f"横屏 LIVE 黑屏，要让游戏窗口进全屏，但初星助手没有「辅助功能」权限：{mac_access.HINT}，开好后点「继续当前培育」"
+                )
+            if _automation_denied():
+                # 同上，另一种权限：osascript 控制 System Events 要「自动化」权限，拒绝过就一直 -1743（N101 审查）
+                raise ResumeBlocked(
+                    f"横屏 LIVE 黑屏，要让游戏窗口进全屏，但初星助手没有「自动化」权限：{AUTOMATION_HINT}，开好后点「继续当前培育」"
+                )
         if ok:
             self.fullscreen, self.entered_at, self.black_since = True, time.monotonic(), None
         return ok
