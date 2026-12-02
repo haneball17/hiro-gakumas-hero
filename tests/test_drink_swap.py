@@ -552,3 +552,13 @@ def test_on_pdrink_max_returns_cleanly_when_already_left_overflow_page(monkeypat
     assert stopped == []
     assert core._skip_incoming_drink is False
 
+
+def test_slot_empty_handles_main_差し入れ_tinted_empty_slot_around_sat_51() -> None:
+    """本战差し入れ背景透出使第 3 空槽饱和度约 51（有饮料格 63–109），slot_empty 仍应判空、occupied 从 4 降为 3。"""
+    img = _make_frame(occupied_slots=4)
+    # 把第 3 格（最右空槽）改为 HSV S≈51 的偏彩空槽背景（BGR=(130, 160, 162) -> S≈51）
+    cx, cy = drink_swap.BAR_X[3], drink_swap.BAR_Y["produce"]
+    img[cy - 28 : cy + 28, cx - 28 : cx + 28] = (130, 160, 162)
+    assert drink_swap.slot_empty(img, (cx, cy)) is True
+    assert drink_swap.occupied(img, None) == 3
+

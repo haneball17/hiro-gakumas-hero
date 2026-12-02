@@ -854,3 +854,44 @@ def test_live_setting_dialog_on_real_frame():
     assert "ライブ設定" in interrupts.check(Frame(cv2.resize(cv2.imread(str(path)), (720, 1280)), 0.0), rt)
     ((x, y),) = rt.raw_device.taps
     assert abs(x - 518) < 30 and abs(y - 1160) < 15
+
+
+def test_long_handler_resets_stall_baseline_on_done():
+    """长耗时处理器（如 HIF_EXAM 跑 198s 后点再挑戦重开考试）返回 DONE 时重置 _base，下一拍相似画面不误报没变化停机。"""
+    exam_hit = PageHit("HIF_EXAM", "pixel")
+    calls = {"n": 0}
+
+    def exam_handler(rt, f, hit):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            rt.sleep(198.0)  # 模拟整场考试 + 再挑戦耗时超过 STALL_S (180s)
+            return DONE
+        return DONE
+
+    rt, _ = runtime(
+        [frame(fill=10), frame(fill=10)],
+        classify=lambda _img: exam_hit,
+        handlers={"HIF_EXAM": exam_handler},
+    )
+    assert rt.step() is DONE
+    assert rt.step() is DONE
+    assert calls["n"] == 2
+
+
+def test_short_handler_still_stops_when_screen_stalls_past_stall_s():
+    """短耗时处理器（<10s）若连续 STALL_S 画面毫无变化，仍正常触发 ResumeBlocked 停机。"""
+    hit = PageHit("SOME_PAGE", "pixel")
+
+    def noop_handler(rt, f, h):
+        rt.sleep(5.0)
+        return DONE
+
+    rt, _ = runtime(
+        [frame(fill=10)],
+        classify=lambda _img: hit,
+        handlers={"SOME_PAGE": noop_handler},
+    )
+    for _ in range(36):
+        rt.step()  # 0 -> 180s
+    with pytest.raises(ResumeBlocked, match="没变化，停机"):
+        rt.step()  # t=180 -> 触发 STALL_S (180s)

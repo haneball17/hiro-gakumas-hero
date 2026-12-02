@@ -367,7 +367,11 @@ class Runtime:
         if out.kind != "stay" or (self.landscape is not None and self.landscape.in_live(f.img)):
             # 按处理器返回时的时刻记（LIVE 演出里本来就不点：不算没进展）。原来记的是进处理器前那帧的时刻：考试处理器跑了 5 分钟，
             # 出来第一帧是结算后的过场，马上判成「284s 没有任何操作」停机（初 PRO 最終 11-18）
-            self._mark_acted(self.clock() if handler is not None else f.t)
+            now = self.clock() if handler is not None else f.t
+            self._mark_acted(now)
+            if handler is not None and out.kind != "stay" and now - f.t >= 10.0:
+                # 长耗时处理器（如整场考试后点再挑戦重开同一页面）已完成多步交互，重置看门狗基准避免重入相似画面被 STALL_S 误杀
+                self._base = None
             if self.rescuer is not None:
                 self.rescuer.progressed()
         elif handler is None and self._rescue(f, hit):

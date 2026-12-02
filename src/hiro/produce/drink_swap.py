@@ -35,7 +35,7 @@ logger = logging.getLogger(__name__)
 BAR_X = (62, 147, 233, 318)
 BAR_Y = {"exam": 1200, "produce": 1213}
 BAR_SIZE = 56
-SLOT_EMPTY_SAT = 50  # 饮料图标平均饱和度 68–93，空槽 ≤ 45（hiro.vision.items.GREY_SAT_MAX）
+SLOT_EMPTY_SAT = 55  # 饮料图标平均饱和度 63–109，空槽本战差し入れ背景无损原图约 50.1–50.5（JPEG 49.8）
 # 差し入れ三选一
 OFFER_CENTERS = ((222, 880), (360, 880), (498, 880))  # hiro.vision.drinks.DIALOG_SLOTS_X / Y
 RECEIVE_BTN, RECEIVE_TAP = (260, 1062, 200, 50), (360, 1092)
