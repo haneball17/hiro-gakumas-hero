@@ -272,13 +272,17 @@ def read_rental_list(img: MatLike, boxes=None) -> dict | None:
         tag = "follow" if "フォロー" in tag_text else "circle" if "サークル" in tag_text else None
         x, y = ROW_TILE_DX, cy + ROW_TILE_DY
         covered = y + 118 > ROW_COVERED_Y
+        duplicate = any(
+            "重複" in t and x - 10 <= (bb[0] + bb[2]) // 2 <= x + 225 and y - 25 <= (bb[1] + bb[3]) // 2 <= y + 40
+            for t, bb in texts
+        )
         top = y - 45
         corners = int(
             orange[max(0, top - 10) : top + 25, 15:50].sum() + orange[max(0, top - 10) : top + 25, 670:705].sum()
         )
         rows.append({"player": player, "plv": int(digits) if digits else None, "comment": comment, "tag": tag,
                      "card": read_tile(img, x, y) if not covered else None, "center": [360, y + 30], "covered": covered,
-                     "selected": corners >= 200})  # fmt: skip
+                     "duplicate": duplicate, "selected": corners >= 200})  # fmt: skip
     x1, y1, x2, y2 = PLAN_FIT_BOX
     box = cv2.cvtColor(img[y1:y2, x1:x2], cv2.COLOR_BGR2HSV)
     grey = float(((box[:, :, 2] >= 150) & (box[:, :, 2] <= 215) & (box[:, :, 1] < 40)).mean())

@@ -32,7 +32,8 @@ def _rows():
 def best_row(rows: list[dict], attr: str = WANT_ATTR, exclude: set | None = None) -> dict | None:
     """主属性、等级最高（同级突破多的优先）；没有主属性的就返回 None（不乱租别的属性）。exclude：已知プラン不一致的卡名。"""
     exclude = exclude or set()
-    cand = [r for r in rows if not r.get("covered") and (r.get("card") or {}).get("attr") == attr and (r.get("card") or {}).get("level")
+    cand = [r for r in rows if not r.get("covered") and not r.get("duplicate")
+            and (r.get("card") or {}).get("attr") == attr and (r.get("card") or {}).get("level")
             and (r.get("card") or {}).get("name") not in exclude]  # fmt: skip
     if not cand:
         return None
@@ -166,7 +167,7 @@ def scored_best(rows: list[dict], scorer, exclude: set | None = None) -> tuple[d
     best = None
     for r in rows:
         c = r.get("card") or {}
-        if r.get("covered") or c.get("name") in exclude:
+        if r.get("covered") or r.get("duplicate") or c.get("name") in exclude:
             continue
         v = scorer(r)
         if v is None:
