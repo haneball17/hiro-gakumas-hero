@@ -81,7 +81,11 @@ def _platform(probe: bool) -> dict:
         d = open_device("dmm" if dev == "auto" and sys.platform == "win32" else None)
         if hasattr(d, "diagnose_readiness"):
             report = d.diagnose_readiness()
+            live_wait = getattr(d, "_live_black_wait_s", None)
+            non_live_wait = getattr(d, "_non_live_black_wait_s", None)
             d.close()
+            ledger_summary = _read_dmm_ledger_summary()
+            ledger_blocked = bool(ledger_summary and ledger_summary.get("status") in ("applying", "pending_verify"))
             detail = (
                 f"{label}{suffix}：UI树={'就绪' if report.ui_readable else '未就绪'}、"
                 f"抓帧={'就绪' if report.first_frame_valid else '未就绪'}"
@@ -89,14 +93,22 @@ def _platform(probe: bool) -> dict:
                 + f"、虚拟输入={'就绪' if report.virtual_input_ready else '未就绪'}"
                 + f"、改名输入={'就绪' if report.text_input_ready else '未就绪'}"
             )
+            if ledger_blocked:
+                ok_val = False
+                detail_msg = f"{detail}；组件账本处于 {ledger_summary['status']}，需先完成就绪验证或回滚"
+                next_msg = "请先完成候选组件就绪验证或回滚上一套可用组合"
+            else:
+                ok_val = report.ready
+                detail_msg = detail if report.ready else f"{detail}（{'; '.join(report.errors) or '组件未完全就绪'}）"
+                next_msg = "" if report.ready else "请检查 GakuLoader / GakuAutoTools 版本、游戏窗口及本地令牌配置"
             it = _item(
                 "platform",
                 "游戏平台",
-                report.ready,
-                detail if report.ready else f"{detail}（{'; '.join(report.errors) or '组件未完全就绪'}）",
-                "" if report.ready else "请检查 GakuLoader / GakuAutoTools 版本、游戏窗口及本地令牌配置",
+                ok_val,
+                detail_msg,
+                next_msg,
             )
-            it["readiness"] = {
+            readiness_info = {
                 "plugin_healthy": report.plugin_healthy,
                 "window_found": report.window_found,
                 "ui_readable": report.ui_readable,
@@ -107,6 +119,13 @@ def _platform(probe: bool) -> dict:
                 "version": report.version,
                 "frame_source": report.frame_source,
             }
+            if live_wait is not None:
+                readiness_info["live_black_wait_s"] = live_wait
+            if non_live_wait is not None:
+                readiness_info["non_live_black_wait_s"] = non_live_wait
+            it["readiness"] = readiness_info
+            if ledger_summary is not None:
+                it["dmm_ledger"] = ledger_summary
             return it
         d.connect()
         img = d.screenshot()
@@ -141,6 +160,27 @@ def _platform(probe: bool) -> dict:
             it["need_accessibility"] = True
             return it
     return _item("platform", "游戏平台", True, f"{label}{suffix}：已连接，画面 {w}×{h}")
+
+
+def _read_dmm_ledger_summary() -> dict | None:
+    """只读读取 Windows DMM 组件安装账本摘要，用于 doctor 门禁诊断。"""
+    try:
+        from hiro.devices.dmm_components import LEDGER_FILENAME
+
+        raw_dir = os.environ.get("HIRO_DMM_LEDGER_DIR", "").strip()
+        ledger_dir = Path(raw_dir) if raw_dir else Path.home() / ".hiro" / "dmm-ledger"
+        ledger_path = ledger_dir / LEDGER_FILENAME
+        if not ledger_path.is_file():
+            return None
+        data = json.loads(ledger_path.read_text(encoding="utf-8"))
+        return {
+            "status": data.get("status"),
+            "tx_id": data.get("tx_id"),
+            "verified_version": data.get("verified_version"),
+            "verified_frame_source": data.get("verified_frame_source"),
+        }
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def _access_denied(e: BaseException) -> bool:
