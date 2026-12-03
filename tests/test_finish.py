@@ -283,16 +283,168 @@ def test_finish_photo_confirm_overlay_taps_decide_not_next(monkeypatch):
     assert any("已确认保存" in n for n in notes)
 
 
-def test_finish_records_memory_generate_result_frame_and_notes(monkeypatch, tmp_path):
-    """点击回忆「生成」后，结算若经过结果页，应记录结果页摘要并保存 memory_generated_result.jpg。"""
+def _credible_memory_result_frame(val=40):
+    import numpy as np
+
+    f = frame(
+        {},
+        [
+            T("獲得可能スキルカード", 163, 685),
+            T("中間試験/1次オーディション後に獲得", 485, 690),
+            T("リズミカル", 270, 730),
+            T("再生成", 130, 1160),
+            T("次へ", 360, 1160),
+        ],
+    )
+    f.img = np.full((1280, 720, 3), val, dtype=np.uint8)
+    return f
+
+
+@pytest.mark.synthetic
+def test_finish_records_memory_generate_result_frame_and_notes(monkeypatch, tmp_path, caplog):
+    """点击回忆「生成」后，跳过生成动画噪声，仅在观测到可信结果页时记录摘要并保存 memory_generated_result.jpg。"""
     import numpy as np
 
     gen_btn = frame({"InProduce.End.ButtonGenerate": (360, 1100)}, [T("MEMORY", 360, 200), T("生成", 360, 1100)])
     gen_btn.img = np.full((1280, 720, 3), 20, dtype=np.uint8)
-    result_page = frame({}, [T("MEMORY", 360, 200), T("生成完了", 360, 400), T("次へ", 360, 1160)])
-    result_page.img = np.full((1280, 720, 3), 40, dtype=np.uint8)
+    anim_noise = frame({}, [T(w, 200 + i * 20, 400) for i, w in enumerate(("日", "國", "X", "中", "★", "口-", "G", "A", "風"))])
+    anim_noise.img = np.full((1280, 720, 3), 30, dtype=np.uint8)
+    result_page = _credible_memory_result_frame(40)
     home_page = frame(HOME)
     home_page.img = np.full((1280, 720, 3), 60, dtype=np.uint8)
+
+    pages = [gen_btn, anim_noise, result_page, home_page]
+    rt, _ = rig(monkeypatch, [pages[0]], on_tap=lambda taps: [pages[len(taps)]])
+    notes = []
+    trace_obj = type("T", (), {"dir": tmp_path})()
+    rt.session = type("S", (), {"note": lambda _self, msg: notes.append(msg), "trace": trace_obj})()
+
+    with caplog.at_level("INFO"):
+        assert finish.finish_produce_end(rt) is True
+
+    out_path = tmp_path / "frames" / "memory_generated_result.jpg"
+    assert out_path.is_file() and out_path.stat().st_size > 0
+    assert rt.raw_device.taps == [(360, 1100), finish.BLANK_TAP, (360, 1160)]
+    assert any("已点击回忆「生成」" in n for n in notes)
+    assert any("观测到可信回忆生成结果页" in n and str(out_path) in n for n in notes)
+    assert any("回忆生成结果已确认并存帧" in n and str(out_path) in n for n in notes)
+    assert "日 / 國 / X" not in caplog.text
+
+
+@pytest.mark.synthetic
+@pytest.mark.parametrize(
+    "noise_texts",
+    [
+        [T(w, 120 + i * 30, 500) for i, w in enumerate(("日", "國", "X", "中", "X", "A", "中", "★", "口-", "G", "A", "風"))],
+        [],
+        [T("NOW LOADING", 360, 1100)],
+        [T("次へ", 360, 1160)],
+        [T("未知页面", 360, 400)],
+        [T("獲得可能スキルカード", 163, 685), T("キャンセル", 200, 1000), T("再生成する", 500, 1000)],
+        [T("メモリーにするフォトを選んでください", 360, 430), T("次へ", 360, 1160)],
+    ],
+)
+def test_finish_rejects_animation_noise_and_non_result_pages(monkeypatch, tmp_path, caplog, noise_texts):
+    """复现动画 OCR 碎字、空白、加载、泛用次へ、弹窗遮罩及照片页：均不得写入结果截图或成功日志，离开时标为未验证。"""
+    import numpy as np
+
+    gen_btn = frame({"InProduce.End.ButtonGenerate": (360, 1100)}, [T("生成", 360, 1100)])
+    gen_btn.img = np.full((1280, 720, 3), 20, dtype=np.uint8)
+    noise_page = frame({}, noise_texts)
+    noise_page.img = np.full((1280, 720, 3), 30, dtype=np.uint8)
+    home_page = frame(HOME)
+    home_page.img = np.full((1280, 720, 3), 60, dtype=np.uint8)
+
+    pages = [gen_btn, noise_page, home_page]
+    rt, _ = rig(monkeypatch, [pages[0]], on_tap=lambda taps: [pages[len(taps)]])
+    notes = []
+    trace_obj = type("T", (), {"dir": tmp_path})()
+    rt.session = type("S", (), {"note": lambda _self, msg: notes.append(msg), "trace": trace_obj})()
+
+    with caplog.at_level("INFO"):
+        assert finish.finish_produce_end(rt) is True
+
+    assert not (tmp_path / "frames" / "memory_generated_result.jpg").exists()
+    assert "观测到可信回忆生成结果页" not in caplog.text
+    assert any("未观测到可信结果页（证据未验证）" in n for n in notes)
+
+
+@pytest.mark.synthetic
+def test_finish_records_memory_result_only_once_on_duplicate_frames(monkeypatch, tmp_path, caplog):
+    """连续遇到重复的可信结果帧时，只记录一次、只写盘一次。"""
+    from pathlib import Path
+
+    import numpy as np
+
+    gen_btn = frame({"InProduce.End.ButtonGenerate": (360, 1100)}, [T("生成", 360, 1100)])
+    gen_btn.img = np.full((1280, 720, 3), 20, dtype=np.uint8)
+    res1 = _credible_memory_result_frame(40)
+    res2 = _credible_memory_result_frame(80)
+    home_page = frame(HOME)
+    home_page.img = np.full((1280, 720, 3), 60, dtype=np.uint8)
+
+    write_calls = []
+    orig_write = Path.write_bytes
+
+    def spy_write(self, data):
+        write_calls.append(self.name)
+        return orig_write(self, data)
+
+    monkeypatch.setattr(Path, "write_bytes", spy_write)
+
+    pages = [gen_btn, res1, res2, home_page]
+    rt, _ = rig(monkeypatch, [pages[0]], on_tap=lambda taps: [pages[len(taps)]])
+    notes = []
+    trace_obj = type("T", (), {"dir": tmp_path})()
+    rt.session = type("S", (), {"note": lambda _self, msg: notes.append(msg), "trace": trace_obj})()
+
+    with caplog.at_level("INFO"):
+        assert finish.finish_produce_end(rt) is True
+
+    assert write_calls == ["memory_generated_result.jpg"]
+    assert sum("观测到可信回忆生成结果页" in n for n in notes) == 1
+    assert caplog.text.count("观测到可信回忆生成结果页：") == 1
+
+
+@pytest.mark.synthetic
+def test_finish_without_credible_result_stops_at_start_confirm(monkeypatch, tmp_path):
+    """点击生成后未见到结果页直接到达开始确认页：正常停下返回 True，不写截图，证据标为未验证。"""
+    import numpy as np
+
+    gen_btn = frame({"InProduce.End.ButtonGenerate": (360, 1100)}, [T("生成", 360, 1100)])
+    gen_btn.img = np.full((1280, 720, 3), 20, dtype=np.uint8)
+    confirm = frame({}, [T("2.開始確認", 360, 100), T("本戦へ", 500, 1160)])
+    confirm.img = np.full((1280, 720, 3), 50, dtype=np.uint8)
+
+    pages = [gen_btn, confirm]
+    rt, _ = rig(monkeypatch, [pages[0]], on_tap=lambda taps: [pages[len(taps)]])
+    notes = []
+    trace_obj = type("T", (), {"dir": tmp_path})()
+    rt.session = type("S", (), {"note": lambda _self, msg: notes.append(msg), "trace": trace_obj})()
+
+    assert finish.finish_produce_end(rt) is True
+    assert rt.raw_device.taps == [(360, 1100)]
+    assert not (tmp_path / "frames" / "memory_generated_result.jpg").exists()
+    assert any("未观测到可信结果页（证据未验证）" in n for n in notes)
+
+
+@pytest.mark.synthetic
+def test_finish_memory_result_write_failure_reports_unverified(monkeypatch, tmp_path, caplog):
+    """观测到可信结果页但截图写入失败时：正常收尾，不报告落盘路径，状态标为截图未落盘/证据未完整验证。"""
+    from pathlib import Path
+
+    import numpy as np
+
+    gen_btn = frame({"InProduce.End.ButtonGenerate": (360, 1100)}, [T("生成", 360, 1100)])
+    gen_btn.img = np.full((1280, 720, 3), 20, dtype=np.uint8)
+    result_page = _credible_memory_result_frame(40)
+    home_page = frame(HOME)
+    home_page.img = np.full((1280, 720, 3), 60, dtype=np.uint8)
+
+    def fail_write(self, _data):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(Path, "write_bytes", fail_write)
 
     pages = [gen_btn, result_page, home_page]
     rt, _ = rig(monkeypatch, [pages[0]], on_tap=lambda taps: [pages[len(taps)]])
@@ -300,8 +452,12 @@ def test_finish_records_memory_generate_result_frame_and_notes(monkeypatch, tmp_
     trace_obj = type("T", (), {"dir": tmp_path})()
     rt.session = type("S", (), {"note": lambda _self, msg: notes.append(msg), "trace": trace_obj})()
 
-    assert finish.finish_produce_end(rt) is True
-    assert (tmp_path / "frames" / "memory_generated_result.jpg").is_file()
-    assert any("已点击回忆「生成」" in n for n in notes)
-    assert any("观测到回忆生成结果页" in n for n in notes)
-    assert any("回忆生成流程已完成并离开结算页" in n for n in notes)
+    with caplog.at_level("INFO"):
+        assert finish.finish_produce_end(rt) is True
+
+    out_path = tmp_path / "frames" / "memory_generated_result.jpg"
+    assert not out_path.exists()
+    assert str(out_path) not in caplog.text
+    assert all(str(out_path) not in n for n in notes)
+    assert any("截图未落盘（证据未完整验证）" in n for n in notes)
+    assert any("回忆生成结果页已观测但截图未落盘（证据未完整验证）" in n for n in notes)

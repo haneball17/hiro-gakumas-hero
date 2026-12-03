@@ -162,40 +162,20 @@ def finish_produce_end(rt, *, go_home: bool = False, timeout: float = FINISH_TIM
     开始确认页（go_home=False 时到此为止，是否开下一局由上层决定）。超时抛 ResumeBlocked。"""
     t = {"home_icon": (85, 1185)}
     photo_state = {"confirmed": False, "noted_confirm": False}
-    memory_gen = {"clicked": False, "saved_result": False}
-
-    def _note_photo_saved() -> None:
-        if photo_state["confirmed"] and (s := getattr(rt, "session", None)) is not None:
-            s.note("结算：回忆照片已确认保存并离开结算页")
-        if memory_gen["clicked"] and (s := getattr(rt, "session", None)) is not None:
-            s.note("结算：回忆生成流程已完成并离开结算页")
-
-    def _record_memory_result(f, texts: list[str]) -> None:
-        if not memory_gen["clicked"] or memory_gen["saved_result"]:
-            return
-        if not texts or all("NOWLOADING" in t.upper() for t in texts):
-            return
-        if nav.find(f, "InProduce.End.ButtonGenerate") is not None:
-            return
-        summary = " / ".join(texts[:12])
-        logger.info("结算：观测到回忆生成结果页：%s", summary)
-        s = getattr(rt, "session", None)
-        if s is not None:
-            s.note(f"结算：观测到回忆生成结果页：{summary}")
-            trace_dir = getattr(getattr(s, "trace", None), "dir", None)
-            img = getattr(f, "img", None)
-            if trace_dir is not None and img is not None:
-                try:
-                    import cv2
-
-                    out_path = trace_dir / "frames" / "memory_generated_result.jpg"
-                    out_path.parent.mkdir(parents=True, exist_ok=True)
-                    ok_enc, buf = cv2.imencode(".jpg", img)
-                    if ok_enc:
-                        out_path.write_bytes(buf.tobytes())
-                except Exception as exc:  # noqa: BLE001
-                    logger.warning("结算：保存回忆生成结果页帧失败：%s", exc)
-        memory_gen["saved_result"] = True
+    memory_gen = {"clicked": False, "result_observed": False, "result_saved": False, "result_path": None}
+    memory_result_features = (
+        "再生成",
+        "アビリティ",
+        "メモリー",
+        "開始時に獲得",
+        "後に獲得",
+        "パラメータボーナス",
+        "初期ボーカル",
+        "初期ダンス",
+        "初期ビジュアル",
+        "初期体力",
+        "初期Pポイント",
+    )
 
     def first(f, words, *, exact=True, min_y=0):
         for b in f.texts:
@@ -204,6 +184,85 @@ def finish_produce_end(rt, *, go_home: bool = False, timeout: float = FINISH_TIM
             if (s in words if exact else any(w in s for w in words)) and b.rect.center.y > min_y:
                 return b
         return None
+
+    def _note_photo_saved() -> None:
+        s = getattr(rt, "session", None)
+        if photo_state["confirmed"] and s is not None:
+            s.note("结算：回忆照片已确认保存并离开结算页")
+        if not memory_gen["clicked"]:
+            return
+        if memory_gen["result_saved"] and memory_gen["result_path"]:
+            if s is not None:
+                s.note(f"结算：回忆生成结果已确认并存帧（{memory_gen['result_path']}），已离开结算页")
+        elif memory_gen["result_observed"]:
+            if s is not None:
+                s.note("结算：回忆生成结果页已观测但截图未落盘（证据未完整验证），已离开结算页")
+        else:
+            logger.warning("结算：已点击回忆「生成」但未观测到可信结果页（证据未验证），已离开结算页")
+            if s is not None:
+                s.note("结算：已点击回忆「生成」但未观测到可信结果页（证据未验证），已离开结算页")
+
+    def _is_credible_memory_result(f, texts: list[str]) -> bool:
+        from hiro.brain import farm
+
+        if nav.at_home(f):
+            return False
+        if not texts or all("NOWLOADING" in t.upper() for t in texts):
+            return False
+        if nav.find(f, "InProduce.End.ButtonGenerate") is not None:
+            return False
+        if photo_pick.is_photo_page(texts) or photo_pick.is_photo_confirm(texts):
+            return False
+        if rr.is_home_move_confirm(texts) or any("開始確認" in s or "本戦へ" in s for s in texts):
+            return False
+        if any("キャンセル" in s for s in texts):
+            return False
+        if farm.memory_result(f.texts) is not None:
+            return True
+        if any("獲得可能スキルカード" in s for s in texts) and any(
+            feat in s for s in texts for feat in memory_result_features
+        ):
+            return first(f, ("次へ", "完了する", "閉じる"), min_y=700) is not None
+        return False
+
+    def _record_memory_result(f, texts: list[str]) -> None:
+        if not memory_gen["clicked"] or memory_gen["result_observed"]:
+            return
+        if not _is_credible_memory_result(f, texts):
+            return
+        memory_gen["result_observed"] = True
+        summary = " / ".join(texts[:12])
+        logger.info("结算：观测到可信回忆生成结果页：%s", summary)
+        s = getattr(rt, "session", None)
+        saved_path: str | None = None
+        trace_dir = getattr(getattr(s, "trace", None), "dir", None) if s is not None else None
+        img = getattr(f, "img", None)
+        if trace_dir is not None and img is not None:
+            try:
+                from pathlib import Path
+
+                import cv2
+
+                out_path = Path(trace_dir) / "frames" / "memory_generated_result.jpg"
+                out_path.parent.mkdir(parents=True, exist_ok=True)
+                ok_enc, buf = cv2.imencode(".jpg", img)
+                if not ok_enc:
+                    raise RuntimeError("cv2.imencode returned False")
+                out_path.write_bytes(buf.tobytes())
+                if out_path.is_file() and out_path.stat().st_size > 0:
+                    saved_path = str(out_path)
+                    memory_gen["result_saved"] = True
+                    memory_gen["result_path"] = saved_path
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("结算：保存回忆生成结果页帧失败：%s", exc)
+        if saved_path is not None:
+            logger.info("结算：回忆生成结果页已存帧：%s", saved_path)
+            if s is not None:
+                s.note(f"结算：观测到可信回忆生成结果页（已存帧：{saved_path}）：{summary}")
+        else:
+            logger.warning("结算：已观测到可信回忆生成结果页，但截图未落盘（证据未完整验证）")
+            if s is not None:
+                s.note(f"结算：观测到可信回忆生成结果页，但截图未落盘（证据未完整验证）：{summary}")
 
     def step(f):
         if nav.at_home(f):
