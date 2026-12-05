@@ -1449,8 +1449,12 @@ def run_exam(
     produce = (st.produce if st is not None else None) or {}
     produce_mode = produce.get("mode")
     exam_mode = mode_of_exam(exam, produce_mode)
-    exam_idol = (brain.profile.idol_id if brain.profile else None) or produce.get("idol")
-    picked = pick_advisor(exam, produce_mode, given=advisor, idol=exam_idol)
+    exam_idol = (brain.profile.idol_id if (brain is not None and brain.profile) else None) or produce.get("idol")
+    picked = (
+        pick_advisor(exam, produce_mode, given=advisor, idol=exam_idol)
+        if exam_idol is not None
+        else pick_advisor(exam, produce_mode, given=advisor)
+    )
     if picked is not advisor:  # 选了插件：出错 / 不合法时这一步交给原来的出招
         # cast 成 Any：和原来无类型的插件一样，不让具体类型改变下游老代码的类型推导
         pid = _strategy.current().exam_for(exam_mode, idol=exam_idol)

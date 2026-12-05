@@ -456,25 +456,29 @@ def discard_owned(
     if pos is None:
         r.snap(img, "drink-detail")
         return f"点饮料栏第 {slot} 格后 {DETAIL_TIMEOUT:.0f}s 内没出现「Pドリンク詳細」"
-    # 详情框从底部滑入，等连续两帧位置稳定后再存帧和取按钮坐标（防止点到动画中途坐标）
-    settled_pos, settled_img, boxes = _wait_text_settled(r, DETAIL_TITLE, timeout=2.5)
-    if settled_pos is not None:
-        img = settled_img
-        detail_pos = settled_pos
+    if hasattr(r, "clock") and hasattr(r, "ocr"):
+        # 详情框从底部滑入，等连续两帧位置稳定后再存帧和取按钮坐标（防止点到动画中途坐标）
+        settled_pos, settled_img, boxes = _wait_text_settled(r, DETAIL_TITLE, timeout=2.5)
+        if settled_pos is not None:
+            img = settled_img
+            detail_pos = settled_pos
+        else:
+            boxes = r.ocr(img)
+            detail_pos = find_text(boxes, DETAIL_TITLE) or pos
+        r.snap(img, "drink-detail")
+
+        if expected_name and not _detail_name_matches(boxes, detail_pos[1], expected_name):
+            if cancel := find_text(boxes, CANCEL_TEXT, region=DIALOG_BUTTONS) or find_text(boxes, CANCEL_TEXT):
+                r.tap(cancel)
+            return f"「Pドリンク詳細」显示的饮料与指定丢弃的「{expected_name}」不符，已取消"
+
+        discard_at = find_text(boxes, DISCARD_TEXT)
+        if discard_at is None:
+            # 若稳定帧中 OCR 偶发漏掉「捨てる」，按稳定后的「Pドリンク詳細」标题 y 相对偏移兜底
+            discard_at = (DISCARD_TAP[0], detail_pos[1] + 77)
     else:
-        boxes = r.ocr(img)
-        detail_pos = find_text(boxes, DETAIL_TITLE) or pos
-    r.snap(img, "drink-detail")
-
-    if expected_name and not _detail_name_matches(boxes, detail_pos[1], expected_name):
-        if cancel := find_text(boxes, CANCEL_TEXT, region=DIALOG_BUTTONS) or find_text(boxes, CANCEL_TEXT):
-            r.tap(cancel)
-        return f"「Pドリンク詳細」显示的饮料与指定丢弃的「{expected_name}」不符，已取消"
-
-    discard_at = find_text(boxes, DISCARD_TEXT)
-    if discard_at is None:
-        # 若稳定帧中 OCR 偶发漏掉「捨てる」，按稳定后的「Pドリンク詳細」标题 y 相对偏移兜底
-        discard_at = (DISCARD_TAP[0], detail_pos[1] + 77)
+        r.snap(img, "drink-detail")
+        discard_at = settled_text(r, img, DISCARD_TEXT) or DISCARD_TAP
 
     def confirm_up(im):
         b = r.ocr(im)

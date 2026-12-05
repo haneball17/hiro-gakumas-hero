@@ -1450,7 +1450,7 @@ class HifCore:
                     logger.info("饮料溢出：刚点过「残す」，「報酬スキップ」确认弹出，交给确认处理")
                     return self.on_pdrink_max_confirm(ctx)
             self._skip_incoming_drink = False
-            if cur_img is not None and not drink_swap.overflow_page(cur_img)[0]:
+            if not drink_swap.overflow_page(device.screenshot())[0]:
                 # 12-02 千奈 H.I.F 18:42：持有全勾、新饮料没勾时点「残す」不弹确认、直接关；框滑出去那一帧又判成 PDRINK_MAX 重入。
                 # 页面已经不在了 = 跳过生效了，不重新决策（以前接着找「離れる」3 次没找到就停机）
                 logger.info("饮料溢出：刚点过「残す」，没弹「報酬スキップ」确认、溢出页已经关了，当作已跳过")

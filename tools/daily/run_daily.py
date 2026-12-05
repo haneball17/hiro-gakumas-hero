@@ -176,7 +176,8 @@ def run_own(names: list[str], timeout: float | None, out: Path) -> list[dict]:
             if rec.get("stop_all", False):  # summary.json 里留着这个标记（CodeRabbit #122）
                 break
     finally:
-        dev.close()
+        if hasattr(dev, "close"):
+            dev.close()
         if lease is not None:
             lease.release()
     return summary
