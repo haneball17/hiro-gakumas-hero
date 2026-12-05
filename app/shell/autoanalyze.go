@@ -104,12 +104,10 @@ func (a *App) analyze(th *Thread, hist []Turn, id, name, why string) {
 				if c["type"] != "confirm" {
 					continue
 				}
-				// 12-04 用户：修复卡按对话权限档走（全自动就直接开始）。防循环：出错的这个任务本身就是自动开始的修复时，等玩家点
+				// Q3 安全边界：出错自动分析仅做只读诊断与建议展示，修复卡一律标 manual=true 等待玩家确认（不自动执行）。
 				c["analysisFix"] = true
-				if retry || late { // 贴卡时再查一次
-					c["manual"] = true
-					manual = true
-				}
+				c["manual"] = true
+				manual = true
 			}
 			if late && manual {
 				text = strings.TrimSpace(text) + "\n\n（出错的这个任务是上一次自动开始的修复，又没成功；为了不反复自动重试，这次的修复要你点确认。）"

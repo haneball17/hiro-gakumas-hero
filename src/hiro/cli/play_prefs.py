@@ -68,9 +68,7 @@ def env_from_settings(home: Path) -> dict[str, str]:
     # "0" 会连 strategy.json 里显式选了这个插件的也一并关掉，不设只是不让它当缺省
     engine_on = _flag(s.get("exam_engine_gakumas", False)) == "1"
     env["HIRO_GAKUMAS_ENGINE"] = "1" if engine_on else ""
-    env["HIRO_GAKUMAS_ENGINE_MODE"] = (
-        "auto" if engine_on and _flag(s.get("exam_engine_seedlock", False)) == "1" else "public-tree"
-    )
+    env["HIRO_GAKUMAS_ENGINE_MODE"] = "public-tree"  # 本分支禁用种子还原，仅使用 public-tree
     wait = w if (w := str(s.get("user_wait", ""))) in USER_WAIT_CHOICES else USER_WAIT_DEFAULT
     for var in USER_WAIT_VARS:  # 所有「等你」统一一个时间
         env[var] = wait

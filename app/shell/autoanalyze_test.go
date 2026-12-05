@@ -165,12 +165,12 @@ func TestFailedPageJobFixedAdviceOnToast(t *testing.T) {
 	}
 }
 
-// 12-04 用户：自动分析给的修复卡按对话权限档走——「全自动」直接开始，「每次确认」等玩家点（取代终审 C1 的「一律等玩家点」）
+// Q3 安全边界：自动分析仅做只读诊断，生成的修复卡即使在「全自动」档位下也必须等玩家手动点击确认。
 func TestAutoAnalysisCardsFollowPermission(t *testing.T) {
 	for _, tc := range []struct {
 		perm string
 		auto bool
-	}{{PermAll, true}, {PermAsk, false}} {
+	}{{PermAll, false}, {PermAsk, false}} {
 		call := liveCall("running")
 		call.resp["confirm p9"] = ok(`{"job":{"id":"j8","kind":"scan-memories"}}`)
 		pend := map[string]any{"id": "p9", "command": "hiro run start scan-memories", "summary": "扫描回忆", "expires_at": 4102444800, "access": "read"}

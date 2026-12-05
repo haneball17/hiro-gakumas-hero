@@ -114,9 +114,11 @@ def engine_enabled() -> bool:
 
 
 def configured_mode() -> str:
-    """缺省 public-tree（不看种子）。只有 HIRO_GAKUMAS_ENGINE_MODE 显式写了 auto / seedlock-fast / seedlock / hybrid 才会还原种子。"""
+    """本分支遵守不读种子规则，始终返回 public-tree；若收到种子还原模式请求则记录警告并降级。"""
     raw = os.environ.get("HIRO_GAKUMAS_ENGINE_MODE", "").strip().lower()
-    return raw if raw in SEEDLOCK_MODES else SAFE_MODE
+    if raw in SEEDLOCK_MODES:
+        logger.warning("本分支已禁用 gakumas-engine 种子还原（%s -> %s）", raw, SAFE_MODE)
+    return SAFE_MODE
 
 
 def seedlock_requested() -> bool:

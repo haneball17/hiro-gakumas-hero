@@ -118,9 +118,10 @@ def test_plugin_metadata_and_lightweight_init(monkeypatch: pytest.MonkeyPatch) -
 def test_seedlock_auto_picks_seedlock_fast_when_full_schedule_probed(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    client = FakeClient()
+    """本分支禁用种子还原：即使设置 HIRO_GAKUMAS_ENGINE_MODE=auto 且探测到完整日程，也强制走 public-tree。"""
+    client = FakeClient(reply={"ok": True, "action": ["play", 1], "elapsed_ms": 110.0, "rollouts": 800, "locked": False})
     adv = _make_advisor(monkeypatch, tmp_path, client)
-    monkeypatch.setenv("HIRO_GAKUMAS_ENGINE_MODE", "auto")  # 种子还原要显式打开（默认 public-tree）
+    monkeypatch.setenv("HIRO_GAKUMAS_ENGINE_MODE", "auto")
     tt = ["Vo", "Da", "Vi", "Vo", "Da", "Vi", "Vo", "Da", "Vi", "Vi", "Da", "Vo"]
     adv.on_round_start(
         1,
@@ -135,9 +136,8 @@ def test_seedlock_auto_picks_seedlock_fast_when_full_schedule_probed(
     d = adv.decide(_fake_state(), SimpleNamespace(turn=1), None, legal)
     assert d.source == "plugin" and d.problems() == []
     assert d.action == Action.play_card(1)
-    assert "seedlock-fast·已锁种" in d.reason
     assert len(client.begins) == 1
-    assert client.begins[0]["mode"] == "seedlock-fast"
+    assert client.begins[0]["mode"] == "public-tree"
     assert client.begins[0]["online_hosted"] is True
     assert client.begins[0]["loadout"]["deck_cards"] == [
         "p_card-01-act-1_001+1",
@@ -351,8 +351,9 @@ def test_default_mode_is_public_tree_even_with_full_schedule(monkeypatch: pytest
 
 @pytest.mark.parametrize("raw", ["auto", "seedlock-fast", "seedlock", "hybrid"])
 def test_seedlock_modes_only_by_explicit_env(monkeypatch: pytest.MonkeyPatch, raw: str) -> None:
+    """本分支禁用种子还原：任何 SEEDLOCK_MODES 均强制降级为 public-tree，seedlock_requested() 恒为 False。"""
     monkeypatch.setenv("HIRO_GAKUMAS_ENGINE_MODE", raw)
-    assert ge.configured_mode() == raw and ge.seedlock_requested()
+    assert ge.configured_mode() == "public-tree" and not ge.seedlock_requested()
     monkeypatch.setenv("HIRO_GAKUMAS_ENGINE_MODE", "public-tree")
     assert not ge.seedlock_requested()
     for junk in ("", "nonsense"):

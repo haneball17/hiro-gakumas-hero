@@ -195,7 +195,7 @@ def test_play_prefs_exam_engine_switches(hiro_home, monkeypatch):
     assert env["HIRO_GAKUMAS_ENGINE"] == "1" and env["HIRO_GAKUMAS_ENGINE_MODE"] == "public-tree"
     assert env["HIRO_EXAM_SCHEDULE_PROBE"] == "0"
     env = env_with({"exam_engine_gakumas": True, "exam_engine_seedlock": True})
-    assert env["HIRO_GAKUMAS_ENGINE"] == "1" and env["HIRO_GAKUMAS_ENGINE_MODE"] == "auto"
+    assert env["HIRO_GAKUMAS_ENGINE"] == "1" and env["HIRO_GAKUMAS_ENGINE_MODE"] == "public-tree"  # 本分支禁用种子还原
     env = env_with({"exam_engine_seedlock": True})  # 引擎没开：种子还原的勾不算
     assert "HIRO_GAKUMAS_ENGINE" not in env and env["HIRO_GAKUMAS_ENGINE_MODE"] == "public-tree"
     env = env_with({"exam_schedule_probe": True})  # 旧 settings.json 里的日程探测：true 才开
