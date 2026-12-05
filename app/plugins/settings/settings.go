@@ -958,7 +958,7 @@ func (s *S) dmmSection(c *ui.Context, h plugin.Host) {
 		s.dmmDirLoaded = true
 		s.dmmDir = s.d.Settings().DmmGameDir
 	}
-	ui.Row(c).Gap(8).Children(func() {
+	ui.Row(c).Gap(kit.S2).Children(func() {
 		ui.TextInput(c, &s.dmmDir).Placeholder("自动读取 dmmgame.cnf，也可填游戏目录如 E:\\game\\gakumas").FontSize(kit.FSmall).Grow(1)
 		if kit.Secondary(c, "保存游戏目录").Key("save-dmm-dir").Disabled(s.dmmBusy).Clicked() {
 			st := s.d.Settings()
@@ -980,14 +980,14 @@ func (s *S) dmmSection(c *ui.Context, h plugin.Host) {
 		}
 		col := kit.Ink2
 		if s.dmmStatus.Status == "committed" {
-			col = kit.Good
+			col = kit.GoodInk
 		} else if s.dmmStatus.Status == "pending_verify" || s.dmmStatus.Status == "applying" {
 			col = kit.WarnInk
 		}
-		ui.Text(c, label).FontSize(kit.FSmall).TextColor(col).Wrap()
+		ui.Text(c, label).FontSize(kit.FSmall).TextColor(kit.InkOf(col)).Wrap()
 	}
 	hasJob := h.LiveJob() != ""
-	ui.Row(c).Gap(6).Wrap().Children(func() {
+	ui.Row(c).Gap(kit.S2).Wrap().Children(func() {
 		if kit.Secondary(c, "检查组件状态").Key("dmm-status").Disabled(s.dmmBusy).Clicked() {
 			s.runDmmAction(h, "status")
 		}
@@ -1005,11 +1005,11 @@ func (s *S) dmmSection(c *ui.Context, h plugin.Host) {
 		}
 	})
 	if s.dmmNote != "" {
-		col := kit.Good
+		col := kit.GoodInk
 		if s.dmmNoteBad {
-			col = kit.Bad
+			col = kit.BadInk
 		}
-		ui.Text(c, s.dmmNote).FontSize(kit.FSmall).TextColor(col).Wrap()
+		ui.Text(c, s.dmmNote).FontSize(kit.FSmall).TextColor(kit.InkOf(col)).Wrap()
 	}
 }
 

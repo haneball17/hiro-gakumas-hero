@@ -395,19 +395,19 @@ def test_engine_switch_semantics(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_locked_decision_marks_run_as_seed_restore(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """真的锁到种子并按它出牌：plugins.json 的 uses_hidden（战绩单列）里记下 seed；没锁到不标。"""
+    """本分支禁用种子还原：即使传入 auto，也会降级为 public-tree，且不会按种子还原标记 uses_hidden。"""
     from hiro.plugin_record import RECORD
 
     RECORD.reset()
-    client = FakeClient()  # locked=True, seed=42
+    client = FakeClient(reply={"ok": True, "action": ["play", 1], "elapsed_ms": 9.0, "rollouts": 900, "locked": False})
     adv = _make_advisor(monkeypatch, tmp_path, client)
     monkeypatch.setenv("HIRO_GAKUMAS_ENGINE_MODE", "auto")
     adv.on_round_start(1, _full_schedule_ctx())
     legal = [Action.play_card(0), Action.play_card(1), Action.skip()]
     d = adv.decide(_fake_state(), SimpleNamespace(turn=1), None, legal)
-    assert d.source == "plugin" and "种子还原" in d.reason
-    assert RECORD.uses_hidden
-    assert RECORD.hidden_fields == {"gakumas_engine@" + ge.GakumasEngineAdvisor.version: ["seed"]}
+    assert d.source == "plugin" and "public-tree" in d.reason
+    assert not RECORD.uses_hidden
+    assert RECORD.hidden_fields == {}
     RECORD.reset()
 
 

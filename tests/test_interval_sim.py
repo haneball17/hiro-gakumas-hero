@@ -103,7 +103,7 @@ def test_rule_fallback_tells_executor_the_same_hp_target(monkeypatch):
                    produce={"mode": "produce-008", "star": 865, "drink_capacity": 4})  # fmt: skip
     dec = ProduceDeciders(CAMPUS_HIRO, None)
     d = dec.decide("HIF_ROUND_INTERVAL", st)
-    assert d.action.args == {"service": "recover"} and "目标 40" in d.reason
+    assert d.action.args == {"service": "recover", "target_hp": 40} and "目标 40" in d.reason
     assert dec.interval_target_hp == 40
 
 

@@ -208,8 +208,17 @@ func TestAutoFixThatFailsAgainWaitsForPlayer(t *testing.T) {
 	a.NewThread()
 	ownJob(a, "j7")
 	failJob(a, call, run)
+	if call.called("confirm p9") {
+		t.Fatalf("Q3 安全边界：第一次修复卡也应等玩家点击确认：%v", call.calls)
+	}
+	c9 := findConfirm(a, "p9")
+	if c9 == nil {
+		t.Fatalf("未找到 p9 确认卡")
+	}
+	a.resolve(a.threads[0].Messages[len(a.threads[0].Messages)-1], c9, "confirm")
+	run.Drain()
 	if !call.called("confirm p9") {
-		t.Fatalf("第一次应按全自动开始修复：%v", call.calls)
+		t.Fatalf("玩家点击确认后应启动修复任务 j8：%v", call.calls)
 	}
 	call.resp["run status"] = ok(`{"current":{"id":"j8","kind":"scan-memories","state":"running","summary":"扫描回忆","started_at":2},"recent":[]}`)
 	call.resp["run events"] = ok(`{"state":"running","events":[]}`)
@@ -487,8 +496,17 @@ func autoFixScenario(t *testing.T, mem *memThreads) (*App, *fakeCall, *SyncRunne
 	a.NewThread()
 	ownJob(a, "j7")
 	failJob(a, call, run)
+	if call.called("confirm p9") {
+		t.Fatalf("Q3 安全边界：第一次修复卡也应等玩家点击确认：%v", call.calls)
+	}
+	c9 := findConfirm(a, "p9")
+	if c9 == nil {
+		t.Fatalf("未找到 p9 确认卡")
+	}
+	a.resolve(a.threads[0].Messages[len(a.threads[0].Messages)-1], c9, "confirm")
+	run.Drain()
 	if !call.called("confirm p9") {
-		t.Fatalf("第一次应按全自动开始修复：%v", call.calls)
+		t.Fatalf("玩家点击确认后应启动修复任务 j8：%v", call.calls)
 	}
 	return a, call, run, n
 }
