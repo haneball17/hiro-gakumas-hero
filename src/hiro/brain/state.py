@@ -10,6 +10,8 @@ from dataclasses import asdict, dataclass, field
 
 from hiro.brain.cards import CardView, DrinkView
 
+SCORE_MAX = 10_000_000  # 考试分数上限（H.I.F 本战 / 初 LEGEND 实际最高百万出头）：更大的读数一定是读错
+
 
 @dataclass
 class IdolProfile:
@@ -123,6 +125,9 @@ class ExamMemory:
         """分数合理性：考试中分数只增不减。比上一次采信的读数还小，多半是 OCR 掉位（37811→3771），不采信。"""
         if score is None:
             return None, None
+        if score > SCORE_MAX:
+            # N183：认错名次列时两个 NPC 的分数拼成 9 位数（582,675,553）；采信后「只增不减」会把之后所有正确读数都拒掉
+            return None, f"分数读数 {score} 超过任何模式可能的分数（{SCORE_MAX:,}），疑为认错列拼读，按未识别处理"
         if self.last_score is not None and score < self.last_score:
             return (
                 None,

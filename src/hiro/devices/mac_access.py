@@ -2,7 +2,8 @@
 
 横屏 LIVE 黑屏时要点 PlayCover 的「显示 → 进入全屏幕」让窗口重新布局（hiro.loop.landscape），这一步用 osascript 点菜单，
 要初星助手有「辅助功能」权限。系统按「负责进程」记账：后台服务、osascript 都是初星助手开出来的，算在初星助手头上。
-发布包是 adhoc 签名，每个版本是新身份，更新后要重新打开一次（N101 ③，换稳定签名之前）。
+0.1.2 起发布包用项目自签名证书签名（.github/workflows/desktop.yml），系统按「标识符 + 证书」认身份，更新后授权还在；
+之前的 ad-hoc 签名每个版本都是新身份，从 ad-hoc 版本升上来要再打开一次（N101 ③）。本机构建（mygo build 不带 -sign）仍是 ad-hoc。
 
 不依赖 pyobjc 的 ApplicationServices 包（运行环境没装）：直接用 ctypes 调系统框架。
 """

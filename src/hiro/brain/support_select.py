@@ -367,6 +367,12 @@ def _valid(slots: list[Slot]) -> bool:
             and sum(s.attr == MAIN_ATTR for s in slots) == MAIN_COUNT)  # fmt: skip
 
 
+def _valid_any(slots: list[Slot]) -> bool:
+    """不看主属性张数的 _valid：同一张卡不重复、租借最多一张（推荐率选法的方案用）。"""
+    ids = [s.card_id for s in slots]
+    return len(set(ids)) == len(ids) and sum(s.rental for s in slots) <= 1
+
+
 def choose(inventory: dict, *, size: int = 6) -> dict:
     """库存 + 租借列表 → 编成方案：{own: [...], rental: {...} | None, value, sp, notes, runner_up}。
     先按单卡价值贪心组一个合法编成（主属性 4 张），再做单张互换的局部搜索直到不再提升（SP 率在编成层面计价，单卡排序会低估 SP 卡）。"""
@@ -529,9 +535,14 @@ def choose_rental(rentals: list[dict], own_plan: list[dict]) -> dict | None:
     return {**_describe(best, sp_counts(own + [best])), "formation_value": round(best_v)}
 
 
-def rental_scorer(own_entries: list[dict], main_attr: str | None = None, plan: str | None = None):
+def rental_scorer(
+    own_entries: list[dict], main_attr: str | None = None, plan: str | None = None, *, any_attr: bool = False
+):
     """给租借列表执行侧用的打分函数：row（read_rental_list 的一行）→ 加上这张租借后整个编成的价值；
-    认不出卡、方案不一致、凑不成 4-2（不是主属性）时返回 None。同一张卡同一等级只算一次。"""
+    认不出卡、方案不一致、凑不成 4-2（不是主属性）时返回 None。同一张卡同一等级只算一次。
+    any_attr：推荐率选法的方案（support_rank.choose_by_rate，不按 4-2 组，例如自带 Vo2 Da2 Vi1）不要求主属性凑满 4 张，
+    只要不重复、租借只占一格（11-29 实机：按 4-2 打分一张都打不上，白刷新 10 次约 15 分钟）。"""
+    valid = _valid_any if any_attr else _valid
     cache: dict = {}
 
     def score(row: dict) -> float | None:
@@ -544,7 +555,7 @@ def rental_scorer(own_entries: list[dict], main_attr: str | None = None, plan: s
             with using(main_attr, plan):
                 own = [s for s in (make_slot(e) for e in own_entries) if s]
                 slot = make_slot({"support_card_id": cid, "level": level}, rental=True)
-                cache[key] = formation_value(own + [slot])[0] if slot is not None and _valid(own + [slot]) else None
+                cache[key] = formation_value(own + [slot])[0] if slot is not None and valid(own + [slot]) else None
         return cache[key]
 
     return score

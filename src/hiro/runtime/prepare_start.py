@@ -40,6 +40,25 @@ def plan_path() -> Path:
     return paths.plan_path(hiro_home())
 
 
+def _home_plan(path: Path) -> bool:
+    """方案文件在 HIRO_HOME 下（当前方案，或任务固定下来的 plans/<模式>/<偶像卡>.json，jobs._pin_plan）。"""
+    from hiro.brain import formation_plan as fp
+    from hiro.cli.home import hiro_home
+
+    return path.resolve() == plan_path().resolve() and fp.home_of(path) == Path(hiro_home()).resolve()
+
+
+def _save_home_or_file(path: Path, plan: dict, mode: str) -> None:
+    """更新方案编成号：在 HIRO_HOME 下时只写固定方案文件本身，仅当当前方案仍是同一份时才同步（不再无条件 activate 覆写）。"""
+    from hiro.brain import formation_plan as fp
+
+    cid = (plan.get("idol") or {}).get("idol_card_id")
+    if cid and plan.get("version") == fp.PLAN_VERSION and _home_plan(path):
+        fp.update_plan(path, plan, mode)
+    else:
+        path.write_text(json.dumps(plan, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
 def _survey(mode: str, kinds=("support", "memory")) -> dict:
     """进编成菜单读编成位现状（hiro.produce.formation_survey，只读）：只读要挑号的那几样，每样读到第一个空位就停（N33）。"""
     from hiro.produce import formation_menu
@@ -64,6 +83,31 @@ def _go_home() -> None:
         nav.goto_home(make_runtime(dev, popup=Popup()))
     except Exception as e:  # noqa: BLE001
         logger.warning("停下前退回首页没成功：%s", e)
+
+
+def _ensure_home() -> str | None:
+    """进编成菜单之前先确保在首页（N153，12-02 Windows：重启游戏后停在标题页，写编成的 formation_menu.open() 只会从首页 /
+    编成页起步，报「游戏不在首页，也没能自己退回首页」）。nav.goto_home 认得标题页（走 finish.leave_title：TAP TO START、
+    登录奖励 / 公告点掉、要データ連携就停下）；已经在首页时立刻返回。尽力而为：回不去只记警告，交给后面的编成菜单照旧报错。
+    例外是该停下的信号：要データ連携（DataLinkBlocked）、危险弹窗（DangerBlocked）——这时继续写编成会点掉「閉じる」，
+    越权操作。返回停下的原因交给 main 停；没事返回 None。"""
+    from hiro.loop.date_change import DataLinkBlocked
+    from hiro.runtime.guard import DangerBlocked
+
+    try:
+        from hiro.daily import Popup, make_runtime
+        from hiro.devices import open_device
+        from hiro.runtime import nav
+
+        dev = open_device()
+        dev.connect()
+        nav.goto_home(make_runtime(dev, popup=Popup()))
+    except (DataLinkBlocked, DangerBlocked) as e:
+        logger.warning("开局前准备：先回首页时遇到要玩家处理的界面（%s），不再往下", e)
+        return f"回首页时遇到要玩家处理的界面（{e}），没有读 / 写编成，也没有开局"
+    except Exception as e:  # noqa: BLE001
+        logger.warning("开局前准备：先回首页没成功（%s），照旧进编成菜单", e)
+    return None
 
 
 def _write(mode: str, what=("support", "memory"), blank_only=()) -> int:
@@ -111,6 +155,58 @@ def _stop(why: str, code: int) -> int:
     return code
 
 
+IGNORE_ENV = "HIRO_IGNORE_IDOL_LOCKS"
+
+
+def _flag(argv: list[str], name: str) -> str | None:
+    """开局命令里 --name 的值（--name v 或 --name=v）；没有 None。"""
+    for i, a in enumerate(argv):
+        if a == name and i + 1 < len(argv):
+            return argv[i + 1]
+        if a.startswith(name + "="):
+            return a.split("=", 1)[1]
+    return None
+
+
+def locked_reason(mode: str, inner: list[str], *, home: Path | None = None) -> str | None:
+    """N197：这张偶像卡最近在这个模式里认出锁着（opening.step1 记的）就返回停下的原因，写编成之前就停。"""
+    import time
+
+    from hiro.state import idol_locks
+
+    if os.environ.get(IGNORE_ENV) == "1":
+        return None
+    idol = _flag(inner, "--idol")
+    scope = idol_locks.scope_for(mode, _flag(inner, "--difficulty"))
+    if not idol or not scope:
+        return None
+    at = idol_locks.locked(idol, scope, home=home)
+    if at is None:
+        return None
+    try:
+        when = time.strftime("%m-%d %H:%M", time.localtime(at))
+    except (OverflowError, OSError, ValueError):
+        when = "时间不明"
+    # 诊断信息（记录键、环境变量名、文件路径）只写日志；停下的原因是玩家看的，不放这些
+    acct = idol_locks.current_account(home)
+    logger.warning(
+        "偶像卡锁定记录：%s 在 %s 里锁着，记录键 %s，%s 开局第 1 步「次へ」是灰的，%d 天内不再试；记录文件 %s",
+        idol, scope, idol_locks.key(idol, scope, acct or "?"), when, idol_locks.TTL_DAYS, idol_locks.path(home),
+    )  # fmt: skip
+    logger.info(
+        "玩家已经解锁的话：设环境变量 %s=1 重新开一次（只跳过这道检查，真锁着的话第 1 步还会停并重新记下），"
+        "或者删掉记录文件里上面那个键",
+        IGNORE_ENV,
+    )
+    from hiro.cli import catalog
+
+    name = catalog.idol_name(idol)  # 资料库没下载 / 查不到时原样返回编号
+    return (
+        f"「{name}」在 {idol_locks.scope_label(scope)} 里锁着（上次开局时第 1 步「次へ」是灰的，{when}），"
+        f"{idol_locks.TTL_DAYS} 天内不再试，请换一张偶像卡。已经解锁的话，在下次开局前删掉锁定记录（详见日志）"
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     if "--" not in args:
@@ -133,6 +229,8 @@ def main(argv: list[str] | None = None) -> int:
     if not inner:
         return _stop("没有给开局命令", 2)
     logging.basicConfig(level=logging.INFO, format="[%(asctime)s] [%(levelname)s] [%(name)s] %(message)s")
+    if why := locked_reason(opts.mode, inner):
+        return _stop(why, 7)
 
     from hiro.brain import formation_plan as fp
 
@@ -141,6 +239,10 @@ def main(argv: list[str] | None = None) -> int:
     plan = fp.load(path)
     if not plan:
         return _stop(f"没有开局编成方案（{path}）", 2)
+    if "memory" in opts.what.split(",") and (merr := (plan.get("memory") or {}).get("error")):
+        # N216（12-04 Mac 账号 3）：方案没选出回忆（回忆库存没扫全 / 没有能用的），原来照样写 6 分钟支援卡，开局时才报
+        # 「开局没有定用哪一套编成」——原因说错、白写。写编成之前就停，原因写回忆
+        return _stop(f"开局编成方案没选出回忆（{merr}）：先在助手里重新扫一遍回忆（扫完整），再开局", 5)
     from hiro.cli.cmd_run import parse_overwrite
     from hiro.cli.home import hiro_home
 
@@ -148,15 +250,12 @@ def main(argv: list[str] | None = None) -> int:
     plan, changed = fp.apply_consent(plan, mode, consent)
     if changed:
         # N65：玩家点了确认、任务开始了，才把方案改用玩家同意的号（开局检查只在内存里套，玩家点「先不」时方案不变）
-        cid = (plan.get("idol") or {}).get("idol_card_id")
-        if cid and plan.get("version") == fp.PLAN_VERSION and path == plan_path() and path.parent == hiro_home():
-            fp.save_plan(hiro_home(), plan, mode)
-        else:
-            path.write_text(json.dumps(plan, ensure_ascii=False, indent=1), encoding="utf-8")
+        _save_home_or_file(path, plan, mode)
         logger.info(
             "开局前准备：编成方案改用玩家同意覆盖的 %s", "、".join(f"{LABEL[w]}编成 {n} 号" for w, n in consent.items())
         )
     rec: dict = {"mode": mode, "picked": {}, "wrote": False}
+    homed = False  # 这次准备里已经先回过首页（读编成位或写编成之前各要一次，回过就不再回）
     what = [w for w in ("support", "memory") if w in opts.what.split(",")]
     missing = [w for w in what if (plan.get(w) or {}).get("set") is None]
     reserved = fp.reserved_on(hiro_home())
@@ -167,10 +266,7 @@ def main(argv: list[str] | None = None) -> int:
         for w in missing:
             rec["picked"][w] = pick_reserved(hiro_home(), mode, w, [], idol=cid)
             plan[w] = dict(plan.get(w) or {}, set=rec["picked"][w])
-        if cid and plan.get("version") == fp.PLAN_VERSION and path == plan_path() and path.parent == hiro_home():
-            fp.save_plan(hiro_home(), plan, mode)
-        else:
-            path.write_text(json.dumps(plan, ensure_ascii=False, indent=1), encoding="utf-8")
+        _save_home_or_file(path, plan, mode)
         logger.info(
             "开局前准备：用初星助手固定编成位 %s（原来的卡会被换掉）",
             "、".join(f"{LABEL[w]}编成 {n} 号" for w, n in rec["picked"].items()),
@@ -179,6 +275,9 @@ def main(argv: list[str] | None = None) -> int:
         logger.info(
             "开局前准备：方案还没定%s编成号，先读%s的编成位", "、".join(LABEL[w] for w in missing), MODE_NAME[mode]
         )
+        if stop := _ensure_home():
+            return _stop(stop, 6)
+        homed = True
         out = _survey(mode, missing)
         from hiro.cli.cmd_info import import_inventory
 
@@ -204,11 +303,7 @@ def main(argv: list[str] | None = None) -> int:
                 "、".join(LABEL[w] for w in reused),
                 "、".join(f"{LABEL[w]}编成 {v[0]} 号" for w, v in reused.items()),
             )
-        cid = (plan.get("idol") or {}).get("idol_card_id")
-        if cid and plan.get("version") == fp.PLAN_VERSION and path == plan_path() and path.parent == hiro_home():
-            fp.save_plan(hiro_home(), plan, mode)  # 按偶像卡 × 模式的那份和当前方案一起更新
-        else:
-            path.write_text(json.dumps(plan, ensure_ascii=False, indent=1), encoding="utf-8")
+        _save_home_or_file(path, plan, mode)
         logger.info("开局前准备：用 %s", "、".join(f"{LABEL[w]}编成 {n} 号" for w, n in rec["picked"].items()))
     plan = fp.load(path) or plan
     todo = fp.unwritten(plan, mode, what) if plan.get("version") == fp.PLAN_VERSION else []
@@ -244,6 +339,8 @@ def main(argv: list[str] | None = None) -> int:
                 "、".join(f"{LABEL[w]}编成 {(plan.get(w) or {}).get('set')} 号" for w in todo if w in agreed),
             )
         logger.info("开局前准备：把编成方案写进游戏（%s）", "、".join(LABEL[w] for w in todo))
+        if not homed and (stop := _ensure_home()):
+            return _stop(stop, 6)
         rc = _write(mode, todo, guard)
         if rc != 0:
             # 具体原因写编成那一步已经以「停下：…」打过（任务失败原因取最后一条「停下」）：这里只记一行普通日志，不再盖掉它

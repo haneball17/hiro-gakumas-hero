@@ -382,6 +382,38 @@ def mark(state: GameState, checks: list[Check]) -> GameState:
     return s
 
 
+CAP_NEAR = 0.8  # 上一拍属性到了上限的这个比例以上，才把「上限数字的前几位」当成满值读漏了尾零
+
+
+def repair_capped_params(state: GameState, obs: Observation) -> Observation:
+    """属性满值读漏尾零（N136，12-01 Windows：Vo 1000 读成 10，被 param_monotonic 当读错丢掉，局面里还是 881，
+    上限过滤没生效，规则照选 Vo 课程）：读数比上一拍小、又正好是上限数字的前几位（1000 → 1 / 10 / 100），而上一拍已经
+    ≥ 上限的 CAP_NEAR，就当成读到了上限。上限取本帧读到的「/1000」，没有再取局面里的；都没有不改。"""
+    params = (obs.fields or {}).get("params")
+    if not isinstance(params, dict):
+        return obs
+    prod = state.produce or {}
+    old = prod.get("params") or {}
+    cap = obs.fields.get("param_cap") or prod.get("param_cap")
+    if not isinstance(cap, int) or cap <= 0:
+        return obs
+    fixed = dict(params)
+    for a, v in params.items():
+        o = old.get(a)
+        if (
+            isinstance(v, int)
+            and isinstance(o, (int, float))
+            and v < o
+            and o >= cap * CAP_NEAR
+            and v < cap
+            and str(cap).startswith(str(v))
+        ):
+            fixed[a] = cap
+    if fixed == params:
+        return obs
+    return dataclasses.replace(obs, fields={**obs.fields, "params": fixed})
+
+
 def reduce_checked(state: GameState, obs: Observation, predictions: list[Prediction]) -> tuple[GameState, list[Check]]:
     """主循环与离线回放共用：互验 → 去掉读错 → reduce → 标字段状态。只对截图来源做互验；存档是真值。"""
     from hiro.loop.reduce import reduce
@@ -392,6 +424,7 @@ def reduce_checked(state: GameState, obs: Observation, predictions: list[Predict
     )
     if not checked or not obs.fields:
         return reduce(state, obs), []
+    obs = repair_capped_params(state, obs)
     checks = check(state, obs, predictions)
     return mark(reduce(state, gate(obs, checks, state)), checks), checks
 

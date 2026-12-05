@@ -303,6 +303,155 @@ def test_assembled_mismatch_fails(env, monkeypatch):
     assert json.loads((env["data"] / "current.json").read_text(encoding="utf-8"))["commit"] == C1
 
 
+def _break_record(cat: Path, table: str, payload: bytes) -> None:
+    """把库里 table 的第一条记录的 payload 换掉（模拟本机库里某张表坏了；提交号、记着的表哈希都还读得出）。"""
+    db = sqlite3.connect(cat)
+    rid = db.execute("SELECT rowid FROM records WHERE table_name=? ORDER BY ordinal LIMIT 1", (table,)).fetchone()[0]
+    db.execute("UPDATE records SET payload=? WHERE rowid=?", (payload, rid))
+    db.commit()
+    db.close()
+
+
+@pytest.mark.parametrize(
+    ("table", "payload"),
+    [
+        ("Produce", b"not zlib"),  # 逐表校验时解压不了
+        ("ProduceCard", b"not zlib"),  # 重建 cards 时就解压不了
+        ("Produce", zlib.compress(b'{"id":"produce-007","steps":99}')),  # 解得开、内容被改了：哈希对不上
+    ],
+    ids=["verify-zlib", "cards-zlib", "verify-hash"],
+)
+def test_corrupt_reused_table_retries_full(env, table, payload):
+    """按表更新时从本机旧库拷过来的表（没变的）坏了：清掉这次的半成品，自动改下整库，一次就修好（#230 复审）。"""
+    c3 = "3" * 40
+    t3 = new_tables()
+    t3["IdolCard"] = t3["IdolCard"] + [{"id": "i_card-c", "name": "c"}]  # 只变 IdolCard：Produce、ProduceCard 从本机拷
+    make_catalog(env["src"] / c3 / "catalog.sqlite", c3, t3)
+    for c in (C1, C2):
+        publish(env["www"], env["src"], c)
+        master_update.update()
+    publish(env["www"], env["src"], c3)
+    _break_record(env["data"] / C2 / "catalog.sqlite", table, payload)
+    assert master_update.check()["plan"]["mode"] == "tables"  # 旧库读得出各表哈希，检查时看不出来
+    events: list[dict] = []
+    r = master_update.update(say=events.append)
+    assert r["updated"] and r["to"] == c3 and r["mode"] == "full" and r["retried_full"] is True
+    assert _records(env["data"] / c3 / "catalog.sqlite") == _records(env["src"] / c3 / "catalog.sqlite")
+    assert any("改下整库" in str(e.get("text")) for e in events)
+    left = {p.name for p in (env["data"] / c3).iterdir()}
+    assert not left & {".download", "catalog.sqlite.building", "game.building"}
+    assert json.loads((env["data"] / "current.json").read_text(encoding="utf-8"))["commit"] == c3
+
+
+def test_old_catalog_without_records_table_retries_full(env):
+    """旧库 metadata 完好、records 表没了：不报「no such table」，同样改下整库（#238 复审）。"""
+    import sqlite3
+
+    publish(env["www"], env["src"], C1)
+    master_update.update()
+    old = env["data"] / C1 / "catalog.sqlite"
+    with sqlite3.connect(old) as db:
+        db.execute("DROP TABLE records")
+    publish(env["www"], env["src"], C2)
+    r = master_update.update()
+    assert r["updated"] and r["to"] == C2 and r["mode"] == "full" and r["retried_full"] is True
+    assert _records(env["data"] / C2 / "catalog.sqlite") == _records(env["src"] / C2 / "catalog.sqlite")
+
+
+def test_downloaded_table_failure_does_not_retry_full(env, monkeypatch):
+    """坏的是下载下来的表（不是本机拷的）：照旧失败，不改下整库。"""
+    publish(env["www"], env["src"], C1)
+    master_update.update()
+    publish(env["www"], env["src"], C2)
+    real = master_update.table_digest
+    monkeypatch.setattr(
+        master_update, "table_digest", lambda db, t: ("0" * 64, 0, 0) if t == "IdolCard" else real(db, t)
+    )
+    called = []
+    monkeypatch.setattr(master_update, "_assemble_full", lambda *a, **k: called.append(1))
+    with pytest.raises(master_update.UpdateError) as e:
+        master_update.update()
+    assert e.value.code == "verify" and "IdolCard" in e.value.message and not called
+
+
+def _pointer(env) -> dict:
+    return json.loads((env["data"] / "current.json").read_text(encoding="utf-8"))
+
+
+def test_repair_current_version_builds_aside_then_switches(env):
+    """当前指针已经是最新版、本机库却坏了：在 <提交>.repair 组装、校验、生成 game.db，最后一次切指针；
+    坏掉的旧目录切完才删。再坏一次就换回 <提交>/（#230 评审）。"""
+    publish(env["www"], env["src"], C1)
+    master_update.update()
+    publish(env["www"], env["src"], C2)
+    master_update.update()
+    assert _pointer(env)["previous"] == C1
+    for live, aside in ((C2, C2 + master_update.REPAIR_SUFFIX), (C2 + master_update.REPAIR_SUFFIX, C2)):
+        (env["data"] / live / "catalog.sqlite").write_bytes(b"not a sqlite database" * 64)
+        r = master_update.update()
+        assert r["updated"] and r["repaired"] and r["to"] == C2 and r["mode"] == "full"
+        cur = _pointer(env)
+        assert (
+            cur["commit"] == C2
+            and cur["database"] == f"{aside}/catalog.sqlite"
+            and cur["game_db"] == f"{aside}/game.db"
+        )
+        assert cur["previous"] == C1  # 上一版还是原来记的
+        assert _records(env["data"] / aside / "catalog.sqlite") == _records(env["src"] / C2 / "catalog.sqlite")
+        assert not (env["data"] / live).exists()  # 换下来的坏目录删了
+        assert (env["data"] / C1).is_dir()
+        from gakumas_exam.catalog import Catalog
+
+        assert Catalog().info["commit"] == C2
+        assert master_update.status()["game_db_ready"] is True
+    # 修好之后的下一次正常更新：上一版记成修好的那一版，修复目录当上一版留着
+    c3 = "3" * 40
+    t3 = new_tables()
+    t3["IdolCard"] = t3["IdolCard"] + [{"id": "i_card-c", "name": "c"}]
+    make_catalog(env["src"] / c3 / "catalog.sqlite", c3, t3)
+    publish(env["www"], env["src"], c3)
+    r = master_update.update()
+    assert r["mode"] == "tables" and _pointer(env)["previous"] == C2
+    assert sorted(p.name for p in env["data"].iterdir() if p.is_dir()) == sorted([C2, c3])
+
+
+@pytest.mark.parametrize("fail_at", ["game_db", "smoke"])
+def test_failed_repair_leaves_live_dir_untouched(env, monkeypatch, fail_at):
+    """修当前版本时 game.db 生成或试开失败：指针引用的目录一个字节都没动，修复目录删掉。"""
+    from hiro.state import master_db
+
+    publish(env["www"], env["src"], C1)
+    master_update.update()
+    live = env["data"] / C1
+    (live / "catalog.sqlite").write_bytes(b"not a sqlite database" * 64)
+    before = {p.name: p.read_bytes() for p in live.iterdir() if p.is_file()}
+    ptr = (env["data"] / "current.json").read_bytes()
+    if fail_at == "game_db":
+        monkeypatch.setattr(master_db, "build", lambda *a, **k: (_ for _ in ()).throw(OSError("磁盘满了")))
+    else:
+        monkeypatch.setattr(
+            master_update, "_smoke_open", lambda *a: (_ for _ in ()).throw(master_update.UpdateError("verify", "x"))
+        )
+    with pytest.raises(master_update.UpdateError):
+        master_update.update()
+    assert {p.name: p.read_bytes() for p in live.iterdir() if p.is_file()} == before
+    assert (env["data"] / "current.json").read_bytes() == ptr
+    assert not (env["data"] / (C1 + master_update.REPAIR_SUFFIX)).exists()
+
+
+def test_full_repairs_current_version_whose_commit_still_reads(env):
+    """提交号读得出、表却坏了：不带 --full 照旧说「已经是最新」；--full 整库重装，同样在另一个目录组装后切指针。"""
+    publish(env["www"], env["src"], C1)
+    master_update.update()
+    _break_record(env["data"] / C1 / "catalog.sqlite", "Produce", b"not zlib")
+    assert master_update.update()["updated"] is False
+    r = master_update.update(full=True)
+    assert r["updated"] and r["repaired"] and r["mode"] == "full"
+    aside = C1 + master_update.REPAIR_SUFFIX
+    assert _pointer(env)["database"] == f"{aside}/catalog.sqlite"
+    assert _records(env["data"] / aside / "catalog.sqlite") == _records(env["src"] / C1 / "catalog.sqlite")
+
+
 def test_switch_happens_last(env, monkeypatch):
     """game.db 生成失败：current.json 不动。"""
     publish(env["www"], env["src"], C1)
@@ -346,6 +495,184 @@ def test_migration_uses_repo_data_as_current(env, monkeypatch, tmp_path):
     assert master_dir.locate().dir == home_master
     assert json.loads((home_master / "current.json").read_text(encoding="utf-8"))["previous"] is None
     assert (repo_master / C1 / "catalog.sqlite").is_file()  # 旧数据不删
+
+
+def _install_mode_with_repo_data(env, monkeypatch, tmp_path) -> Path:
+    repo_master = tmp_path / "repo-master"
+    make_catalog(repo_master / C1 / "catalog.sqlite", C1, base_tables())
+    (repo_master / "current.json").write_text(
+        json.dumps({"commit": C1, "database": f"{C1}/catalog.sqlite"}), encoding="utf-8"
+    )
+    monkeypatch.delenv("GAKUMAS_MASTER_DIR")
+    monkeypatch.setattr(master_dir, "install_mode", lambda: True)
+    monkeypatch.setattr(master_dir, "repo_master_dir", lambda: repo_master)
+    monkeypatch.setenv("HIRO_APP_VERSION", "99.0.0")
+    return repo_master
+
+
+def _schedule_wants_repo_weird(monkeypatch, repo_master: Path) -> None:
+    """让这份程序的日程依赖 Weird 表、按源码目录那份（C1）记哈希：C2 删了这张表，HIRO_HOME/master 的 C2 就用不了。"""
+    db = sqlite3.connect(repo_master / C1 / "catalog.sqlite")
+    try:
+        want = table_hashes(db, ["Weird"])
+    finally:
+        db.close()
+    monkeypatch.setattr(master_update, "program_tables", lambda: dict(want))
+
+
+def test_setup_fallback_makes_install_read_fetched_data(env, monkeypatch, tmp_path):
+    """安装脚本第 4 步退回 fetch_master.py（下到源码目录）之后，HIRO_HOME/master 那份这份程序用不了（日程依赖的表对不上）：
+    安装版改读源码目录那份，HIRO_HOME/master 的旧指针挪开、版本目录不删；下次更新重新启用 HIRO_HOME/master，
+    那一版的目录还在就直接用（#230 评审）。"""
+    repo_master = _install_mode_with_repo_data(env, monkeypatch, tmp_path)
+    home_master = env["home"] / "master"
+    publish(env["www"], env["src"], C2)
+    master_update.update()
+    assert master_dir.locate().dir == home_master
+    _schedule_wants_repo_weird(monkeypatch, repo_master)
+    assert master_update.main(["--use-source-data"]) == 0
+    assert master_dir.locate().dir == repo_master
+    from hiro.state import master_db
+
+    assert master_db.sim_catalog_path() == repo_master / C1 / "catalog.sqlite"
+    assert (home_master / master_dir.STALE_POINTER).is_file() and (home_master / C2 / "catalog.sqlite").is_file()
+    assert master_update.main(["--use-source-data"]) == 0  # 再跑一次：没有指针，不动
+    monkeypatch.setattr(master_update, "program_tables", dict)  # 程序更新了，日程认 C2
+    _no_download(monkeypatch)
+    r = master_update.update()
+    assert r["updated"] and r["mode"] == "reuse" and r["to"] == C2
+    assert master_dir.locate().dir == home_master and not (home_master / master_dir.STALE_POINTER).exists()
+
+
+def _set_committed_at(version_dir: Path, when: str | None) -> None:
+    mf_path = version_dir / "manifest.json"
+    mf = json.loads(mf_path.read_text(encoding="utf-8")) if mf_path.is_file() else {}
+    mf["committed_at"] = when
+    mf_path.write_text(json.dumps(mf), encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("home_at", "src_at", "kept"),
+    [
+        (None, None, True),  # 分不清新旧：能用就留着，不降级
+        ("2026-11-20T08:00:00Z", None, True),
+        ("2026-11-20T08:00:00Z", "2026-11-01T08:00:00Z", True),  # 确定更新
+        ("2026-11-01T08:00:00Z", "2026-11-20T08:00:00Z", False),  # 确定更旧：改读源码目录
+        ("2026-11-20T08:00:00Z", "2026-11-20T08:00:00Z", False),
+    ],
+)
+def test_setup_fallback_keeps_newer_working_home_data(env, monkeypatch, tmp_path, capsys, home_at, src_at, kept):
+    """在设置页更新到了更新的数据（和这份程序对得上），之后重跑安装脚本时更新暂时失败、退回 fetch_master.py：
+    不把使用者切回代码钉的旧版本（#238 评审）。"""
+    repo_master = _install_mode_with_repo_data(env, monkeypatch, tmp_path)
+    home_master = env["home"] / "master"
+    publish(env["www"], env["src"], C2)
+    master_update.update()
+    _set_committed_at(home_master / C2, home_at)
+    if src_at is not None:
+        _set_committed_at(repo_master / C1, src_at)
+    capsys.readouterr()
+    assert master_update.main(["--use-source-data"]) == 0
+    out = capsys.readouterr().out
+    if kept:
+        assert master_dir.locate().dir == home_master and (home_master / "current.json").is_file()
+        assert not (home_master / master_dir.STALE_POINTER).exists()
+        assert f"继续用 HIRO_HOME/master 里的游戏数据 {C2[:7]}" in out
+    else:
+        assert master_dir.locate().dir == repo_master and (home_master / master_dir.STALE_POINTER).is_file()
+
+
+@pytest.mark.parametrize("how", ["garbage", "missing", "wrong_commit"])
+def test_setup_fallback_retires_broken_home_data(env, monkeypatch, tmp_path, how):
+    """HIRO_HOME/master 指着的库坏了（不是 sqlite、文件没了、库里的提交号和指针对不上）：挪开指针，改读源码目录那份。"""
+    repo_master = _install_mode_with_repo_data(env, monkeypatch, tmp_path)
+    home_master = env["home"] / "master"
+    publish(env["www"], env["src"], C2)
+    master_update.update()
+    cat = home_master / C2 / "catalog.sqlite"
+    if how == "garbage":
+        cat.write_bytes(b"not a sqlite database" * 100)
+    elif how == "missing":
+        cat.unlink()
+    else:
+        cat.unlink()
+        make_catalog(cat, "3" * 40, new_tables())
+    assert master_update.main(["--use-source-data"]) == 0
+    assert master_dir.locate().dir == repo_master and (home_master / master_dir.STALE_POINTER).is_file()
+    assert (home_master / C2).is_dir()  # 版本目录不删
+
+
+def test_setup_fallback_same_commit_reads_source_dir(env, monkeypatch, tmp_path):
+    """HIRO_HOME/master 和源码目录是同一版：照原来的做法改读源码目录（数据一样，挪不挪都不降级）。"""
+    repo_master = _install_mode_with_repo_data(env, monkeypatch, tmp_path)
+    home_master = env["home"] / "master"
+    publish(env["www"], env["src"], C1)
+    master_update.update()
+    assert master_dir.locate().dir == home_master
+    assert master_update.main(["--use-source-data"]) == 0
+    assert master_dir.locate().dir == repo_master and (home_master / master_dir.STALE_POINTER).is_file()
+
+
+def test_use_source_data_waits_for_running_update(env, monkeypatch, tmp_path, capsys):
+    """设置页正在更新游戏数据（拿着 update.lock）时，安装脚本的退回不碰指针：返回 1，指针原样；锁放了再跑就照常挪。"""
+    from hiro.cli.lock import FileLock
+
+    repo_master = _install_mode_with_repo_data(env, monkeypatch, tmp_path)
+    home_master = env["home"] / "master"
+    publish(env["www"], env["src"], C1)
+    master_update.update()  # 同一版：不拿锁的话会被挪开
+    lk = FileLock(home_master / "update.lock")
+    assert lk.acquire(blocking=False)
+    try:
+        capsys.readouterr()
+        assert master_update.main(["--use-source-data"]) == 1
+        assert "正在更新游戏数据" in capsys.readouterr().out
+        assert (home_master / "current.json").is_file() and master_dir.locate().dir == home_master
+        with pytest.raises(master_update.UpdateError) as e:
+            master_update.use_source_data()
+        assert e.value.code == "busy"
+    finally:
+        lk.release()
+    assert master_update.main(["--use-source-data"]) == 0
+    assert master_dir.locate().dir == repo_master
+
+
+def test_use_source_data_leaves_dev_and_user_dirs_alone(env, monkeypatch):
+    publish(env["www"], env["src"], C1)
+    master_update.update()
+    assert master_update.main(["--use-source-data"]) == 0  # 使用者自己设的 GAKUMAS_MASTER_DIR：不动
+    assert (env["data"] / "current.json").is_file()
+    monkeypatch.delenv("GAKUMAS_MASTER_DIR")
+    home_master = env["home"] / "master"
+    home_master.mkdir(parents=True, exist_ok=True)
+    (home_master / "current.json").write_text(json.dumps({"commit": C1}), encoding="utf-8")
+    monkeypatch.setattr(master_dir, "install_mode", lambda: False)  # 开发环境：不动
+    assert master_dir.retire_home_pointer() is None and (home_master / "current.json").is_file()
+
+
+@pytest.mark.parametrize("script", ["setup.sh", "setup.ps1"])
+def test_setup_scripts_switch_install_to_fetched_data(script):
+    """两个安装脚本：fetch_master.py 成功之后、生成 game.db 之前把安装版切到刚下载的数据。"""
+    text = (ROOT / "scripts" / script).read_text(encoding="utf-8")
+    step = text.split("4/6 游戏数据", 1)[1].split("5/6", 1)[0]
+    fetch = step.index("vendor/gakumas-player/scripts/fetch_master.py")
+    use = step.index("-m hiro.state.master_update --use-source-data")
+    assert fetch < use < step.index("-m hiro.state.master_db")
+
+
+def test_design_doc_full_asset_name_is_what_client_accepts(tmp_path):
+    """设计稿里 full.asset 的写法就是客户端认的整库文件名（#230 评审）。"""
+    import re
+
+    doc = (ROOT / "docs" / "ryugi" / "specs" / "2026-11-26-master-data-update-design.md").read_text(encoding="utf-8")
+    names = re.findall(r'full: \{"asset": "([^"]+)"', doc)
+    assert names == ["master-<提交 12 位>.sqlite.gz"]
+    make_catalog(tmp_path / "m" / C1 / "catalog.sqlite", C1, base_tables())
+    mf = pack_master.pack(C1, tmp_path / "out", master_root=tmp_path / "m")
+    assert mf["full"]["asset"] == names[0].replace("<提交 12 位>", C1[:12])
+    master_update._validate_manifest(mf)
+    with pytest.raises(master_update.UpdateError):
+        master_update._validate_manifest({**mf, "full": {**mf["full"], "asset": "catalog.sqlite.gz"}})
 
 
 # ------------------------------------------------------------------ 拒绝条件
@@ -527,10 +854,13 @@ def test_locate_modes(monkeypatch, tmp_path):
     # 使用者设的
     monkeypatch.setenv("GAKUMAS_MASTER_DIR", str(tmp_path / "mine"))
     assert master_dir.locate() == master_dir.Location(tmp_path / "mine", "env", tmp_path / "mine")
-    # 安装模式：HIRO_HOME/src 就是代码目录
+    # 安装模式：HIRO_HOME/src 就是代码目录。用普通目录当代码目录（不建符号链接：Windows 没开开发者模式时建不了），
+    # install_mode 照样走真实的目录比较
     monkeypatch.delenv("GAKUMAS_MASTER_DIR")
     monkeypatch.delenv("HIRO_MASTER_DIR_AUTO")
-    (tmp_path / "home" / "src").symlink_to(master_dir.REPO, target_is_directory=True)
+    src = tmp_path / "home" / "src"
+    src.mkdir()
+    monkeypatch.setattr(master_dir, "REPO", src)
     assert master_dir.install_mode()
     loc = master_dir.locate()
     assert loc.mode == "install" and loc.dir == tmp_path / "home" / "master" and loc.writable == loc.dir
@@ -886,7 +1216,138 @@ def test_master_update_workflow_publishes_only_on_manual_dispatch():
     assert ifs == ["if: github.event_name == 'workflow_dispatch'"]
     pointer = job.split("更新最新版本指针 master-latest", 1)[1]
     assert "git show FETCH_HEAD:vendor/gakumas-player/scripts/fetch_master.py" in pointer
-    assert pointer.index('[ "$main_commit" != "$COMMIT" ]') < pointer.index("gh release upload master-latest")
+
+
+def _pointer_step_script() -> str:
+    """master-update.yml 里「更新最新版本指针 master-latest」那一步的 run 脚本（去掉 YAML 缩进）。"""
+    wf = (ROOT / ".github" / "workflows" / "master-update.yml").read_text(encoding="utf-8")
+    step = wf.split("- name: 更新最新版本指针 master-latest\n", 1)[1].split("\n  bump:\n", 1)[0]
+    body = step.split("run: |\n", 1)[1]
+    return "\n".join(ln[10:] for ln in body.splitlines()) + "\n"
+
+
+_FAKE_BIN = {
+    # git show FETCH_HEAD:...fetch_master.py 输出 main 现在钉的 DEFAULT_COMMIT（由 MAIN_COMMIT 给）
+    "git": 'if [ "$1" = show ]; then echo "DEFAULT_COMMIT = \\"$MAIN_COMMIT\\""; fi\n',
+    "gh": 'echo "gh $*" >> "$CALLS"\nif [ "$1 $2" = "release view" ]; then echo "{}"; fi\n',
+    "python": 'if [ "$2" = --release-state ]; then echo done; fi\n',
+}
+
+# macOS 自带的 grep 没有 -P：用 Python 照着 -oP 的意思做（\K 之后的部分才输出），Linux CI 上照样用它，结果一样
+_FAKE_GREP = """import re, sys
+pat = sys.argv[-1].replace("\\\\K", "(?P<k>)")
+for line in sys.stdin:
+    m = re.search(pat, line.rstrip("\\n"))
+    if m:
+        print(line[m.start("k") if "k" in m.groupdict() else m.start():m.end()])
+        sys.exit(0)
+sys.exit(1)
+"""
+
+
+def _run_pointer_step(tmp_path: Path, main_commit: str, commit: str, *, fake_grep: bool = True) -> list[str]:
+    import shutil
+    import subprocess
+    import sys
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for name, body in _FAKE_BIN.items():
+        (bin_dir / name).write_text("#!/bin/sh\n" + body, encoding="utf-8")
+        (bin_dir / name).chmod(0o755)
+    if fake_grep:
+        (bin_dir / "grep.py").write_text(_FAKE_GREP, encoding="utf-8")
+        (bin_dir / "grep").write_text(
+            f'#!/bin/sh\nexec "{sys.executable}" "{bin_dir / "grep.py"}" "$@"\n', encoding="utf-8"
+        )
+        (bin_dir / "grep").chmod(0o755)
+    calls = tmp_path / "calls.txt"
+    calls.write_text("", encoding="utf-8")
+    env = {
+        "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+        "MAIN_COMMIT": main_commit,
+        "COMMIT": commit,
+        "TAG": f"master-{commit[:12]}",
+        "GITHUB_REPOSITORY": "o/r",
+        "RUNNER_TEMP": str(tmp_path / "runner"),
+        "CALLS": str(calls),
+    }
+    bash = shutil.which("bash")
+    assert bash is not None
+    r = subprocess.run([bash, "-e", "-c", _pointer_step_script()], env=env, capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, r.stdout + r.stderr
+    return calls.read_text(encoding="utf-8").splitlines()
+
+
+_needs_bash = pytest.mark.skipif(os.name == "nt" or __import__("shutil").which("bash") is None, reason="要 bash")
+
+
+@_needs_bash
+def test_master_latest_pointer_skipped_when_commit_is_not_mains(tmp_path):
+    """重跑旧提交的发布任务：main 现在钉的不是本次发布的提交，只补 Release，不上传 master-latest 指针（#230 评审 ⑤）。"""
+    calls = _run_pointer_step(tmp_path, main_commit=C2, commit=C1)
+    assert calls == []
+
+
+@_needs_bash
+def test_master_latest_pointer_uploaded_when_commit_is_mains(tmp_path):
+    calls = _run_pointer_step(tmp_path, main_commit=C1, commit=C1)
+    assert any(c.startswith("gh release upload master-latest") for c in calls), calls
+
+
+def _grep_p_works() -> bool:
+    import shutil
+    import subprocess
+
+    if shutil.which("grep") is None:
+        return False
+    try:
+        r = subprocess.run(["grep", "-oP", r"a\Kb"], input="ab\n", capture_output=True, text=True, timeout=10)
+    except OSError:
+        return False
+    return r.returncode == 0 and r.stdout.strip() == "b"
+
+
+# 上面两条用假的 grep（macOS 也能跑）；下面两条用真的 grep -oP，核对 yml 里那句提取在 GNU grep 上的实际行为
+_needs_grep_p = pytest.mark.skipif(
+    not _grep_p_works(), reason="本机 grep 没有 -P（macOS 自带的 BSD grep）；CI 的 ubuntu 有"
+)
+
+
+@_needs_grep_p
+def test_workflow_default_commit_extraction_with_real_grep(tmp_path):
+    """master-update.yml 里取 DEFAULT_COMMIT 的 grep -oP 各处写法一样，用真 grep 跑：从真的 fetch_master.py 取出钉的提交号，
+    注释掉的、名字带前缀的、不是 40 位的都不算。"""
+    import re
+    import subprocess
+
+    wf = (ROOT / ".github" / "workflows" / "master-update.yml").read_text(encoding="utf-8")
+    pats = set(re.findall(r"grep -oP '([^']+)'", wf))
+    assert len(pats) == 1, pats
+    pat = pats.pop()
+    fetch = ROOT / "vendor" / "gakumas-player" / "scripts" / "fetch_master.py"
+    want = re.search(r'^DEFAULT_COMMIT = "([0-9a-f]{40})"$', fetch.read_text(encoding="utf-8"), re.M)
+    assert want is not None
+    r = subprocess.run(["grep", "-oP", pat, str(fetch)], capture_output=True, text=True, timeout=10)
+    assert r.returncode == 0 and r.stdout == want.group(1) + "\n", r.stdout + r.stderr
+    fake = tmp_path / "fetch_master.py"
+    fake.write_text(
+        f'# DEFAULT_COMMIT = "{C2}"\nOLD_DEFAULT_COMMIT = "{C2}"\nDEFAULT_COMMIT = "abc"\nDEFAULT_COMMIT = "{C1}"\n',
+        encoding="utf-8",
+    )
+    r = subprocess.run(["grep", "-oP", pat, str(fake)], capture_output=True, text=True, timeout=10)
+    assert r.stdout == C1 + "\n"
+    fake.write_text("X = 1\n", encoding="utf-8")
+    r = subprocess.run(["grep", "-oP", pat, str(fake)], capture_output=True, text=True, timeout=10)
+    assert r.returncode == 1 and r.stdout == ""  # 读不到：指针那步靠 || true 接住，走「不更新指针」
+
+
+@_needs_bash
+@_needs_grep_p
+@pytest.mark.parametrize(("main_commit", "uploaded"), [(C1, True), (C2, False)])
+def test_master_latest_pointer_step_with_real_grep(tmp_path, main_commit, uploaded):
+    calls = _run_pointer_step(tmp_path, main_commit=main_commit, commit=C1, fake_grep=False)
+    assert any(c.startswith("gh release upload master-latest") for c in calls) is uploaded, calls
 
 
 def test_release_state(tmp_path):

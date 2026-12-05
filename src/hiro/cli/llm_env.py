@@ -39,6 +39,10 @@ def env_from_settings(home: Path) -> dict:
     if not p.is_file():
         return {}
     s = _read(p)
+    if (
+        s.get("produce_ai_off") is True
+    ):  # 设计 2026-12-04：关掉「育成兜底」= 育成里只用规则和算法（同 Go Assistant.jobEnv）
+        return {"HIRO_LLM": "off"}
     provider = s.get("provider") or "deepseek"
     model = s.get("model") or ""
     if provider == "deepseek" and model in LEGACY_DEEPSEEK:

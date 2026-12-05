@@ -879,3 +879,122 @@ def test_ran_out_alone_is_not_the_end(tmp_path, monkeypatch):
     inv = run_scan(tmp_path, lst, monkeypatch)
     assert sorted(set(lst.read)) == all_cells(lst) and len(lst.read) == len(all_cells(lst))
     assert inv["complete"] and inv["gaps"] == []
+
+
+def _textured_picker_frame(seed: int = 1, *, detail_val: int = 120) -> np.ndarray:
+    """带非纯色底栏的模拟 720×1280 画面：测试底栏裁剪 OCR 与同页像素复用。"""
+    rng = np.random.default_rng(seed)
+    img = np.full((1280, 720, 3), 80, np.uint8)
+    x, y, w, h = mp.DETAIL_ROI
+    img[y : y + h, x : x + w] = detail_val
+    img[mp.PICKER_BAR_TOP :, :] = rng.integers(0, 255, size=(1280 - mp.PICKER_BAR_TOP, 720, 3), dtype=np.uint8)
+    return img
+
+
+def test_ensure_open_crops_bottom_bar_and_reuses_unchanged_bar():
+    """ensure_open 只 OCR 底栏（PICKER_BAR_TOP 以下），同页底栏像素未变时直接复用结果；底栏一变（关页 / 弹窗）立刻重走 OCR。"""
+    bar_boxes = [
+        ("キャンセル", 1, (180, 160, 260, 190)),
+        ("決定", 1, (450, 160, 510, 190)),
+        ("編成詳細", 1, (80, 60, 200, 90)),
+    ]
+    f_open = _textured_picker_frame(seed=1, detail_val=100)
+    f_same_bar = f_open.copy()
+    f_same_bar[170:510, 40:680] = 200  # 详情栏换了内容，底栏没变
+    f_closed = _textured_picker_frame(seed=99, detail_val=100)  # 底栏变了（离开选择页）
+
+    heights, state = [], {"open": True}
+
+    def ocr(im):
+        heights.append(im.shape[0])
+        return bar_boxes if state["open"] else []
+
+    p = mp.Picker(lambda: f_closed, lambda x, y: None, lambda *a: None, ocr=ocr, sleep=lambda s: None)
+    p.ensure_open(img=f_open)
+    assert heights == [1280 - mp.PICKER_BAR_TOP]  # 只 OCR 底栏 300px，不扫整屏
+
+    p.ensure_open(img=f_same_bar)
+    assert len(heights) == 1  # 底栏像素没变：0 次额外 OCR
+
+    state["open"] = False
+    with pytest.raises(mp.PickerClosed):
+        p.ensure_open(img=f_closed)
+    assert len(heights) == 1 + 1 + mp.CLOSED_CONFIRM  # 底栏变了立刻触发重查和重试
+
+
+def test_read_selected_reuses_frame_and_first_page_ocr(monkeypatch):
+    """select_checked + read_selected 复用刚截的稳定帧和第 1 页详情 OCR：每格只跑 2 次详情 OCR（原来 3 次详情 + 3 次整屏）。"""
+    monkeypatch.setattr(mp, "read_stats", lambda boxes: {"Vo": 10, "Da": 10, "Vi": 10, "hp": 0})
+    monkeypatch.setattr(mp, "read_card_page", lambda boxes: {"card": {"card_id": "c1"}})
+    monkeypatch.setattr(mp, "read_ability_page", lambda boxes: [{"text": "a1", "disabled": False}])
+
+    f_before = _textured_picker_frame(seed=7, detail_val=50)
+    f_p1 = _textured_picker_frame(seed=7, detail_val=140)
+    f_p2 = _textured_picker_frame(seed=7, detail_val=230)
+    bar_boxes = [
+        ("キャンセル", 1, (180, 160, 260, 190)),
+        ("決定", 1, (450, 160, 510, 190)),
+        ("編成詳細", 1, (80, 60, 200, 90)),
+    ]
+    cur = {"img": f_before, "page": 1}
+    ocr_heights = []
+
+    def click(x, y):
+        if abs(x - mp.PAGE_NEXT[0]) <= 30 and abs(y - mp.PAGE_NEXT[1]) <= 30:
+            cur["img"], cur["page"] = f_p2, 2
+        elif abs(x - mp.PAGE_PREV[0]) <= 30 and abs(y - mp.PAGE_PREV[1]) <= 30:
+            cur["img"], cur["page"] = f_p1, 1
+        else:
+            # 实机：选另一格时详情栏停在原来那一页（页码不变，内容刷新）
+            cur["img"] = f_p2 if cur["page"] == 2 else f_p1
+
+    def ocr(im):
+        ocr_heights.append(im.shape[0])
+        if im.shape[0] == 1280 - mp.PICKER_BAR_TOP:
+            return bar_boxes
+        return [(f"{cur['page']}/2", 1.0, (330, 525, 390, 545))]
+
+    t = iter(range(10_000))
+    p = mp.Picker(lambda: cur["img"], click, lambda *a: None, ocr=ocr, clock=lambda: next(t), sleep=lambda s: None)
+    changed, _ = p.select_checked({"center": [360, 700]})
+    assert changed
+    e = p.read_selected()
+    assert e["card"]["card_id"] == "c1" and e["abilities"] == [{"text": "a1", "disabled": False}]
+    # 整格只跑了：1 次底栏 OCR（首格）+ 2 次详情栏 OCR（第 1 页与第 2 页），没有整屏 OCR，也没有重复读第 1 页
+    assert ocr_heights == [1280 - mp.PICKER_BAR_TOP, mp.DETAIL_OCR_BOTTOM, mp.DETAIL_OCR_BOTTOM]
+
+    # 读第 2 格（同页底栏不变）：0 次底栏 OCR + 2 次详情栏 OCR
+    cur["img"] = f_before
+    ocr_heights.clear()
+    p.select_checked({"center": [580, 700]})
+    p.read_selected()
+    assert ocr_heights == [mp.DETAIL_OCR_BOTTOM, mp.DETAIL_OCR_BOTTOM]
+
+
+def test_read_selected_catches_picker_closed_even_when_reusing_frame():
+    """点格子误触发「決定」关了选择页时，即便复用了 selected_img，底栏像素变化仍会立刻被 ensure_open 拦截、不点翻页箭头。"""
+    f_open = _textured_picker_frame(seed=3, detail_val=50)
+    f_closed = _textured_picker_frame(seed=88, detail_val=200)  # 点格子后画面变了、底栏也变了（离开了选择页）
+    bar_boxes = [
+        ("キャンセル", 1, (180, 160, 260, 190)),
+        ("決定", 1, (450, 160, 510, 190)),
+        ("編成詳細", 1, (80, 60, 200, 90)),
+    ]
+    cur = {"img": f_open, "open": True}
+    clicks = []
+
+    def click(x, y):
+        clicks.append((x, y))
+        cur["img"], cur["open"] = f_closed, False
+
+    def ocr(im):
+        if im.shape[0] == 1280 - mp.PICKER_BAR_TOP:
+            return bar_boxes if cur["open"] else []
+        return [("1/2", 1.0, (330, 525, 390, 545))]  # 编成页上的字被误读成页码
+
+    t = iter(range(10_000))
+    p = mp.Picker(lambda: cur["img"], click, lambda *a: None, ocr=ocr, clock=lambda: next(t), sleep=lambda s: None)
+    p.select_checked({"center": [360, 700]})
+    with pytest.raises(mp.PickerClosed):
+        p.read_selected()
+    assert clicks == [(360, 700)]  # 没点翻页箭头

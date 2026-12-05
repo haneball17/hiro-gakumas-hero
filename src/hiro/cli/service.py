@@ -19,7 +19,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from hiro.cli.home import ensure_home
-from hiro.cli.jobs import KINDS, LIVE, Job, jobs_dir
+from hiro.cli.jobs import KINDS, LIVE, RESUME_CHAIN, Job, jobs_dir
 
 RECENT = 10
 PRODUCE_KINDS = ("hif", "hajime", "nia", "tower")
@@ -96,6 +96,22 @@ class Manager:
                 continue
         return recs
 
+    def _resume_task_hint(self) -> str | None:
+        """N150（12-02 Mac）：上一个培育任务停了 / 出错了，游戏里培育多半还在。`run resume` 只管暂停 / 接手中的任务，
+        这时要开续打任务；原来只回「没有在跑的任务」，助手就劝用户重新开局（会碰「破棄」）。最近一个任务打完了或不是培育：None。"""
+        recs = self._recent()
+        last = recs[0] if recs else None
+        if not last or last.get("kind") not in RESUME_CHAIN or last.get("state") in (*LIVE, "stopping", "done"):
+            return None
+        what = (last.get("summary") or last["kind"]).splitlines()[0]
+        cmd = f"hiro run start {last['kind']} --command resume"
+        if last["kind"] == "hif" and (mode := (last.get("params") or {}).get("mode")):
+            cmd += f" --mode {mode}"  # H.I.F 本战不带 --mode main 会按选拔续打（CodeRabbit #303）
+        return (
+            f"上一局「{what}」已经停了（{last.get('state')}）。游戏里这局培育还在的话，用 {cmd} "
+            "开续打任务接着打；不要重新开局：游戏里有进行中的培育，新开会碰到「破棄」"
+        )
+
     def status(self) -> dict:
         cur = self.current if self.current and self.current.state in LIVE + ("stopping",) else None
         return {"current": cur.describe() if cur else None, "recent": self._recent()}
@@ -151,7 +167,7 @@ class Manager:
 
     def _exited_report(self, job: Job) -> None:
         if job.kind.name in PRODUCE_KINDS:  # 对局结束：成绩摘要 + 本局模型用量（在结束事件之前）
-            line, exams, hidden = "", [], False
+            line, exams, hidden, note = "", [], False, ""
             try:
                 from hiro.cli import report
 
@@ -160,9 +176,12 @@ class Manager:
                 if segs:
                     exams = report.exam_scores(base, report.traces_dir())
                     line = report.score_line(exams) or ""
-                    hidden = report.uses_hidden(report.traces_dir(), base)  # 插件给过隐藏信息：战绩单独统计
-                    if line and hidden:
-                        line += "（用了隐藏信息，战绩单独统计）"
+                    hidden = report.uses_hidden(
+                        report.traces_dir(), base
+                    )  # 插件给过隐藏信息（含种子还原）：战绩单独统计
+                    note = report.hidden_note(report.traces_dir(), base) if hidden else ""
+                    if line and note:
+                        line += f"（{note}）"
                     if farm := report.farm_line(report.traces_dir(), base):  # 刷回忆：这局刷出了什么回忆
                         line = f"{line}；{farm}" if line else farm
             except Exception as e:  # noqa: BLE001 成绩摘要出错不影响任务
@@ -175,7 +194,7 @@ class Manager:
             except Exception as e:  # noqa: BLE001 用量没算出来不影响任务
                 job.emit("log", f"本局模型用量没算出来：{e}")
             if line or usage is not None:  # 没有成绩也发（带用量），设计稿 §3
-                job.emit("report", line, exams=exams, usage=usage, uses_hidden=hidden)
+                job.emit("report", line, exams=exams, usage=usage, uses_hidden=hidden, hidden_note=note)
         if job.kind.output:
             try:
                 from hiro.cli.scan_ingest import ingest
@@ -205,14 +224,22 @@ class Manager:
 
     def control(self, action: str, jid: str | None) -> dict:
         job = self._job(jid)
+        if (
+            job is not None and job.state not in LIVE
+        ):  # 有这个任务但已不在跑（停止中 / 已结束）：也记下收到了请求（CodeRabbit #345）
+            job.note_control(action, rejected=f"任务状态是 {job.state}，不在运行中")
         if job is None or job.state not in LIVE:
+            if action == "resume" and (hint := self._resume_task_hint()):
+                return _err("no_job", "现在没有在跑的任务", hint)
             return _err("no_job", "现在没有在跑的任务", "hiro run status 看状态")
         if action in ("pause", "takeover") and not job.kind.pausable:
+            job.note_control(action, rejected="这个任务不能暂停或接手，只能停止")
             return _err(
                 "not_pausable",
                 f"「{job.kind.summary(job.params)}」不能暂停或接手，只能停止",
                 "要自己操作就先 hiro run stop（不会放弃培育）",
             )
+        job.note_control(action)  # N194：收到就记，事后能分清请求有没有送到
         if action == "pause":
             job.pause("用户暂停", "paused")
         elif action == "takeover":

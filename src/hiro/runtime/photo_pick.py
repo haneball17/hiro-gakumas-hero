@@ -60,6 +60,15 @@ def is_photo_page(texts) -> bool:
     return any(contains(t, PAGE_WORD) for t in texts)
 
 
+SAVING_WORD = "保存中"
+
+
+def is_saving(texts) -> bool:
+    """选照片页点完「次へ」后游戏转圈「保存中」：这时画面还是选照片页，再点「次へ」没用（N163：12-03 Windows 每 0.5 秒点一次、
+    约 30 次）。照片上方的「このフォトをアルバムに保存」不算。"""
+    return any(t.replace(" ", "").startswith(SAVING_WORD) for t in texts)
+
+
 def is_photo_confirm(texts) -> bool:
     from hiro.vision.textnorm import contains
 

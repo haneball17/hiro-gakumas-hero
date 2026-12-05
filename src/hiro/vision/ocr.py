@@ -227,6 +227,9 @@ def _vision_child_raw(img: MatLike, w: int, h: int, languages) -> list[tuple[str
     return []
 
 
+_rapid_autodownload_tried = False
+
+
 def _rapid_ready() -> bool:
     """RapidOCR 能不能接手：包装得上、识别模型在。"""
     import importlib.util
@@ -234,6 +237,38 @@ def _rapid_ready() -> bool:
     if importlib.util.find_spec("rapidocr_onnxruntime") is None:
         return False
     return all((RAPID_DIR / name).exists() for name in RAPID_MODELS.values())
+
+
+def _ensure_rapidocr_on_demand() -> bool:
+    """SIMD 不可用或显式选用 RapidOCR 时，若本地未装 RapidOCR 包 / 模型则按需下载安装（每进程最多尝试一次）。"""
+    global _rapid_autodownload_tried
+    if _rapid_ready():
+        return True
+    auto_env = os.environ.get("HIRO_RAPIDOCR_AUTO_DOWNLOAD", "").strip()
+    if _rapid_autodownload_tried or auto_env == "0" or (os.environ.get("PYTEST_CURRENT_TEST") and auto_env != "1"):
+        return False
+    _rapid_autodownload_tried = True
+    script = Path(__file__).resolve().parents[3] / "tools" / "assets" / "rapid_models.py"
+    if not script.is_file():
+        return False
+    import importlib
+    import subprocess
+
+    logger.warning("文字识别：本地未安装 RapidOCR 备用组件，正在按需下载（约 33 MB）…")
+    try:
+        r = subprocess.run(
+            [sys.executable, str(script), "--with-pkg", "--out", str(RAPID_DIR)],
+            timeout=600,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except (OSError, subprocess.SubprocessError) as e:
+        logger.warning("文字识别：按需安装 RapidOCR 失败：%s", e)
+        return False
+    if r.returncode != 0:
+        logger.warning("文字识别：按需安装 RapidOCR 失败（退出码 %d）", r.returncode)
+        return False
+    importlib.invalidate_caches()
+    return _rapid_ready()
 
 
 def _probe_image() -> MatLike:
@@ -354,9 +389,15 @@ def _dml_device_patch(device_id: int | None):
 
 
 def _rapid_engine(languages):
-    from rapidocr_onnxruntime import RapidOCR
+    import importlib.util
 
     tag = "en" if tuple(languages) == ("en-US",) else "ja"  # 只要英文时用英文模型（数字），否则日文模型
+    if tag not in _rapid and (
+        importlib.util.find_spec("rapidocr_onnxruntime") is None or not (RAPID_DIR / RAPID_MODELS[tag]).exists()
+    ):
+        _ensure_rapidocr_on_demand()
+    from rapidocr_onnxruntime import RapidOCR
+
     if tag not in _rapid:
         threads = _ocr_threads()
         engine = None

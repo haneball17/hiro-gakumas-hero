@@ -99,7 +99,7 @@ def read_sources(
             continue
         lab = plugins.label(src)
         point = f"source.{sid}"
-        if (why := ensure_started(sid, src, lab, {"page": page})) is not None:
+        if (why := ensure_started(sid, src, lab, {"page": page, "options": cfg.options_for(sid)})) is not None:
             if why:
                 RECORD.error(point, lab, why)
                 notes.append(why)

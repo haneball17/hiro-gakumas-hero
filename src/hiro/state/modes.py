@@ -12,6 +12,9 @@ from functools import lru_cache
 HIF = "hif"
 HAJIME = "hajime"
 NIA = "nia"
+# 没指定模式时按「初」：所有账号都开放。H.I.F 要任一偶像親愛度 Lv27 才解锁（12-03 账号 3 PLv 38 实机），
+# 原来缺省 H.I.F，低等级账号一键全收集在「编成」这步切不过去、整个任务停下（Dragonheart 反馈）
+DEFAULT_FAMILY = HAJIME
 
 
 @dataclass(frozen=True)

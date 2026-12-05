@@ -11,19 +11,59 @@ HifCore 的页面方法都已经不需要 KAA 上下文（ctx 传 None）。活�
 
 from __future__ import annotations
 
+import inspect
+import logging
 from collections.abc import Callable
 
 from hiro.runtime.loop import DONE, STAY, Outcome
 
 EXAM_PAGES = ("HIF_EXAM", "EXAM")
+ONGOING = "プロデュース中"  # 首页中间的按钮：有进行中的培育
+ONGOING_BOX = (179, 937, 551, 1091)  # Produce.BoxProduceOngoing 兜底区域（720x1280）
+ONGOING_PAD = 20
+
+logger = logging.getLogger(__name__)
+
+
+def _ongoing_box() -> tuple[int, int, int, int]:
+    try:
+        from hiro.vision.ui_templates import box
+
+        b = box("Produce.BoxProduceOngoing")
+        return (b.x1, b.y1, b.x2, b.y2)
+    except Exception:  # noqa: BLE001
+        return ONGOING_BOX
+
+
+def _in_ongoing_box(t, rect: tuple[int, int, int, int]) -> bool:
+    r = getattr(t, "rect", None)
+    if r is None:
+        return False
+    cx, cy = r.center.x, r.center.y
+    return rect[0] - ONGOING_PAD <= cx <= rect[2] + ONGOING_PAD and rect[1] - ONGOING_PAD <= cy <= rect[3] + ONGOING_PAD
+
+
+def _is_ongoing_text(text: str) -> bool:
+    from hiro.vision.textnorm import contains, fold
+
+    return "中" in fold(text) and contains(text, ONGOING)
 
 
 def make_handlers(core) -> dict[str, Callable]:
     gate = {"exam_done": False}  # 考试打完、还没见过别的已处理页面
+    action_select = getattr(core, "on_action_select", None)
+
+    def left_action_select() -> None:
+        """处理了选行动以外的页面：「选行动页没有行动按钮」的计时清零（N201，#352 review），下一段演出重新算 60 秒。"""
+        reset = getattr(core, "reset_no_action_wait", None)
+        if reset is not None:
+            reset()
 
     def page(fn) -> Callable:
         def handler(rt, frame, hit) -> Outcome:
             gate["exam_done"] = False
+            if fn != action_select:
+                left_action_select()
             out = fn(None)
             return (
                 out if isinstance(out, Outcome) else DONE
@@ -35,6 +75,7 @@ def make_handlers(core) -> dict[str, Callable]:
     def exam(rt, frame, hit) -> Outcome:
         if gate["exam_done"] and not getattr(core, "exam_restarted", False):
             return STAY  # 刚打完的考试还有残帧：不重进，等画面走到下一页
+        left_action_select()
         core.exam_restarted = False
         core.on_exam_entered(None)
         gate["exam_done"] = not getattr(core, "exam_restarted", False)
@@ -45,6 +86,7 @@ def make_handlers(core) -> dict[str, Callable]:
         from hiro.runtime import finish
 
         gate["exam_done"] = False
+        left_action_select()
         core.s.record(core.s.observe(scene="PRODUCE_END", fields=False, save_frame=True))
         return finish.on_produce_end(rt, frame, hit)
 
@@ -53,13 +95,38 @@ def make_handlers(core) -> dict[str, Callable]:
         from hiro.runtime import finish
 
         gate["exam_done"] = False
+        left_action_select()
         obs = core.s.observe(scene="ALLOWANCE")
         out = finish.on_allowance(rt, frame, hit)
         core.s.record(obs)
         return out
 
+    def home(rt, frame, hit) -> Outcome:
+        """培育中途回到了首页（11-29：通信エラー 点リトライ 后游戏重新加载，直接回首页，培育还挂着「プロデュース中 3日目」）：
+        只在 Produce.BoxProduceOngoing 区域内明确读到「プロデュース中」（含「中」）才续跑；读不到就不动，照旧停机。"""
+        from hiro.runtime import finish
+
+        area = _ongoing_box()
+        if not any(_in_ongoing_box(t, area) and _is_ongoing_text(t.text) for t in frame.texts):
+            return STAY
+        gate["exam_done"] = False
+        left_action_select()
+        logger.warning("培育中回到了首页（通信错误重连 / 游戏重新加载）：点「%s」接着打", ONGOING)
+        finish.resume_produce(rt)
+        return DONE
+
+    def pitem_customize(ctx):
+        try:
+            sig = inspect.signature(core.on_select_pitem)
+            if "custom" in sig.parameters:
+                return core.on_select_pitem(ctx, custom=True)
+        except (TypeError, ValueError):
+            pass
+        return core.on_select_pitem(ctx)
+
     handlers: dict[str, Callable] = {
         "PRODUCE_END": produce_end,
+        "home": home,
         "ALLOWANCE": allowance,
         "CONSULT": page(core.on_consult),
         "SKILL_CARD_ENHANCE": page(core.on_skill_card_enhance),
@@ -68,8 +135,12 @@ def make_handlers(core) -> dict[str, Callable]:
         "PDRINK_MAX_CONFIRM": page(core.on_pdrink_max_confirm),
         "HIF_ROUND_INTERVAL": page(core.on_hif_round_interval),
         "SELECT_PITEM": page(core.on_select_pitem),
+        # 选拔②③后的 P 道具定制三选一（「カスタム後を選択してください」）：快速判页的标题模板没认出时，OCR 判成 PITEM_CUSTOMIZE，
+        # 同一个处理器（并显式传 custom=True 防止重拍时 OCR 波动退回按背包颜色选）。
+        "PITEM_CUSTOMIZE": page(pitem_customize),
         "SELECT_DRINK": page(core.on_select_drink),
         "SELECT_CARD": page(core.on_select_card),
+        "SKILL_CARD_COPY": page(core.on_skill_card_copy),  # N.I.A P 道具「スキルカードを選択してコピー」（N171）
         "LEGEND_CARD_PICK": page(core.on_legend_card_pick),  # 初 LEGEND 中間後「SELECT 獲得」：几张里选一张
         "ACTION_SELECT": page(core.on_action_select),
         "STUDY": page(core.on_study),

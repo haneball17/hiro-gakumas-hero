@@ -179,7 +179,12 @@ func (m *Manager) CheckedAt() time.Time {
 // force 为 false 时一天最多查一次（时间记在 updates.json）；管理插件页的「检查更新」用 force。
 // 返回这次查到有新版本的插件数；某个插件查不到时原因记进 updates.json 的 errors，其余照查。
 // 查不到的插件留着上次查到的新版本提示；有查不到的就不算查过（CheckedAt 不动），过 retryAfter 再查。
+// 后台自动查和手动查排队（一次只查一个，免得慢的那次拿旧结果盖掉新的）；查的时候用户固定、跳过、
+// 换渠道或卸载了的插件，写结果时按那一刻的来源记录过一遍，不把用户刚做的选择盖掉；换了渠道的插件
+// 这次的结果和失败原因都不要，也不算查过，下一次自动检查按新渠道补查。
 func (m *Manager) CheckUpdates(ctx context.Context, force bool) (int, error) {
+	m.check.Lock()
+	defer m.check.Unlock()
 	m.mu.Lock()
 	m.initLocked()
 	if !force && m.throttledLocked(m.now()) {
@@ -193,6 +198,7 @@ func (m *Manager) CheckUpdates(ctx context.Context, force bool) (int, error) {
 		ap  *Approval
 	}
 	var jobs []job
+	channel := map[string]string{} // 插件 id → 这次按哪个渠道查的
 	for id, src := range m.sources {
 		cur := m.installed[id]
 		if src.Type != "github" || src.Pinned || cur == nil {
@@ -203,6 +209,7 @@ func (m *Manager) CheckUpdates(ctx context.Context, force bool) (int, error) {
 			j.ap = &ap
 		}
 		jobs = append(jobs, j)
+		channel[id] = src.Channel
 	}
 	appVersion, officialURL := m.AppVersion, m.OfficialURL
 	m.mu.Unlock()
@@ -228,17 +235,41 @@ func (m *Manager) CheckUpdates(ctx context.Context, force bool) (int, error) {
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	for id := range errs { // 这次没查到：上次查到的提示留着（查的时候用户跳过、固定了的已经从表里拿掉了）
-		if old, ok := m.updates.Plugins[id]; ok {
+	// checkable 是插件此刻还该查：还装着、从 GitHub 装、没固定（查的时候用户可能固定了、卸载了）
+	checkable := func(id string) bool {
+		src, ok := m.sources[id]
+		return ok && m.installed[id] != nil && src.Type == "github" && !src.Pinned
+	}
+	// stale 是查的时候换了渠道的插件：这次是按旧渠道查的，结果（查到的、没查到的）都不算，
+	// 也不算查过（CheckedAt 不动），下一次自动检查按新渠道补查
+	stale := map[string]bool{}
+	for _, j := range jobs {
+		if checkable(j.id) && m.sources[j.id].Channel != channel[j.id] {
+			stale[j.id] = true
+		}
+	}
+	for id := range errs {
+		if !checkable(id) || stale[id] {
+			delete(errs, id)
+			continue
+		}
+		if old, ok := m.updates.Plugins[id]; ok { // 这次没查到：上次查到的提示留着（查的时候用户跳过、固定了的已经从表里拿掉了）
 			found[id] = old
 		}
 	}
-	for id, u := range found { // 查的时候插件被更新了：别把已经装上的版本当新版本提示
-		if cur := m.installed[id]; cur == nil {
-			delete(found, id)
-		} else if c, ok := CompareVersions(u.Version, cur.Version); ok && c <= 0 {
-			delete(found, id)
+	for id, u := range found {
+		src, cur := m.sources[id], m.installed[id]
+		switch {
+		case !checkable(id):
+		case stale[id]: // 查的时候换了渠道：这是旧渠道的结果，下次按新渠道查
+		case src.Skip != "" && src.Skip == u.Version: // 查的时候跳过了这一版
+		default:
+			// 查的时候插件被更新了：别把已经装上的版本当新版本提示
+			if c, ok := CompareVersions(u.Version, cur.Version); !ok || c > 0 {
+				continue
+			}
 		}
+		delete(found, id)
 	}
 	n := 0
 	for id := range found {
@@ -250,6 +281,12 @@ func (m *Manager) CheckUpdates(ctx context.Context, force bool) (int, error) {
 	st := updateState{CheckedAt: now, Plugins: found}
 	if len(errs) > 0 {
 		st.CheckedAt, st.Errors, st.RetryAt = m.updates.CheckedAt, errs, now.Add(retryAfter)
+	}
+	if len(stale) > 0 { // 有插件按旧渠道查的：不算查过，下一次自动检查（后台每小时看一眼）就补查
+		st.CheckedAt = m.updates.CheckedAt
+		if len(errs) == 0 { // 同一轮还有别的插件被限流时，保留上面 30 分钟的退避，不立刻再查（#239 复审）
+			st.RetryAt = now
+		}
 	}
 	m.updates = st
 	if official != nil {
@@ -507,11 +544,14 @@ func (m *Manager) finishUpdate(p *preparedUpdate) (*Manifest, error) {
 	m.mu.Unlock()
 	if err != nil {
 		_ = os.RemoveAll(dst)
-		_ = renameDir(backup, dst)
+		rerr := renameDir(backup, dst)
 		m.mu.Lock()
 		readJSON(m.sourcesPath(), &m.sources)
 		m.mu.Unlock()
 		m.Load()
+		if rerr != nil {
+			return nil, fmt.Errorf("来源记录没写上，新版本已撤下，旧版本却没能放回（在 .backup/%s，下次启动时自动放回）：%w（放回时：%v）", name, err, rerr)
+		}
 		return nil, fmt.Errorf("来源记录没写上，已放回旧版本：%w", err)
 	}
 	_ = m.removeBackupsExcept(id, false, name) // 换好了：只留刚挪过去的这一版（删不掉的下次更新再删）
@@ -582,13 +622,24 @@ func (m *Manager) Rollback(id string, h plugin.Host) (*Manifest, error) {
 	src := m.sources[id]
 	src.Release, src.Skip = "v"+bver, cur.Version
 	src.InstalledAt = m.now().UTC().Format(time.RFC3339)
+	var apErr error
 	if src.PrevApproval != nil {
 		if back, err := LoadManifest(dst); err == nil && src.PrevApproval.Covers(back) {
+			old, had := m.approvals[id]
 			m.approvals[id] = *src.PrevApproval
-			_ = m.saveApprovals()
+			if apErr = m.saveApprovals(); apErr != nil {
+				// 没写上：内存里换回原样，更新前的同意记录留在来源记录里（不丢）
+				if had {
+					m.approvals[id] = old
+				} else {
+					delete(m.approvals, id)
+				}
+			}
 		}
 	}
-	src.PrevApproval = nil
+	if apErr == nil {
+		src.PrevApproval = nil
+	}
 	if src.Type != "" {
 		m.sources[id] = src
 	}
@@ -605,6 +656,9 @@ func (m *Manager) Rollback(id string, h plugin.Host) (*Manifest, error) {
 	}
 	if srcErr != nil {
 		return got, fmt.Errorf("已退回 %s，但来源记录没写上：%w", bver, srcErr)
+	}
+	if apErr != nil {
+		return got, fmt.Errorf("已退回 %s，但更新前的同意记录没写上，要用请在管理插件页重新同意：%w", bver, apErr)
 	}
 	return got, nil
 }

@@ -170,3 +170,59 @@ def test_exam_frame_has_time():
     import inspect
 
     assert "self.wall_t = time.time()" in inspect.getsource(ex.Frame.__init__)
+
+
+def test_exam_advisor_by_idol_and_options(tmp_path, monkeypatch):
+    """考试插件支持按偶像分流，并通过 GuardedAdvisor 把 options 传进 on_round_start（不污染 fallback）。"""
+    from hiro.contracts import Decision
+
+    received: dict[str, dict] = {}
+
+    class HiroExamAdv:
+        id = "hiro_exam"
+        version = "0.2"
+        contracts = "1"
+
+        def on_round_start(self, round_no, context):
+            received["plugin"] = dict(context)
+
+        def decide(self, state, memory, previews, legal):
+            return Decision(legal[0], "hiro_exam")
+
+        def on_round_end(self, result):
+            pass
+
+    class FallbackAdv:
+        def on_round_start(self, round_no, context):
+            received["fallback"] = dict(context)
+
+        def decide(self, state, memory, previews, legal):
+            return Decision(legal[-1], "fallback")
+
+        def on_round_end(self, result):
+            pass
+
+    plugins.register("exam_advisor", HiroExamAdv, id="hiro_exam")
+    _cfg(
+        tmp_path,
+        monkeypatch,
+        {
+            "options": {"hiro_exam": {"budget_ms": 800, "tag": "base"}},
+            "idols": {
+                "shro": {"exam.hif": "hiro_exam", "options.hif": {"hiro_exam": {"budget_ms": 1500}}},
+            },
+        },
+    )
+    fb = FallbackAdv()
+    # 非广偶像：不命中，返回原 fallback
+    assert ex.pick_advisor("r1", "produce-008", given=fb, idol="i_card-fktn-3-000") is fb
+    # 广偶像（皮肤 id 也可）：命中 hiro_exam
+    picked = ex.pick_advisor("r1", "produce-008", given=fb, idol="i_card-skin-shro-3-007")
+    assert isinstance(picked, HiroExamAdv)
+
+    ga = ex.GuardedAdvisor(
+        picked, fb, plugins.label(picked), "exam.hif", plugin_id="hiro_exam", mode="hif", idol="i_card-shro-3-007"
+    )
+    ga.on_round_start(1, {"exam": "r1", "idol": "i_card-shro-3-007"})
+    assert received["plugin"]["options"] == {"budget_ms": 1500, "tag": "base"}
+    assert "options" not in received["fallback"]

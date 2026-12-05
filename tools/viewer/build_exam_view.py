@@ -216,7 +216,12 @@ def build(base: str, traces: Path) -> dict:
             st = d.get("state") or {}
             page = (st.get("page") or {}).get("name")
             # 结果页：挂到最近一场还没有结果的考试上
-            for o in [d.get("observation")] + (d.get("observations_after") or []):
+            # 初 / N.I.A 的结算名次页是考试循环自己 observe 的，记在下一步的 observations_before 里（N80：原来只看本步和
+            # observations_after，初的结算分一直挂不上，最终分退回考试最后一步的画面分）
+            obs_all = (
+                (d.get("observations_before") or []) + [d.get("observation")] + (d.get("observations_after") or [])
+            )
+            for o in obs_all:
                 if not o or o.get("page", {}).get("name") not in RESULT_PAGES:
                     continue
                 f = o.get("fields") or {}

@@ -25,7 +25,7 @@ from types import SimpleNamespace
 
 from hiro.devices.base import DeviceError
 from hiro.loop.errors import ResumeBlocked
-from hiro.runtime import tower_cache
+from hiro.runtime import nav, tower_cache
 from hiro.runtime.loop import DONE, STAY, Outcome
 from hiro.runtime.tower import DIALOG_WORDS, MAX_TRIES, TowerRun
 
@@ -58,8 +58,23 @@ def idol_code(name: str | None) -> str | None:
     return row[0] if row else None
 
 
+def _title_key(t: str) -> str:
+    """卡名比较用：NFKC、去空白、小写，l / I / 1 和 O / 0 当成一样（OCR 常把 Howling 读成 HowIing）。"""
+    import unicodedata
+
+    k = unicodedata.normalize("NFKC", t or "").replace(" ", "").replace("\u3000", "").lower()
+    return k.translate(str.maketrans({"i": "l", "1": "l", "|": "l", "0": "o"}))
+
+
+TITLE_MATCH_MIN = 0.85  # 卡名相似度门槛（difflib）：低于它、或前两名差不到 0.05 就不认
+
+
 def idol_card_id(title: str | None, code: str | None) -> str | None:
-    """偶像卡名（「一匹狼」）+ 偶像代号（ttmr）→ IdolCard.id（i_card-ttmr-2-000）；查不到 None。"""
+    """偶像卡名（「一匹狼」）+ 偶像代号（ttmr）→ IdolCard.id（i_card-ttmr-2-000）；查不到 None。
+    N196（12-03 Windows）：「Howling over the World」读出来空格 / 字母差一点，一字不差的查法查不到：先精确，
+    再按规整后的卡名比，最后在这个偶像的卡里按相似度找唯一最像的一张。"""
+    from difflib import SequenceMatcher
+
     from hiro import master
 
     if not title or not code:
@@ -67,7 +82,56 @@ def idol_card_id(title: str | None, code: str | None) -> str | None:
     row = next(
         iter(master.rows("SELECT id FROM IdolCard WHERE name = ? AND characterId = ?", title.strip(), code)), None
     )
-    return row[0] if row else None
+    if row:
+        return row[0]
+    cands = list(master.rows("SELECT id, name FROM IdolCard WHERE characterId = ?", code))
+    want = _title_key(title)
+    exact = [cid for cid, name in cands if _title_key(name) == want]
+    if len(exact) == 1:
+        return exact[0]
+    scored = sorted(((SequenceMatcher(None, want, _title_key(name)).ratio(), cid) for cid, name in cands), reverse=True)
+    if scored and scored[0][0] >= TITLE_MATCH_MIN and (len(scored) == 1 or scored[0][0] - scored[1][0] >= 0.05):
+        logger.info("偶像之路编成：卡名「%s」按相似度认成 %s（%.2f）", title, scored[0][1], scored[0][0])
+        return scored[0][1]
+    return None
+
+
+def idol_card_from_deck(cards: list | None, code: str | None) -> str | None:
+    """牌组里这个偶像的专属技能卡（主数据 ProduceCard.originIdolCardId）→ 偶像卡 id（N196 兜底）。
+    没有、对不上偶像代号、或指向这个偶像的不止一张偶像卡（证据互相冲突）都返回 None。"""
+    from hiro import master
+
+    if not cards or not code:
+        return None
+    found: set[str] = set()
+    for entry in cards:
+        cid = str(entry).split("+", 1)[0]
+        row = next(iter(master.rows("SELECT DISTINCT originIdolCardId FROM ProduceCard WHERE id = ?", cid)), None)
+        if row and row[0] and f"-{code}-" in str(row[0]):
+            found.add(str(row[0]))
+    return found.pop() if len(found) == 1 else None
+
+
+def resolve_idol_card(title: str | None, code: str | None, cards: list | None) -> tuple[str | None, str]:
+    """编成页的偶像卡：卡名一字不差最可信；卡名只是相似（规整 / 相似度）时要和牌组专属卡对得上，对不上信专属卡
+    （主数据关系比 OCR 相似度可靠）；只有一边就用那一边。返回 (偶像卡 id, 怎么认的)（CodeRabbit #346）。"""
+    from hiro import master
+
+    if title and code:
+        row = next(
+            iter(master.rows("SELECT id FROM IdolCard WHERE name = ? AND characterId = ?", title.strip(), code)), None
+        )
+        if row:
+            return row[0], "卡名"
+    fuzzy = idol_card_id(title, code)
+    deck = idol_card_from_deck(cards, code)
+    if fuzzy and deck and fuzzy != deck:
+        return deck, f"卡名相似认成 {fuzzy}，牌组专属卡指向 {deck}，按专属卡"
+    if fuzzy:
+        return fuzzy, "卡名相似" + ("（牌组专属卡对得上）" if deck else "")
+    if deck:
+        return deck, "牌组专属卡"
+    return None, "认不出"
 
 
 def loadout(fields: dict, tower_id: str | None, layer: int | None) -> dict:
@@ -79,6 +143,8 @@ def loadout(fields: dict, tower_id: str | None, layer: int | None) -> dict:
 
 
 CONTEST_TAB = (496, 1177)  # 首页底栏「コンテスト」（OCR 读不到时的位置，实机帧）
+LIST_SCROLL_MAX = 3  # 路线列表往下滑找偶像的次数上限（N170）
+LIST_SWIPE = (360, 1050, 360, 560)  # 往下滑一屏左右（手指从下往上拖）
 ROAD_BUTTON = (148, 925)  # コンテスト页左下圆形按钮「アイドル / への道」（两行字，OCR 认不成一个词；协调实机给的位置）
 IDLE_STOP_S = 60.0  # 偶像之路：任何页面 60 秒没有任何操作就写日志停机（g5 11-17：停在首页 4 分钟静默空转）
 
@@ -104,7 +170,9 @@ def find_idol(idols: list[dict], want: str) -> dict | None:
 def contest_page(texts) -> bool:
     """コンテスト页（判页会判成 commu）：中间偏下的大卡片写着「コンテスト」（y≈894），左边圆形按钮写着「アイドル / への道」。"""
     return any("コンテスト" in t.text and 840 <= t.rect.center.y <= 950 for t in texts) and any(
-        "への道" in t.text or t.text.strip() == "アイドル" for t in texts if t.rect.center.y < 1000
+        "への道" in t.text or "ヘの道" in t.text or t.text.strip() == "アイドル"
+        for t in texts
+        if t.rect.center.y < 1000
     )
 
 
@@ -121,7 +189,7 @@ def tower_classify(img):
     if (
         hit.name == "DIALOG"
         and (f := hit.fields or {}).get("kind") == "produce_resume"
-        and "への道" in (f.get("title") or "")
+        and ("への道" in (f.get("title") or "") or "ヘの道" in (f.get("title") or ""))
     ):
         # D4b（11-26 04:07 实机）：日切换打断了挑战中的那一层，再进偶像之路弹「アイドルへの道再開」（リタイア / キャンセル / 再開する）。
         # 只认「再開する」：通用弹窗交给 LLM 兜底时，见到リタイア / 破棄 不敢点，60s 停机
@@ -216,11 +284,24 @@ class TowerPlay:
         return DONE
 
     def on_list(self, rt, f, hit):
-        idol = find_idol(hit.fields.get("idols") or [], self.idol_name)
+        idols = hit.fields.get("idols") or []
+        idol = find_idol(idols, self.idol_name)
         if idol is None:
+            # N170（12-03 Mac 篠澤広）：路线列表一屏只露出前两排，后面的偶像要往下滑才看得到；原来第一屏没有就停
+            n = getattr(self, "_list_scrolls", 0)
+            if n < LIST_SCROLL_MAX:
+                self._list_scrolls = n + 1
+                logger.info("偶像之路：列表这一屏没有「%s」，往下滑（第 %d 次）", self.idol_name, n + 1)
+                from hiro.tool_device import LIST_HOLD_S
+
+                rt.device.swipe(
+                    *LIST_SWIPE, hold=LIST_HOLD_S
+                )  # 拖到终点停一下再松手：不带惯性，下一拍截到的是停稳的列表
+                return STAY
             raise ResumeBlocked(
-                f"偶像之路列表里没找到「{self.idol_name}」（读到 {[i.get('name') for i in hit.fields.get('idols') or []]}）"
+                f"偶像之路列表里没找到「{self.idol_name}」（往下滑了 {n} 次，最后读到 {[i.get('name') for i in idols]}）"
             )
+        self._list_scrolls = 0
         rt.device.tap(*idol["center"])
         return DONE
 
@@ -341,7 +422,17 @@ class TowerPlay:
         self.layer = p1.get("layer") or self.layer
         tower_id = f"{TOWER_NO}-{code}" if (code := idol_code(self.idol_name)) else None
         self.run.tower_id = tower_id
-        p1 = {**p1, "idol_card_id": idol_card_id(p1.get("idol_card_title"), code)}
+        p1 = dict(p1 or {})
+        card, how = resolve_idol_card(p1.get("idol_card_title"), code, (self.deck or {}).get("cards"))
+        if card is not None and how != "卡名":
+            logger.info("偶像之路编成：卡名读成「%s」，%s → %s", p1.get("idol_card_title"), how, card)
+        if card is None:
+            logger.warning(
+                "偶像之路编成：认不出偶像卡（卡名读成「%s」，偶像 %s，牌组里也没有专属卡），出牌搜索开不了局、会退回 uinet",
+                p1.get("idol_card_title"),
+                self.idol_name,
+            )
+        p1 = {**p1, "idol_card_id": card}
         lo = loadout(p1, tower_id, self.layer)
         if self.deck and self.deck.get("cards"):
             lo["produce_cards"] = list(self.deck["cards"])  # 基本 2 张由中转层按偶像补（8a3a1e7 069d34c）
@@ -623,6 +714,16 @@ class TowerPlay:
         logger.info("偶像之路：挑战中的关卡再開（点「再開する」）")
         return DONE
 
+    def on_exam_page(self, rt, f, hit):
+        """KAA 模板判成 EXAM 的页：偶像之路流程里是考试页（N184：自己那列红底，全局判页只认青色认不出）就照常打，
+        否则和没有处理器时一样交给推进。"""
+        from hiro.vision.tower import is_tower_exam_in_run
+
+        if is_tower_exam_in_run(f.img):
+            logger.info("偶像之路：考试页（自己那列不是青色底，按白框认出）")
+            return self.on_exam(rt, f, hit)
+        return DONE if rt.advance(rt, f, hit) else STAY
+
     def handlers(self) -> dict:
         def reopen(fn):
             def h(rt, f, hit):
@@ -632,7 +733,7 @@ class TowerPlay:
             return h
 
         hs = {"home": self.on_home, "TOWER_CONTEST": self.on_contest, "TOWER_LIST": self.on_list, "TOWER_LAYERS": self.on_layers, "TOWER_LAYER_INFO": self.on_layer_info,
-                "TOWER_FORMATION": self.on_formation, "TOWER_MEMORY_SELECT": self.on_memory_select, "TOWER_EXAM": self.on_exam,
+                "TOWER_FORMATION": self.on_formation, "TOWER_MEMORY_SELECT": self.on_memory_select, "TOWER_EXAM": self.on_exam, "EXAM": self.on_exam_page,
                 "TOWER_RANKING": self.on_ranking, "TOWER_RESULT": self.on_result, "TOWER_RETRY_CONFIRM": self.on_retry_confirm,
                 "TOWER_RESUME": self.on_resume}  # fmt: skip
 
@@ -648,7 +749,49 @@ class TowerPlay:
         return {k: track(k, v if k in ("TOWER_RESULT", "TOWER_RANKING") else reopen(v)) for k, v in hs.items()}
 
 
-def play_segment(rt, session, tp) -> None:
+# 画面上有这些字就是偶像之路自己的页（tower_page / contest_page 用的词），判页没认出来也不回首页
+TOWER_WORDS = ("コンテスト", "への道", "ヘの道", "ステージ別", "審査基準", "編成中", "編成して", "同じ編成", "残りターン", "再挑戦", "一覧に戻る", "応援/トラブル")  # fmt: skip
+START_RECHECK_S = 1.0  # 开局第一帧判成 unknown：隔这么久再看一帧，还是 unknown 才当成停在别的页
+
+
+def _has_tower_words(f) -> bool:
+    return any(
+        w in (getattr(t, "text", "") or "").replace(" ", "")
+        for t in (getattr(f, "texts", None) or [])
+        for w in TOWER_WORDS
+    )
+
+
+def _foreign_page(f):
+    """这一帧是不是「停在别的页」：判页是 unknown（LOADING / commu / DIALOG / 首页 / 偶像之路各页都不算，照常交给 rt.run），
+    并且画面文字也看不出偶像之路的特征。返回判页结果，不是就返回 None。"""
+    hit = tower_classify(f.img)
+    return hit if hit.name == "unknown" and not _has_tower_words(f) else None
+
+
+def ensure_start_page(rt) -> None:
+    """开局准备（N193，12-03 Windows：游戏停在「メモリー一覧」，偶像之路判页认不出、没有处理器，181 秒停机）：
+    只有判页是 unknown、画面文字也看不出偶像之路的特征、隔一会儿再看一帧还是这样，才回首页（同初 / H.I.F 开局准备）；
+    别的情况（首页、偶像之路各页、LOADING、commu 入口剧情、弹窗、考试 / 结果页打到一半）一律不动，照常交给 rt.run。
+    回不了首页就停下（ResumeBlocked），写明停在哪页、画面上有哪些字。"""
+    f = rt.drive(lambda f: f, 10.0, "偶像之路开局：看当前画面")
+    if _foreign_page(f) is None:
+        return
+    rt.sleep(START_RECHECK_S)  # 过渡帧（加载 / 转场）可能一时认不出：再看一帧确认
+    f = rt.drive(lambda f: f, 10.0, "偶像之路开局：再看当前画面")
+    if (hit := _foreign_page(f)) is None:
+        return
+    logger.info("偶像之路开局：当前页 %s 不是首页 / 偶像之路的页，先回首页", hit.name)
+    try:
+        nav.goto_home(rt)
+    except ResumeBlocked as e:
+        words = "、".join(t.text for t in (getattr(f, "texts", None) or [])[:6])
+        raise ResumeBlocked(
+            f"偶像之路开局：回不到首页（{e}），停在 {hit.name} 页（画面上有：{words or '读不到字'}）"
+        ) from e
+
+
+def play_segment(rt, session, tp, *, start=None) -> None:
     """打到设定的层数。日切换（日本时间 5 点「日付変更」，只有「タイトルへ」）：回首页后清掉这一层打到一半的状态，
     游戏日变了就按新的一天清掉每日次数（tries / best / cleared / gave_up_three，和 tower_cache 每日记录同一约定：
     换了游戏日，重启进程读回来的也是空的），从首页重新走进偶像之路接着打（同初 / N.I.A 的 play.segment_with_date_changes，
@@ -671,8 +814,15 @@ def play_segment(rt, session, tp) -> None:
             logger.info("偶像之路：游戏日从 %s 换到 %s，每日次数从头算", day[0], today)
             day[0] = today
 
+    # start（开局准备 ensure_start_page）当成这一段的「开局」交给日切换外壳：开局准备时碰上日切换，照样回首页、在次数上限内重来
+    # （CodeRabbit #343：原来在外壳外面调，日切换框直接抛出去、不走恢复）
+    def begin():  # 开局准备前也先对一次游戏日：日切换后在次数上限内重来时，昨天的次数不带进今天（CodeRabbit #343）
+        resume()
+        if start is not None:
+            start()
+
     play.segment_with_date_changes(
-        rt, session, new=None, resume=resume, play_until=lambda: rt.run(until=lambda: tp.finished)
+        rt, session, new=begin if start else None, resume=resume, play_until=lambda: rt.run(until=lambda: tp.finished)
     )
 
 
@@ -699,7 +849,7 @@ def run(args) -> int:
                  dialog_words=DIALOG_WORDS, idle_stop_s=IDLE_STOP_S, rescue=not args.no_llm)  # fmt: skip
     active.use(rt)
     try:
-        play_segment(rt, session, tp)
+        play_segment(rt, session, tp, start=lambda: ensure_start_page(rt))
         return 0
     except ResumeBlocked as e:
         logger.error("%s", e)
@@ -713,6 +863,13 @@ def run(args) -> int:
         active.use(None)
         device.close()
         logger.info("偶像之路这一段：%s", tp.run.summary())
+        from hiro.bench_bridge.advisor import START_FAILURES
+
+        for line in dict.fromkeys(START_FAILURES):  # N196：搜索开局失败任务结束时再列一遍，不只留在中间的日志里
+            try:  # 写不出去也不能盖掉这一段的退出结果（CodeRabbit #346）
+                print(f"⚠ 出牌搜索没用上：{line}")
+            except (OSError, ValueError):
+                logger.warning("出牌搜索没用上：%s", line)
 
 
 def main(argv=None) -> int:

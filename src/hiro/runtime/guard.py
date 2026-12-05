@@ -17,6 +17,10 @@
 
 from __future__ import annotations
 
+import contextlib
+import os
+from pathlib import Path
+
 from hiro.loop.errors import ResumeBlocked
 from hiro.runtime.frame import Frame, Screen
 from hiro.vision.ocr import screen_texts
@@ -30,7 +34,14 @@ PAD = 6  # 文字框外扩这么多像素也算点在字上
 
 
 class DangerBlocked(ResumeBlocked):
-    """要点的地方危险（见模块说明）：停机，不点。"""
+    """要点的地方危险（见模块说明）：停机，不点。设了 HIRO_DANGER_FLAG 时往那个文件留记号：
+    一键全收集据此知道这一步是被拦下的，整体停下、保留现场（#371 CodeRabbit），不管子任务退出码是几。"""
+
+    def __init__(self, *args):
+        super().__init__(*args)
+        if flag := os.environ.get("HIRO_DANGER_FLAG"):
+            with contextlib.suppress(OSError):  # 留记号失败不影响停机本身
+                Path(flag).write_text(str(self), encoding="utf-8")
 
 
 def word_at(frame: Frame, x: int, y: int) -> str | None:

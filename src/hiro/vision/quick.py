@@ -47,8 +47,24 @@ EVENT_PURCHASE_WORDS = ("引く", "購入", "ガシャ", "パック", "円")
 EVENT_PURCHASE_STRIP = (900, 1280)  # 只 OCR 屏幕下部（按钮 / 价格所在），约 50ms
 
 
+# 送的扭蛋券（「学マ水曜日ガシャチケット」，OCR 常读成「…ガシャチケッ」）是道具名，不是扭蛋按钮：去掉再看购买字样。
+# N149（12-02 Mac）：日切换后的「学マ水曜日」登录奖励送券，券名的「ガシャ」让回首页一直等「閉じる」，240 s 停机。
+# 扭蛋页的「ガシャチケットで10回引く」去掉券名后还有「引く」，照样拦
+GACHA_TICKET_RE = re.compile(r"ガシャチケ[ットッ]*")
+
+
+# 「円」只在像价格的位置算：单独一个「円」（价格被拆成两个框）或前面是数字 / 逗号 / ¥。
+# 「学マス水曜日」的花体 logo 整屏 OCR 读成「曜日円」（#304 review：rapidocr 实读），前面是汉字，不是价格
+YEN_PRICE_RE = re.compile(r"(?:^|[\d,，¥￥])円")
+
+
+def _purchase_word_in(t: str) -> bool:
+    t = GACHA_TICKET_RE.sub("", t.replace(" ", ""))
+    return any(w in t for w in EVENT_PURCHASE_WORDS if w != "円") or bool(YEN_PRICE_RE.search(t))
+
+
 def has_purchase_words(texts) -> bool:
-    return any(w in t.replace(" ", "") for t in texts for w in EVENT_PURCHASE_WORDS)
+    return any(_purchase_word_in(t) for t in texts)
 
 
 def event_purchase_page(img) -> bool:
@@ -144,6 +160,8 @@ def day_countdown(img) -> str | None:
 SCHEDULE_BAR_Y = (1078, 1168)
 SCHEDULE_CLOSE = (360, 1200)
 SCHEDULE_CLOSE_BOX = (335, 1180, 385, 1230)
+SCHEDULE_BAR_SAT = 0.6  # 标签栏一行里饱和像素至少这么多（实拍：H.I.F 橙红 0.70–1.0；tab 之间的白色小星点占不到 0.1）
+SCHEDULE_TAB_WORDS = ("スケジュール", "育成目標")
 ACQ_BAR_Y, ACQ_BAR_X, ACQ_BAR_ROWS = (840, 920), (160, 560), (16, 26)  # 获得演出名称栏：白色横条 20–21 行
 
 
@@ -155,6 +173,25 @@ def _tpl(name: str) -> np.ndarray:
 def _score(gray: np.ndarray, name: str) -> float:
     (x1, y1, x2, y2), _ = GRAY_TPL[name]
     return float(cv2.matchTemplate(gray[y1:y2, x1:x2], _tpl(name), cv2.TM_CCOEFF_NORMED).max())
+
+
+BRIEF_HINT_BAND = (220, 1150, 500, 1250)  # 考前说明页底部「タップして次へ」那一条（x1, y1, x2, y2）
+
+
+def _brief_hint_by_ocr(img: np.ndarray) -> tuple[int, int] | None:
+    """考前说明页的「タップして次へ」：灰度模板认不出时（N177，12-03 Windows 选拔①：提示压在浅色衣服上，模板 0.47 / 线 0.85，
+    三场选拔都判成 exam_bonus 不点、12 秒后交 LLM），读提示那一条的字。认出返回那一条的中心，读不出 / 出错返回 None。"""
+    from hiro.vision.ocr import ocr
+
+    x1, y1, x2, y2 = BRIEF_HINT_BAND
+    try:
+        boxes = ocr(img[y1:y2, x1:x2])
+    except Exception:  # noqa: BLE001  兜底 OCR 出错：当没认出（照旧等）
+        return None
+    text = "".join(t for t, _ in boxes).replace(" ", "")
+    if ("タップ" in text and "次" in text) or "して次" in text:  # 末尾「へ」常读丢（rapidocr：「タップして次」）
+        return ((x1 + x2) // 2, (y1 + y2) // 2)  # 提示居中，点那一条中间
+    return None
 
 
 def _hit(gray: np.ndarray, name: str) -> bool:
@@ -411,6 +448,8 @@ def quick_page(img: MatLike) -> dict | None:
     if _hit(gray, "quick_pass_label") or _hit(gray, "quick_finals_label"):
         # 考前说明页（选拔「合格条件」/ 本战「優勝条件」）：各属性倍率是本场考试的真值（用户 2026-11-02「读那个最准」）。
         # 「タップして次へ」出来 = 倍率定格：整屏 OCR 读一次（约 1.5 秒）再点提示；之前是ボーナス演出（倍率在跳），不读不点。
+        if hint_xy is None:
+            hint_xy = _brief_hint_by_ocr(img)  # N177：提示压在浅色背景上灰度模板认不出，读那一条的字
         if hint_xy is not None:
             from hiro.vision.pages import _texts, read_exam_briefing
 
@@ -454,7 +493,7 @@ def quick_page(img: MatLike) -> dict | None:
         # 「選抜試験Nまで N日」/「H.I.F本戦まで N日」日初倒计时：会自己切到选行动页，不点（以前认不出、连点 (12,12)，
         # 切过去后正好点进左上「選抜試験Nまで」框打开日程表，DMM dmm2 qualifydmm2-…-00229）；等久了由主循环点 SAFE_BLANK_TAP
         return done("TRANSITION", fields={"kind": "day_countdown", "text": cd})
-    if _schedule_overlay(hsv):
+    if _schedule_overlay(hsv) and _schedule_tabs(img):
         return done("TRANSITION", tap=SCHEDULE_CLOSE, fields={"kind": "schedule"})  # 日程表覆盖层：点底部 ✕ 关掉
     if _hit(  # noqa: SIM102
         gray, "quick_hud_label"
@@ -487,15 +526,32 @@ def bottom_bubble(
 
 
 def _schedule_overlay(hsv) -> bool:
-    """日程表覆盖层：标签栏那几十行每行青色占比 ≥ 0.3（渐变青→蓝，只数青的一段），且底部 ✕ 圆钮那块大半是白色。"""
+    """日程表覆盖层（颜色这一关）：标签栏那几十行每行大半是饱和色，且底部 ✕ 圆钮那块大半是白色。
+    栏的颜色随模式变：初是青→蓝渐变，H.I.F 是橙红（12-02 千奈 H.I.F：只认青色，橙红栏认不出，画面转了 181 秒停机），
+    所以不看色相，只看饱和；是不是标签栏由 _schedule_tabs 读字定。"""
     y1, y2 = SCHEDULE_BAR_Y
     bar = hsv[y1:y2:6, 20:700]
-    cyan = ((bar[..., 0] >= 85) & (bar[..., 0] <= 100) & (bar[..., 1] >= 120) & (bar[..., 2] >= 150)).mean(axis=1)
-    if (cyan >= 0.3).mean() < 0.9:
+    sat = ((bar[..., 1] >= 120) & (bar[..., 2] >= 150)).mean(axis=1)
+    if (sat >= SCHEDULE_BAR_SAT).mean() < 0.8:
         return False
     x1, cy1, x2, cy2 = SCHEDULE_CLOSE_BOX
     btn = hsv[cy1:cy2, x1:x2]
     return float(((btn[..., 2] >= 235) & (btn[..., 1] <= 25)).mean()) >= 0.5
+
+
+def _bar_texts(img: MatLike) -> str:
+    """日程表标签栏那条的 OCR 文字（去空格）。"""
+    from hiro.vision.ocr import ocr
+
+    y1, y2 = SCHEDULE_BAR_Y
+    return "".join(t for t, _ in ocr(img[y1:y2, 20:700])).replace(" ", "")
+
+
+def _schedule_tabs(img: MatLike) -> bool:
+    """标签栏读得出「スケジュール」或「育成目標」：颜色关只看饱和，彩色按钮条之类要靠这一步排除。"""
+    from hiro.vision.textnorm import contains_any
+
+    return contains_any(_bar_texts(img), SCHEDULE_TAB_WORDS)
 
 
 def split_card_names(text: str) -> list[dict] | None:

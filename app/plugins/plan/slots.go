@@ -18,16 +18,17 @@ import (
 
 // regSlot 是编成登记里的一个号。
 type regSlot struct {
-	Set       int      `json:"set"`
-	State     string   `json:"state"` // program / renamed / user / empty / unknown
-	Name      *string  `json:"name"`
-	GameName  *string  `json:"game_name"`
-	IdolName  string   `json:"idol_name"`
-	MainAttr  string   `json:"main_attr"`
-	Cards     []string `json:"cards"`
-	Filled    *int     `json:"filled"`
-	WrittenAt string   `json:"written_at"`
-	SeenAt    string   `json:"seen_at"`
+	Set        int      `json:"set"`
+	State      string   `json:"state"` // program / renamed / user / empty / unknown
+	Name       *string  `json:"name"`
+	GameName   *string  `json:"game_name"`
+	IdolName   string   `json:"idol_name"`
+	IdolCardID string   `json:"idol_card_id"`
+	MainAttr   string   `json:"main_attr"`
+	Cards      []string `json:"cards"`
+	Filled     *int     `json:"filled"`
+	WrittenAt  string   `json:"written_at"`
+	SeenAt     string   `json:"seen_at"`
 }
 
 type regSlots struct {
@@ -114,7 +115,7 @@ func (s *state) mySlots(c *ui.Context, h plugin.Host, mode, modeName string) {
 		if len(k.rows) == 0 {
 			continue
 		}
-		ui.Text(c, k.name).FontSize(kit.FNote).FontWeight(600).TextColor(kit.Ink2).Padding(4, 0, 0, 0)
+		ui.Text(c, k.name).FontSize(kit.FNote).FontWeight(600).TextColor(kit.Ink2).Padding(kit.S1, 0, 0, 0)
 		for _, r := range k.rows {
 			slotRowView(c, k.name, r)
 		}
@@ -152,10 +153,10 @@ func slotRowView(c *ui.Context, kind string, r regSlot) {
 	if r.SeenAt != "" {
 		bits = append(bits, "读到 "+short(r.SeenAt))
 	}
-	ui.Row(c).Gap(10).AlignItems(ui.Center).Padding(5, 0).Key(fmt.Sprintf("slot-%s-%d", kind, r.Set)).Children(func() {
+	ui.Row(c).Gap(kit.S3).AlignItems(ui.Center).Padding(kit.S1, 0).Key(fmt.Sprintf("slot-%s-%d", kind, r.Set)).Children(func() {
 		ui.Text(c, fmt.Sprintf("%d 号", r.Set)).FontSize(kit.FSmall).FontWeight(650).TextColor(kit.Ink).Width(44)
-		ui.Column(c).Gap(2).Grow(1).Shrink(1).Children(func() {
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
+		ui.Column(c).Gap(kit.S0).Grow(1).Shrink(1).Children(func() {
+			ui.Row(c).Gap(kit.S2).AlignItems(ui.Center).Wrap().Children(func() {
 				ui.Text(c, title).FontSize(kit.FSmall).TextColor(kit.Ink).MaxLines(1).Ellipsis("…").Shrink(1)
 				kit.Tag(c, st[0].(string), st[1].(ui.Color), st[2].(ui.Color))
 			})

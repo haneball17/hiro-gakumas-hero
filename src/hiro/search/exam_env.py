@@ -76,7 +76,7 @@ def exam_env(lo: dict, seed: int, *, guid_prefix: str = "card-exam"):
         ids = cz(cid, up)
         counts = [int(custom.get(k) or 0) for k in ids] if custom else None
         deck.append(ExamCard(m, cid, up, counts, guid=f"{guid_prefix}-{i:03d}"))
-    plan = _idol_card(lo["idol_card_id"])["planType"]
+    plan = _idol_card(require_idol_card(lo))["planType"]
     supports = [_support(m, s) for s in lo.get("supports") or ()]
     hp = int(lo.get("starting_stamina") or lo["max_stamina"])
     lesson = lo.get("lesson")
@@ -143,6 +143,16 @@ def _difficulty_rows() -> dict:
     for r in tw.master().rows("ProduceStepAuditionDifficulty"):
         out.setdefault((r["id"], r["produceId"], r["stepType"]), []).append(r)
     return out
+
+
+def require_idol_card(lo: dict) -> str:
+    """编成里的偶像卡 id；没有就报清楚的 ExamUnsupported（N196：原来直接 lo["idol_card_id"] 抛 KeyError）。"""
+    cid = lo.get("idol_card_id")
+    if not cid:
+        raise ExamUnsupported(
+            f"编成里没有偶像卡（{lo.get('produce_id') or '?'} 第 {lo.get('layer') or '?'} 层：编成页没认出卡名，牌组里也没有专属卡）"
+        )
+    return str(cid)
 
 
 @cache

@@ -100,6 +100,8 @@ class Popup:
     - 只有「閉じる」的说明框（〜獲得 / お知らせ / リクエスト受け取り 等）：连续 confirm 拍都在才点，转场帧不碰。
     只在 frame.has_dialog（橙黄标题条）时 OCR。on_action(kind, img) 每次动手后回调（run_daily 用来存图）。"""
 
+    streak_exempt = True  # 管「含ジュエル的确认框马上取消」：中断层的连续处理上限（N143）不跳过它
+
     def __init__(self, on_action: Callable[[str, object], None] | None = None, *, confirm: int = 2):
         self.on_action, self.confirm = on_action, confirm
         self.actions: list[tuple[str, tuple[int, int]]] = []

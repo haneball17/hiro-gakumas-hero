@@ -47,7 +47,9 @@ class PxRentalList:
         monkeypatch.setattr(r, "progress", lambda why: None)
         monkeypatch.setattr(r, "_sleep", lambda s: None)
         monkeypatch.setattr(r, "_rows", self.read)
-        monkeypatch.setattr(r, "_tap_and_decide", lambda row, ctrl: self.clicked.append(("pick", row["player"])))
+        monkeypatch.setattr(
+            r, "_tap_and_decide", lambda row, ctrl: self.clicked.append(("pick", row["player"])) or True
+        )
 
 
 def _row(player, name):

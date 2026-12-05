@@ -216,9 +216,25 @@ def test_formation_env_applies_plan(tmp_path, monkeypatch):
         plan["memory"]["cards"]
     ) == formation_env.MEMORY_CARDS
     assert plan["main_attr"] == formation_env.PLAN_MAIN_ATTR
-    monkeypatch.setattr(formation_env, "SUPPORT_SET", 4)  # 环境变量写了编成号：以环境变量为准
-    formation_env.apply_formation_plan(None, str(path))
-    assert formation_env.SUPPORT_SET == 4
+    monkeypatch.setattr(formation_env, "SUPPORT_SET", 4)  # 环境变量只写了支援卡编成号：只剥离支援卡方案，保留回忆
+    part = formation_env.apply_formation_plan(None, str(path))
+    assert part is not None and "support" not in part and "memory" in part
+    assert formation_env.SUPPORT_SET == 4 and formation_env.MEMORY_SET == 20
+    assert tuple(plan["memory"]["cards"]) == formation_env.MEMORY_CARDS
+
+    # 只指定回忆编成号（重置全局后）：只剥离回忆方案，不填充 MEMORY_CARDS，保留支援卡
+    for k, v in (("SUPPORT_SET", None), ("MEMORY_SET", 5), ("MEMORY_CARDS", ())):
+        monkeypatch.setattr(formation_env, k, v)
+    part2 = formation_env.apply_formation_plan(None, str(path))
+    assert part2 is not None and "memory" not in part2 and "support" in part2
+    assert formation_env.SUPPORT_SET == 20 and formation_env.MEMORY_SET == 5 and formation_env.MEMORY_CARDS == ()
+
+    # 两侧都指定了与方案不同的编成号：整份方案不用
+    monkeypatch.setattr(formation_env, "SUPPORT_SET", 4)
+    monkeypatch.setattr(formation_env, "MEMORY_SET", 5)
+    assert formation_env.apply_formation_plan(None, str(path)) is None and formation_env.ACTIVE_PLAN is None
+    assert formation_env.SUPPORT_SET == 4 and formation_env.MEMORY_SET == 5 and formation_env.MEMORY_CARDS == ()
+
     monkeypatch.setenv("HIRO_FORMATION_PLAN", "off")
     assert formation_env.apply_formation_plan(None, str(path)) is None and formation_env.ACTIVE_PLAN is None
     assert formation_env.apply_formation_plan(None, str(tmp_path / "none.json")) is None
@@ -312,3 +328,11 @@ def test_support_step2_title_ocr_bo_variant():
     ]
     page = read_support_formation(img, boxes)
     assert page is not None and page["view"] == "step2" and page["name"] == "サポートカード編成20"
+
+
+def test_missing_inventory_errors_speak_user_language():
+    """N218（12-04 rc.1）：缺库存的提示给用户看，不写开发者命令（tools.*），说去资料库扫描页点哪个按钮。"""
+    plan = fp.build(HIRO, support_inventory=None, memory_inventory=None)
+    for part, button in (("support", "扫描支援卡"), ("memory", "扫描回忆")):
+        msg = plan[part]["error"]
+        assert "tools." not in msg and "--" not in msg and button in msg and "资料库" in msg

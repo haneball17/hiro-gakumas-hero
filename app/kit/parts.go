@@ -14,6 +14,22 @@ func Primary(c *ui.Context, label string) ui.Element {
 	return ui.PrimaryButton(c, label).FontSize(FSmall).FontWeight(600).Padding(7, 14).Radius(9)
 }
 
+// PrimaryLook 是长得和 Primary 一样、但自己不接点击的块：放在整张可点的卡里当「这一下就是主操作」的标记
+// （按钮里不能再套按钮，11-30 首页空闲态）。
+func PrimaryLook(c *ui.Context, label string) ui.Element {
+	return ui.Text(c, label).FontSize(FSmall).FontWeight(600).TextColor(OnPrim).Background(Primary_).Padding(7, 14).Radius(9).Shrink(0).SingleLine()
+}
+
+// PrimaryOff 是主按钮；off 时换成读得清的灰按钮（Surface2 底 + Ink2 字 + 描边），不再整体半透明
+// （11-30 critique：禁用的橙按钮白字约 1.5:1，看不出写的是什么）。点不了的原因写在按钮旁边。
+func PrimaryOff(c *ui.Context, label string, off bool) ui.Element {
+	if !off {
+		return Primary(c, label)
+	}
+	return ui.Button(c, label).FontSize(FSmall).FontWeight(600).Padding(7, 14).Radius(9).Background(Surface2).Border(Hair, LineStr).
+		TextColor(Ink2).Disabled(true).DimDisabled(false)
+}
+
 // Secondary 是描边按钮。
 func Secondary(c *ui.Context, label string) ui.Element {
 	return ui.Button(c, label).FontSize(FSmall).Padding(7, 12).Radius(9).Background(CardBg).Border(Hair, LineStr).TextColor(Ink)
@@ -28,9 +44,24 @@ func Ghost(c *ui.Context, label string) ui.Element {
 	return b.Children(func() { ui.Text(c, label).FontSize(FNote).FontWeight(600).TextColor(WarnInk).SingleLine() })
 }
 
-// Tag 是一个小标签。
+// Tag 是一个小标签。fg 给亮色（Brand / Good / Bad / Blue）时字自动换成对应的深色（InkOf），保证对比度。
 func Tag(c *ui.Context, text string, fg, bg ui.Color) ui.Element {
-	return ui.Text(c, text).FontSize(10.5).FontWeight(600).TextColor(fg).Padding(1, 6).Radius(5).Background(bg).MaxLines(1)
+	return ui.Text(c, text).FontSize(FMicro).FontWeight(600).TextColor(InkOf(fg)).Padding(1, S2).Radius(5).Background(bg).MaxLines(1)
+}
+
+// InkOf 把亮色换成写字用的深色（Brand→BrandInk、Good→GoodInk、Bad→BadInk、Blue→BlueInk），别的原样返回。
+func InkOf(col ui.Color) ui.Color {
+	switch col {
+	case Brand:
+		return BrandInk
+	case Good:
+		return GoodInk
+	case Bad:
+		return BadInk
+	case Blue:
+		return BlueInk
+	}
+	return col
 }
 
 // SourceTag 是每一步「谁定的」：规则灰、算法橙、LLM 蓝、兜底红、插件绿。
@@ -89,19 +120,36 @@ func StatePillOf(c *ui.Context, kind, state string) {
 	case "done":
 		fg = Good
 	}
+	// 浅底胶囊（11-30 critique：原来 11px 橙字压在 18px 标题旁边几乎看不见）
+	bg := Surface2
+	switch fg {
+	case Brand:
+		bg = BrandT
+	case Bad:
+		bg = BadT
+	case Good:
+		bg = GoodT
+	}
 	// 不收缩、不换行：挤在标题旁边时原来会被压成一列一个字（11-29 截图「进/行/中」）
-	ui.Row(c).AlignItems(ui.Center).Gap(5).Shrink(0).Children(func() {
+	ui.Row(c).AlignItems(ui.Center).Gap(5).Shrink(0).Padding(S0, S3).Radius(99).Background(bg).Children(func() {
 		ui.Box(c).Size(7, 7).Radius(4).Background(fg).Shrink(0)
-		ui.Text(c, labels.StateOf(kind, state)).FontSize(FTag).TextColor(fg).SingleLine()
+		ui.Text(c, labels.StateOf(kind, state)).FontSize(FTag).FontWeight(600).TextColor(InkOf(fg)).SingleLine()
 	})
 }
 
 // KV 是「键 值」一行（确认卡、设置）。
 func KV(c *ui.Context, k, v string) {
 	ui.Row(c).Gap(12).Children(func() {
-		ui.Text(c, k).FontSize(12.5).TextColor(Ink3).Width(44).Shrink(0)
+		// 键列定宽 64（四个字放得下），同一组的值左边缘对齐；更长的键省略、悬停看全名
+		// （11-30：原来定宽 44 把「竞赛对手」折成两行；#262 审查：改成 MinWidth 后同组值对不齐）
+		ui.Text(c, k).FontSize(FLabel).TextColor(Ink3).Width(64).Shrink(0).SingleLine().Ellipsis("…").Tooltip(k)
 		ui.Text(c, v).FontSize(FSmall).TextColor(Ink).Wrap()
 	})
+}
+
+// Kbd 是一个按键提示（「Esc」「↵」）：细描边的小方块，紧贴它管的按钮（11-30 critique P1-3：原来是漂在按钮之间的灰字）。
+func Kbd(c *ui.Context, key string) ui.Element {
+	return ui.Text(c, key).FontSize(FMicro).FontWeight(600).TextColor(Ink2).Padding(S0, S1).Radius(4).Border(Hair, LineStr).Background(CardBg).Shrink(0)
 }
 
 // Code 是一行等宽命令。

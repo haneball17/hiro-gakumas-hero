@@ -70,6 +70,8 @@ def test_reward_skip_without_decision_cancels_then_stops(monkeypatch):
         "device",
         type("D", (), {"click": staticmethod(lambda *a: clicks.append(a)), "screenshot": staticmethod(lambda: None)}),
     )
+    on_top = iter([True, False])  # 点之前确认框在；点了以后关了
+    monkeypatch.setattr(hif, "_confirm_on_top", lambda img: next(on_top, False))
     st = _strategy()
     st.on_pdrink_max_confirm(object())
     assert clicks == [hif.REWARD_SKIP_CANCEL] and st.s.recovers[-1][0] == "dialog"
@@ -77,14 +79,28 @@ def test_reward_skip_without_decision_cancels_then_stops(monkeypatch):
         st.on_pdrink_max_confirm(object())
 
 
+def test_reward_skip_cancel_not_tapped_when_dialog_gone(monkeypatch):
+    """#256 CodeRabbit：点固定坐标的キャンセル之前再看一眼，「報酬スキップ」框已经不在（判错页 / 画面变了）就不点。"""
+    import hiro.produce.hif as hif
+
+    clicks = []
+    monkeypatch.setattr(
+        hif,
+        "device",
+        type("D", (), {"click": staticmethod(lambda *a: clicks.append(a)), "screenshot": staticmethod(lambda: None)}),
+    )
+    monkeypatch.setattr(hif, "_confirm_on_top", lambda img: False)
+    st = _strategy()
+    st.on_pdrink_max_confirm(object())
+    assert clicks == [] and "没点キャンセル" in st.s.recovers[-1][1]
+
+
 def test_reward_skip_confirmed_after_own_full_skip(monkeypatch):
     """饮料满时我们勾了「受け取らない」（_skip_incoming_drink）→「報酬スキップ」确认放行（qualify6 00:08 实机：之前误停）。"""
-    from types import SimpleNamespace as NS
-
     import hiro.produce.hif as hif
 
     clicked = []
-    monkeypatch.setattr(hif, "tpl", lambda name: NS(exists=lambda img: True))  # 确认框标题两帧都在
+    monkeypatch.setattr(hif, "_confirm_on_top", lambda img: True)  # 确认框标题两帧都在
     monkeypatch.setattr(hif, "tap", lambda name, img, click: clicked.append(name) or True)
     monkeypatch.setattr(
         hif, "device", type("D", (), {"screenshot": staticmethod(lambda: None), "click": staticmethod(lambda *a: None)})
@@ -295,3 +311,57 @@ def test_finals_retry_restarts_exam(monkeypatch):
     st._click_retry = lambda label, b, texts: "free"
     st._retry_took_effect = lambda label, **kw: True  # 考试重开的核对另有测试
     assert st._finals_retry(None, "r2") is True and st.exam_restarted is True
+
+
+def test_reward_skip_confirm_falls_back_to_ocr_button(monkeypatch):
+    """「決定」按钮模板没命中（DMM 小窗口放大后模板分数掉）：按 OCR 找右下的「決定」点它的中心。"""
+    import hiro.produce.hif as hif
+    from hiro.vision.ocr import Box, Text
+
+    clicks, rects = [], []
+    monkeypatch.setattr(hif, "tap", lambda name, img, click: False)
+    monkeypatch.setattr(hif, "device", type("D", (), {"click": staticmethod(lambda *a: clicks.append(a))}))
+
+    def find(img, match, rect=None):
+        rects.append(rect)
+        texts = [Text("キャンセル", Box(150, 1140, 290, 1180)), Text("決定", Box(460, 1140, 540, 1180))]
+        return next((t for t in texts if match(t.text)), None)
+
+    monkeypatch.setattr(hif, "find_text", find)
+    assert hif._tap_reward_skip_confirm(object()) is True
+    assert clicks == [(500, 1160)] and rects == [hif.REWARD_SKIP_CONFIRM_AREA]
+    monkeypatch.setattr(hif, "find_text", lambda img, match, rect=None: None)
+    assert hif._tap_reward_skip_confirm(object()) is False and len(clicks) == 1
+
+
+def test_retry_free_only_cancels_ticket_dialog(monkeypatch):
+    """free_only（N.I.A：用户只授权免费再挑戦）：确认框显示要用一张再挑戦チケット（260 → 259）就点キャンセル、不确认（CodeRabbit #327）。"""
+    import hiro.produce.hif as hif
+
+    def T(text, x=300, y=1160):
+        return Text(text, Box(x - 10, y - 10, x + 10, y + 10))
+
+    t = {"now": 0.0}
+    clicks = []
+    monkeypatch.setattr(
+        hif,
+        "device",
+        type("D", (), {"click": staticmethod(lambda *a: clicks.append(a)), "screenshot": staticmethod(lambda: None)}),
+    )
+    monkeypatch.setattr(hif, "sleep", lambda s: t.__setitem__("now", t["now"] + s))
+    monkeypatch.setattr(hif.time, "monotonic", lambda: t["now"])
+    dialog = [
+        T("再挑戦確認", 200, 400),
+        T("所持", 134, 995),
+        T("260", 323, 992),
+        T("→", 421, 990),
+        T("259", 509, 992),
+        T("キャンセル", 220, 1160),
+        T("決定", 500, 1160),
+    ]
+    monkeypatch.setattr(hif, "screen_texts", lambda *a, **k: dialog)
+    st = _strategy()
+    st._retries_so_far = lambda label: 0
+    st.s.note = lambda n: None
+    assert st._click_retry("r2", T("再挑戦", 300, 1000), [], free_only=True) is None
+    assert (500, 1160) not in clicks and (220, 1160) in clicks  # 没点決定，点了キャンセル

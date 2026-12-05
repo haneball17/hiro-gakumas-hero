@@ -656,6 +656,9 @@ func TestPreStartFailureOffersRetry(t *testing.T) {
 		if strings.Contains(events, "都满了") {
 			code = "4"
 		}
+		if strings.Contains(events, "锁着") {
+			code = "7"
+		}
 		call.resp["run status"] = ok(`{"current":null,"recent":[{"id":"j7","kind":"hajime","state":"failed","summary":"开一局初","started_at":1,"params":` + params + `,"exit_code":` + code + `,"reason":"认不出排序方向"}]}`)
 		call.resp["run events"] = ok(`{"state":"` + evState + `","events":` + events + `}`)
 		for i := 0; i < 3; i++ {
@@ -713,6 +716,9 @@ func TestPreStartFailureOffersRetry(t *testing.T) {
 	}
 	if c, _ := retryAfter(prep, `[{"seq":1,"type":"log","text":"停下：「初」的支援卡编成 1–20 号都满了"}]`); c != nil {
 		t.Errorf("编成位都满了（退出码 4）重试也没用，不该给：%v", c)
+	}
+	if c, text := retryAfter(prep, `[{"seq":1,"type":"log","text":"停下：i_card-x 在这个模式里是锁着的"}]`); c != nil || strings.Contains(text, "尚未开局") {
+		t.Errorf("偶像卡锁着（退出码 7）重试会再被拦，不该给重试卡也不该写「游戏尚未开局」：%v %q", c, text)
 	}
 	if c, _ := retryAfter(prep, `[]`); c != nil {
 		t.Errorf("一条事件都没读到时按开了局算，不该给重试：%v", c)
@@ -816,5 +822,49 @@ func TestRentalMismatchReasonIsRetryable(t *testing.T) {
 	}
 	if isRentalFailureReason("回首页超时") {
 		t.Error("别的原因不算租借失败")
+	}
+}
+
+// 低等级账号设计（按步隔离）：一步失败后后面照样做完，「再试一次」只重做失败的那几步，不能只从最后一步接着做。
+func TestCollectAllRetryRedoesOnlyFailedSteps(t *testing.T) {
+	ev := []plugin.JobEvent{{Type: "log", Text: "一键全收集：第 1/5 步 首页数值"}, {Type: "log", Text: "一键全收集：第 3/5 步 支援卡"},
+		{Type: "log", Text: "一键全收集：第 3 步（支援卡）运行出错（退出码 2），已入库的照样保留，接着做下一步"},
+		{Type: "log", Text: "一键全收集：第 4/5 步 编成"}, {Type: "log", Text: "一键全收集：第 5/5 步 回忆"},
+		{Type: "log", Text: "一键全收集：第 5 步（回忆）运行出错（退出码 3），已入库的照样保留，接着做下一步"}}
+	if got := resumeCollectAll(map[string]any{}, ev); got["only"] != "supports,memories" {
+		t.Errorf("只重做失败的第 3、5 步：%v", got)
+	}
+	keep := []plugin.JobEvent{{Type: "log", Text: "一键全收集：第 2/5 步 偶像卡"}, {Type: "log", Text: "一键全收集：第 2 步（偶像卡）要保留现场，后面的步骤不做了"}}
+	if got := resumeCollectAll(map[string]any{}, keep); got["only"] != "idols,supports,formations,memories" {
+		t.Errorf("保留现场停下的：从那一步起都没做：%v", got)
+	}
+}
+
+// #371 CodeRabbit：任务中途崩掉（没有最后的汇总）时，不能只重做认出来的失败步，没开始的后面几步也要做。
+func TestCollectAllRetryWithoutSummaryKeepsSuffix(t *testing.T) {
+	ev := []plugin.JobEvent{{Type: "log", Text: "一键全收集：第 2/5 步 偶像卡"},
+		{Type: "log", Text: "一键全收集：第 2 步（偶像卡）运行出错（退出码 2），已入库的照样保留，接着做下一步"},
+		{Type: "log", Text: "一键全收集：第 3/5 步 支援卡"}}
+	if got := resumeCollectAll(map[string]any{}, ev); got["only"] != "idols,supports,formations,memories" {
+		t.Errorf("没有汇总：失败的第 2 步 + 第 3 步起都要做：%v", got)
+	}
+}
+
+// 按步隔离后进程被杀 / 崩溃：第 2 步出错、第 4 步只有开始行没有结束，重试要做 2、4、5，不能漏掉没跑完的 4、5。
+func TestCollectAllRetryAlsoRedoesStepsLeftUnfinished(t *testing.T) {
+	ev := []plugin.JobEvent{{Type: "log", Text: "一键全收集：第 1/5 步 首页数值"}, {Type: "log", Text: "一键全收集：第 2/5 步 偶像卡"},
+		{Type: "log", Text: "一键全收集：第 2 步（偶像卡）运行出错（退出码 2），已入库的照样保留，接着做下一步"},
+		{Type: "log", Text: "一键全收集：第 3/5 步 支援卡"}, {Type: "log", Text: "一键全收集：第 4/5 步 编成"}}
+	if got := resumeCollectAll(map[string]any{}, ev); got["only"] != "idols,formations,memories" {
+		t.Errorf("应重做第 2 步和没跑完的第 4、5 步：%v", got)
+	}
+	// 跑完了（有汇总行）：最后一个开始行的那步是正常做完的，不多加
+	done := append(append([]plugin.JobEvent{}, ev...), plugin.JobEvent{Type: "log", Text: "一键全收集：第 5/5 步 回忆"},
+		plugin.JobEvent{Type: "log", Text: "一键全收集：完成 3 步，失败 1 步（偶像卡）"})
+	if got := resumeCollectAll(map[string]any{}, done); got["only"] != "idols" {
+		t.Errorf("已有汇总行：只重做失败的第 2 步：%v", got)
+	}
+	if got := resumeCollectAll(map[string]any{"only": "idols,memories"}, ev); got["only"] != "idols,memories" {
+		t.Errorf("原来只做几步时取交集：%v", got)
 	}
 }

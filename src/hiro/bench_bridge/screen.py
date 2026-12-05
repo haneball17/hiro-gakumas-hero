@@ -16,7 +16,7 @@ import logging
 from collections import Counter
 from typing import Any
 
-from hiro.bench_bridge.uiobs import ATTR_TYPE, INF, SCHEMA, STEPS
+from hiro.bench_bridge.uiobs import ATTR_TYPE, INF, SCHEMA, STEPS, idol_card_id
 
 # 画面状态栏的效果类型 → (UIObs 种类, 写法)：value 数量不限回合；turns 数值即剩余回合；flag [1, 剩余回合]；pct 百分比 → 小数
 EFFECT_KIND = {
@@ -423,7 +423,8 @@ def from_screen(state: Any, memory: Any, legal: list, tracker: ScreenTracker, ex
     obs = {
         "v": SCHEMA,
         "exam": {
-            **{k: exam.get(k) for k in ("produce", "step", "plan", "idol")},
+            **{k: exam.get(k) for k in ("produce", "step", "plan")},
+            "idol": idol_card_id(exam.get("idol")),
             "turn": turn,
             "limit": limit,
             "types": [] if exam.get("lesson") else tracker.types(turn, limit, exam.get("allocation")),
@@ -449,6 +450,9 @@ def from_screen(state: Any, memory: Any, legal: list, tracker: ScreenTracker, ex
         "played": list(tracker.played),
         "drinks": [d.drink_id for d in drinks],
         "legal": lg,
+        "timers": [],
+        "costs": [],
+        "pcount": [],
     }
     return obs, slot_of
 
@@ -489,6 +493,7 @@ def exam_fields(
     - hajime-mid1 / hajime-final（初的中期 / 最终考试）、nia-mid1 / nia-mid2 / nia-final（N.I.A 试镜）：step AUDITION_*，
       crit 是这场的审查基准（编成给了就有，没有全 0）；
     - hajime-lesson-<step_type>（初的课程）：step 是课程的 step_type 数字、crit 全 0，另带 lesson=True（types 空、倍率全 0）。"""
+    idol = idol_card_id(idol)
     base = str(label or "").split("#", 1)[0].lower()
     if base.startswith("tower"):
         return {"produce": "tower", "step": None, "plan": 0, "idol": idol, "crit": [0, 0, 0]}
@@ -512,6 +517,7 @@ def audition_context(label: str, idol: str | None, number: int, produce: str | N
     from hiro.bench_bridge import tower as tw
     from hiro.search.exam_env import audition_row
 
+    idol = idol_card_id(idol)
     base = str(label or "").split("#", 1)[0].lower()
     mode, _, rest = base.partition("-")
     row = audition_row(idol, produce or MODE_PRODUCE[mode], rest, number)

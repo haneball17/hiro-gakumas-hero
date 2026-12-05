@@ -12,6 +12,7 @@ from pathlib import Path
 from hiro.cli import client
 from hiro.cli.jobs import KINDS, LIVE, LLM_VARS
 from hiro.cli.registry import Arg, CliError, Risk, command
+from hiro.state.modes import DEFAULT_FAMILY
 
 _TERMINAL_WAIT = 0.5
 
@@ -55,8 +56,15 @@ PARAMS = (
 )
 
 
+SCENARIO_JOBS = ("write-formation", "scan-formations")  # 按 --scenario 选模式的编成任务
+
+
 def _params(a: dict) -> dict:
-    return {k: a[k] for k in PARAMS if a.get(k) not in (None, False)}
+    out = {k: a[k] for k in PARAMS if a.get(k) not in (None, False)}
+    if a.get("kind") in SCENARIO_JOBS:
+        # 把实际用的模式写进 job.json：以后判断「写过哪个模式的编成」不靠当时的缺省值去猜（#360 CodeRabbit）
+        out.setdefault("scenario", DEFAULT_FAMILY)
+    return out
 
 
 def _precheck(a: dict) -> None:
@@ -85,12 +93,22 @@ def _precheck(a: dict) -> None:
         if not a.get("dry_run"):
             try:
                 plan = json.loads(paths.plan_path(hiro_home()).read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                plan = {}
+            except (OSError, ValueError) as e:
+                # 文件在、但读不出来：和 plan show / run start 一样报 plan_unreadable，不当成空方案（CodeRabbit #270）
+                raise CliError(
+                    "plan_unreadable",
+                    f"编成方案文件读不出来（{e}）",
+                    f"文件在 {paths.plan_path(hiro_home())}；到「编成方案」页重新生成会覆盖它",
+                ) from e
             what = [
                 w.strip() for w in (a.get("what") or "support,memory").split(",") if w.strip() in ("support", "memory")
             ]
-            _check_plan_sets(plan, what, ((plan.get("idol") or {}).get("idol_card_id") or ""))
+            _check_plan_sets(
+                plan,
+                what,
+                ((plan.get("idol") or {}).get("idol_card_id") or ""),
+                kind=a.get("scenario") or DEFAULT_FAMILY,
+            )
         if a.get("name") and str(a["name"]).lower() != "off":
             from hiro.brain.formation_names import check_name
 
@@ -282,6 +300,16 @@ def _check_formation_plan(a: dict) -> None:
             f"写进游戏：hiro run start write-formation --scenario {kind}{what}；写完再开局",
         )
 
+    if idol:
+        # 这张卡在这个模式的方案文件在、但读不出来：别当成没方案自动出一份、也别让 find_plan 退回当前方案后 save_plan 写到这个路径上，
+        # 都会把它盖掉。放在 find_plan 之前查（CodeRabbit #270 cmd_run.py:281、#273）
+        key = fp.plan_key_path(home, idol, kind)
+        if key.is_file() and fp.load(key) is None:
+            raise CliError(
+                "plan_unreadable",
+                "这张偶像卡在这个模式的编成方案读不出来",
+                f"文件是 {key}，自动出新方案会覆盖它；要留着先备份或修好，不要了就删掉它再开局",
+            )
     found = fp.find_plan(home, idol, kind) if idol else None
     if found is None:
         if not idol:
@@ -393,8 +421,8 @@ def _prepare_in_job(a: dict, home: Path, plan: dict, kind: str, todo: list[str],
                     raise CliError(
                         "formations_full",
                         f"{_MODE_NAME.get(kind, kind)}的{label[w]}编成位都满了，没有空着的可以放这套编成方案",
-                        f"选一个可以覆盖的编成位：hiro plan formation --idol {(plan.get('idol') or {}).get('idol_card_id') or '<偶像卡编号>'} "
-                        f"--mode {kind} --support-set <号> --memory-set <号>；或者开局时用 --support-set / --memory-set 直接开游戏里已经编好的",
+                        f"选一个可以覆盖的编成位（不重新选卡）：hiro plan set-slots --mode {kind} --support-set <号> --memory-set <号>；"
+                        "或者开局时用 --support-set / --memory-set 直接开游戏里已经编好的",
                     )
                 picked[w] = blanks[0]
             for w, n in picked.items():
@@ -579,7 +607,8 @@ def _check_plan_file(path: Path, idol: str, kind: str, given: dict) -> None:
     try:
         plan = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        raise CliError("no_plan", "开局编成方案读不出来", hint) from None
+        # 文件在、但读不出来：不算「没方案」（no_plan 会被当成该生成一份新的，把它覆盖掉，#270 复审）
+        raise CliError("plan_unreadable", "开局编成方案读不出来", f"文件是 {path}，重新生成会覆盖它。{hint}") from None
     want = (plan.get("idol") or {}).get("idol_card_id")
     if idol and want and idol != want:
         name = (plan.get("idol") or {}).get("name") or want
@@ -599,7 +628,7 @@ def _check_plan_sets(plan: dict, what, idol: str = "", kind: str = "", lead: str
     raise CliError(
         "plan_no_set",
         f"{lead}编成方案还没定{names}存进游戏里的哪个编成位，开局时不知道选哪一套",
-        f"重新出方案时带上编成号：hiro plan formation --idol {idol or '<偶像卡编号>'}{f' --mode {kind}' if kind else ''} --support-set <号> --memory-set <号>"
+        f"给方案定编成号（不重新选卡）：hiro plan set-slots --mode {kind or '<模式>'} --support-set <号> --memory-set <号>"
         "（哪些编成位空着用 hiro info formations 看，没读过就先 hiro run start scan-formations）；"
         "或者开局时直接加 --support-set / --memory-set",
     )
@@ -689,7 +718,7 @@ def _formation_slots_blank(a: dict) -> bool:
         plan = json.loads(paths.plan_path(hiro_home()).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return False
-    mode = a.get("scenario") or "hif"
+    mode = a.get("scenario") or DEFAULT_FAMILY
     what = [w.strip() for w in (a.get("what") or "support,memory").split(",") if w.strip()]
     want = {(w, (plan.get(w) or {}).get("set")) for w in what}
     if any(n is None for _, n in want):
@@ -717,7 +746,8 @@ def _wrote_formation_since(scanned_at: str | None, mode: str) -> bool:
             continue
         p = j.get("params") or {}
         # 写编成任务（对照不算），和带 prepare 的开局任务（任务里先写编成，CodeRabbit #95）都算
-        writes = j.get("kind") == "write-formation" and not p.get("dry_run") and (p.get("scenario") or "hif") == mode
+        # 没有 scenario 的是缺省改「初」之前的旧任务（当时缺省写 H.I.F）：认不出模式就保守地算每个模式都写过（#360 CodeRabbit）
+        writes = j.get("kind") == "write-formation" and not p.get("dry_run") and p.get("scenario") in (None, mode)
         writes = writes or (bool(p.get("prepare")) and j.get("kind") == mode)
         if not writes:
             continue
@@ -779,7 +809,11 @@ def _first_reason(out: str) -> str:
     "会动游戏，第一次返回待确认，用户同意后才开始。",
     args=(
         Arg("kind", "任务种类", choices=tuple(KINDS)),
-        Arg("--command", "hif：new 新开 / resume 接着打进行中的培育", choices=("new", "resume")),
+        Arg(
+            "--command",
+            "hif / hajime / nia：new 新开 / resume 接着打游戏里进行中的培育（上一个任务停了、出错了也用它续；别新开，会碰「破棄」）",
+            choices=("new", "resume"),
+        ),
         Arg("--mode", "hif：qualify 选拔 / main 本战", choices=("qualify", "main")),
         Arg("--idol", "hif / hajime / nia：偶像卡编号（如 i_card-skin-shro-3-007）；tower：路线的偶像名（如 篠澤広）"),
         Arg("--main-attr", "hif / hajime / nia：主属性（不给按编成方案）", choices=("Vo", "Da", "Vi")),
@@ -844,7 +878,11 @@ def _first_reason(out: str) -> str:
         Arg("--until", "story：看到第几话为止（缺省看完所有解锁的新话）", type="int"),
         Arg("--seconds", "selftest：跑几秒", type="int"),
         Arg("--no-llm", "决策只用规则和算法，不调用模型", type="bool"),
-        Arg("--scenario", "write-formation：写哪个模式的编成", choices=("hif", "hajime", "nia")),
+        Arg(
+            "--scenario",
+            "write-formation / scan-formations：哪个模式的编成（缺省 hajime 初）",
+            choices=("hif", "hajime", "nia"),
+        ),
         Arg("--what", "write-formation：写哪些（support / memory，逗号分隔，缺省都写）"),
         Arg(
             "--name",
@@ -855,7 +893,7 @@ def _first_reason(out: str) -> str:
         Arg("--fix", "check-settings：快进 / 跳过演出那几项不对的顺手改好（会改游戏设置）", type="bool"),
         Arg(
             "--plugins",
-            "这一局换用的插件（覆盖 HIRO_HOME/strategy.json）：决策点=插件 id，逗号分隔，如 produce.ACTION_SELECT=uinet,exam=gnrpa；查已装插件用 hiro plugins list",
+            "这一局换用的插件（覆盖 HIRO_HOME/strategy.json）：决策点=插件 id，逗号分隔，如 produce.ACTION_SELECT=uinet,produce.hif.SELECT_CARD=p1,exam.hif=gakumas_engine,options.gakumas_engine.budget_ms=1500,idols.shro.exam=gnrpa；查已装插件用 hiro plugins list",
         ),
         Arg("--sources", "这一局用的数据来源插件 id，逗号分隔（覆盖 strategy.json 的 sources）"),
         Arg(
@@ -1007,8 +1045,11 @@ def _control(action: str, help_: str):
 
 _control("pause", "暂停当前任务：主循环停在下一个检查点，不再点击。")
 _control("takeover", "用户接手：自动操作停下，用户在游戏里手动点；之后 hiro run resume 从当前画面接着打。")
-_control("resume", "继续：从当前画面重新判断在哪一页，接着自动打。")
-_control("stop", "停止当前任务（不会放弃培育：游戏停在原地，之后可以 resume 续跑）。")
+_control(
+    "resume",
+    "继续暂停 / 接手中的任务：从当前画面重新判断在哪一页，接着自动打。任务已经停了 / 出错了要接着打：用 run start <种类> --command resume 开续打任务（H.I.F 本战再加 --mode main）。",
+)
+_control("stop", "停止当前任务（不会放弃培育：游戏停在原地，之后用 run start <种类> --command resume 续跑）。")
 
 
 @command(

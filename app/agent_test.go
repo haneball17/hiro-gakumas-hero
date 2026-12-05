@@ -376,3 +376,96 @@ func TestMemoryInfoCardCarriesSliceCoverage(t *testing.T) {
 		t.Errorf("没带片覆盖：%v", r.Cards[0])
 	}
 }
+
+// N152（12-02/03 Mac 探索，3 次）：模型照着历史里一排「请确认以下操作：」直接回这句话、不调工具（1 s 就回），
+// 界面只有一句「请确认以下操作：」、没有确认卡。没调工具却写了这句的回复，提醒一次再让它做。
+func TestConfirmTextWithoutToolCallIsRetriedOnce(t *testing.T) {
+	h, calls := recordingHiro(t)
+	srv, reqs := fakeLLM(t,
+		`{"role":"assistant","content":"请确认以下操作："}`,
+		`{"role":"assistant","content":"","tool_calls":[{"id":"c1","type":"function","function":{"name":"run_start","arguments":"{\"kind\":\"daily\"}"}}]}`)
+	r, err := newTestAgent(h, srv.URL).Ask(context.Background(), nil, "帮我领日常")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(*reqs) != 2 {
+		t.Fatalf("should retry once, requests %d", len(*reqs))
+	}
+	if got := calls(); len(got) != 1 || got[0] != "run start daily" {
+		t.Fatalf("calls %v", got)
+	}
+	if len(r.Cards) != 1 || r.Cards[0]["type"] != "confirm" {
+		t.Fatalf("cards %v", r.Cards)
+	}
+	msgs := (*reqs)[1]["messages"].([]any)
+	last := msgs[len(msgs)-1].(map[string]any)
+	if last["role"] != "user" || !strings.Contains(last["content"].(string), "没有调用工具") {
+		t.Fatalf("nudge %v", last)
+	}
+}
+
+func TestConfirmTextWithoutToolCallTwiceGivesUp(t *testing.T) {
+	h, _ := recordingHiro(t)
+	srv, reqs := fakeLLM(t, `{"role":"assistant","content":"请确认以下操作："}`, `{"role":"assistant","content":"请确认以下操作："}`)
+	r, err := newTestAgent(h, srv.URL).Ask(context.Background(), nil, "帮我领日常")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(*reqs) != 2 || len(r.Cards) != 0 || !strings.Contains(r.Text, "没有发出确认卡") {
+		t.Fatalf("requests %d text %q cards %v", len(*reqs), r.Text, r.Cards)
+	}
+}
+
+// CodeRabbit #325：先查了库存（出了资料卡）、再照抄「请确认以下操作：」不调工具，也要提醒重做；放弃时不说内部术语
+func TestConfirmTextAfterInfoCardIsRetried(t *testing.T) {
+	h, calls := recordingHiro(t)
+	srv, reqs := fakeLLM(t,
+		`{"role":"assistant","content":"","tool_calls":[{"id":"c1","type":"function","function":{"name":"info_supports","arguments":"{}"}}]}`,
+		`{"role":"assistant","content":"请确认以下操作："}`,
+		`{"role":"assistant","content":"","tool_calls":[{"id":"c2","type":"function","function":{"name":"run_start","arguments":"{\"kind\":\"daily\"}"}}]}`)
+	r, err := newTestAgent(h, srv.URL).Ask(context.Background(), nil, "看看库存再领日常")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(*reqs) != 3 {
+		t.Fatalf("should retry after info card, requests %d", len(*reqs))
+	}
+	if got := calls(); len(got) == 0 || got[len(got)-1] != "run start daily" {
+		t.Fatalf("calls %v", got)
+	}
+	confirm := false
+	for _, c := range r.Cards {
+		confirm = confirm || c["type"] == "confirm"
+	}
+	if !confirm {
+		t.Fatalf("no confirm card: %v", r.Cards)
+	}
+}
+
+func TestGiveUpTextHasNoInternalTerms(t *testing.T) {
+	h, _ := recordingHiro(t)
+	srv, _ := fakeLLM(t, `{"role":"assistant","content":"请确认以下操作："}`, `{"role":"assistant","content":"请确认以下操作："}`)
+	r, err := newTestAgent(h, srv.URL).Ask(context.Background(), nil, "帮我领日常")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(r.Text, "模型") || strings.Contains(r.Text, "工具") || !strings.Contains(r.Text, "没有发出确认卡") {
+		t.Fatalf("text %q", r.Text)
+	}
+}
+
+// 设计 2026-12-04「上下文」：系统提示 = 原来的说明 + AGENTS.md + skill 目录
+func TestAgentSystemPromptHasAgentsAndSkills(t *testing.T) {
+	h, _ := recordingHiro(t)
+	srv, reqs := fakeLLM(t, `{"role":"assistant","content":"好"}`)
+	if _, err := newTestAgent(h, srv.URL).Ask(context.Background(), nil, "hi"); err != nil {
+		t.Fatal(err)
+	}
+	msgs, _ := (*reqs)[0]["messages"].([]any)
+	sys, _ := msgs[0].(map[string]any)["content"].(string)
+	for _, s := range []string{"你是「初星助手」", "应用内 agent 指引", "- diagnose-job：", "- report-issue："} {
+		if !strings.Contains(sys, s) {
+			t.Errorf("系统提示里没有 %q", s)
+		}
+	}
+}

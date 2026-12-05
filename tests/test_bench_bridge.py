@@ -1825,3 +1825,64 @@ def test_hajime_round_relabel_repicks_algo(monkeypatch):
     spec = A.exam_search_algo_spec("hajime-final")
     assert adv.label == "hajime-final" and spec
     assert adv.round_name == (spec.split(":")[-1] if ":" in spec else spec) and adv.round_name != fast
+
+
+def test_uiobs_v2_fields_and_idol_normalization():
+    """UINet Ver2.1 读 UIObs v2：补齐 timers / costs / pcount，并将皮肤 id 规范化为 IdolCard id。"""
+    ef = exam_fields("r1", idol="i_card-skin-shro-3-007", plan=3)
+    assert ef["idol"] == "i_card-shro-3-007"
+
+    tracker = ScreenTracker([("p_card-a", 0)])
+    st, mem = _state([_card(0, "p_card-a")], remaining=9, turn=1)
+    tracker.observe(st, mem)
+    obs, _ = from_screen(st, mem, st.legal_actions(), tracker, {**ef, "idol": "i_card-skin-shro-3-007"})
+    assert obs["v"] == "uiobs.v2"
+    assert obs["exam"]["idol"] == "i_card-shro-3-007"
+    assert obs["timers"] == [] and obs["costs"] == [] and obs["pcount"] == []
+
+    eng = {
+        "cards": [{"card_id": "p_card-a", "base_upgrade": 0}],
+        "zones": {"hand": [0], "deck": [], "grave": [], "hold": [], "lost": []},
+        "bonus_permil": [(1, 10000), (2, 10000), (3, 10000)],
+        "status": {},
+        "current_turn": 1,
+        "limit_turn": 9,
+        "turn_types": [1] * 9,
+        "score": 0,
+        "stamina": 30,
+        "max_stamina": 30,
+        "block": 0,
+        "remaining_actions": 1,
+        "turn_card_play_count": 0,
+        "drinks": [],
+    }
+    eobs = from_engine(eng, {**ef, "idol": "i_card-skin-shro-3-007"}, [("play", 0), ("end",)])
+    assert eobs["v"] == "uiobs.v2"
+    assert eobs["exam"]["idol"] == "i_card-shro-3-007"
+    assert eobs["timers"] == [] and eobs["costs"] == [] and eobs["pcount"] == []
+
+
+def test_load_algo_rejects_stale_uinet_package_for_v2_model(monkeypatch):
+    """gkms-uinet 停在 Ver1.x、模型已是 Ver2.1（含 t_rel 输入）时，加载期直接报错提示升级，不等到出牌才炸。"""
+    import sys
+
+    stale = SimpleNamespace(
+        sees_seed=False,
+        privileged=False,
+        policy=SimpleNamespace(inputs=["g_num", "t_rel"], version=1),
+    )
+    ok = SimpleNamespace(
+        sees_seed=False,
+        privileged=False,
+        policy=SimpleNamespace(inputs=["g_num", "t_rel"], version=2),
+    )
+    monkeypatch.setattr(A, "_engine_on_path", lambda: None)
+    monkeypatch.setattr(A, "ensure_master", lambda: "/tmp/master")
+    monkeypatch.setattr(A, "ensure_model", lambda download=True: "/tmp/model.onnx")
+
+    monkeypatch.setitem(sys.modules, "gkbench.algos", SimpleNamespace(make=lambda spec: stale))
+    with pytest.raises(RuntimeError, match="gkms-uinet"):
+        A.load_algo("uinet", download=False)
+
+    monkeypatch.setitem(sys.modules, "gkbench.algos", SimpleNamespace(make=lambda spec: ok))
+    assert A.load_algo("uinet", download=False) is ok

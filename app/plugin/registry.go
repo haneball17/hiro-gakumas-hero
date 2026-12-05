@@ -1,6 +1,8 @@
 package plugin
 
 import (
+	"github.com/egoist/mygo/ui"
+
 	"slices"
 	"strings"
 	"sync"
@@ -154,4 +156,24 @@ func (r *Registry) Greeting(h Host) string {
 		}
 	}
 	return strings.Join(parts, " · ")
+}
+
+// Overlays 画各插件的弹窗（Overlay），宿主每帧在确认框之前调。
+func (r *Registry) Overlays(c *ui.Context, h Host) {
+	for _, p := range r.All() {
+		if p.Overlay != nil {
+			p.Overlay(c, h)
+		}
+	}
+}
+
+// Checks 收齐各插件报给首页的准备状态。
+func (r *Registry) Checks(h Host) []Check {
+	var out []Check
+	for _, p := range r.All() {
+		if p.Checks != nil {
+			out = append(out, p.Checks(h)...)
+		}
+	}
+	return out
 }

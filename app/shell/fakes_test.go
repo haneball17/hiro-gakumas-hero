@@ -63,9 +63,13 @@ type fakeCall struct {
 	mu    sync.Mutex
 	calls [][]string
 	resp  map[string]hiroapi.Result
+	hook  func(args []string) // 每次调用前先跑（模拟后台查询期间玩家做了别的操作）
 }
 
 func (f *fakeCall) Call(_ context.Context, args []string) hiroapi.Result {
+	if f.hook != nil {
+		f.hook(args)
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, append([]string{}, args...))

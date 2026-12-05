@@ -32,9 +32,9 @@ from hiro.contracts import Action, Candidate, Decision, Preview
 logger = logging.getLogger(__name__)
 uiobs_log = logging.getLogger("hiro.bench_bridge.uiobs")  # 每步一行 JSON，量大：不想要时把这个 logger 调到 WARNING
 
-UINET_COMMIT = "1201b841828d9874b604f7d48f7b00ddf3b71d95"  # yuzeis/GKMSUINet Ver1.1-Hingebungsvoll（MIT）
+UINET_COMMIT = "1fc50378753bd35fb239bebb77cb315c019915ff"  # yuzeis/GKMSUINet Ver2.1-Kummertranen（MIT）
 UINET_MODEL_URL = f"https://raw.githubusercontent.com/yuzeis/GKMSUINet/{UINET_COMMIT}/model/gkms_uinet.onnx"
-UINET_MODEL_SHA256 = "a8addb1a221100dd251b7846cc3ba3898ec3698c9d3b9b35768d5965472ebd5a"
+UINET_MODEL_SHA256 = "5895807a112ca6eec82bbe2dd252a27b140add528e1f33db841eef7c92057824"
 UINET_TABLES = (
     "ProduceCard",
     "ProduceCardCustomize",
@@ -341,6 +341,16 @@ def load_algo(spec: str | None = None, *, download: bool = True):
         raise ValueError(str(e)) from None
     if getattr(algo, "sees_seed", False) or getattr(algo, "privileged", False):
         raise ValueError(f"{spec} 要看种子 / 真实局面，实战不能用")
+    policy = getattr(algo, "policy", None)
+    if (
+        name == "uinet"
+        and policy is not None
+        and "t_rel" in (getattr(policy, "inputs", None) or ())
+        and getattr(policy, "version", 1) < 2
+    ):
+        raise RuntimeError(
+            '已装的 gkms-uinet 是旧版，读不了 UINet Ver2.1 模型；重跑 setup 或执行 uv pip install -e ".[bench]" 升级'
+        )
     return algo
 
 
@@ -480,6 +490,19 @@ def stage_round(family: str, stage: str | None) -> str | None:
         if any(k in t for k in ("1次", "１次", "一次")):
             return "mid1"
     return None
+
+
+START_FAILURES: list[str] = []  # 这个进程里出牌搜索开局失败的场次（N196：任务结束时再列一遍）
+
+
+def announce_start_failure(label: str, algo: str, why: str) -> None:
+    """出牌搜索开局失败、这一场退回 uinet：打一行显眼的提示（进任务日志、驾驶舱看得到），记下来任务结束时再列（N196）。"""
+    line = f"{label}：{algo} 开局失败，这一场出牌改用 uinet（{why}）"
+    START_FAILURES.append(line)
+    try:  # 提示写不出去（输出管道断了等）不能打断出牌兜底（CodeRabbit #346）
+        print(f"⚠ {line}", flush=True)
+    except (OSError, ValueError):
+        logger.warning("%s", line)
 
 
 class _Waiting(Exception):
@@ -780,6 +803,9 @@ class BenchAdvisor:
                 self._tower_algos[spec] = got
             if isinstance(got, str):
                 self.round_note = f"{what}指定算法 {spec} 加载失败（{got}）"
+                announce_start_failure(
+                    self.label or what, spec.split(":")[-1], f"加载失败：{got}"
+                )  # N196：同开局失败一样显眼
             else:
                 self.round_algo, self.round_name = got, spec.split(":")[-1] if ":" in spec else spec
                 logger.info("[%s] %s出牌：%s", self.label, what, spec)
@@ -960,13 +986,17 @@ class BenchAdvisor:
         return [m.get(t) for t in tt]
 
     def _fix_obs(self, obs: dict) -> None:
-        """初 / N.I.A 的 UIObs：回合属性按审查日程（读到的回合）；倍率按 _exam_permils（画面真值那几项 + 按比例推，不再把当前回合那一项
-        填给其余两项，初 PRO 第一局 T2 起读成 [6440, 6440, 6440]、真值 Vo 644% / Da 680% / Vi 428%）。uinet 和搜索看到的都是它。"""
+        """按实测审查日程修正 UIObs 回合属性（H.I.F / 初 / N.I.A 均生效）；初 / N.I.A 同时按 _exam_permils 修正三项倍率
+        （画面真值那几项 + 按比例推，不再把当前回合那一项填给其余两项）。"""
         ex = obs.get("exam") or {}
         known = self._turn_types()
         if known and ex.get("types"):
             ex["types"] = [known[i] if i < len(known) and known[i] else t for i, t in enumerate(ex["types"])]
-        if ex.get("types") and not self.exam.get("lesson"):
+        if (
+            str(self.label or "").lower().startswith(("hajime", "nia"))
+            and ex.get("types")
+            and not self.exam.get("lesson")
+        ):
             pm, _ = self._exam_permils(quiet=True)
             if pm:
                 ex["permil"] = [int(pm[a]) for a in ("Vo", "Da", "Vi")]
@@ -1240,6 +1270,8 @@ class BenchAdvisor:
                 ):  # 开局失败 / 搜索自己判定这一场的模型不可信：整场 uinet
                     what = "开局失败" if not self.began else "不可信"
                     self.round_algo, self.round_note = self.algo, f"{self.round_name} {what}（{why}）"
+                    if not self.began:
+                        announce_start_failure(self.label or "考试", self.round_name, why)
                     self.round_name = algo_spec().split(":")[0]
                 else:
                     step_note = f"{self.round_name} 这一步搜不了（{why}）"

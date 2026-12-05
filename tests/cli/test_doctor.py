@@ -1,3 +1,6 @@
+import pytest
+
+
 def items(env):
     return {i["id"]: i for i in env["data"]["items"]}
 
@@ -6,7 +9,18 @@ def test_doctor_on_fresh_home(run_cli):
     code, env = run_cli("doctor")
     assert code == 0
     it = items(env)
-    assert list(it) == ["python", "platform", "sound", "game_settings", "model", "secrets", "catalog", "scan", "ocr"]
+    assert list(it) == [
+        "python",
+        "platform",
+        "sound",
+        "game_settings",
+        "model",
+        "secrets",
+        "catalog",
+        "scan",
+        "ocr",
+        "game_images",
+    ]
     assert it["python"]["ok"] is True
     assert it["catalog"]["ok"] is False and "hiro catalog sync" in it["catalog"]["next"]
     assert it["scan"]["ok"] is False and "扫描" in it["scan"]["detail"]
@@ -184,3 +198,32 @@ def test_platform_says_need_accessibility_on_mac(monkeypatch, tmp_path):
     monkeypatch.setenv("HIRO_DEVICE", "mumu")
     it = cmd_doctor._platform(True)
     assert not it.get("need_accessibility")
+
+
+def _game_images(root, counts):
+    for cat, n in counts.items():
+        d = root / cat
+        d.mkdir(parents=True, exist_ok=True)
+        for i in range(n):
+            (d / f"{i}.png").write_bytes(b"x")
+
+
+# 设计 2026-12-04「查询工具」：识别用的原图包（技能卡 / 偶像卡 / 饮料）装没装全。12-03 群友：下载失败只打了一行警告，选饮料、选卡全部认不出
+@pytest.mark.synthetic  # 原图是测试里现建的空文件
+def test_doctor_game_images_missing(run_cli, tmp_path, monkeypatch):
+    monkeypatch.setenv("HIRO_KAA_GAME_DATA", str(tmp_path / "gd"))
+    _game_images(tmp_path / "gd", {"skill_cards": 1916, "idol_cards": 0})
+    _, env = run_cli("doctor")
+    g = items(env)["game_images"]
+    assert g["ok"] is False
+    assert g["counts"] == {"skill_cards": 1916, "idol_cards": 0, "drinks": 0}
+    assert "重装运行环境" in g["next"] and "偶像卡" in g["detail"] and "饮料" in g["detail"]
+
+
+@pytest.mark.synthetic
+def test_doctor_game_images_ok(run_cli, tmp_path, monkeypatch):
+    monkeypatch.setenv("HIRO_KAA_GAME_DATA", str(tmp_path / "gd"))
+    _game_images(tmp_path / "gd", {"skill_cards": 1916, "idol_cards": 504, "drinks": 29})
+    _, env = run_cli("doctor")
+    g = items(env)["game_images"]
+    assert g["ok"] is True and g["counts"]["drinks"] == 29

@@ -14,30 +14,38 @@ dependencies = ["numpy", "opencv-python-headless", "tzdata; sys_platform == 'win
 [project.scripts]
 hiro = "hiro.cli.main:main"
 
+[project.entry-points."hiro_gakumas.plugins"]
+"exam_advisor.gakumas_engine" = "hiro.search.gakumas_engine:GakumasEngineAdvisor"
+
 [project.optional-dependencies]
 # 开发：测试、代码检查、格式化、类型检查、提交前钩子（版本钉住，CI 和本机一致）
 dev = ["pytest", "pytest-cov", "ruff==0.17.6", "basedpyright==1.40.2", "pre-commit"]
 # 实机游玩：截图 / 点击 / 识别要的依赖（部分流程与识别逻辑基于 KAA（kotones-auto-assistant，GPL-3.0），已移植进 hiro，不再装 KAA）
-# rapidocr_onnxruntime：RapidOCR 后端（Windows 缺省的退路）；onnxruntime / numpy 版本沿用原来 KAA 钉的（Windows 上新版 onnxruntime 有 DLL 加载问题，numpy 2 和老扩展不兼容）
-# ddddocr：HUD 数字的退路读法（hiro.vision.digits）；faiss：卡面图库（hiro.vision.card_db）；pillow：字体模板渲染
+# onnxruntime / numpy 版本沿用原来 KAA 钉的（Windows 上新版 onnxruntime 有 DLL 加载问题，numpy 2 和老扩展不兼容）
+# ddddocr：HUD 数字的退路与互验（hiro.vision.digits 等）；faiss：卡面图库（hiro.vision.card_db）；pillow：字体模板渲染
 # pyyaml：只在构建模拟器主数据时用（vendor/gakumas-player/scripts/fetch_master.py）；pyobjc：macOS 上的 Apple Vision OCR、截图 / 点击、窗口查询
 play = [
-    "rapidocr_onnxruntime~=1.4",
     "onnxruntime~=1.14.0",
     "numpy<2.0",
     "ddddocr==1.6.1",
     "faiss-cpu>=1.14.3",
     "pillow",
-    "pyyaml==6.0.3",  # 钉版本：表哈希取决于 PyYAML 解析出的 JSON 文本，和 CI 发布的数据包要一致
+    "pyyaml==6.0.4",  # 钉版本：表哈希取决于 PyYAML 解析出的 JSON 文本，和 CI 发布的数据包要一致
     "pyobjc-framework-Vision; sys_platform == 'darwin'",
     "pyobjc-framework-Quartz; sys_platform == 'darwin'",
     "pyobjc-framework-Cocoa; sys_platform == 'darwin'",
+]
+# 备用文字识别（RapidOCR / PP-OCRv3）：Windows / macOS 默认用 SIMD OCR，仅在 SIMD 装不上、运行时回退或 Linux 上按需安装
+rapidocr = [
+    "rapidocr_onnxruntime~=1.4",
+    "onnxruntime~=1.14.0",
+    "numpy<2.0",
 ]
 # 考试出牌用 gakumas-bench 的开源算法（缺省 UINet，hiro.bench_bridge）：都按固定提交的 GitHub 归档装（不写 git+https，装的时候不需要 git）；没装时考试出牌退回社区规则
 # onnxruntime 不另外指定版本：play 组钉在 ~=1.14，UINet 原模型由 hiro.bench_bridge 转成 1.14 能读的写法（setup 时做）
 bench = [
     "gkbench @ https://github.com/matto49/gakumas-bench/archive/bcec19047068b51498459e812ca8577a5d16ddb8.tar.gz",
-    "gkms-uinet @ https://github.com/yuzeis/GKMSUINet/archive/1201b841828d9874b604f7d48f7b00ddf3b71d95.tar.gz",
+    "gkms-uinet @ https://github.com/yuzeis/GKMSUINet/archive/1fc50378753bd35fb239bebb77cb315c019915ff.tar.gz",
     "onnxruntime",
 ]
 

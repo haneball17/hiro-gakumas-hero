@@ -46,8 +46,24 @@ ACTIVE_PLAN: dict | None = None  # 采用的开局编成方案（开局第 2 / 3
 PLAN_MAIN_ATTR: str | None = None
 
 
-def apply_formation_plan(idol: str | None, path: str | None = None) -> dict | None:
-    """读开局编成方案；环境变量没设的编成号 / 回忆卡用方案的。偶像对不上时不用（写日志）。返回采用的方案或 None。"""
+def _same_set(given: int | str | None, want: int | str | None) -> bool:
+    if given is None or want is None:
+        return False
+    try:
+        return int(given) == int(want)
+    except (TypeError, ValueError):
+        return False
+
+
+def apply_formation_plan(
+    idol: str | None,
+    path: str | None = None,
+    *,
+    support_set: int | str | None = None,
+    memory_set: int | str | None = None,
+) -> dict | None:
+    """读开局编成方案；环境变量 / 参数没设的那一侧编成号与回忆卡用方案的。
+    某一侧指定了和方案不同的编成号时，只剥离那一侧的方案字段，不影响另一侧和开局核对；两侧都不匹配时返回 None。"""
     global SUPPORT_SET, MEMORY_SET, MEMORY_CARDS, ACTIVE_PLAN, PLAN_MAIN_ATTR
     from hiro.brain.formation_plan import PLAN_PATH, load
 
@@ -62,14 +78,30 @@ def apply_formation_plan(idol: str | None, path: str | None = None) -> dict | No
     if idol and want and idol.replace("i_card-skin-", "i_card-") != want:
         logger.warning("开局编成方案是给 %s 的，这局是 %s：不用方案", want, idol)
         return None
-    sup, mem = plan.get("support") or {}, plan.get("memory") or {}
-    if SUPPORT_SET is None and sup.get("set") and sup.get("own"):
+    out = dict(plan)
+    sup, mem = out.get("support") or {}, out.get("memory") or {}
+    sup_given = SUPPORT_SET if support_set is None else support_set
+    mem_given = MEMORY_SET if memory_set is None else memory_set
+    sup_mismatch = sup_given is not None and not _same_set(sup_given, sup.get("set"))
+    mem_mismatch = mem_given is not None and not _same_set(mem_given, mem.get("set"))
+    if sup_mismatch:
+        logger.warning("支援卡编成用的是指定的 %s 号，不是方案的 %s 号：剥离支援卡方案", sup_given, sup.get("set"))
+        out.pop("support", None)
+    if mem_mismatch:
+        logger.warning("回忆编成用的是指定的 %s 号，不是方案的 %s 号：剥离回忆方案", mem_given, mem.get("set"))
+        out.pop("memory", None)
+    sup_usable = not sup_mismatch and bool(sup.get("own") or sup.get("set"))
+    mem_usable = not mem_mismatch and bool(mem.get("cards") or mem.get("chosen") or mem.get("set"))
+    if (sup_mismatch or mem_mismatch) and not sup_usable and not mem_usable:
+        logger.warning("支援卡和回忆编成均不匹配方案：这一局不用开局编成方案")
+        return None
+    if not sup_mismatch and SUPPORT_SET is None and sup.get("set") and sup.get("own"):
         SUPPORT_SET = int(sup["set"])
-    if MEMORY_SET is None and mem.get("set") and mem.get("cards"):
+    if not mem_mismatch and MEMORY_SET is None and mem.get("set") and mem.get("cards"):
         MEMORY_SET = int(mem["set"])
-    if not MEMORY_CARDS and mem.get("cards"):
+    if not mem_mismatch and not MEMORY_CARDS and mem.get("cards"):
         MEMORY_CARDS = tuple(mem["cards"])
-    ACTIVE_PLAN, PLAN_MAIN_ATTR = plan, plan.get("main_attr")
-    logger.info("开局编成方案（%s）：支援卡编成 %s、回忆编成 %s、主属性 %s、回忆带的卡 %s", plan.get("created"), SUPPORT_SET, MEMORY_SET,
+    ACTIVE_PLAN, PLAN_MAIN_ATTR = out, out.get("main_attr")
+    logger.info("开局编成方案（%s）：支援卡编成 %s、回忆编成 %s、主属性 %s、回忆带的卡 %s", out.get("created"), SUPPORT_SET, MEMORY_SET,
                 PLAN_MAIN_ATTR, "/".join(MEMORY_CARDS))  # fmt: skip
-    return plan
+    return out

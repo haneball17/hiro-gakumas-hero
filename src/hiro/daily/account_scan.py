@@ -4,7 +4,7 @@
 最后回首页。信息库按プロデューサーID 分账号（hiro.cli.store），读到新的 ID 就切过去（11-25：Mac 在账号 2 / 3 之间切换后，
 信息库还是上一个账号的库存）。
 
-プロフィール页（720x1280，11-25 账号 2 实机 OCR）：左上标题「プロフィール」；「P-ID VRRL6GVW」(43,543)–(236,564)
+プロフィール页（720x1280，11-25 账号 2 实机 OCR）：左上标题「プロフィール」；「P-ID XXXXXXXX」(43,543)–(236,564)
 （有时 ID 单独成框，在同一行右边）；名字在 P-ID 下面、「PLv 65」上面那一行的左半边。
 """
 
@@ -33,7 +33,7 @@ def _cy(b: Box) -> float:
 
 def parse_profile(boxes: list[Box]) -> dict | None:
     """プロフィール页 → {producer_id, name}；不是这一页（找不到 P-ID）返回 None。"""
-    # 不分大小写：RapidOCR 会读成「P-Id VrrL6gVW」（G1 第 4 轮 11-26 Mac：Vision 坏了换 RapidOCR，30 秒都认不出这一页）。
+    # 不分大小写：RapidOCR 会读成「P-Id QwEr5678」（G1 第 4 轮 11-26 Mac：Vision 坏了换 RapidOCR，30 秒都认不出这一页）。
     # 只认以 P-ID 开头的框（名字里带「pid」不算，#177 review），并且逐个候选试，读得出 ID 的那个才是标签
     pid = label = None
     for cand in (b for b in boxes if re.match(r"P-?ID", b[0].replace(" ", ""), re.I)):
@@ -89,6 +89,32 @@ def run(rt) -> dict:
     return {**{k: vals.get(k) for k in ("plv", "ap", "ap_max", "jewel")}, **prof}
 
 
+def read_unlocks_safe(dev, *, go_home) -> dict:
+    """首页 → 编成菜单 → 看切替框里哪些模式开放 → 回首页（低等级账号设计 4.1）。读不出来返回 {}，不让读首页数值失败。
+    dev 是设备（screenshot / tap / swipe）；go_home() 回首页（出错也回）。"""
+    from hiro.loop.errors import ResumeBlocked
+    from hiro.produce import formation_menu as fm
+
+    try:
+        menu = fm.Menu(fm.tool_device(dev) if hasattr(dev, "screenshot") else dev)
+        menu.open()
+        return {"modes": menu.read_unlocks()}
+    except ResumeBlocked:
+        go_home = None  # 危险弹窗等停机信号（#371 CodeRabbit）：不吞、不回首页，画面留给人看
+        raise
+    except Exception as e:  # noqa: BLE001  开放情况只是提示：读不到就全当不知道，运行中再兜底
+        logger.warning("没读出开放情况（%s），先全当不知道", e)
+        return {}
+    finally:
+        if go_home is not None:
+            try:
+                go_home()
+            except ResumeBlocked:
+                raise
+            except Exception as e:  # noqa: BLE001
+                logger.warning("读完开放情况回首页失败：%s", e)
+
+
 def main(argv: list[str] | None = None) -> int:
     """命令行（初星助手的「读首页数值」任务）：python -m hiro.daily.account_scan --out out.json。"""
     import argparse
@@ -108,6 +134,8 @@ def main(argv: list[str] | None = None) -> int:
     dev.connect()
     rt = make_runtime(dev, popup=Popup())
     result = run(rt)
+    # 走 rt.device（带危险点击拦截，终审 Important 4），不用裸设备
+    result["unlocks"] = read_unlocks_safe(rt.device, go_home=lambda: nav.goto_home(rt))
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     Path(args.out).write_text(
         json.dumps({"scanned_at": time.strftime("%Y-%m-%d %H:%M:%S"), **result}, ensure_ascii=False), encoding="utf-8"

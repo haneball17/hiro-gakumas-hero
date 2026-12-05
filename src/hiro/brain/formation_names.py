@@ -92,15 +92,27 @@ def program_names(root: str | Path, fam: str, kind: str, number: int) -> tuple[s
     return (name, game) if game and same_name(game, name) else (name,)
 
 
+def _norm(s: str) -> str:
+    return re.sub(r"\s+", "", s).casefold().translate(str.maketrans("o1il", "0lll"))
+
+
 def same_name(read: str | None, want: str) -> bool:
     """游戏里读到的编成名和想要的一样吗（OCR 容错：不分大小写、不看空格，O / 0、l / 1 / I 当一样）。"""
     if not read:
         return False
+    return _norm(read) == _norm(want)
 
-    def norm(s: str) -> str:
-        return re.sub(r"\s+", "", s).casefold().translate(str.maketrans("o1il", "0lll"))
 
-    return norm(read) == norm(want)
+TYPED_TAIL_MAX = 3  # 改名框里读回来的字，名字后面最多多读出这么多个杂字（框右端铅笔图标读成「CI」）
+
+
+def typed_matches(read: str | None, want: str) -> bool:
+    """改名框里读回来的字是不是打进去的 want：一样，或者以 want 开头、后面只多 TYPED_TAIL_MAX 个以内的字
+    （OCR 把名字和框右端的铅笔图标合成一个框：「MaoHIFVo CI」，11-29 DMM）。调用方另外核对「N/14」字数，多读的字不会是打进去的。"""
+    if not read:
+        return False
+    r, w = _norm(read), _norm(want)
+    return r == w or (r.startswith(w) and len(r) - len(w) <= TYPED_TAIL_MAX)
 
 
 # ---------------------------------------------------------------- 登记

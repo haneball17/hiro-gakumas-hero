@@ -2,7 +2,8 @@
 
 位置照 KAA fetch_cards 移植：卡区（box InProduce.SkillCardSelect.CardsBox）里找类别字母 A / M（阈值 0.65），按左上角排序，
 中心 x 相差 30 以内算同一张。「おすすめ」照 KAA fetch_recommend_card：徽章挂在卡的正下方（badge.match 的 mb），取第一张。
-认卡（_dialog_card）用卡面图库 hiro.vision.card_db（和 KAA match_card_region 同一做法，相談货架 / 牌组卡格同一套图库）。
+认卡（_dialog_card）用 hiro.vision.deck.match_grid_card：卡面图库 hiro.vision.card_db 票数为主（和 KAA match_card_region 同一做法），
+票数临界时用卡图相关核对（相談货架 / 牌组卡格同一套规则）。
 """
 
 from __future__ import annotations
@@ -41,11 +42,12 @@ def card_letters(img: np.ndarray) -> list[Box]:
 
 
 def _dialog_card(crop: np.ndarray):
-    from hiro import master
-    from hiro.vision import card_db
+    """卡面图库票数为主、票数临界时用卡图相关核对（同牌组卡格 deck.match_grid_card）。
+    只看票数时，平涂少特征的卡被效果图标 / 费用徽章盖住后只有 2–3 票：千奈 H.I.F（11-30 73be 第 338、414 帧）
+    带おすすめ的 積み重ね 连续两次认成 None；画质再差一点还会被别的卡 3 票顶掉。"""
+    from hiro.vision.deck import match_grid_card
 
-    asset = card_db.match(crop)
-    return master.card_by_asset(asset) if asset else None
+    return match_grid_card(crop)
 
 
 def select_card_options(img: np.ndarray) -> list[CardOption]:

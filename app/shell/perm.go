@@ -50,13 +50,13 @@ func (a *App) permMenu(c *ui.Context) {
 			}
 		}
 	}).Label("操作权限："+PermName[cur]).Tooltip("操作权限：控制哪些操作跳过确认直接执行").
-		FontSize(kit.FNote).TextColor(kit.Ink2).Padding(4, 8).Radius(kit.R8).Background(ui.RGBA(0, 0, 0, 0))
+		FontSize(kit.FNote).TextColor(kit.Ink2).Padding(kit.S1, kit.S3).Radius(kit.R8).Background(ui.Transparent)
 	if a.confirmAll {
 		ui.Modal(c, &a.confirmAll, func() {
-			ui.Column(c).Width(420).Gap(12).Padding(20).Radius(kit.R16).Background(kit.CardBg).Children(func() {
-				ui.Text(c, "确认切换为全自动？").FontSize(16).FontWeight(700).TextColor(kit.Ink)
+			ui.Column(c).Width(420).Gap(kit.S4).Padding(kit.S6).Radius(kit.R16).Background(kit.CardBg).Children(func() {
+				ui.Text(c, "确认切换为全自动？").FontSize(kit.FLead).FontWeight(700).TextColor(kit.Ink)
 				kit.Note(c, "开启后，培育开局、续打与初星课题将直接执行（消耗 AP 与培育次数）。花钻石与放弃培育始终禁止。可随时改回。")
-				ui.Row(c).Gap(8).Children(func() {
+				ui.Row(c).Gap(kit.S3).Children(func() {
 					ui.Spacer(c)
 					if kit.Secondary(c, "取消").Key("perm-all-cancel").Clicked() {
 						a.confirmAll = false
@@ -70,10 +70,28 @@ func (a *App) permMenu(c *ui.Context) {
 					}
 				})
 				if a.permErr != "" {
-					ui.Text(c, a.permErr).FontSize(kit.FNote).TextColor(kit.Bad).Wrap()
+					ui.Text(c, a.permErr).FontSize(kit.FNote).TextColor(kit.BadInk).Wrap()
 				}
 			})
 		})
+	}
+}
+
+// assistantToggle：输入框左下角、档位旁边的「通用助手」快速开关（设计 2026-12-04，和设置 → AI 模型里的是同一项）。
+func (a *App) assistantToggle(c *ui.Context) {
+	if a.d.AssistantOn == nil || a.d.SetAssistant == nil {
+		return
+	}
+	on := a.d.AssistantOn()
+	label := "通用助手：开"
+	if !on {
+		label = "通用助手：关"
+	}
+	if ui.Button(c, label).Key("assistant-toggle").Tooltip("关掉后对话不调模型，任务出错也不自动分析；设置 → AI 模型里是同一个开关").
+		FontSize(kit.FNote).TextColor(kit.Ink2).Padding(kit.S1, kit.S3).Radius(kit.R8).Background(ui.Transparent).Clicked() {
+		if err := a.d.SetAssistant(!on); err != nil {
+			a.permErr = "通用助手开关保存失败：" + err.Error() + "，请重试"
+		}
 	}
 }
 
@@ -92,7 +110,7 @@ func (a *App) choosePermission(level string) {
 // permError 是输入框下面一行：上次换档没存上的原因（换档成功后清掉）。
 func (a *App) permError(c *ui.Context) {
 	if a.permErr != "" && !a.confirmAll {
-		ui.Text(c, a.permErr).FontSize(kit.FNote).TextColor(kit.Bad).Wrap()
+		ui.Text(c, a.permErr).FontSize(kit.FNote).TextColor(kit.BadInk).Wrap()
 	}
 }
 
@@ -127,6 +145,9 @@ func (a *App) autoStart(m *Message, card plugin.Card) {
 		return
 	}
 	if from, _ := card["from"].(string); from != "" {
+		return
+	}
+	if card["manual"] == true { // 出错自动分析给的修复卡、且出错的就是上一次自动开始的修复：等玩家点（防无人值守地循环修复）
 		return
 	}
 	items := batchOf(card)

@@ -145,6 +145,11 @@ class SearchAdvisor(BenchAdvisor):
         return d
 
     def decide(self, state: Any, memory: Any, previews, legal: list[Action]) -> Decision:
+        own = getattr(self, "round_algo", None)
+        if own is not None and own is not getattr(self, "algo", None):
+            # N182：这一场已换成自己会搜的算法（偶像之路 TowerGnrpa、初 / N.I.A ExamGnrpa），直接交给它，
+            # 不记「退回」、不挂「搜索没用上」（原来偶像之路每步都写「没有对齐过画面的引擎局面」，其实是那个算法在搜）
+            return super().decide(state, memory, previews, legal)
         if self.rs is None:
             return self._back(state, memory, previews, legal, NO_RS)
         if self.off_why:

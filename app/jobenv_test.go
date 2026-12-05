@@ -95,3 +95,16 @@ func TestPageCannotReachTheKey(t *testing.T) {
 		}
 	}
 }
+
+// 设计 2026-12-04「两种模式」：关掉「育成兜底」= 育成里完全不用模型（HIRO_LLM=off），哪怕模型配好了
+func TestJobEnvProduceAIOff(t *testing.T) {
+	a := &Assistant{Home: t.TempDir(), Keys: memKeys{}, Hiro: &Hiro{}}
+	_ = a.Save(Settings{Provider: "deepseek", ProduceAIOff: true}, "sk-abc")
+	if m := envMap(a.jobEnv()); m["HIRO_LLM"] != "off" || m["OPENAI_API_KEY"] != "" {
+		t.Fatalf("育成兜底关了还在给模型：%v", m)
+	}
+	_ = a.Save(Settings{Provider: "claude", ProduceAIOff: true}, "")
+	if m := envMap(a.jobEnv()); m["HIRO_LLM"] != "off" {
+		t.Fatalf("claude 也要关：%v", m)
+	}
+}

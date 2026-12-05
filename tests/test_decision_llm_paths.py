@@ -99,6 +99,7 @@ def test_report_counts_fallbacks_per_decider():
     assert dict(got["card_change"]) == {"rule": 1, "llm": 1} and got["remove_card"]["fallback"] == 2
 
 
+@pytest.mark.sim_master  # 只有 game.db、没有模拟器主数据时决策器抛异常退回兜底，不是被测逻辑的问题
 def test_golden_cases_rule_only_pass():
     """黄金用例（data/brain_cases/produce）在只有规则时也要过：LLM 路径兜底时不能选禁止项。"""
     from hiro.brain import cases
@@ -206,6 +207,7 @@ def test_choose_marks_noise_level_gain_unsure(monkeypatch):
     assert res["pick"].key == "b" and res["unsure"] is None  # 显著更好：模拟直接偏离
 
 
+@pytest.mark.sim_master  # 只有 game.db、没有模拟器主数据时决策器抛异常退回兜底，不是被测逻辑的问题
 def test_golden_drink_cases_keep_llm_trace(monkeypatch):
     """相談走 go（预算记账）那条路时，LLM 的调用记录、来源也要带到最终决策上。"""
     from hiro.brain import cases
@@ -254,6 +256,7 @@ def _interval_setup(monkeypatch, unsure=True):
     return GameState(page_fields=f["page_fields"], produce=dict(f["produce"], drink_capacity=4))
 
 
+@pytest.mark.sim_master  # 只有 game.db、没有模拟器主数据时决策器抛异常退回兜底，不是被测逻辑的问题
 def test_interval_unsure_plan_llm_picks_sim_plan(monkeypatch):
     monkeypatch.setenv("HIRO_PRODUCE_LLM", "interval")
     st = _interval_setup(monkeypatch)

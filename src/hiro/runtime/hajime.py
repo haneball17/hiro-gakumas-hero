@@ -65,7 +65,7 @@ def new_produce(rt, difficulty: str, **prep) -> None:
         raise ResumeBlocked("没进到剧本选择页")
     opening.select_scenario(rt, "Produce.LogoHajime")
     nia_sample.choose_difficulty(rt, difficulty, words=DIFFICULTY_WORDS[difficulty])
-    opening.prepare(rt, "qualify", **prep)
+    opening.prepare(rt, "qualify", scope=f"hajime:{difficulty}", **prep)
     opening.start(rt)
 
 
@@ -414,7 +414,9 @@ def hajime_core(scenario_mode: str):
             need = need_rank(label, modes.mode(scenario_mode).pass_rank, getattr(self, "final_rank", None))
             passed = hv.result_passed(res, need)
             self.rec.log("exam_result", image=img, exam=label, result={**res, "passed": passed})
-            self.s.observe(scene="HIF_EXAM_RESULT", img=img, fields={"score": res.get("score"), "rank": res["rank"], "passed": passed,
+            # 结算页字段转换（vision.observe._hif_result_observation）按 my_score 取玩家分：原来传 score，trace 里分数一直是空，
+            # 结束报告只好退回用考试最后一步的画面分（N80：中间考试报 857、结算 900 Pt）
+            self.s.observe(scene="HIF_EXAM_RESULT", img=img, fields={"my_score": res.get("score"), "rank": res["rank"], "passed": passed,
                                                                       "retry": res.get("retry")})  # fmt: skip
             logger.info(
                 "%s 结算：第 %s 名（%s Pt），%s",
@@ -433,6 +435,8 @@ def hajime_core(scenario_mode: str):
             kind = self._click_retry(label, btn, texts)
             if kind is None:
                 return False
+            # 初不核对考试有没有重开：点了「決定」就记账（同原来；_click_retry 只记「点了決定」）
+            self._retry_used(label)
             self.s.note(f"{label} 第 {res['rank']} 名没进前 {need}，使用再挑戦（{kind}）")
             self.exam_restarted = True
             self.exam_count -= 1
@@ -478,7 +482,12 @@ def run(args) -> int:
     from hiro.vision.classify import PageHit, classify
 
     guides.refresh_if_stale()  # 偶像卡攻略包：没有或超过 24 小时就下载，失败不阻塞（协调 11-20）
-    formation_env.apply_formation_plan(args.idol)
+    sup_arg = getattr(args, "support_set", None)
+    mem_arg = getattr(args, "memory_set", None)
+    if sup_arg is not None or mem_arg is not None:
+        formation_env.apply_formation_plan(args.idol, support_set=sup_arg, memory_set=mem_arg)
+    else:
+        formation_env.apply_formation_plan(args.idol)
     from hiro.brain import farm
 
     if farm.mode() == "bad":
@@ -489,8 +498,8 @@ def run(args) -> int:
             print(str(e))
             return 3
         logger.info("刷回忆：转写目标 %s", "、".join(sorted(targets)))
-    support_set = args.support_set or formation_env.SUPPORT_SET
-    memory_set = args.memory_set or formation_env.MEMORY_SET
+    support_set = sup_arg if sup_arg is not None else formation_env.SUPPORT_SET
+    memory_set = mem_arg if mem_arg is not None else formation_env.MEMORY_SET
     if args.command == "new" and (support_set is None or memory_set is None):
         logger.error("new 开局要编成号：--support-set / --memory-set，或开局编成方案")
         return 2

@@ -10,6 +10,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/matto49/hiro-gakumas-hero/app/hiroapi"
 	"github.com/matto49/hiro-gakumas-hero/app/plugin"
 	"github.com/matto49/hiro-gakumas-hero/app/plugins/plugintest"
 )
@@ -265,5 +266,86 @@ func TestJobPageNoReloadForFinishedJob(t *testing.T) {
 	page()
 	if len(h.Calls) != n {
 		t.Fatalf("打完的局用量不会变，不重读：%v", h.Calls[n:])
+	}
+}
+
+// 11-30 critique：读不到时只画出错块（原来红字下面还画「没有调用模型」，两句矛盾），给「再读一次」，读到后照常显示。
+func TestPanelErrorOnlyAndRetry(t *testing.T) {
+	h, p := host(), New()
+	h.At = time.Date(2026, 11, 24, 9, 0, 0, 0, time.Local)
+	good := h.Resp["usage monthly"]
+	h.Resp["usage monthly"] = hiroapi.Result{Error: &hiroapi.CliError{Code: "db", Message: "用量记录打不开"}}
+	tt := ui.NewTester(plugintest.PanelView(func(c *ui.Context) { p.Panel(c, h, "") }), 520, 1200)
+	tt.Frame()
+	if !tt.HasText("读不到用量记录") || !tt.HasText("用量记录打不开") || tt.HasText("没有调用模型") || tt.HasText("今天") {
+		t.Fatalf("出错只画出错块：%q", tt.Texts())
+	}
+	h.Resp["usage monthly"] = good
+	if err := plugintest.ClickButton(tt, "再读一次"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	tt.Frame()
+	if tt.HasText("读不到用量记录") || !tt.HasText("40 次 · 50 万 token · 约 ¥0.40") {
+		t.Errorf("再读一次后照常显示：%q", tt.Texts())
+	}
+}
+
+// 还没调用过模型：一块空状态说为什么、去开局（不再三个小节各写一遍「没有」）。
+func TestPanelEmptyState(t *testing.T) {
+	h := plugintest.New(map[string]string{
+		"usage daily":   `{"rows":[],"totals":{"calls":0,"total":0,"cost":{}}}`,
+		"usage monthly": `{"rows":[],"totals":{"calls":0,"total":0,"cost":{}}}`,
+		"usage recent":  `{"jobs":[]}`,
+	})
+	p := New()
+	tt := ui.NewTester(plugintest.PanelView(func(c *ui.Context) { p.Panel(c, h, "") }), 520, 900)
+	tt.Frame()
+	if !tt.HasText("还没调用过模型") || tt.HasText("没有调用模型") || tt.HasText("暂无已完成对局") {
+		t.Fatalf("空状态：%q", tt.Texts())
+	}
+	if err := plugintest.ClickButton(tt, "去开局"); err != nil {
+		t.Fatal(err)
+	}
+	if h.Panel != [2]string{"start", ""} {
+		t.Errorf("去开局页：%v", h.Panel)
+	}
+}
+
+// 一局明细读不到：原因 + 再读一次。
+func TestJobPanelErrorRetry(t *testing.T) {
+	h, p := host(), New()
+	good := h.Resp["usage job"]
+	h.Resp["usage job"] = hiroapi.Result{Error: &hiroapi.CliError{Code: "db", Message: "用量记录打不开"}}
+	tt := ui.NewTester(plugintest.PanelView(func(c *ui.Context) { p.Panel(c, h, "job/J1") }), 520, 900)
+	tt.Frame()
+	if !tt.HasText("读不到这局的用量") {
+		t.Fatalf("出错：%q", tt.Texts())
+	}
+	h.Resp["usage job"] = good
+	if err := plugintest.ClickButton(tt, "再读一次"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	tt.Frame()
+	if !tt.HasText("12 次 · 3.4 万 token · 约 ¥0.42") {
+		t.Errorf("再读一次后显示明细：%q", tt.Texts())
+	}
+}
+
+// 11-30 critique P1-1：本局还没调用过模型时不写「本局 0 次」（读起来不知道是什么 0 次）。
+func TestFooterHidesZeroCallsThisJob(t *testing.T) {
+	h := plugintest.New(map[string]string{
+		"usage job":     `{"job":"J9","calls":0,"total":0,"cost":{}}`,
+		"usage daily":   `{"rows":[],"totals":{"calls":0,"total":0,"cost":{}}}`,
+		"usage monthly": `{"rows":[],"totals":{"calls":0,"total":0,"cost":{}}}`,
+	})
+	h.Live = "J9"
+	p := New()
+	tt := ui.NewTester(func(c *ui.Context) { ui.Column(c).Children(func() { p.Footer(c, h) }) }, 400, 120)
+	tt.Frame()
+	tt.Frame()
+	if tt.HasText("本局") {
+		t.Errorf("本局 0 次不写：%q", tt.Texts())
 	}
 }

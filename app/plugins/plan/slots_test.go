@@ -23,6 +23,10 @@ func TestMySlotsListsRegistry(t *testing.T) {
 	tt := ui.NewTester(plugintest.PanelView(func(c *ui.Context) { p.Panel(c, h, "") }), 620, 2600)
 	tt.Frame()
 	tt.Frame()
+	if err := tt.Click("游戏里的编成位"); err != nil { // 编成位在自己的分页里（12-02 改版）
+		t.Fatal(err)
+	}
+	tt.Frame()
 	for _, s := range []string{"我的编成（初）", "18 号", "Hiro Hajime Da", "程序写的", "游戏里改过名", "你自己的", "干劲 蓝黄 烟花", "9 号", "空"} {
 		if !tt.HasText(s) {
 			t.Errorf("没有 %q", s)

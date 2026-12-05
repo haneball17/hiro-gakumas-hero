@@ -781,7 +781,7 @@ def test_daily_summary_uses_real_gacha_plan_and_contest_pick():
 
     s = KINDS["daily"].summary({"items": "contest,coin_gacha", "coin_gacha": "friend:8,friend:8", "contest_pick": "3"})
     assert f"友情 {coin_gacha.MAX_TIMES} 次" in s and "感性" not in s
-    assert "第 3 个对手" in s
+    assert "第 3 位对手" in s
     assert "不抽" in KINDS["daily"].summary({"items": "coin_gacha", "coin_gacha": "friend:abc"})
 
 
@@ -851,8 +851,8 @@ def test_daily_summary_contest_pick_matches_executor():
     from hiro.cli.jobs import KINDS
 
     assert "综合力最低" in KINDS["daily"].summary({"items": "contest", "contest_pick": "hard"})
-    assert "第 2 个对手" in KINDS["daily"].summary({"items": "contest", "contest_pick": " 2 "})
-    assert "没有推荐时买一件最便宜的" in KINDS["daily"].summary({"items": "shop", "shop": "recommended"})
+    assert "第 2 位对手" in KINDS["daily"].summary({"items": "contest", "contest_pick": " 2 "})
+    assert "无推荐时买最便宜 1 件" in KINDS["daily"].summary({"items": "shop", "shop": "recommended"})
 
 
 def test_coin_gacha_auto_stops_on_unrecognized_pool(monkeypatch):

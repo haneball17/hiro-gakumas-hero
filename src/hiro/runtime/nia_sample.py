@@ -47,6 +47,7 @@ SWITCH_GAP_S = 3.0
 SWITCH_MAX = 4
 AP_COST = 20
 UNKNOWN_STOP_S = 15.0
+IDLE_GAP_S = 30.0  # advance 两次调用隔这么久就算中间有别的处理器干过活，认不出计时重来（N121）
 FRAME_DIFF = 4.0
 DEFAULT_OUT = Path(".temp") / "nia-mac" / "frames"  # 相对仓库根目录（已被 .gitignore 挡住）
 STAGES = ("nia-mid1", "nia-mid2", "nia-final")
@@ -142,7 +143,7 @@ def new_produce(rt, difficulty: str, **prep) -> None:
         raise ResumeBlocked("没进到剧本选择页")
     opening.select_scenario(rt, "Produce.LogoNia")
     choose_difficulty(rt, difficulty)
-    opening.prepare(rt, "qualify", **prep)
+    opening.prepare(rt, "qualify", scope=f"nia:{difficulty}", **prep)
     opening.start(rt)
 
 
@@ -162,7 +163,9 @@ class Sampler:
         self.seq = sum(1 for _ in self.index.open(encoding="utf-8")) if self.index.exists() else 0
         self.last_thumb, self.last_page = None, None
 
-    NIA_RECHECK = ("unknown", "DIALOG", "commu", "IDLE", "INITIAL_CHOICE")  # 这些判法下再整帧 OCR 看是不是 N.I.A 特有页
+    # 这些判法下再整帧 OCR 看是不是 N.I.A 特有页。TOWER_RANKING：N.I.A 试镜名次页（「合格 / 不合格」+ 1st–6th）被偶像之路的
+    # 名次页判据认中（N221：日切换续跑后落回不合格页，转成 unknown 16 s 停），按 N.I.A 的试镜结果页（NIA_EXAM_RESULT）再认
+    NIA_RECHECK = ("unknown", "DIALOG", "commu", "IDLE", "INITIAL_CHOICE", "TOWER_RANKING")
 
     def __call__(self, img):
         hit = self.classify(img)
@@ -225,9 +228,20 @@ def make_advance(sampler: Sampler, stop_s: float = UNKNOWN_STOP_S):
     结算流程（回忆照片 / 突破证书）和其余已知页照旧交给 play.advance。"""
     from hiro.runtime import play
 
-    state = {"since": None, "page": None, "quiet": 0, "unknown_since": None}
+    state = {"since": None, "page": None, "quiet": 0, "unknown_since": None, "last": None}
 
     def advance(rt, frame, hit) -> bool:
+        t = rt.clock()
+        acted = getattr(rt, "_acted_at", None)
+        if state["last"] is not None and (
+            t - state["last"] > IDLE_GAP_S or (isinstance(acted, (int, float)) and acted > state["last"])
+        ):
+            # N121（11-30 Mac G2r2）：两次调用隔了很久 = 中间别的处理器（考试执行器等）在干活，画面早就变过；
+            # 不重新计时的话，考试前一张过场开始的计时会把整场考试算进去，考试后第一张过场就「认不出 177s」停机。
+            # N173（12-03 Windows）：特別指導处理器干了 24 秒（隔 26 秒，没到 IDLE_GAP_S），出来第一张效果条就「认不出 26s」停：
+            # Runtime 记的最后一次操作晚于上次 advance 调用，也算中间有处理器干过活
+            state["since"], state["quiet"], state["unknown_since"] = None, 0, None
+        state["last"] = t
         landscape = frame.img is not None and frame.img.shape[1] > frame.img.shape[0]
         if hit.name != "unknown":
             state["quiet"], state["unknown_since"] = 0, None
@@ -286,7 +300,18 @@ def _quiet_tap(rt, frame, state) -> bool:
 
 
 BUBBLE_TAP = (12, 12)
-BUBBLE_WORDS = ("上昇した", "を強化しました", "をカスタマイズしまし", "を削除しまし", "を除去しまし", "獲得しました")
+BUBBLE_WORDS = (
+    "上昇した",
+    "を強化しました",
+    "をカスタマイズしまし",
+    "を削除しまし",
+    "を除去しまし",
+    "獲得しました",
+    "コピーしまし",  # N171：P 道具复制完「○○を1枚コピーしました」（12-03 Windows，原来交 LLM 兜底才点过去）
+    "チェンジしまし",  # N220：技能卡被换掉「目線の基本をテレビ出演にチェンジしました」（12-04 Mac，画面有「チェンジ」禁点词，连点也不点）
+)
+# N220：换卡气泡页中间是新卡和「戻す」按钮，左上 (12,12) 没在实机上验过；实机点气泡本身进到「スキルカードチェンジ時」加成展示页
+CHANGE_BUBBLE_TAP = (360, 1030)
 
 
 def _connecting(img) -> bool:
@@ -339,7 +364,7 @@ def _nia_bubble(rt, frame) -> bool:
     if page == "TRANSITION" and not any(w in text for w in BUBBLE_WORDS):
         return False
     logger.info("N.I.A 采样：底部气泡「%s」（%s），点一下", text or page, page)
-    rt.device.tap(*BUBBLE_TAP)
+    rt.device.tap(*(CHANGE_BUBBLE_TAP if "チェンジしまし" in text else BUBBLE_TAP))
     return True
 
 
@@ -365,10 +390,22 @@ def nia_core(scenario_mode: str):
         nia_stage = None  # 试镜选档页左上读到的场次（mid1 / mid2 / final）；读不到才按进了几场数
         next_exam_file = None  # NiaPages 选档时写的文件（resume 后内存里的场次丢了，从这里读）
 
+        _retry_label = None  # 再挑戦同一场：重进考试时沿用的标签（_arm_rerun 设、_battle_label 取用）
+        # 这一场已经记过的结果页（label, 分, 名次, 不合格）：收尾循环和主循环不重复记 exam_result
+        _last_result_key = None
+        _result_tries = None  # (结果页 key, 次数)：主循环在同一张不合格页上没点上再挑戦的次数
+        RESULT_RETRY_TRIES = 2  # 还能再挑戦、却连着这么多次没点上：停下交人（绝不点「次へ」→「プロデュース終了」）
+        RESULT_NEXT = (382, 1134)  # 名次页「次へ」（读不到按钮位置时）
+
         def _battle_label(self, ctx) -> str:
             n = self.exam_count
             self.exam_count += 1
             type(self).exams_done = self.exam_count
+            self._last_result_key = None  # 新的一次考试（含再挑戦）：结算页重新记
+            if (again := getattr(self, "_retry_label", None)) is not None:
+                # 再挑戦同一场：沿用这一场的完整标签（含 #audition-N，下游按档位取试镜基准；CodeRabbit #327）
+                self._retry_label = None
+                return again
             if self.nia_stage is None and self.next_exam_file is not None and self.next_exam_file.exists():
                 import json
 
@@ -387,6 +424,218 @@ def nia_core(scenario_mode: str):
                 label = f"{label}#audition-{self.nia_audition_number}"
                 self.nia_audition_number = None
             return label
+
+        def retry_allowed(self) -> bool:
+            return os.environ.get("HIRO_NIA_RETRY", "1").strip().lower() not in ("0", "false", "off")
+
+        def _retry_if_failed(self, label: str, *, timeout: float = 10.0) -> bool:
+            """试镜结算：H.I.F 版式的结算页交回 HifCore；N.I.A 的「合格 / 不合格」名次页（同初，1st / 2nd + Pt）按 hajime.exam_rank 读，
+            记 HIF_EXAM_RESULT（my_score / rank / passed）。N176 / N175（12-03 Mac 倉本千奈 N.I.A PRO）：原来只认 H.I.F 版式，
+            这页等 10 s 就走——结算分没进 trace（报告写成考试最后一步的分），再挑戦也没走到。
+            不合格就再挑戦：先免费，免费用完用再挑戦チケット（用户 12-03 定，同 H.I.F）；HIRO_NIA_RETRY=0 关，关了就记一句。绝不花ジュエル。"""
+            import hiro.produce.hif as hifmod
+            import hiro.vision.hajime as hv
+            from hiro.vision.hif import is_hif_result
+
+            deadline = time.monotonic() + timeout
+            while True:
+                img = hifmod.device.screenshot()
+                if is_hif_result(img):
+                    return super()._retry_if_failed(label, timeout=timeout)
+                res = hv.exam_rank(img)
+                if res is not None or time.monotonic() >= deadline:
+                    break
+                hifmod.sleep(0.5)
+            if res is None:
+                return False
+            sess, rec = self.s, self.rec
+            assert sess is not None and rec is not None  # 跑局时都在（HifCore.__init__）
+            passed = self._record_rank_result(label, img, res)
+            if passed:
+                return False
+            retry = res.get("retry") or {}
+            if not retry.get("left"):
+                return False
+            # 用户 12-03：N.I.A 不合格就再挑戦——先免费、免费用完用再挑戦チケット（下午改定，N199；同 H.I.F 11-01 的授权），
+            # 绝不花ジュエル；HIRO_NIA_RETRY=0 关
+            if not self.retry_allowed():
+                sess.note(f"{label} 不合格（{res.get('score')} Pt），还能再挑戦，HIRO_NIA_RETRY=0，不用")
+                return False
+            from hiro.produce.ops import button_text
+            from hiro.vision.ocr import screen_texts
+
+            texts = screen_texts(img)
+            btn = next((t for t in texts if button_text(t.text, "再挑戦") and t.rect.center.y > 900), None)
+            if btn is None:
+                return False
+            from hiro.runtime import retry_handoff
+
+            handoff_on = retry_handoff.enabled()
+            if self._handoff_retry(label):
+                # HIRO_RETRY_HANDOFF=1：再挑戦交给人（同 H.I.F）；交回时还在考试里 = 人点了再挑戦，同一场重开
+                if self._handoff_in_exam:
+                    self._retry_label = label  # 场次已由 _handoff_retry 减回、标了 exam_restarted
+                return self._handoff_in_exam
+            if handoff_on:
+                # 交给人后超时交回程序：画面可能早就变了（人打过一次、又是新结果），按交回时的画面重新确认还是免费再挑戦（CodeRabbit #327）
+                img = hifmod.device.screenshot()
+                now = hv.exam_rank(img)
+                again = (now or {}).get("retry") or {}
+                if now is None or not now.get("failed") or not again.get("left"):
+                    return False
+                texts = screen_texts(img)
+                btn = next((t for t in texts if button_text(t.text, "再挑戦") and t.rect.center.y > 900), None)
+                if btn is None:
+                    return False
+            # 用户 12-03 下午改定（N199）：免费用完也用再挑戦チケット（同 H.I.F）；要花ジュエル的照旧在 _click_retry 里取消
+            kind = self._click_retry(label, btn, texts, require_cost=True)  # 读不出花免费还是券就不点确认
+            if kind is None or not self._retry_took_effect(label):
+                if kind is not None and self._retry_interrupted:
+                    # N221：点了「決定」紧接着日切换：没生效、不记次数；这一场的标签记着（回到结果页再判断时用；万一其实重开了，
+                    # 重进考试也沿用它），exam_restarted 让主循环见到考试页就进
+                    self._arm_rerun(label)
+                return False
+            logger.info("%s 不合格（%s Pt），使用再挑戦（%s）", label, res.get("score"), kind)
+            sess.note(f"{label} 不合格（{res.get('score')} Pt），使用再挑戦（{kind}）")
+            self._arm_rerun(label)  # 重进同一场时沿用这个标签（_battle_label）
+            rec.log("exam_retry", exam=label, retry_kind=kind)
+            return True
+
+        def _record_rank_result(self, label: str, img, res: dict) -> bool:
+            """名次页读数记进 trace（exam_result + HIF_EXAM_RESULT 观测），返回合格与否。同一张结果页（label / 分 / 名次 / 不合格）
+            只记一次：考试收尾循环记过、主循环又落到这页（N221）时不重复记（报告按 exam_result 取分）。"""
+            passed = not res.get("failed") and res.get("rank") == 1
+            key = (label, res.get("score"), res.get("rank"), bool(res.get("failed")))
+            if key == self._last_result_key:
+                return passed
+            self._last_result_key = key
+            sess, rec = self.s, self.rec
+            assert sess is not None and rec is not None  # 跑局时都在（HifCore.__init__）
+            rec.log("exam_result", image=img, exam=label, result={**res, "passed": passed})
+            fields = {
+                "my_score": res.get("score"),
+                "rank": res.get("rank"),
+                "passed": passed,
+                "retry": res.get("retry"),
+            }
+            sess.observe(scene="HIF_EXAM_RESULT", img=img, fields=fields)
+            logger.info(
+                "%s 结算：第 %s 名（%s Pt），%s",
+                label,
+                res.get("rank"),
+                res.get("score"),
+                "合格" if passed else "不合格",
+            )
+            return passed
+
+        def _arm_rerun(self, label: str) -> None:
+            """再挑戦同一场：重进考试时沿用 label（含 #audition-N），场次不加。重复调用只减一次场次。"""
+            if self._retry_label is None:
+                self.exam_count -= 1
+                type(self).exams_done = self.exam_count
+            self._retry_label = label
+            self.exam_restarted = True
+
+        def _disarm_rerun(self) -> str | None:
+            """回到了结果页（没进考试）：撤掉上次记下的「同一场重进」，返回那一场的标签（场次加回去）。"""
+            label = self._retry_label
+            if label is not None:
+                self.exam_count += 1
+                type(self).exams_done = self.exam_count
+            self._retry_label = None
+            self.exam_restarted = False
+            return label
+
+        def _last_exam_label_from_trace(self) -> str | None:
+            """本局各 trace 段里最后一场 N.I.A 考试的标签（状态 exam_session.label，进考试时写）。"""
+            import re
+
+            pat = re.compile(r'"label":\s*"(nia-[^"]+)"')
+            last = None
+            try:
+                dirs = self._prior_trace_dirs()
+            except Exception:  # noqa: BLE001  没有 trace（测试替身）
+                return None
+            for d in dirs:
+                try:
+                    with (d / "steps.jsonl").open(encoding="utf-8") as f:
+                        for line in f:
+                            if '"label"' in line:
+                                for m in pat.finditer(line):
+                                    last = m.group(1)
+                except OSError:
+                    continue
+            return last
+
+        def _result_label(self) -> tuple[str, str]:
+            """主循环落在试镜结果页时这是哪一场：(标签, 依据)。依次：①本进程里点了再挑戦、没确认重开时记下的这一场；②本进程上一场考试
+            的标签（状态 exam_session.label）；③trace 里最后一场考试的标签（新进程续跑）；④选档时写的 next-exam.json；
+            ⑤都没有：画面上只有名次，读不到场次，按已考场数推（不带档位）。"""
+            if (armed := self._disarm_rerun()) is not None:
+                return armed, "上次再挑戦没确认生效时记下的这一场"
+            sess = getattr(self, "s", None)
+            cur = getattr(getattr(getattr(sess, "state", None), "exam_session", None), "label", None)
+            if cur and str(cur).startswith("nia-"):
+                return str(cur), "本进程上一场考试的标签"
+            if (lab := self._last_exam_label_from_trace()) is not None:
+                return lab, "trace 里最后一场考试的标签"
+            path = self.next_exam_file
+            if path is not None and path.exists():
+                try:
+                    saved = json.loads(path.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    saved = {}
+                if saved.get("stage"):
+                    lab = f"nia-{saved['stage']}"
+                    if saved.get("audition_number") is not None:
+                        lab = f"{lab}#audition-{saved['audition_number']}"
+                    return lab, f"选档时记下的 {path.name}"
+            n = max(self.exam_count - 1, 0)
+            return STAGES[min(n, len(STAGES) - 1)], f"画面读不到场次，按已考 {self.exam_count} 场推（不带档位）"
+
+        def on_exam_result_page(self, rt, frame, hit):
+            """主循环落在 N.I.A 试镜名次页（考试收尾循环之外：N221 日切换续跑后回到不合格页）：
+            - 合格 → 点「次へ」（同收尾循环）；
+            - 不合格 → 按画面上的「あと N回 / 本日あと1回無料」重新判断，按现有规则再挑戦（_retry_if_failed：免费 → 券，绝不花ジュエル，
+              HIRO_NIA_RETRY=0 关），这就是对上一次再挑戦有没有生效的核对；被日切换打断 → 交中断层；
+            - 再挑戦不了（关了 / 到上限 / 次数用完，#351 的 _end_produce_blocked 放行）→ 点「次へ」；
+              还能再挑戦却没点上 → 不点「次へ」（后面就是「プロデュース終了」），再试，连着 RESULT_RETRY_TRIES 次还不行停下写明。"""
+            from hiro.runtime.loop import DONE, STAY, stop
+
+            f = dict(getattr(hit, "fields", None) or {})
+            img = getattr(frame, "img", None)
+            label, basis = self._result_label()
+            if not f.get("failed") and f.get("rank") == 1:
+                self._record_rank_result(label, img, f)
+                logger.info("%s 合格结果页（主循环接手，标签依据：%s）：点「次へ」", label, basis)
+                return self._tap_result_next(rt, f)
+            key = (label, f.get("score"), f.get("rank"))
+            logger.info("主循环落在 %s 的不合格结果页（第 %s 名，%s Pt，再挑戦 %s；标签依据：%s）：按结果页处理", label, f.get("rank"),
+                        f.get("score"), f.get("retry"), basis)  # fmt: skip
+            self._retry_interrupted = False
+            if self._retry_if_failed(label, timeout=3.0):
+                self._result_tries = None
+                return DONE
+            if self._retry_interrupted:
+                return STAY  # 日切换 / 数据更新框：下一拍中断层回首页续跑
+            why = self._end_produce_blocked(label, img)
+            if why is None:
+                if self.s is not None:
+                    self.s.note(f"{label} 不合格，不再挑戦（关了 / 到上限 / 次数用完），点「次へ」")
+                return self._tap_result_next(rt, f)
+            n = self._result_tries[1] + 1 if self._result_tries and self._result_tries[0] == key else 1
+            self._result_tries = (key, n)
+            if n < self.RESULT_RETRY_TRIES:  # 第 RESULT_RETRY_TRIES 次没点上就停，不再多走一轮（CodeRabbit #382）
+                logger.warning("%s 还能再挑戦但这次没点上（第 %d 次），下一拍再试", label, n)
+                return STAY
+            return stop(why)
+
+        def _tap_result_next(self, rt, f: dict):
+            from hiro.runtime.loop import DONE
+
+            pos = f.get("next") or self.RESULT_NEXT
+            rt.device.tap(int(pos[0]), int(pos[1]))
+            return DONE
 
     NiaSampleCore.__name__ = NiaSampleCore.__qualname__ = "NiaSampleCore"
     return NiaSampleCore
@@ -412,9 +661,14 @@ def run(args) -> int:
     from hiro.vision.classify import classify
 
     guides.refresh_if_stale()  # 偶像卡攻略包：没有或超过 24 小时就下载，失败不阻塞（协调 11-20）
-    formation_env.apply_formation_plan(args.idol)
-    support_set = args.support_set or formation_env.SUPPORT_SET
-    memory_set = args.memory_set or formation_env.MEMORY_SET
+    sup_arg = getattr(args, "support_set", None)
+    mem_arg = getattr(args, "memory_set", None)
+    if sup_arg is not None or mem_arg is not None:
+        formation_env.apply_formation_plan(args.idol, support_set=sup_arg, memory_set=mem_arg)
+    else:
+        formation_env.apply_formation_plan(args.idol)
+    support_set = sup_arg if sup_arg is not None else formation_env.SUPPORT_SET
+    memory_set = mem_arg if mem_arg is not None else formation_env.MEMORY_SET
     if args.command == "new" and (support_set is None or memory_set is None):
         logger.error("new 开局要编成号：--support-set / --memory-set，或开局编成方案")
         return 2

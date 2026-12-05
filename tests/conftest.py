@@ -19,6 +19,8 @@ import pytest
 TESTS = Path(__file__).parent
 FIXTURES = TESTS / "fixtures"
 os.environ.setdefault("HIRO_GUIDES_FETCH", "0")  # 测试不联网下载偶像卡攻略包（hiro.brain.guides.refresh_if_stale）
+# 测试不读开发机 HIRO_HOME 里的使用者日程模板、也不继承开发机的 HIRO_SCHEDULE_TEMPLATES（要测的用例自己 monkeypatch）
+os.environ["HIRO_SCHEDULE_TEMPLATES"] = "off"  # 不是 setdefault：开发机 shell 里设过也不继承
 if not FIXTURES.exists() and os.environ.get("HIRO_FIXTURES") and Path(os.environ["HIRO_FIXTURES"]).is_dir():
     try:
         FIXTURES.symlink_to(Path(os.environ["HIRO_FIXTURES"]).resolve(), target_is_directory=True)
@@ -46,7 +48,7 @@ def _has_module(name: str) -> bool:
         return False
 
 
-PLAY_DEPS = ("rapidocr_onnxruntime", "faiss", "ddddocr")  # 可选组 play 的代表（pyproject.toml）
+PLAY_DEPS = ("onnxruntime", "faiss", "ddddocr")  # 可选组 play 的代表（pyproject.toml）
 
 
 def _play_ok() -> bool:
@@ -104,12 +106,13 @@ def _collect_ignore() -> list[str]:
 
 OPTIONAL_DEPS = (
     *PLAY_DEPS,
+    "rapidocr_onnxruntime",
     "PIL",
     "onnxruntime",
     "Vision",
     "Quartz",
     "AppKit",
-)  # 可选组 play / macOS 系统框架（pyobjc）
+)  # 可选组 play / rapidocr / macOS 系统框架（pyobjc）
 
 
 def _body_needs_optional(item) -> bool:
@@ -385,6 +388,24 @@ def _no_real_hiro_home(monkeypatch):
     要用数据目录的用例自己 setenv（tests/cli 的 hiro_home 夹具会设）。"""
     monkeypatch.delenv("HIRO_HOME", raising=False)
     monkeypatch.delenv("HIRO_JOB_ID", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _unlocks_never_touch_real_home(monkeypatch):
+    """开放档案会在切模式成功 / 撞锁时回写（hiro.state.unlocks.record）：没设 HIRO_HOME 的用例不能写进开发者真的 hiro.db。
+    这时 _open_store 直接报错（record / load 都吞掉，只记日志）；用例自己 setenv HIRO_HOME 就照常读写。"""
+    import os
+
+    from hiro.state import unlocks
+
+    real = unlocks._open_store
+
+    def guarded():
+        if not os.environ.get("HIRO_HOME"):
+            raise RuntimeError("测试没设 HIRO_HOME，不碰真实的资料库")
+        return real()
+
+    monkeypatch.setattr(unlocks, "_open_store", guarded)
 
 
 @pytest.fixture(autouse=True)

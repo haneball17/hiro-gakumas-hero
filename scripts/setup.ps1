@@ -38,16 +38,30 @@ $Extras = if ($env:HIRO_SETUP_EXTRAS) { $env:HIRO_SETUP_EXTRAS } else { "dev,pla
 Step "2/6 安装本仓库（.[$Extras]）"
 uv pip install --python $Py -e ".[$Extras]"
 if ($LASTEXITCODE) { throw "安装失败" }
-# RapidOCR 后端的识别模型：从本仓库 GitHub Release 下载、校验 SHA256（没装 SIMD 时 Windows 缺省用它）
-& $Py tools\assets\rapid_models.py
-if ($LASTEXITCODE) { throw "RapidOCR 识别模型下载失败（网络？）：可稍后重跑本脚本，或手动 python tools\assets\rapid_models.py" }
-# SIMD 文字识别（Windows 缺省的识别后端）：辅助程序 + 模型 + .NET 10 Runtime，装在 .deps，不要管理员权限。可选：装不上不让安装失败，识别退回 RapidOCR
+# 文字识别：Windows 优先装 SIMD OCR（PP-OCRv6 small，约 26 MB + .NET 10 Runtime），成功时不再预装 RapidOCR（省 ~33 MB）。
+# 仅在 SIMD 装不上、显式 -NoSimd（非桌面版按需模式）或显式 -OcrDevice dml/auto 时按需安装 RapidOCR。
+$NeedRapidOcr = $false
 if ($NoSimd) {
-    Write-Host "  跳过 SIMD 文字识别（-NoSimd）"
+    if ($env:HIRO_RAPIDOCR_ON_DEMAND -eq "1") {
+        Write-Host "  跳过 SIMD / RapidOCR（交由安装程序下一步按需安装）"
+    } else {
+        Write-Host "  跳过 SIMD 文字识别（-NoSimd），改用 RapidOCR"
+        $NeedRapidOcr = $true
+    }
 } else {
-    Write-Host "  SIMD 文字识别（Windows 缺省，可选；约 100 MB，另需 .NET 10 Runtime）…"
+    Write-Host "  SIMD 文字识别（Windows 缺省，约 26 MB，另需 .NET 10 Runtime）…"
     & $Py tools\assets\simd_ocr.py
-    if ($LASTEXITCODE) { Write-Host "  ⚠ SIMD 文字识别没装上（原因见上面几行）：识别用 RapidOCR，不影响使用；网络好了重跑本脚本即可" }
+    if ($LASTEXITCODE) {
+        Write-Host "  ⚠ SIMD 文字识别没装上（原因见上面几行）：改为按需安装 RapidOCR 备用；网络好了重跑本脚本可补装 SIMD"
+        $NeedRapidOcr = $true
+    }
+}
+if ($OcrDevice -ne "cpu") {
+    $NeedRapidOcr = $true
+}
+if ($NeedRapidOcr) {
+    & $Py tools\assets\rapid_models.py --with-pkg
+    if ($LASTEXITCODE) { throw "RapidOCR 备用文字识别安装失败（网络？）：可稍后重跑本脚本，或手动 python tools\assets\rapid_models.py --with-pkg" }
 }
 
 Step "3/6 识别用的游戏原图（本仓库 Release game-images-b9577da：技能卡 / 偶像卡 / 饮料 → resources/game_data，约 125 MB）"
@@ -72,6 +86,9 @@ if ($NoData) {
         if ($LASTEXITCODE) {
             Write-Host "  ⚠ 模拟器主数据没装好（网络？）：可稍后重跑本脚本；没有时主数据查不到、模拟相关决策退回社区规则"
         } else {
+            # 安装版：fetch_master.py 下到的是源码目录，HIRO_HOME\master 里的旧指针要挪开，程序才读刚下载的这份（开发环境不动）
+            & $Py -m hiro.state.master_update --use-source-data
+            if ($LASTEXITCODE) { Write-Host "  ⚠ 没能切到刚下载的这份数据（可能另一个更新正在进行）：装好后到设置页「游戏数据」看一下版本" }
             & $Py -m hiro.state.master_db
             if ($LASTEXITCODE) { Write-Host "  ⚠ 主数据库没生成成功：卡名 / 效果查不到，可稍后重跑本脚本" }
         }
@@ -97,6 +114,11 @@ if (Get-Command cargo -ErrorAction SilentlyContinue) {
     & $Py scripts/engine_rs.py install --python $Py
     if ($LASTEXITCODE) { Write-Host "  考试引擎用 Python 版（结果相同，慢一些）；装了 Rust（https://rustup.rs）后重跑本脚本可本地编译" }
 }
+
+# 独立考试出牌插件：huochai67/gakumas-engine（约 4 MB）。可选的实验功能、默认关：只有设置里打开了「使用独立考试引擎」/
+# HIRO_GAKUMAS_ENGINE=1 / HIRO_SETUP_GAKUMAS_ENGINE=1 才下载；没打开就跳过。装不上不影响开局：退回内置 SearchAdvisor / UINet
+& $Py tools\assets\gakumas_engine.py install --if-enabled
+if ($LASTEXITCODE) { Write-Host "  ⚠ gakumas-engine 没装上：考试出牌将退回内置搜索 / UINet；网络好了重跑本脚本即可" }
 
 # 考试出牌：gakumas-bench 的开源算法（缺省 UINet，默认开；HIRO_BENCH_ADVISOR=0 关）。装不上不影响开局：考试出牌退回社区规则
 Write-Host "  考试出牌算法（gakumas-bench + UINet 模型 + 主数据导出）…"
@@ -126,6 +148,9 @@ if ($OcrDevice -ne "cpu") {
 }
 
 Step "6/6 自检"
+# 只留 opencv-python-headless（ddddocr / rapidocr 声明依赖完整版 opencv-python，同一个 cv2 两份会互相覆盖）
+& $Py tools\assets\opencv_headless.py
+if ($LASTEXITCODE) { Write-Host "  ⚠ 没能清掉 opencv-python（见上面的输出），不影响使用" ; $global:LASTEXITCODE = 0 }
 @'
 import os
 import sys

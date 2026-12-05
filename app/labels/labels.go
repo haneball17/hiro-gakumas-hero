@@ -279,10 +279,13 @@ var tools = map[string]string{
 	"info_summary": "读取账号概况", "info_supports": "查询支援卡", "info_memories": "查询回忆", "info_idols": "查询偶像卡",
 	"info_affection": "查询好感度", "info_formations": "查询编成位", "info_game_settings": "检查游戏设置",
 	"catalog_search": "搜索资料库", "catalog_get": "查询资料库", "catalog_supports": "查询支援卡资料", "catalog_sync": "同步资料库",
-	"plan_formation": "生成编成方案", "plan_show": "查看编成方案", "plan_slots": "查看我的编成", "storage_usage": "查看存储空间", "write_formation": "准备写入编成", "scan_formations": "准备读取编成位",
+	"plan_formation": "生成编成方案", "plan_show": "查看编成方案", "plan_slots": "查看我的编成", "plan_set_slots": "修改方案编成号", "storage_usage": "查看存储空间", "write_formation": "准备写入编成", "scan_formations": "准备读取编成位",
 	"run_start": "发起任务", "run_status": "查询任务状态", "run_events": "读取对局步骤", "doctor": "检测运行环境", "tools": "查询可用工具",
+	// 设计 2026-12-04「查询工具」
+	"job_list": "查询最近任务", "job_show": "查看任务详情", "job_frame": "查看任务画面", "job_advise": "查询修复建议", "job_fixes": "查看常见失败表", "report_bundle": "整理错误信息", "settings_show": "查看设置", "skill_list": "查询排查指引", "skill_read": "阅读排查指引",
 	// G1 第 3 轮（N32）：对话里露出了「choose_idol 等你选」。注册表里给 agent 的工具都要在这里有说法（tests/test_tool_labels.py 查）
 	"choose_idol": "选择偶像卡", "cancel": "取消待确认任务", "pending_list": "查询待确认任务", "plugins_list": "查询已装插件", "data_status": "查询游戏数据版本", "data_check": "检查游戏数据更新",
+	"schedule_show": "查看日程模板", "schedule_check": "检查日程模板", "schedule_init": "新建日程模板",
 	"run_pause": "暂停任务", "run_resume": "继续任务", "run_stop": "停止任务", "run_takeover": "接管任务", "run_report": "查看对局报告",
 	"run_review": "查看对局复盘", "secret_copy": "复制账号信息", "secret_list": "查询已存账号",
 	"usage_chat": "查询对话用量", "usage_daily": "查询每日用量", "usage_job": "查询任务用量", "usage_monthly": "查询每月用量", "usage_recent": "查询近期用量",

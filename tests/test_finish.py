@@ -461,3 +461,69 @@ def test_finish_memory_result_write_failure_reports_unverified(monkeypatch, tmp_
     assert all(str(out_path) not in n for n in notes)
     assert any("截图未落盘（证据未完整验证）" in n for n in notes)
     assert any("回忆生成结果页已观测但截图未落盘（证据未完整验证）" in n for n in notes)
+
+
+def test_finish_already_home_does_not_claim_settlement(monkeypatch, caplog):
+    """N139（12-01 Windows 每局开局路上一句）：开局前「先确保在首页」时一上来就在首页，没有结算画面——
+    不写「结算画面已点完」，也不把上一局的回忆当这局结果记一遍（刷回忆）。"""
+    import logging
+
+    farmed = []
+    monkeypatch.setattr(finish, "_farm_result", lambda rt: farmed.append(1))
+    rt, _ = rig(monkeypatch, [frame(HOME)])
+    with caplog.at_level(logging.INFO, logger="hiro.runtime.finish"):
+        assert finish.finish_produce_end(rt, go_home=True) is True
+    assert rt.raw_device.taps == [] and farmed == []
+    assert "没有结算画面要点" in caplog.text and "结算画面已点完" not in caplog.text
+    # 真点过结算画面再回首页：照旧写「结算画面已点完」、记刷回忆结果
+    end = frame({}, [T("次へ", 360, 1157)])
+    rt, _ = rig(monkeypatch, [end], on_tap=lambda taps: [frame(HOME)])
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger="hiro.runtime.finish"):
+        assert finish.finish_produce_end(rt) is True
+    assert farmed == [1] and "结算画面已点完" in caplog.text
+
+
+def test_finish_from_menu_page_home_is_not_a_settlement(monkeypatch, caplog):
+    """N139 第二种（12-02 Windows 十王星南）：写完编成停在编成菜单，「先确保在首页」点工具栏 ⌂ 回来、第 2 帧才到首页——
+    一路没点过结算画面，也不写「结算画面已点完」、不记刷回忆结果。"""
+    import logging
+
+    farmed = []
+    monkeypatch.setattr(finish, "_farm_result", lambda rt: farmed.append(1))
+    menu = frame(
+        {"Common.ButtonToolbarHome": (85, 1211)}, [T("メモリー編成19", 360, 125), T("サポート編成", 130, 1092)]
+    )
+    rt, _ = rig(monkeypatch, [menu], on_tap=lambda taps: [frame(HOME)])
+    with caplog.at_level(logging.INFO, logger="hiro.runtime.finish"):
+        assert finish.finish_produce_end(rt, go_home=True) is True
+    assert rt.raw_device.taps == [(85, 1211)] and farmed == []
+    assert "结算画面已点完" not in caplog.text
+
+
+def test_finish_photo_pick_stop_counts_as_settled(monkeypatch, caplog):
+    """HIRO_PHOTO_PICK=stop：停在选照片页等人选，人在游戏里点过结算画面——回到首页照旧写「结算画面已点完」、记刷回忆结果。"""
+    import logging
+
+    from hiro.runtime import photo_pick
+
+    monkeypatch.setenv("HIRO_PHOTO_PICK", "stop")
+    monkeypatch.delenv("HIRO_LIVE", raising=False)
+    monkeypatch.setattr(photo_pick, "_auto_until", [0.0])
+    farmed = []
+    monkeypatch.setattr(finish, "_farm_result", lambda rt: farmed.append(1))
+    waited = []
+    monkeypatch.setattr(photo_pick, "wait", lambda **kw: waited.append(1) or "user")
+    page = frame({}, [T("メモリーにするフォトを選んで", 360, 300), T("次へ", 360, 1157)])
+    rt, _ = rig(monkeypatch, [page], on_tap=lambda taps: [frame(HOME)])
+    shots = []
+
+    def shot():  # photo_pick.wait 被替身顶掉后，下一次取帧就是首页
+        shots.append(1)
+        return frame(HOME) if waited else page
+
+    rt.screen.shot = shot
+    with caplog.at_level(logging.INFO, logger="hiro.runtime.finish"):
+        assert finish.finish_produce_end(rt, go_home=True) is True
+    assert waited == [1] and rt.raw_device.taps == []
+    assert farmed == [1] and "结算画面已点完" in caplog.text

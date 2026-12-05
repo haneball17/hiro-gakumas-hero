@@ -80,8 +80,8 @@ func (p *IdolPicker) Draw(c *ui.Context, h plugin.Host, key string) {
 		ui.TextInput(c, &p.Query).Grow(1).Placeholder("输入偶像名或卡名筛选，例如 篠澤広 / 筱泽广").FontSize(kit.FSmall)
 	})
 	if p.Chosen.ID != "" {
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, kit.IcCheck).FontSize(13).TextColor(kit.Good)
+		ui.Row(c).Gap(kit.S2).AlignItems(ui.Center).Children(func() {
+			ui.Icon(c, kit.IcCheck).FontSize(kit.IconS).TextColor(kit.GoodInk)
 			ui.Text(c, "已选："+p.ChosenName(h)).FontSize(kit.FSmall).TextColor(kit.Ink)
 		})
 	}
@@ -117,7 +117,7 @@ func (p *IdolPicker) Draw(c *ui.Context, h plugin.Host, key string) {
 		}
 	}
 	sort.SliceStable(list, func(i, j int) bool { return rarityRank(list[i].Rarity) < rarityRank(list[j].Rarity) })
-	ui.Column(c).Gap(2).Children(func() {
+	ui.Column(c).Gap(kit.S0).Children(func() {
 		for i, it := range list {
 			if i >= 12 {
 				kit.Note(c, fmt.Sprintf("还有 %d 张，输入名字筛选", len(list)-12))
@@ -132,7 +132,7 @@ func (p *IdolPicker) Draw(c *ui.Context, h plugin.Host, key string) {
 				kit.Thumb(c, art, 28, 28, 6)
 				ui.Text(c, label).FontSize(kit.FSmall).TextColor(kit.Ink).MaxLines(1).Ellipsis("…")
 				ui.Spacer(c)
-				ui.Text(c, it.Rarity).FontSize(10.5).FontWeight(700).TextColor(kit.Brand)
+				ui.Text(c, it.Rarity).FontSize(kit.FMicro).FontWeight(700).TextColor(kit.BrandInk)
 			}).Clicked() {
 				p.Chosen = it
 				p.Chosen.Idol = it.BareIdol() // 换成中文显示名前先记下游戏里的偶像名（偶像之路按它在列表页找，CodeRabbit #122）

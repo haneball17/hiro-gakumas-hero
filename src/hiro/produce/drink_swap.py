@@ -50,6 +50,7 @@ DISCARD_TEXT = ("捨てる",)
 DISCARD_TAP = (606, 890)  # 考试详情框里「捨てる」的位置（OCR 找不到时的兜底）
 CONFIRM_TEXTS = ("はい", "決定", "OK")  # 丢弃确认框「廃棄確認」：いいえ / はい（q8-r1 calib 03 帧），按文字点底部右侧
 CONFIRM_TITLE = ("廃棄確認",)
+CONFIRM_RETAPS = 2  # 「廃棄確認」点了「はい」框没关（第一下没被接收）时最多补点几次（N155）
 DIALOG_BUTTONS = (360, 1080, 720, 1240)  # 弹窗底部右侧按钮区（キャンセル 在左，确认在右）
 # 溢出页
 OVERFLOW_HEADER = ("手持ち",)
@@ -322,6 +323,44 @@ def occupied(img: np.ndarray, slots: list[dict] | None = None) -> int:
     return sum(not slot_empty(img, bar_center(i, slots)) for i in range(len(BAR_X)))
 
 
+SETTLE_TRIES = 4  # 详情框滑入时等「捨てる」停稳：最多再看几帧（N164）
+SETTLE_GAP = 0.3
+SETTLE_PX = 4
+EFFECT_CLOSE = ("閉じる",)
+EFFECT_CLOSE_TAP = (360, 1160)
+
+
+def settled_text(r: Run, img: np.ndarray, words) -> tuple[int, int] | None:
+    """「Pドリンク詳細」从底部滑上来时，等 words（「捨てる」）两帧位置一致再返回（差 ≤ SETTLE_PX）；最多看 SETTLE_TRIES 帧，
+    还在动就用最后读到的。N164（12-03 Mac）：滑动中按 y≈997 点下去，停稳后它在 y≈938，点到了「元気+7」那行。"""
+    pos = find_text(r.ocr(img), words)
+    for _ in range(SETTLE_TRIES):
+        r.sleep(SETTLE_GAP)
+        nxt = find_text(r.ocr(r.shoot()), words)
+        if (
+            pos is not None
+            and nxt is not None
+            and abs(nxt[0] - pos[0]) <= SETTLE_PX
+            and abs(nxt[1] - pos[1]) <= SETTLE_PX
+        ):
+            return nxt
+        pos = nxt or pos
+    return pos
+
+
+def close_effect_detail(r: Run, img: np.ndarray) -> bool:
+    """误开了饮料效果说明页（标题还是「Pドリンク詳細」、底部只有「閉じる」、没有「捨てる」）：点「閉じる」，返回 True。不是这一页 False。"""
+    b = r.ocr(img)
+    if find_text(b, DETAIL_TITLE) is None or find_text(b, DISCARD_TEXT) is not None:
+        return False
+    close = find_text(b, EFFECT_CLOSE, region=(0, 1000, 720, 1280))
+    if close is None:
+        return False
+    r.tap(close)
+    logger.info("饮料详情：点「捨てる」开成了效果说明页，点「閉じる」回去再点")
+    return True
+
+
 def _wait_text_settled(
     r: Run,
     needles,
@@ -417,7 +456,6 @@ def discard_owned(
     if pos is None:
         r.snap(img, "drink-detail")
         return f"点饮料栏第 {slot} 格后 {DETAIL_TIMEOUT:.0f}s 内没出现「Pドリンク詳細」"
-
     # 详情框从底部滑入，等连续两帧位置稳定后再存帧和取按钮坐标（防止点到动画中途坐标）
     settled_pos, settled_img, boxes = _wait_text_settled(r, DETAIL_TITLE, timeout=2.5)
     if settled_pos is not None:
@@ -447,6 +485,13 @@ def discard_owned(
         )
 
     ok, img = r.tap_confirmed(discard_at, confirm_up, STEP_TIMEOUT, what="捨てる")
+    if not ok and close_effect_detail(r, img):
+        # N164：点到了「元気+7」那行、开了效果说明页：关掉回详情框，等停稳再点一次
+        r.sleep(SETTLE_GAP)
+        img = r.shoot()
+        # 重试只点读到的「捨てる」：读不到（说明页没关掉 / 画面变了）不按固定坐标盲点，照旧报错停下（CodeRabbit #317）
+        if (retry_at := settled_text(r, img, DISCARD_TEXT)) is not None:
+            ok, img = r.tap_confirmed(retry_at, confirm_up, STEP_TIMEOUT, what="捨てる")
     if not ok:
         return f"点「捨てる」后 {STEP_TIMEOUT:.0f}s 没出「廃棄確認」（真实鼠标也试过：{r.real_taps > 0}）"
     b = r.ocr(img)
@@ -624,6 +669,16 @@ def on_overflow_page(img: np.ndarray | None) -> bool:
     return find_text(ocr_boxes(img), OVERFLOW_HEADER) is not None or tpl("InProduce.TextPDrinkMax").exists(img)
 
 
+def overflow_page(img) -> tuple[bool, tuple | None]:
+    """是不是饮料溢出页：标题「Pドリンク所持上限」模板，或 OCR 读到「手持ち」小标题（列表滚下去时标题不在画面里）。
+    返回 (是不是, 「手持ち」框或 None)。"""
+    from hiro.produce.ops import ocr_boxes
+    from hiro.vision.ui_templates import tpl
+
+    header = find_text(ocr_boxes(img), OVERFLOW_HEADER)
+    return header is not None or tpl("InProduce.TextPDrinkMax").exists(img), header
+
+
 def skip_incoming(*, sleep_s=_sleep) -> bool:
     """饮料满、决策是不要新饮料：确认在溢出页（连认两帧）→「離れる」/「残す」没亮就先勾一个没勾的选框 → 点亮着的那个按钮
     （替代 KAA ProduceInterrupt._check_pdrink_max；KAA 用彩色直方图找没勾的框，这里灰度找框后按橙色占比判有没有勾，
@@ -632,15 +687,12 @@ def skip_incoming(*, sleep_s=_sleep) -> bool:
     按钮模板 InProduce.ButtonLeave 也认得「残す」（同一个箭头按钮）：持有全勾、「あと0個選択」时点它 = 留下持有、不收新饮料。
     认页面：标题「Pドリンク所持上限」模板，或 OCR 读到「手持ち」小标题——列表滚下去时标题不在画面里（Mac h9 11-15：
     标题模板 0.33，三次都没认出页面就停机）。读到「手持ち」时另外核对新饮料一行都没勾（勾了再点「残す」会丢持有的饮料）。"""
-    from hiro.produce.ops import ocr_boxes
+    from hiro.vision.pages import reward_skip_on_top
     from hiro.vision.ui_templates import checkbox_checked, find_enabled, tpl
 
-    def on_page(im) -> tuple[bool, tuple | None]:
-        header = find_text(ocr_boxes(im), OVERFLOW_HEADER)
-        return header is not None or tpl("InProduce.TextPDrinkMax").exists(im), header
-
+    on_page = overflow_page
     img = device.screenshot()
-    if tpl("InProduce.TextPDrinkMaxConfirmTitle").exists(img):
+    if reward_skip_on_top(img):
         # 「報酬スキップ」确认已经弹出来了：上一次已经点过「残す」/「離れる」（Mac h8 11-15：点完下一拍还把过渡帧判成 PDRINK_MAX，
         # 处理器又跑一遍，找不到按钮 3 次后停机）。当作已跳过，确认框交给 on_pdrink_max_confirm
         logger.info("饮料满：「報酬スキップ」确认已经弹出，当作已点过")

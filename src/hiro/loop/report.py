@@ -170,6 +170,8 @@ def report(trace_dir: Path) -> dict:
     if plug is not None:  # 没装 / 没用插件时不多出这两个字段，报告和插件架构之前一样
         out["plugins"] = plug
         out["uses_hidden"] = bool(plug.get("uses_hidden"))
+        fields = plug.get("hidden_fields")
+        out["hidden_seed"] = isinstance(fields, dict) and any("seed" in (v or []) for v in fields.values())
     return out
 
 
@@ -198,7 +200,14 @@ def markdown(r: dict) -> str:
     lat = r["exam_shot_to_tap_ms"]
     llm = r["llm"]
     lines = [
-        f"# 运行报告 {r.get('trace', '')}" + ("（用了隐藏信息，战绩单独统计）" if r.get("uses_hidden") else ""),
+        f"# 运行报告 {r.get('trace', '')}"
+        + (
+            "（用了种子还原，战绩单独统计）"
+            if r.get("hidden_seed")
+            else "（用了隐藏信息，战绩单独统计）"
+            if r.get("uses_hidden")
+            else ""
+        ),
         "",
         f"- 步数 {r['steps']}，决策 {r['decisions']}（来源 {r['decisions_by_source']}；决策器 {r['decisions_by_decider']}）",
         f"- 兜底 {r.get('fallbacks', 0)} 次；各决策器来源："

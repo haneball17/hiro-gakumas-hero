@@ -1,10 +1,11 @@
-"""考试局面 → UIObs v1（gakumas-bench 的公开观测，也是 GKMSUINet 的输入）。
+"""考试局面 → UIObs v2（gakumas-bench 的公开观测，也是 GKMSUINet Ver2.1 的输入）。
 
-格式只照公开 schema（GKMSUINet gkms_uinet/data/uiobs.v1.schema.json）：
-  exam   produce / step / plan / idol / turn / limit / types（每回合属性 1 Vo 2 Da 3 Vi）/ permil（三属性倍率）/ crit（審査基準）
+格式只照公开 schema（GKMSUINet gkms_uinet/data/uiobs.v2.schema.json）：
+  exam   produce / step / plan / idol（IdolCard id）/ turn / limit / types（每回合属性 1 Vo 2 Da 3 Vi）/ permil（三属性倍率）/ crit（審査基準）
   num    score / stamina / max_stamina / block（元気）/ playable（本回合还能出几张）/ plays（本回合已出几张）
   stance [指針, 段数]；status [种类, 数值, 剩余回合]；ench [附魔 id, 剩余次数, 剩余回合]（-1 = 无限）
   hand（画面顺序，带 p 能否打出）/ deck / grave / hold / lost（无序）/ played（本回合打出的，按顺序）/ drinks / legal
+  timers / costs / pcount（v2 新增字段：予約効果、消耗变更、追加打出次数；画面读不到时写空列表）
 
 两种来源：
 - from_engine：考试引擎的局面（gakumas_exam 的导出格式，Python / Rust 后端相同；模拟器跟踪时有）——信息全。
@@ -16,11 +17,17 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import Any
 
-SCHEMA = "uiobs.v1"
+SCHEMA = "uiobs.v2"
 INF = -1
 STANCES = {1: "Concentration", 2: "Preservation", 3: "FullPower", 4: "OverPreservation"}  # ExamIdolStatusType
 ATTR_TYPE = {"Vo": 1, "Da": 2, "Vi": 3}
 STEPS = ("AUDITION_MID1", "AUDITION_MID2", "AUDITION_FINAL")
+
+
+def idol_card_id(idol: str | None) -> str | None:
+    """皮肤 id（i_card-skin-…）→ 偶像卡 id（i_card-…）：UIObs v2 的 exam.idol 按 IdolCard id 查流派表。"""
+    return idol.replace("i_card-skin-", "i_card-") if idol else None
+
 
 # 引擎状态类 → UIObs 状态种类。引擎按游戏的合并方式存：
 #   单值（やる気、集中…）数量在 value；单回合（好印象、好調、各种限时状态）数量 / 剩余回合在 turn；
@@ -230,7 +237,8 @@ def from_engine(state: dict, exam: dict, legal: Iterable, *, customize_ids=None,
     return {
         "v": SCHEMA,
         "exam": {
-            **{k: exam.get(k) for k in ("produce", "step", "plan", "idol")},
+            **{k: exam.get(k) for k in ("produce", "step", "plan")},
+            "idol": idol_card_id(exam.get("idol")),
             "turn": turn,
             "limit": int(state.get("limit_turn") or 0) + int(state.get("extra_turn") or 0),
             "types": [int(t) for t in state.get("turn_types") or ()],
@@ -258,4 +266,7 @@ def from_engine(state: dict, exam: dict, legal: Iterable, *, customize_ids=None,
         else [card_spec(cards[i], customize_ids) for i in (log[-plays:] if plays else [])],
         "drinks": list(state.get("drinks") or ()),
         "legal": legal,
+        "timers": [],
+        "costs": [],
+        "pcount": [],
     }

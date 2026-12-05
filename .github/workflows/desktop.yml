@@ -1,6 +1,9 @@
 # 桌面程序「初星助手」（app/，mygo 原生 ui，纯 Go，不用 Bun）的安装包：Windows 安装程序在 Ubuntu 上交叉编译（mygo 不用 cgo，NSIS 用 apt 的 makensis），
 # macOS 通用版磁盘镜像在 macOS runner 上打（dmg 要 macOS）。安装包由这里的 CI 从源码构建，
-# 安装包目前没有代码签名；以后拿到证书也只签这里产出的文件（见 docs/code-signing-policy.md）。
+# Windows 安装包目前没有代码签名；以后拿到证书也只签这里产出的文件（见 docs/code-signing-policy.md）。
+# macOS 的 .app 用项目自己的自签名证书签（12-03 起，仓库密钥 MACOS_CODESIGN_P12_BASE64 / _PASSWORD，备份在 Bitwarden
+# 「hiro-gakumas-hero macos codesign p12 (base64)」「… p12 password」）：系统按「标识符 + 证书」认身份，
+# 辅助功能 / 自动化授权换版本后还在（ad-hoc 签名按二进制哈希认，每个版本都要重新授权）。它不是 Developer ID，首次打开照样要放行。
 # 推 desktop-v* 标签时把安装包和 SHA256SUMS.txt 传到同名 Release；手动触发只留 Actions 产物。
 # 应用内更新（mygo 签名自动更新，app/mygo.json 的 updates）：标签构建用仓库密钥 MYGO_UPDATER_PRIVATE_KEY 签名，
 # 多出 <slug>-<版本>-<平台>.tar.gz、update-<平台>.json（和以后的 .delta），跟安装包一起传到 Release；
@@ -55,6 +58,9 @@ jobs:
             out: build/darwin-universal/*.dmg
             name: darwin-universal
     runs-on: ${{ matrix.os }}
+    env:
+      # 自签名证书的 SHA-1 指纹（公开信息，codesign -dr 里显示为 certificate root）；换证书 = 所有用户重新授权一次
+      MACOS_CODESIGN_IDENTITY: 248AFEC6CE572AE7EDA2FE11F4B285AFA3A62BB8
     defaults:
       run:
         working-directory: app
@@ -88,6 +94,38 @@ jobs:
             echo "::error::标签是 $want，app/mygo.json 的 version 是 $have：先改 mygo.json 再打标签"
             exit 1
           fi
+      - name: macOS 签名证书（导入临时钥匙串）
+        # 标签构建必须有证书：退回 ad-hoc 会让所有用户的辅助功能 / 自动化授权失效。PR 构建有密钥就签（同仓库的 PR 才拿得到），没有就 ad-hoc
+        if: matrix.platform == 'darwin/universal'
+        env:
+          P12: ${{ secrets.MACOS_CODESIGN_P12_BASE64 }}
+          P12_PASS: ${{ secrets.MACOS_CODESIGN_P12_PASSWORD }}
+          IS_TAG: ${{ startsWith(github.ref, 'refs/tags/desktop-v') }}
+        run: |
+          if [ -z "$P12" ] || [ -z "$P12_PASS" ]; then
+            if [ "$IS_TAG" = "true" ]; then
+              echo "::error::缺仓库密钥 MACOS_CODESIGN_P12_BASE64 / MACOS_CODESIGN_P12_PASSWORD：标签构建不能退回 ad-hoc（备份在 Bitwarden）"
+              exit 1
+            fi
+            echo "::warning::没有 macOS 签名证书密钥，这次用 ad-hoc 签名"
+            exit 0
+          fi
+          kc="$RUNNER_TEMP/hiro-sign.keychain-db"
+          kp=$(openssl rand -hex 16)
+          security create-keychain -p "$kp" "$kc"
+          security set-keychain-settings -lut 21600 "$kc"
+          security unlock-keychain -p "$kp" "$kc"
+          printf '%s' "$P12" | base64 --decode > "$RUNNER_TEMP/sign.p12"
+          security import "$RUNNER_TEMP/sign.p12" -k "$kc" -P "$P12_PASS" -T /usr/bin/codesign >/dev/null
+          rm -f "$RUNNER_TEMP/sign.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$kp" "$kc" >/dev/null
+          # mygo 调 codesign 时按身份在钥匙串搜索列表里找，临时钥匙串要加进去
+          security list-keychains -d user -s "$kc" $(security list-keychains -d user | tr -d '"')
+          if ! security find-identity -p codesigning "$kc" | grep -q "$MACOS_CODESIGN_IDENTITY"; then
+            echo "::error::导入的证书指纹不是 $MACOS_CODESIGN_IDENTITY：密钥和工作流里的指纹对不上"
+            exit 1
+          fi
+          echo "MYGO_SIGN_ARGS=-sign $MACOS_CODESIGN_IDENTITY" >> "$GITHUB_ENV"
       - name: 构建
         # makensis 按 locale 读安装脚本：没设 UTF-8 时读不了中文名
         # 只有标签构建签名（PR / 手动触发不带私钥，只出安装包）；GH_TOKEN 给 mygo 找已发布的版本做增量更新包
@@ -96,7 +134,24 @@ jobs:
           LANG: en_US.UTF-8
           GH_TOKEN: ${{ github.token }}
           MYGO_UPDATER_PRIVATE_KEY: ${{ startsWith(github.ref, 'refs/tags/desktop-v') && secrets.MYGO_UPDATER_PRIVATE_KEY || '' }}
-        run: go tool mygo build -platform ${{ matrix.platform }}
+        # MYGO_SIGN_ARGS：macOS 有证书时是 -sign <指纹>（mygo 给 .app 和包里的 uv 签名、加 hardened runtime 和时间戳），否则为空 = ad-hoc
+        run: go tool mygo build -platform ${{ matrix.platform }} $MYGO_SIGN_ARGS
+      - name: macOS 核对签名身份
+        # 指定要求必须是「标识符 + 证书」，不能是 cdhash：否则用户换版本后授权又会失效
+        if: matrix.platform == 'darwin/universal' && env.MYGO_SIGN_ARGS != ''
+        run: |
+          app=$(ls -d build/darwin-universal/*.app | head -1)
+          codesign --verify --deep --strict "$app"
+          req=$(codesign -dr - "$app" 2>&1 | tail -1)
+          echo "$req"
+          want=$(printf '%s' "$MACOS_CODESIGN_IDENTITY" | tr 'A-F' 'a-f')
+          case "$req" in
+            *'identifier "top.matto.hiro-console"'*"certificate root = H\"$want\""*) ;;
+            *) echo "::error::签名身份不对：$req"; exit 1 ;;
+          esac
+      - name: 删掉临时钥匙串
+        if: always() && matrix.platform == 'darwin/universal'
+        run: security delete-keychain "$RUNNER_TEMP/hiro-sign.keychain-db" 2>/dev/null || true
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: desktop-${{ matrix.name }}

@@ -53,28 +53,28 @@ func (v *view) render(c *ui.Context, n Node, path string) {
 	key := fmt.Sprintf("%s/%s", path, n.ID)
 	switch n.Type {
 	case "column", "card":
-		col := ui.Column(c).Gap(8)
+		col := ui.Column(c).Gap(kit.S3)
 		if n.Type == "card" {
 			col = kit.Card(c)
 		}
 		col.Key(key).Children(func() { v.children(c, n, path) })
 	case "row":
-		ui.Row(c).Key(key).Gap(8).AlignItems(ui.Center).Wrap().Children(func() { v.children(c, n, path) })
+		ui.Row(c).Key(key).Gap(kit.S3).AlignItems(ui.Center).Wrap().Children(func() { v.children(c, n, path) })
 	case "heading":
-		ui.Text(c, n.Text).FontSize(15).FontWeight(650).TextColor(kit.Ink).Wrap()
+		ui.Text(c, n.Text).FontSize(kit.FLead).FontWeight(650).TextColor(kit.Ink).Wrap()
 	case "text":
 		col := kit.Ink
 		if n.Variant == "muted" {
 			col = kit.Ink3
 		}
-		ui.Text(c, n.Text).FontSize(kit.FSmall).TextColor(col).Wrap().Selectable()
+		ui.Text(c, n.Text).FontSize(kit.FSmall).TextColor(kit.InkOf(col)).Wrap().Selectable()
 	case "tag":
 		fg, bg := kit.Ink2, kit.Surface2
 		switch n.Variant {
 		case "brand":
 			fg, bg = kit.WarnInk, kit.BrandT
 		case "good":
-			fg, bg = kit.Good, ui.RGBA(46, 158, 91, 0.12)
+			fg, bg = kit.Good, kit.GoodT
 		case "bad":
 			fg, bg = kit.Bad, kit.BadT
 		}
@@ -90,7 +90,7 @@ func (v *view) render(c *ui.Context, n Node, path string) {
 			v.onEvent(n.ID, "", false)
 		}
 	case "list":
-		ui.Column(c).Key(key).Gap(4).Children(func() {
+		ui.Column(c).Key(key).Gap(kit.S1).Children(func() {
 			for _, it := range n.Items {
 				ui.Text(c, "· "+it).FontSize(kit.FSmall).TextColor(kit.Ink2).Wrap()
 			}
@@ -98,7 +98,7 @@ func (v *view) render(c *ui.Context, n Node, path string) {
 	case "table":
 		ui.Column(c).Key(key).Gap(0).Children(func() {
 			row := func(cells []string, head bool) {
-				ui.Row(c).Gap(10).Padding(5, 0).BorderColor(kit.Line).BorderWidth(0, 0, kit.Hair, 0).Children(func() {
+				ui.Row(c).Gap(kit.S3).Padding(kit.S1, 0).BorderColor(kit.Line).BorderWidth(0, 0, kit.Hair, 0).Children(func() {
 					for _, cell := range cells {
 						t := ui.Text(c, cell).FontSize(kit.FNote).Grow(1).Shrink(1).Wrap()
 						if head {

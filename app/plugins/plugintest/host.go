@@ -12,6 +12,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/matto49/hiro-gakumas-hero/app/hiroapi"
+	"github.com/matto49/hiro-gakumas-hero/app/kit"
 	"github.com/matto49/hiro-gakumas-hero/app/plugin"
 )
 
@@ -31,6 +32,8 @@ type Host struct {
 	Busy_    bool            // 助手正在回复
 	Pending_ bool            // 有确认卡在等 / 正在确认
 	OnGo     func()          // 每次 Go 之前调（测试里模拟「过了一会儿」状态变了）
+	Hold     bool            // Go 的活先排着不跑（测「进行中」的样子），Release 再跑
+	held     []func() func()
 	HomeDir  string
 	At       time.Time
 }
@@ -72,8 +75,24 @@ func (h *Host) Go(work func() func()) {
 	if h.OnGo != nil {
 		h.OnGo()
 	}
+	if h.Hold {
+		h.held = append(h.held, work)
+		return
+	}
 	if apply := work(); apply != nil {
 		apply()
+	}
+}
+
+// Release 跑完 Hold 时排着的活（按顺序），并取消 Hold。
+func (h *Host) Release() {
+	h.Hold = false
+	held := h.held
+	h.held = nil
+	for _, work := range held {
+		if apply := work(); apply != nil {
+			apply()
+		}
 	}
 }
 func (h *Host) Ask(text string)                    { h.Asked = append(h.Asked, text) }
@@ -109,7 +128,19 @@ var _ plugin.Host = (*Host)(nil)
 // Panel 把插件面板包成和宿主里一样的竖排容器（测试用）。
 func PanelView(f func(c *ui.Context)) func(c *ui.Context) {
 	return func(c *ui.Context) {
-		ui.Column(c).Fill().Padding(14, 16).Gap(12).Children(func() { f(c) })
+		ui.Column(c).Fill().Padding(kit.S4, kit.S5).Gap(kit.S4).Children(func() { f(c) })
+	}
+}
+
+// PageView 像页面外框那样画一个插件的一页：Panel 在上，ActionBar（有的话）钉在下面。
+func PageView(p *plugin.Plugin, h plugin.Host, route string) func(c *ui.Context) {
+	return func(c *ui.Context) {
+		ui.Column(c).Fill().Children(func() {
+			ui.Scroll(c).Grow(1).Padding(kit.S4, kit.S5).Gap(kit.S4).Children(func() { p.Panel(c, h, route) })
+			if p.ActionBar != nil {
+				ui.Column(c).Shrink(0).Padding(kit.S3, kit.S5).Children(func() { p.ActionBar(c, h, route) })
+			}
+		})
 	}
 }
 

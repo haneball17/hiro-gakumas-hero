@@ -1,6 +1,8 @@
 """DMM 版（Windows）设备：自己调 Win32（不依赖 MaaFramework / KAA）。截图 PrintWindow（缺省，同 KAA）或 GDI，
 点击 / 滑动用「挪窗口让目标点落在光标下 + PostMessage」（同 KAA 的 SendMessageImpl）。系统调用由假的 Win32 接口代替。"""
 
+import time
+
 from hiro.devices.base import DeviceGone, DeviceUnavailable
 from hiro.devices.dmm_win32 import WM_ACTIVATE, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, DmmWin32Device
 
@@ -106,9 +108,21 @@ def test_capture_method_from_env(monkeypatch):
     api = FakeWin32()
     device(api).connect()
     assert set(api.captures) == {"gdi"}
-    monkeypatch.setenv("HIRO_DMM_CAPTURE", "dxgi")
     with pytest.raises(ValueError, match="HIRO_DMM_CAPTURE"):
-        DmmWin32Device(api=FakeWin32())
+        DmmWin32Device(api=FakeWin32(), capture="dxgi")  # 代码里直接传错：照旧报错
+
+
+def test_unknown_capture_env_falls_back_to_printwindow(monkeypatch, caplog):
+    """N206（12-03 Windows）：应用内更新换掉了代码（没有 wgc），环境变量 HIRO_DMM_CAPTURE=wgc 还在，
+    每个任务一启动就「HIRO_DMM_CAPTURE='wgc' 不认识」失败。环境变量里不认识的值：记警告、按 printwindow 照常截图。"""
+    monkeypatch.setenv("HIRO_DMM_CAPTURE", "wgc")
+    api = FakeWin32()
+    with caplog.at_level("WARNING"):
+        dev = DmmWin32Device(api=api)
+    assert dev.capture == "printwindow"
+    assert any("HIRO_DMM_CAPTURE" in r.getMessage() and "printwindow" in r.getMessage() for r in caplog.records)
+    dev.connect()
+    assert set(api.captures) == {"printwindow"}
 
 
 def test_connect_refuses_missing_window_and_black_frames():
@@ -184,3 +198,358 @@ def test_look_only_does_not_restore_minimized_window():
     task = device(Minimized())  # 任务照旧还原
     task.connect()
     assert task.api().restored
+
+
+class HungWin32(FakeWin32):
+    """游戏窗口「応答なし」：前 hung 次查询都说无响应（IsHungAppWindow）。"""
+
+    def __init__(self, hung):
+        super().__init__()
+        self.hung = hung
+        self.hung_checks = 0
+
+    def is_hung(self, hwnd):
+        self.hung_checks += 1
+        if self.hung:
+            self.hung -= 1
+            return True
+        return False
+
+
+def test_hung_window_waits_then_continues(caplog):
+    """N181（12-03 Windows 扫回忆）：游戏窗口无响应时 PrintWindow / SetWindowPos 会一直等它，任务无声卡死 24 分钟。
+    现在先查窗口响不响应：无响应就记一条警告、等它恢复，恢复了照常截图 / 点击。"""
+    api = HungWin32(hung=0)
+    dev = device(api)
+    dev.connect()
+    api.hung, api.captures = 3, []
+    with caplog.at_level("WARNING"):
+        assert dev.screenshot().shape == (1280, 720, 3)
+    assert "无响应" in caplog.text and api.captures == ["printwindow"]
+    api.hung, api.posted = 2, []
+    dev.tap(360, 640)
+    assert [m for m, _, _ in api.posted] == [WM_ACTIVATE, WM_LBUTTONDOWN, WM_LBUTTONUP]
+
+
+def test_hung_window_too_long_raises_clear_error_without_touching_it():
+    """一直无响应：到时限报「游戏窗口 N 秒无响应」，不去截图 / 挪窗口（这两个调用会跟着卡死），也不重试第二轮。"""
+    from hiro.devices import dmm_win32
+
+    api = HungWin32(hung=0)
+    dev = device(api)
+    dev.connect()
+    api.hung, api.captures, api.posted = 10**6, [], []
+    win = list(api.win)
+    with pytest.raises(DeviceUnavailable, match=r"游戏窗口 \d+ 秒无响应"):
+        dev.screenshot()
+    assert api.captures == []
+    checks = api.hung_checks
+    with pytest.raises(DeviceUnavailable, match=r"游戏窗口 \d+ 秒无响应"):
+        dev.tap(360, 640)
+    assert api.posted == [] and api.win == win
+    assert api.hung_checks - checks <= dmm_win32.HUNG_WAIT_S / dmm_win32.HUNG_POLL_S + 1  # 只等一轮
+
+
+def test_look_only_minimized_and_hung_reports_minimized_without_waiting():
+    """只看画面、窗口最小化又无响应：直接报最小化，不先白等 HUNG_WAIT_S 秒。"""
+
+    class MinimizedHung(HungWin32):
+        def is_minimized(self, hwnd):
+            return True
+
+    api = MinimizedHung(hung=10**6)
+    slept = []
+    dev = DmmWin32Device(api=api, sleep=slept.append)
+    dev.restore_minimized = False
+    with pytest.raises(DeviceUnavailable, match="最小化"):
+        dev.connect()
+    assert api.hung_checks == 0 and slept == []
+
+
+def test_release_foreground_does_not_attach_thread_input():
+    """N185 复审：交焦点只调一次 SetForegroundWindow(任务栏)；不挂到游戏输入线程重试（游戏卡住时 AttachThreadInput 会跟着卡死）。"""
+    from hiro.devices.dmm_win32 import Win32
+
+    calls = []
+
+    class User32:
+        fg = 7
+
+        def FindWindowW(self, cls, name):  # noqa: N802
+            return 99
+
+        def SetForegroundWindow(self, h):  # noqa: N802
+            calls.append(("SetForegroundWindow", h))
+            return 0  # 被系统拒绝
+
+        def GetForegroundWindow(self):  # noqa: N802
+            return self.fg
+
+        def __getattr__(self, name):
+            calls.append((name,))
+            return lambda *a: 1
+
+    w = Win32.__new__(Win32)
+    w.user32 = User32()
+    assert w.release_foreground(7) is False
+    assert calls == [("SetForegroundWindow", 99)]
+    w.user32.fg = 99
+    assert w.release_foreground(7) is True
+
+
+def test_fake_without_is_hung_is_not_checked():
+    """老的测试替身 / 没有 IsHungAppWindow 的接口：不查，照旧。"""
+    api = FakeWin32()
+    assert not hasattr(api, "is_hung")
+    device(api).connect()
+
+
+class ForegroundWin32(FakeWin32):
+    """游戏是前台活动窗口；release_foreground 能否把焦点交出去由 can_release 决定。"""
+
+    def __init__(self, can_release=True):
+        super().__init__()
+        self.foreground = True
+        self.can_release = can_release
+        self.releases = 0
+
+    def is_foreground(self, hwnd):
+        return self.foreground
+
+    def release_foreground(self, hwnd):
+        self.releases += 1
+        if self.can_release:
+            self.foreground = False
+        return not self.foreground
+
+
+def test_foreground_game_hands_focus_away_before_tapping():
+    """N185（12-03 Windows）：游戏是前台活动窗口时 PostMessage 点击 / 滑动被当成长按（进回忆 / 支援卡详情页，写编成失败）。
+    发输入前先把焦点交出去，交出去了照常点。"""
+    api = ForegroundWin32()
+    dev = device(api)
+    dev.connect()
+    api.posted = []
+    dev.tap(360, 640)
+    assert api.releases == 1 and not api.foreground
+    assert [m for m, _, _ in api.posted] == [WM_ACTIVATE, WM_LBUTTONDOWN, WM_LBUTTONUP]
+
+
+def test_foreground_game_that_cannot_be_released_warns_once(caplog):
+    """交不出去（系统不让后台进程改前台窗口）：照点，但记警告说清楚原因；连续点不重复刷屏。"""
+    api = ForegroundWin32(can_release=False)
+    dev = device(api)
+    dev.connect()
+    with caplog.at_level("WARNING"):
+        dev.tap(360, 640)
+        dev.swipe(100, 900, 100, 300, duration=0.05)
+        dev.tap(360, 640)
+    warns = [r for r in caplog.records if "前台活动窗口" in r.getMessage()]
+    assert len(warns) == 1 and "长按" in warns[0].getMessage()
+    assert api.releases == 3  # 每次输入前都试一次
+
+
+def test_background_game_is_not_touched():
+    api = ForegroundWin32()
+    api.foreground = False
+    dev = device(api)
+    dev.connect()
+    dev.tap(360, 640)
+    assert api.releases == 0
+
+
+class CoveredWin32(FakeWin32):
+    """游戏被初星助手窗口盖住；raise_no_activate 能否把游戏提到助手上面由 can_raise 决定。"""
+
+    def __init__(self, can_raise=True):
+        super().__init__()
+        self.covered = True
+        self.can_raise = can_raise
+        self.raises = 0
+
+    def covering_helper(self, hwnd):
+        return 777 if self.covered else None
+
+    def raise_no_activate(self, hwnd):
+        self.raises += 1
+        if self.can_raise:
+            self.covered = False
+
+
+def test_game_covered_by_helper_is_raised_without_activation():
+    """N189（12-03 Windows）：最大化的初星助手盖住游戏时游戏偶发「応答なし」（N181），把游戏切成前台又会让点击变长按（N185），
+    任务进程还交不出前台。点之前若助手盖着游戏，把游戏在 Z 序上提到助手上面（不激活、不挪光标、不改助手大小）。"""
+    api = CoveredWin32()
+    dev = device(api)
+    dev.connect()
+    api.posted = []
+    dev.tap(360, 640)
+    assert api.raises == 1 and not api.covered
+    assert [m for m, _, _ in api.posted] == [WM_ACTIVATE, WM_LBUTTONDOWN, WM_LBUTTONUP]
+    dev.tap(360, 640)
+    assert api.raises == 1  # 不再被盖住：不重复提
+
+
+def test_helper_still_covering_warns_once_and_taps(caplog):
+    api = CoveredWin32(can_raise=False)
+    dev = device(api)
+    dev.connect()
+    with caplog.at_level("WARNING"):
+        dev.tap(360, 640)
+        dev.tap(360, 640)
+    warns = [r for r in caplog.records if "盖住了游戏" in r.getMessage()]
+    assert len(warns) == 1 and "缩小" in warns[0].getMessage()
+    assert api.posted[-1][0] == WM_LBUTTONUP  # 照常点
+
+
+def test_fake_without_cover_api_is_not_checked():
+    api = FakeWin32()
+    assert not hasattr(api, "covering_helper")
+    device(api).connect()
+
+
+def test_only_our_own_stranded_topmost_is_demoted():
+    """只补自己留下的置顶：我们提过 Z 序、取消没做成时下一次补上；用户自己设的置顶（我们没提过）不动（CodeRabbit #336）。"""
+    api = CoveredWin32()
+    api.topmost, api.demotes, api.demote_works = False, 0, False
+
+    def raise_no_activate(hwnd):
+        api.raises += 1
+        api.covered = False
+        api.topmost = not api.demote_works  # 取消置顶没做成：留着置顶
+
+    def demote(hwnd):
+        api.demotes += 1
+        api.topmost = False
+
+    api.raise_no_activate, api.is_topmost, api.demote = raise_no_activate, (lambda h: api.topmost), demote
+    dev = device(api)
+    dev.connect()
+    dev.tap(360, 640)  # 提了 Z 序，置顶没取消掉
+    assert api.raises == 1 and api.topmost
+    dev.tap(360, 640)  # 下一次先补上
+    assert api.demotes == 1 and not api.topmost
+
+    user = CoveredWin32()
+    user.covered, user.topmost = False, True  # 用户自己设的置顶，我们没提过
+    user.is_topmost, user.demote = (lambda h: user.topmost), (lambda h: setattr(user, "topmost", False))
+    d2 = device(user)
+    d2.connect()
+    d2.tap(360, 640)
+    assert user.topmost  # 不动
+
+
+def test_realigns_after_raise():
+    """提 Z 序时等了一下：按下前重新对齐一次（光标可能动了），点击照常落在目标上。"""
+    api = CoveredWin32()
+    moves = []
+    orig = api.move_window
+    api.move_window = lambda h, x, y, w, hh: (moves.append((x, y)), orig(h, x, y, w, hh))
+    dev = device(api)
+    dev.connect()
+    dev.tap(360, 640)
+    assert len(moves) >= 2  # 对齐两次
+
+
+def test_already_topmost_game_covered_is_warned_not_raised(caplog):
+    """游戏本来就置顶（用户或 PowerToys 设的）又被盖住：不走 TOPMOST→NOTOPMOST（末尾的 NOTOPMOST 会去掉用户的置顶），只警告，置顶原样保留。"""
+    api = CoveredWin32()
+    api.topmost, api.demotes = True, 0
+    api.is_topmost = lambda h: api.topmost
+    api.demote = lambda h: (setattr(api, "demotes", api.demotes + 1), setattr(api, "topmost", False))
+    dev = device(api)
+    dev.connect()
+    with caplog.at_level("WARNING"):
+        dev.tap(360, 640)
+        dev.tap(360, 640)
+    assert api.raises == 0 and api.demotes == 0 and api.topmost
+    assert not dev._promoted
+    warns = [r for r in caplog.records if "盖住了游戏" in r.getMessage()]
+    assert len(warns) == 1
+    assert api.posted[-1][0] == WM_LBUTTONUP  # 照常点
+
+
+def test_failed_raise_cools_down_instead_of_retrying_every_click(monkeypatch):
+    """提不上去后冷却：COVER_WARN_EVERY_S 内不再重试提 Z 序（不再多等 0.05s、不再对齐），过了冷却再试一次。"""
+    from hiro.devices import dmm_win32
+
+    now = [1000.0]
+    monkeypatch.setattr(dmm_win32.time, "monotonic", lambda: now[0])
+    api = CoveredWin32(can_raise=False)
+    dev = device(api)
+    dev.connect()
+    dev.tap(360, 640)
+    dev.tap(360, 640)
+    assert api.raises == 1
+    now[0] += dmm_win32.COVER_WARN_EVERY_S + 1
+    dev.tap(360, 640)
+    assert api.raises == 2
+
+
+class BlockingWin32(FakeWin32):
+    """capture 卡在游戏窗口线程上（PrintWindow 发 WM_PRINT 等不到回应），直到 release 被 set。"""
+
+    def __init__(self):
+        super().__init__()
+        import threading
+
+        self.block = False
+        self.release = threading.Event()
+        self.started = threading.Event()  # 卡住的那次截图已经开始（测试据此放行，不靠固定延时，CodeRabbit #337）
+
+    def capture(self, hwnd, method):
+        self.captures.append(method)
+        if self.block:
+            self.started.set()
+            self.release.wait(5)
+        return self.image
+
+
+def _fast(monkeypatch):
+    from hiro.devices import dmm_win32
+
+    monkeypatch.setattr(dmm_win32, "CAPTURE_TIMEOUT_S", 0.05)
+    monkeypatch.setattr(dmm_win32, "HUNG_WAIT_S", 0.3)
+    monkeypatch.setattr(dmm_win32, "HUNG_POLL_S", 0.05)
+
+
+def test_capture_stuck_then_recovers(monkeypatch, caplog):
+    """N190（12-03 Windows 第 20 张）：游戏窗口在一次 PrintWindow 进行中变「応答なし」，调用前的 IsHungAppWindow 检查（N181）兜不住，
+    任务无声卡住。截图放到守护线程里、join 超时就按无响应等；卡住的那次返回后重截一张新的照常继续。"""
+    import threading
+
+    _fast(monkeypatch)
+    api = BlockingWin32()
+    dev = device(api)
+    dev.connect()
+    api.block, api.captures = True, []
+
+    def release_after_timeout():  # 截图真的开始、并且等过了截图超时之后才放行
+        api.started.wait(5)
+        time.sleep(dmm_win32.CAPTURE_TIMEOUT_S * 2)
+        api.release.set()
+
+    from hiro.devices import dmm_win32
+
+    threading.Thread(target=release_after_timeout, daemon=True).start()
+    with caplog.at_level("WARNING"):
+        assert dev.screenshot().shape == (1280, 720, 3)
+    assert "截图" in caplog.text and "无响应" in caplog.text
+    assert len(api.captures) >= 2  # 卡住的那次 + 恢复后重截
+
+
+def test_capture_stuck_forever_raises_and_does_not_pile_up_threads(monkeypatch):
+    _fast(monkeypatch)
+    api = BlockingWin32()
+    dev = device(api)
+    dev.connect()
+    api.block, api.captures = True, []
+    try:
+        with pytest.raises(DeviceUnavailable, match=r"游戏窗口 \d+ 秒无响应"):
+            dev.screenshot()
+        assert len(api.captures) == 1
+        with pytest.raises(DeviceUnavailable, match=r"游戏窗口 \d+ 秒无响应"):
+            dev.screenshot()  # 上一次还卡着：先等它，不再开新的截图线程
+        assert len(api.captures) == 1
+    finally:
+        api.release.set()

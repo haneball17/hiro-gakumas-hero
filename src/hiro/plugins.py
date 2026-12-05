@@ -174,10 +174,25 @@ KINDS: dict[str, tuple[type, str | None, str | None]] = {
         ExamAdvisor,
         "HIRO_EXAM_ADVISOR",
         "hiro.search.advisor:SearchAdvisor",
-    ),  # 任务 ②：搜索不了退回 bench 中转层
+    ),  # 任务 ②：搜索不了退回 bench 中转层。HIRO_GAKUMAS_ENGINE=1（设置页「使用独立考试引擎」）时缺省换成 gakumas_engine，见 default_spec
     "observation_source": (ObservationSource, None, None),
     "produce_advisor": (ProduceAdvisor, None, None),
 }
+GAKUMAS_ENGINE_SPEC = "hiro.search.gakumas_engine:GakumasEngineAdvisor"
+
+
+def default_spec(kind: str) -> str | None:
+    """这一种的缺省实现。考试出牌默认是 SearchAdvisor；只有 HIRO_GAKUMAS_ENGINE=1（可选、默认关，12-03 用户定）才换成独立考试引擎插件。"""
+    if kind == "exam_advisor" and os.environ.get("HIRO_GAKUMAS_ENGINE", "").strip().lower() in (
+        "1",
+        "true",
+        "on",
+        "yes",
+    ):
+        return GAKUMAS_ENGINE_SPEC
+    return KINDS[kind][2]
+
+
 BY_ID = frozenset(k for k, (_p, env, _d) in KINDS.items() if env is None)  # 只能按 id 取用的种类
 BUILTIN = "builtin"  # 内置实现的 id，保留不给插件用
 GROUP = "hiro_gakumas.plugins"
@@ -344,7 +359,7 @@ def source(kind: str) -> str:
             return "entry_point"
     except Exception:  # noqa: BLE001 入口点损坏时按默认处理，get() 会再报
         pass
-    return f"default:{KINDS[kind][2]}"
+    return f"default:{default_spec(kind)}"
 
 
 def get(kind: str) -> Any:
@@ -353,7 +368,8 @@ def get(kind: str) -> Any:
         return None  # 这两种按 id 取用（get_by_id），没有「当前的那一个」
     if kind in _cache:
         return _cache[kind]
-    proto, env, default = KINDS[kind]
+    proto, env, _ = KINDS[kind]
+    default = default_spec(kind)
     factory = _registered.get(kind)
     if factory is None and env and os.environ.get(env):
         factory = _load(os.environ[env])

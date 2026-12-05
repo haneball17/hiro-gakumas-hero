@@ -255,3 +255,15 @@ def test_login_bonus_gakumas_wed():
     点底部空白 (360,1180)（正中央是道具框，点它不翻页）。"""
     q = _q("quick/login-bonus-gakumas-wed.png")
     assert (q["page"], q["fields"].get("kind"), q["tap"]) == ("TRANSITION", "login_bonus", (360, 1180))
+
+
+@pytest.mark.parametrize(
+    "rel", ["quick/brief-hint-lightbg-win-20261203-a.jpg", "quick/brief-hint-lightbg-win-20261203-b.jpg"]
+)
+def test_briefing_hint_on_light_background(rel):
+    """N177（12-03 Windows H.I.F 选拔①）：「タップして次へ」压在浅色衣服上，灰度模板只有 0.47（线 0.85），一直判成 exam_bonus
+    不点，12 秒后交 LLM 兜底（三场选拔各一次）。模板没认出时读一下提示那一条的字，认出就照常读说明页、点提示。"""
+    q = _q(rel)
+    assert q["page"] == "HIF_EXAM_BRIEFING" and q["tap"] is not None
+    x, y = q["tap"]
+    assert 280 <= x <= 440 and 1170 <= y <= 1230

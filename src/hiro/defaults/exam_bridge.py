@@ -88,7 +88,9 @@ class ObservationExamStateSource:
                 continue
             lab = plugins.label(src)
             point = f"source.{sid}"
-            if (why := ensure_started(sid, src, lab, {"page": PAGE, "exam": True})) is not None:
+            if (
+                why := ensure_started(sid, src, lab, {"page": PAGE, "exam": True, "options": cfg.options_for(sid)})
+            ) is not None:
                 if why:
                     RECORD.error(point, lab, why)
                     self.notes.append(why)

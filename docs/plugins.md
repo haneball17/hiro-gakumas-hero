@@ -32,7 +32,7 @@ class MyAdvisor:
     def end(self, result): ...  # 进程结束时调，result 见下
 ```
 
-- `begin(context)` 拿到：`mode`（培育 id）、`family`（hif / hajime / nia）、`difficulty`（regular / pro / master / legend，H.I.F 是 selection / finals）、`idol`、`profile`、`main_attr`、`formation_plan`（开局编成方案的副本，没用方案时 `None`）、`guides`（偶像卡攻略包概况：`enabled`、`dir`、`packs`（模式 → 包名）、`pack`（这一局模式的包名）；条目本身用 `hiro.brain.guides.entries(模式)` / `lookup()` 取）、`trace_dir`。认不出的培育 id，`family` / `difficulty` 是 `None`。
+- `begin(context)` 拿到：`mode`（培育 id）、`family`（hif / hajime / nia）、`difficulty`（regular / pro / master / legend，H.I.F 是 selection / finals）、`idol`、`profile`、`main_attr`、`formation_plan`（开局编成方案的副本，没用方案时 `None`）、`guides`（偶像卡攻略包概况：`enabled`、`dir`、`packs`（模式 → 包名）、`pack`（这一局模式的包名）；条目本身用 `hiro.brain.guides.entries(模式)` / `lookup()` 取）、`trace_dir`、`options`（`strategy.json` 里按「全局 → 模式 → 角色 → 精确偶像卡」合并后的该插件参数字典副本，没配时为 `{}`）。认不出的培育 id，`family` / `difficulty` 是 `None`。
 - `begin` 抛异常：记一次错，这个插件之后的页面都交回内置，不再调它的 `decide` / `end`。
 - `end(result)` 的 `result` 是本进程这一段攒下的结果：`trace_dir`、`final_page`（最后停在哪一页）、`results`（每次看到的结算页读数，按先后排，画面读到的和数据来源插件补读 / 覆盖的字段并在同一条里，和游戏状态里采用的一致：每个键是最后采用的值；`page` 是 `HIF_EXAM_RESULT` / `HIF_FINALS_RANKING`，其余是读到的字段，如 `exam_no`、`score`、`rank`、`passed`；整张排行榜 `entries` 不放）、`last_result`（`results` 的最后一条，没有为 `None`）。续跑的上一段不在里面，要的话去那一段的 trace。
 
@@ -98,14 +98,37 @@ class Hook:
   "exam": "gnrpa_pro",
   "exam.tower": "builtin",
   "produce": {"ACTION_SELECT": "uinet_produce", "SELECT_CARD": "uinet_produce"},
+  "produce.hif": {"SELECT_CARD": "hif_card_picker", "CONSULT": "builtin"},
+  "options": {
+    "gnrpa_pro": {"budget_ms": 1200},
+    "hif_card_picker": {"style": "aggressive", "ban_cards": ["p_card-00-men-0_012"]}
+  },
+  "options.hif": {
+    "gnrpa_pro": {"budget_ms": 1800}
+  },
+  "idols": {
+    "shro": {
+      "produce.hif": {"SELECT_CARD": "hiro_picker"},
+      "options": {"hiro_picker": {"prefer_review": true}}
+    },
+    "i_card-shro-3-007": {
+      "exam.hif": "gakumas_engine",
+      "options": {"gakumas_engine": {"budget_ms": 2000}}
+    }
+  },
   "timeouts": {"uinet_produce": 30}
 }
 ```
 
-- 没写的决策点、写 `builtin` 的、配了但没装 / 不能用的，都用内置逻辑，开局照常；配置问题在开局时写进任务事件。`exam.<模式>: "builtin"` 能盖掉全局的 `exam`。
+- **按模式与按偶像分流**：
+  - `exam.<模式>`、`produce.<模式>`、`options.<模式>` 按模式覆盖（`hif` / `hajime` / `nia` / `tower`）。
+  - `idols.<偶像>` 按偶像覆盖，既支持精确偶像卡 id（如 `i_card-shro-3-007`，写皮肤 id `i_card-skin-…` 也会自动规范化），也支持角色短码（如 `shro`、`fktn`）。
+  - 查找优先级由细到粗：**精确偶像卡 + 模式 > 精确偶像卡 > 角色短码 + 模式 > 角色短码 > 全局 + 模式 > 全局**；任意一层写 `"builtin"` 都能盖掉外层并退回内置逻辑。
+- **插件参数透传（`options`）**：按「全局 → 模式 → 角色 → 精确偶像卡」由粗到细逐层合并，以 `context["options"]` 传进育成插件 `begin(context)`、考试插件 `on_round_start(round_no, context)` 和数据来源 `start(context)`（均为副本，没配时 `{}`）。例如内置外部插件 `gakumas_engine` 支持通过 `options.gakumas_engine` 覆盖 `budget_ms` / `threads` / `mode`。
+- 没写的决策点、写 `builtin` 的、配了但没装 / 不能用的，都用内置逻辑，开局照常；配置问题在开局时写进任务事件。
 - 出招插件出错、返回的动作不在合法动作里时，这一步交给原来的出招，计入出错。`on_round_start` 抛异常时，这一场剩下的步骤都交给原来的出招，下一场开局再试。
 - 「定几步」按动作真的在游戏里生效来计：决策帧过时没点、画面对不上、牌没打出去、点了画面没变的步骤作废，不算插件定的；只是补点了停在选中态的 SELECT、或再点超限被取消选中（本回合禁用）的也不算。
-- 单局覆盖：`hiro run start hif … --plugins produce.ACTION_SELECT=uinet_produce,exam=gnrpa_pro --sources gkms_hook`。
+- 单局覆盖：`hiro run start hif … --plugins produce.ACTION_SELECT=uinet_produce,produce.hif.SELECT_CARD=hif_card_picker,exam.hif=gakumas_engine,options.gakumas_engine.budget_ms=1500,idols.shro.exam=gnrpa_pro --sources gkms_hook`。
 - 育成决策点就是 `ProduceDeciders.decide` 分派表里的页面名，清单在 `hiro.strategy.PRODUCE_PAGES`。
 
 ## 4. 看效果

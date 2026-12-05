@@ -15,8 +15,6 @@
 
 from __future__ import annotations
 
-import os
-
 from hiro.brain import support_select as ss
 
 NEED_MAIN = 2  # 主属性 SP 卡至少几张（用户：一般主 2 副 1）
@@ -28,36 +26,11 @@ MISSING_TOP = 12  # 缺的卡最多看推荐率前几张
 def ranking_shares(fam: str | None, difficulty: str | None, idol_card: str) -> tuple[dict[str, float], str]:
     """攻略包里这张偶像卡在这个模式的支援卡排行榜统计 → ({卡 id: 推荐率}, 来源说明)。
     这是排行榜数据，出编成方案时直接用：不看 HIRO_HIF_GUIDES / HIRO_GUIDES_HIRO（那两个开关管的是培育里按攻略做决定）。
-    这张卡没有统计时用同流派偶像卡的平均；都没有、或 HIRO_PLAN_GUIDES=0 返回 ({}, "")。"""
-    if not fam or os.environ.get("HIRO_PLAN_GUIDES", "1") == "0":
-        return {}, ""
+    这张卡没有统计时用同流派偶像卡的平均；都没有、或 HIRO_PLAN_GUIDES=0 返回 ({}, "")。见 guides.ranking_stats。"""
     from hiro.brain import guides
 
-    if not guides.enabled():
-        return {}, ""
-    try:
-        pool = list(guides.entries(fam))
-    except Exception:  # noqa: BLE001  攻略包没下好：退回估值选法
-        return {}, ""
-    hits = [
-        h
-        for h in guides.select(pool, mode=fam, difficulty=difficulty, idol_card=idol_card, decision="formation.support")
-        if h.entry.raw.get("kind") == "stat"
-    ]
-    source = "排行榜前 100（这张偶像卡）"
-    if not hits:
-        agg = guides.style_average(
-            pool, mode=fam, difficulty=difficulty, idol_card=idol_card, decision="formation.support"
-        )
-        if agg is None:
-            return {}, ""
-        hits, source = [guides.Hit(agg)], "排行榜前 100（同流派偶像卡的平均）"
-    out: dict[str, float] = {}
-    for it in guides.merge(hits):
-        share = (it.fields.get("stat") or {}).get("share")
-        if it.side == "prefer" and share:
-            out[it.id] = round(float(share), 4)
-    return out, source
+    stats, source = guides.ranking_stats(fam, difficulty, idol_card, "formation.support")
+    return {cid: st["share"] for cid, st in stats.items()}, source
 
 
 def sp_attrs(slot: ss.Slot) -> set[str]:

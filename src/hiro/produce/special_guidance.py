@@ -236,6 +236,9 @@ def _name_in(boxes, name: str, region) -> bool:
 
 LEAVE_RETAP_S = 1.5  # 点了「終了」这么久还在定制页、按钮还在：重新找位置再点（最多 LEAVE_RETAPS 次）
 LEAVE_RETAPS = 3
+LEAVE_FIND_S = (
+    5.0  # 找不到「終了」时等它滑进来的上限（N178，12-03 Windows：刚进选卡页底部两个键还没出来，读一次就判失败停机）
+)
 
 
 def _leave(r: Run) -> bool:
@@ -254,6 +257,14 @@ def _leave(r: Run) -> bool:
         img = r.shoot()
         boxes = r.ocr(img)
     end = ft(boxes, ("終了",), region=(560, 940, 720, 1120))
+    deadline = r.clock() + LEAVE_FIND_S
+    while end is None and r.clock() < deadline:  # 按钮还在滑进来：等一会儿再读
+        r.sleep(0.5)
+        img = r.shoot()
+        boxes = r.ocr(img)
+        if not on_page(boxes):
+            return True
+        end = ft(boxes, ("終了",), region=(560, 940, 720, 1120))
     if end is None:
         r.snap(img, "leave-no-button")
         return False
@@ -306,6 +317,37 @@ def leave(
     return r.result(
         ok, None if ok else "没能离开特別指導（没找到「終了」或点了没反应）", page_after=None if ok else PAGE
     )
+
+
+CONFIRM_TAPS = 2  # 「実行する」最多点几次（第一下没落上、框还在就再点）
+CONFIRM_GONE_S = 3.0  # 点完等确认框消失 / 出提示的时间，过了框还在（按钮也还读得到）才再点
+
+
+def _exec_confirm(r: Run, level: int) -> bool:
+    """「カスタマイズ実行確認」：等框停稳（标题 + 底部右侧「実行する」都读到）再点「実行する」；点完框还在就再点（最多 CONFIRM_TAPS 次）。
+    N186（12-03 Windows）：框还在滑入时就读到标题，按钮还没进底部区域，原来用兜底坐标点在框体上，框停稳后没人点 → 180s 停机。
+    一直只读到标题（按钮 OCR 漏读）时沿用兜底坐标。没出现确认框返回 False（不点）。"""
+
+    def settled(b, im):
+        return find_text(b, ("実行確認",)) is not None and find_text(b, ("実行する",), region=BOTTOM_RIGHT) is not None
+
+    ok, img, b = _wait(r, settled)
+    r.snap(img, f"exec-confirm-{level}")
+    if not ok and find_text(b, ("実行確認",)) is None:
+        return False
+    for n in range(CONFIRM_TAPS):
+        btn = find_text(b, ("実行する",), region=BOTTOM_RIGHT)
+        if n and btn is None:
+            # 补点只在「実行する」按钮还读得到时做：只剩标题时可能是第一下已被接受、框正在关，再点有定制两次的风险（CodeRabbit #335）
+            logger.warning("特別指導：确认框还在但读不到「実行する」，不补点，交给后面的步骤判断")
+            break
+        r.tap(btn or EXEC_CONFIRM_TAP)
+        gone, img, b = _wait(r, lambda b, im: find_text(b, ("実行確認",)) is None or has_toast(b), CONFIRM_GONE_S)
+        if gone:
+            return True
+        r.snap(img, f"exec-confirm-still-{level}-{n}")
+        logger.warning("特別指導：点「実行する」后 %.0fs 确认框还在（第 %d 下）", CONFIRM_GONE_S, n + 1)
+    return True  # 后面等提示 / 回菜单的步骤会再判成没做成
 
 
 def customize(
@@ -378,11 +420,8 @@ def customize(
         if not ok:
             break
         r.tap(EXEC_TAP)
-        ok, img, b = _wait(r, lambda b, im: find_text(b, ("実行確認",)) is not None)
-        r.snap(img, f"exec-confirm-{level}")
-        if not ok:
+        if not _exec_confirm(r, level):
             break
-        r.tap(find_text(b, ("実行する",), region=BOTTOM_RIGHT) or EXEC_CONFIRM_TAP)
         # 先等提示真的出现（q12：确认框关掉后有一段菜单帧，提示还没出来就判「回到菜单」，之后的「一覧に戻る」被吞）
         ok, img, _ = _wait(r, lambda b, im: has_toast(b), DONE_TIMEOUT)
         r.snap(img, f"after-{level}")

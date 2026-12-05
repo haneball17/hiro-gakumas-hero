@@ -35,12 +35,13 @@ PY="$ROOT/$(venv_py)"
 EXTRAS="${HIRO_SETUP_EXTRAS:-dev,play}"
 step "2/6 安装本仓库（.[$EXTRAS]）"
 uv pip install --python "$PY" -e ".[$EXTRAS]"
-# RapidOCR 后端的识别模型：从本仓库 GitHub Release 下载、校验 SHA256（Mac 缺省用 Vision，下载失败不挡安装）
-"$PY" tools/assets/rapid_models.py || echo "  ⚠ RapidOCR 模型没下好（网络？）：要用 HIRO_OCR=rapidocr 时再跑 python tools/assets/rapid_models.py"
+# 文字识别：macOS 优先装 SIMD OCR（PP-OCRv6 small，约 26 MB + .NET 10 Runtime），成功时不再下载 RapidOCR（省 ~33 MB）；
+# SIMD 装不上时自动按需补装 RapidOCR 备用（同时 Mac 也有 Apple Vision）。Linux 直接装 RapidOCR。
 if [ "$(uname -s)" = "Darwin" ]; then
-  # Mac 缺省文字识别也用 SIMD（11-26：Apple Vision 在 macOS 27.2.1 里每个进程只能读一次）。可选：装不上不让安装失败，退回 Apple Vision
-  echo "  SIMD 文字识别（Mac 缺省，可选；约 100 MB，另需 .NET 10 Runtime）…"
-  "$PY" tools/assets/simd_ocr.py || echo "  ⚠ SIMD 文字识别没装上（原因见上面几行）：识别用 Apple Vision，不影响使用；网络好了重跑本脚本即可"
+  echo "  SIMD 文字识别（Mac 缺省，约 26 MB，另需 .NET 10 Runtime；失败时自动装 RapidOCR 备用）…"
+  "$PY" tools/assets/simd_ocr.py --fallback-rapidocr || echo "  ⚠ SIMD 文字识别没装上（原因见上面几行）：已尝试安装 RapidOCR 备用，不影响使用；网络好了重跑本脚本即可"
+else
+  "$PY" tools/assets/rapid_models.py --with-pkg || echo "  ⚠ RapidOCR 没装好（网络？）：要用 HIRO_OCR=rapidocr 时再跑 python tools/assets/rapid_models.py --with-pkg"
 fi
 
 step "3/6 识别用的游戏原图（本仓库 Release game-images-b9577da：技能卡 / 偶像卡 / 饮料 → resources/game_data，约 125 MB）"
@@ -63,6 +64,8 @@ else
   if [ "$rc" != 0 ]; then
     [ "$rc" = 3 ] || echo "  数据包没装上，改用 fetch_master.py（整库约 38 MB；不行再下载 YAML 本地构建，约 216 MB / 2 分钟）…"
     if "$PY" vendor/gakumas-player/scripts/fetch_master.py; then
+      # 安装版：fetch_master.py 下到的是源码目录，HIRO_HOME/master 里的旧指针要挪开，程序才读刚下载的这份（开发环境不动）
+      "$PY" -m hiro.state.master_update --use-source-data || echo "  ⚠ 没能切到刚下载的这份数据（可能另一个更新正在进行）：装好后到设置页「游戏数据」看一下版本"
       "$PY" -m hiro.state.master_db || echo "  ⚠ 主数据库没生成成功：卡名 / 效果查不到，可稍后重跑本脚本"
     else
       echo "  ⚠ 模拟器主数据没装好（网络？）：可稍后重跑本脚本；没有时主数据查不到、模拟相关决策退回社区规则"
@@ -85,6 +88,10 @@ else
     || echo "  考试引擎用 Python 版（结果相同，慢一些）；装了 Rust（https://rustup.rs）后重跑本脚本可本地编译"
 fi
 
+# 独立考试出牌插件：huochai67/gakumas-engine（约 4 MB）。可选的实验功能、默认关：只有设置里打开了「使用独立考试引擎」/
+# HIRO_GAKUMAS_ENGINE=1 / HIRO_SETUP_GAKUMAS_ENGINE=1 才下载；没打开就跳过。装不上不影响开局：退回内置 SearchAdvisor / UINet
+"$PY" tools/assets/gakumas_engine.py install --if-enabled || echo "  ⚠ gakumas-engine 没装上：考试出牌将退回内置搜索 / UINet；网络好了重跑本脚本即可"
+
 # 考试出牌：gakumas-bench 的开源算法（缺省 UINet，默认开；HIRO_BENCH_ADVISOR=0 关）。装不上不影响开局：考试出牌退回社区规则
 echo "  考试出牌算法（gakumas-bench + UINet 模型 + 主数据导出）…"
 if uv pip install --python "$PY" -q -e ".[bench]"; then
@@ -94,6 +101,8 @@ else
 fi
 
 step "6/6 自检"
+# 只留 opencv-python-headless（ddddocr / rapidocr 声明依赖完整版 opencv-python，同一个 cv2 两份会互相覆盖）
+"$PY" tools/assets/opencv_headless.py || echo "  ⚠ 没能清掉 opencv-python（见上面的输出），不影响使用"
 "$PY" - <<'PY'
 import sys
 

@@ -495,6 +495,28 @@ def test_plugin_hand_is_still_remapped_by_card_id(exam_env, monkeypatch, tmp_pat
     assert seen == [0]
 
 
+def test_screen_slot_miss_tells_advisor_the_step_was_not_executed(exam_env, monkeypatch, tmp_path):
+    """局面槽位对不到画面（_screen_slot 返回 None）：除了禁用该动作重新决策，也要告诉出招插件这步没执行（引擎据此撤回已记的动作）。"""
+    calls: list[tuple[str, str]] = []
+
+    class Recording(_PluginAdv):
+        def not_executed(self, action, why):
+            calls.append((str(action), why))
+
+    class PluginHand(_SaveishSource):
+        hand_from_plugin = True
+
+    slots = iter([None, 0])  # 第一次对不上、重新决策后对上
+    monkeypatch.setattr(exam_env, "_play_observable", lambda *a, **k: True)
+    monkeypatch.setattr(exam_env, "_screen_slot", lambda frame, state, d: next(slots))
+    done = iter([False, False, True])
+    plugins.register("exam_advisor", Recording, id="adv")
+    _cfg(tmp_path, monkeypatch, {"exam": "adv"})
+    exam_env.run_exam(_Brain(), "r1", _Rec(), lambda img: next(done), source=PluginHand(), advisor=_Given())
+    assert len(calls) == 1 and calls[0][0] == "play:0" and "定位不到" in calls[0][1]
+    assert RECORD.points["exam.hif"]["decided"] == 1  # 重新决策、这次对上并执行的那步才算
+
+
 def test_source_without_flag_keeps_old_rule(exam_env, monkeypatch, tmp_path):
     """私有存档插件没有 hand_from_plugin：和以前一样，可信度 save 就按卡 id 对位置。"""
 

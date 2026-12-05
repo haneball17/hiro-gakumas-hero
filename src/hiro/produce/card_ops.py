@@ -895,7 +895,10 @@ def drink_select_commit(index: int | None, *, sleep=None) -> bool:
         img = device.screenshot()
         skip = tpl("InProduce.TextDontClaim").find(img)
         if skip is None:
-            raise ValueError("不能不拿：没有「受け取らない」")
+            # N192：点过「受け取らない」后「報酬スキップ」确认框盖上来，背景仍判成选饮料页又进来一次；原来抛异常（算进连续 10 次停机）。
+            # 认不出就交回主循环按画面重新判（确认框由 on_pdrink_max_confirm 处理）
+            logger.info("选饮料：不拿，但画面上没有「受け取らない」（多半是確認框盖住了），交回主循环")
+            return False
         device.click(*skip.center)
         sleep(0.5)
         img = device.screenshot()

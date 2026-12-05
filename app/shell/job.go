@@ -73,7 +73,7 @@ func (a *App) PollJobs() {
 	call := a.d.Call
 	a.d.Run.Go(func() func() {
 		var st statusData
-		_ = call(a.ctx, []string{"run", "status"}).Decode(&st)
+		stErr := call(a.ctx, []string{"run", "status"}).Decode(&st)
 		got := map[string]eventsData{}
 		seen := map[string]bool{}
 		read := func(id string, next int) {
@@ -100,16 +100,23 @@ func (a *App) PollJobs() {
 		}
 		return func() {
 			a.polling = false
+			if stErr == nil { // 首页的「上一局」「最近」：读失败时留着上次的
+				a.recent, a.recentOK = sortedRecent(st.Recent), true
+			}
 			before := map[string]string{}
 			for id, v := range a.jobs {
 				before[id] = v.State
 			}
-			a.live = ""
-			jobs := append([]plugin.Job{}, st.Recent...)
-			if st.Current != nil {
-				jobs = append(jobs, *st.Current)
-				if plugin.LiveStates[st.Current.State] {
-					a.live = st.Current.ID
+			// run status 读失败时不动在跑的任务和任务表（#262 审查：原来清空 a.live，在跑的首页闪回「空闲」、亮出「开始」）
+			var jobs []plugin.Job
+			if stErr == nil {
+				a.live = ""
+				jobs = append([]plugin.Job{}, st.Recent...)
+				if st.Current != nil {
+					jobs = append(jobs, *st.Current)
+					if plugin.LiveStates[st.Current.State] {
+						a.live = st.Current.ID
+					}
 				}
 			}
 			for i := range jobs {
@@ -258,11 +265,13 @@ func (a *App) notify(id, before string, v *plugin.JobView) {
 		// 页面模式里开的局：下面 addTo 到页面记录时就会出提示条。对话里开的、命令行开的也出一条（两边都显示，用户 11-26 定）
 		a.toastFor(text, cards)
 	}
-	if t == nil {
-		return // 命令行等外部发起的：不进对话（11-25 review），在游戏运行现状的「后台任务」里看
+	if t != nil {
+		a.addTo(t, "agent", text, cards)
+		a.save(t)
+	} // 命令行等外部发起的（t == nil）：不进对话（11-25 review），在游戏运行现状的「后台任务」里看
+	if v.State == "failed" {
+		a.afterFailure(t, id, name, v.FailReason()) // 设计 2026-12-04：出错自动分析 / 固定修复建议
 	}
-	a.addTo(t, "agent", text, cards)
-	a.save(t)
 }
 
 // queuedAfter：这个任务后面还有排队等着做的（「全部开始」的合并确认卡记着 queueJob = 它、queue 还没空）。
@@ -320,13 +329,13 @@ func isRentalFailureReason(reason string) bool {
 }
 
 // retryHelps：开局前准备这几种停法照原样重试也没用，不提示重试（#194 review）——2 没有方案、4 编成位都满了（要玩家说覆盖哪一号）、
-// 5 回忆库存不新鲜（要先重扫）。写编成没成功（3 / 程序出错）这类重试可能就过了。
+// 5 回忆库存不新鲜（要先重扫）、7 偶像卡锁着（重试会再被拦）。写编成没成功（3 / 程序出错）这类重试可能就过了。
 func retryHelps(code *int) bool {
 	if code == nil {
 		return true
 	}
 	switch *code {
-	case 2, 4, 5:
+	case 2, 4, 5, 7: // 7 偶像卡锁着，重试会再被拦
 		return false
 	}
 	return true
@@ -471,7 +480,7 @@ func (a *App) pinned(c *ui.Context) {
 		return
 	}
 	card := plugin.Card{"type": "run-pinned", "jobId": a.live}
-	ui.Column(c).Shrink(0).Padding(14, a.chatPad(), 8, a.chatPad()).BorderColor(kit.Line).BorderWidth(0, 0, kit.Hair, 0).Children(func() {
+	ui.Column(c).Shrink(0).Padding(kit.S4, a.chatPad(), kit.S3, a.chatPad()).BorderColor(kit.Line).BorderWidth(0, 0, kit.Hair, 0).Children(func() {
 		if _, v := a.reg.CardView("run-pinned"); v != nil {
 			v(c, a, card)
 			return
@@ -484,7 +493,7 @@ func (a *App) pinned(c *ui.Context) {
 				title = labels.Kind(v.Job.Kind)
 			}
 		}
-		if kit.RowButton(c, "pinned-"+a.live, title, false).Padding(10, 12).Radius(kit.R16-2).Background(kit.CardBg).Border(kit.Hair, kit.LineStr).Children(func() {
+		if kit.RowButton(c, "pinned-"+a.live, title, false).Padding(kit.S3, kit.S4).Radius(kit.R16-2).Background(kit.CardBg).Border(kit.Hair, kit.LineStr).Children(func() {
 			ui.Box(c).Size(7, 7).Radius(4).Background(kit.Brand)
 			ui.Text(c, title).FontSize(kit.FSmall).FontWeight(600).TextColor(kit.Ink)
 			kind := ""
@@ -503,13 +512,30 @@ var collectAllSteps = []string{"account", "idols", "supports", "formations", "me
 
 var reCollectStep = regexp.MustCompile(`一键全收集：第 (\d+)/\d+ 步`)
 
+// 按步隔离后（低等级账号设计）一步失败照样往下做：失败的步写「第 N 步（…）运行出错」，保留现场停下的写「第 N 步（…）要保留现场」
+var reCollectFailed = regexp.MustCompile(`一键全收集：第 (\d+) 步（[^）]*）(运行出错|要保留现场)`)
+
 // resumeCollectAll：一键全收集出错后「再试一次」从出错的那一步接着做，前面做完、已入库的几步不再重扫
 // （N41，G2 11-26：第 3 步支援卡出错，重试又从首页数值、偶像卡做起，白扫 8 分钟）。读不出第几步时原样返回。
 func resumeCollectAll(params map[string]any, events []plugin.JobEvent) map[string]any {
 	at := 0
+	redo := map[int]bool{} // 按步隔离后：只重做失败的几步；保留现场停下的那步起都没做
+	summary := false       // 跑到了最后的汇总（「一键全收集：完成 N 步…」）：没有就是中途崩了，后面没开始的步骤也要做
 	for _, e := range events {
 		if m := reCollectStep.FindStringSubmatch(e.Text); m != nil {
 			at, _ = strconv.Atoi(m[1])
+		}
+		if strings.HasPrefix(e.Text, "一键全收集：完成 ") {
+			summary = true
+		}
+		if m := reCollectFailed.FindStringSubmatch(e.Text); m != nil {
+			n, _ := strconv.Atoi(m[1])
+			redo[n] = true
+			if m[2] == "要保留现场" {
+				for k := n + 1; k <= len(collectAllSteps); k++ {
+					redo[k] = true
+				}
+			}
 		}
 	}
 	if at < 1 || at > len(collectAllSteps) {
@@ -523,7 +549,13 @@ func resumeCollectAll(params map[string]any, events []plugin.JobEvent) map[strin
 	}
 	var left []string
 	for i, k := range collectAllSteps {
-		if i+1 >= at && (len(want) == 0 || want[k]) {
+		pick := i+1 >= at // 旧格式（出错就停）/ 中途崩了：从停下的那步接着做
+		if len(redo) > 0 && summary {
+			pick = redo[i+1]
+		} else if len(redo) > 0 {
+			pick = pick || redo[i+1] // 中途崩了：之前失败的几步也带上（#371 CodeRabbit）
+		}
+		if pick && (len(want) == 0 || want[k]) {
 			left = append(left, k)
 		}
 	}

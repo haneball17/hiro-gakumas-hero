@@ -207,7 +207,7 @@ def deck_summary(state: ProduceState) -> dict:
     rows, missing = [], [v["name"] for k, v in YARUKI_CARDS.items() if v.get("must")]
     sleep = 0
     for c in state.deck:
-        row = catalog().card(c.card_id, c.upgrade)
+        row = catalog().card_nearest(c.card_id, c.upgrade)  # N187：摘要不因读错的强化档整个失败
         if row["category"] == "ProduceCardCategory_Trouble":
             sleep += 1
         know = YARUKI_CARDS.get(c.card_id)

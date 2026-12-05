@@ -122,3 +122,23 @@ func TestSendPutsThreadIDInContext(t *testing.T) {
 		t.Fatalf("thread in ctx %q, current %q", got, a.Current().ID)
 	}
 }
+
+// N152：给模型的历史里，确认卡那一轮写明发过确认卡；只有「请确认以下操作：」、没有卡的那种不进历史（免得模型照抄）。
+func TestHistoryMarksConfirmCardsAndDropsEmptyConfirmText(t *testing.T) {
+	th := &Thread{Messages: []*Message{
+		{Role: "user", Text: "用A打一把初"},
+		{Role: "agent", Text: "请确认以下操作：", Cards: []plugin.Card{{"type": "confirm", "pending": map[string]any{"summary": "「初」 REGULAR · A\n开局前：…"}, "status": "confirmed"}}},
+		{Role: "user", Text: "用B打一把初"},
+		{Role: "agent", Text: "请确认以下操作：", Cards: []plugin.Card{}},
+	}}
+	h := history(th)
+	if len(h) != 3 {
+		t.Fatalf("history %+v", h)
+	}
+	if !strings.Contains(h[1].Content, "确认卡") || !strings.Contains(h[1].Content, "「初」 REGULAR · A") || strings.Contains(h[1].Content, "开局前") {
+		t.Fatalf("confirm turn %q", h[1].Content)
+	}
+	if h[2].Content != "用B打一把初" {
+		t.Fatalf("empty confirm text should be dropped: %+v", h)
+	}
+}

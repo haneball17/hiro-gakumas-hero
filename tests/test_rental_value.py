@@ -368,3 +368,16 @@ def test_pick_once_without_fallback_still_gives_up(monkeypatch):
     lst.install(monkeypatch)
     monkeypatch.setattr(rental, "_to_top", lambda: None)
     assert rental._pick_once("Vo", set(), lambda r: None, refreshes=0) is None
+
+
+def test_rate_plan_scores_any_attr():
+    """推荐率选法的方案（自带 Vo2 Da2 Vi1 之类，不按 4-2 组）：租借格不要求补成 4 张主属性，任何属性都打分；
+    同一张卡、认不出的照样不算（11-29 实机：按 4-2 打分一张都打不上，白刷新 10 次）。"""
+    own = _pool("Vo", 2) + _pool("Da", 2) + _pool("Vi", 1)
+    strict = ss.rental_scorer(own, "Vo", "ProducePlanType_Plan2")
+    loose = ss.rental_scorer(own, "Vo", "ProducePlanType_Plan2", any_attr=True)
+    da = _pool("Da", 1, skip=2)[0]
+    assert strict(_row(da, "x")) is None  # 4-2 补不成
+    assert loose(_row(da, "x")) is not None
+    assert loose(_row(own[0], "x")) is None  # 和自带的同一张
+    assert loose({"card": {"support_card_id": None, "level": 60}}) is None

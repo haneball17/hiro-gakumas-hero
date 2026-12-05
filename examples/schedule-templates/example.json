@@ -1,0 +1,54 @@
+{
+  "version": 1,
+  "name": "示例日程模板（演示各种写法）",
+  "author": "",
+  "description": "复制到 HIRO_HOME/schedule-templates.json（或 hiro schedule init）后按自己的需要删改；没写到的步照内置规则。写法见 docs/schedule-templates.md。",
+  "params": {
+    "outing_hp_line": 23
+  },
+  "modes": {
+    "hif.qualify": {
+      "note": "H.I.F 选拔：只改两天，其余照内置的もりし模板",
+      "steps": {
+        "3": {"do": "class:Vi", "exec": "hint", "note": "授業先补 Vi，交给 LLM 参考"},
+        "8": {"if": {"stamina_lt": "$outing_hp_line"}, "then": "outing", "else": "gift", "note": "外出线改成 23"}
+      }
+    },
+    "nia.master": {
+      "steps": {
+        "1-3": ["training:main:sp", "training:main", "rest"]
+      }
+    }
+  },
+  "plans": {
+    "anomaly": {
+      "modes": {
+        "hajime.master": {
+          "steps": {
+            "10": {"if": {"p_gte": 150}, "then": ["shop", "gift"], "else": "gift"}
+          }
+        }
+      }
+    }
+  },
+  "idols": {
+    "shro": {
+      "modes": {
+        "hif.main": {
+          "steps": {
+            "3": {"if": {"stamina_pct_lt": 40}, "then": "rest", "else": "gift"}
+          }
+        }
+      }
+    },
+    "i_card-shro-3-007": {
+      "modes": {
+        "hajime.pro": {
+          "steps": {
+            "*": ["training:main:sp", "class:main", "allowance", "gift"]
+          }
+        }
+      }
+    }
+  }
+}

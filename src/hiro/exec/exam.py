@@ -1203,13 +1203,32 @@ class GuardedAdvisor:
       都被作废，不算插件定的。
     - 开局回调（on_round_start）出错时，这一场剩下的步骤直接交给原来的出招，不再调它；下一场开局会再试一次。"""
 
-    def __init__(self, plugin, fallback, label: str, point: str):
+    def __init__(
+        self,
+        plugin,
+        fallback,
+        label: str,
+        point: str,
+        *,
+        plugin_id: str | None = None,
+        mode: str | None = None,
+        idol: str | None = None,
+    ):
         self.plugin, self.fallback, self.label, self.point = plugin, fallback, label, point
+        self.plugin_id, self.mode, self.idol = plugin_id, mode, idol
         self.broken: str | None = None  # 这一场开局回调出错的原因；None = 能用
         self._pending = False  # 最近一次 decide 是插件定的、还没确认执行
 
     def on_round_start(self, round_no, context) -> None:
-        self.broken = self._guard(lambda: self.plugin.on_round_start(round_no, context), "on_round_start")
+        plugin_ctx = context
+        pid = self.plugin_id or getattr(self.plugin, "id", None)
+        if pid:
+            from hiro import strategy as _strategy
+
+            plugin_ctx = dict(context or {})
+            eff_idol = self.idol or plugin_ctx.get("idol")
+            plugin_ctx["options"] = _strategy.current().options_for(pid, mode=self.mode, idol=eff_idol)
+        self.broken = self._guard(lambda: self.plugin.on_round_start(round_no, plugin_ctx), "on_round_start")
         if self.fallback is not None:
             self.fallback.on_round_start(round_no, context)
 
@@ -1281,12 +1300,12 @@ class GuardedAdvisor:
         return d
 
 
-def pick_advisor(exam: str, produce_mode: str | None, *, given):
-    """strategy.json 给这个模式配了出招插件时用它；没配、没装、不能用时用 given（调用方传入的 / 原来的链）。"""
+def pick_advisor(exam: str, produce_mode: str | None, *, given, idol: str | None = None):
+    """strategy.json 给这个模式 / 偶像配了出招插件时用它；没配、没装、不能用时用 given（调用方传入的 / 原来的链）。"""
     from hiro import plugins, strategy
     from hiro.plugin_record import RECORD
 
-    pid = strategy.current().exam_for(mode_of_exam(exam, produce_mode))
+    pid = strategy.current().exam_for(mode_of_exam(exam, produce_mode), idol=idol)
     if pid is None:
         return given
     adv = plugins.get_by_id("exam_advisor", pid)
@@ -1427,12 +1446,25 @@ def run_exam(
     from hiro import strategy as _strategy
 
     st = getattr(session, "state", None)
-    produce_mode = ((st.produce if st is not None else None) or {}).get("mode")
-    picked = pick_advisor(exam, produce_mode, given=advisor)
+    produce = (st.produce if st is not None else None) or {}
+    produce_mode = produce.get("mode")
+    exam_mode = mode_of_exam(exam, produce_mode)
+    exam_idol = (brain.profile.idol_id if brain.profile else None) or produce.get("idol")
+    picked = pick_advisor(exam, produce_mode, given=advisor, idol=exam_idol)
     if picked is not advisor:  # 选了插件：出错 / 不合法时这一步交给原来的出招
         # cast 成 Any：和原来无类型的插件一样，不让具体类型改变下游老代码的类型推导
+        pid = _strategy.current().exam_for(exam_mode, idol=exam_idol)
         advisor = cast(
-            Any, GuardedAdvisor(picked, advisor, _plugins.label(picked), f"exam.{mode_of_exam(exam, produce_mode)}")
+            Any,
+            GuardedAdvisor(
+                picked,
+                advisor,
+                _plugins.label(picked),
+                f"exam.{exam_mode}",
+                plugin_id=pid,
+                mode=exam_mode,
+                idol=exam_idol,
+            ),
         )
     if wrap is not None and advisor is not None:
         # 包在最后选定的出招外面（刷回忆的 BAD 停手要压过 strategy.json 选的插件，CodeRabbit #198）
@@ -1669,6 +1701,7 @@ def run_exam(
                     )
                     memory.block(d.action)
                     contract.warnings.append(f"{what} 在画面上定位不到，本回合不再选它")
+                    _not_executed(advisor, d.action, f"{what} 在画面上定位不到")  # 这步没执行：出招插件撤回已记的动作
                     if session is not None:
                         session.recover("page_misjudged", f"局面与画面对不上：{d.action}（{what}），本回合禁用该动作")
                         session.record(obs, decision=contract)

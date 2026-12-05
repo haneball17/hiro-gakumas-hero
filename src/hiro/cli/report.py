@@ -60,6 +60,31 @@ def uses_hidden(traces: Path, base: str) -> bool:
     return False
 
 
+def hidden_note(traces: Path, base: str) -> str:
+    """成绩旁的标注：这局没用过隐藏信息为空；用过种子还原（gakumas-engine 锁到种子，plugins.json 的 hidden_fields 里有 seed）
+    明确写「用了种子还原」；别的隐藏信息写通用说法。战绩汇总要把这些局单列、不和正常战绩混算。"""
+    import json
+
+    note = ""
+    for seg in segments(traces, base):
+        try:
+            plug = json.loads((seg / "plugins.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(plug, dict) or not plug.get("uses_hidden"):
+            continue
+        fields = plug.get("hidden_fields")
+        names = {n for v in fields.values() for n in v} if isinstance(fields, dict) else set()
+        if "seed" in names:
+            return SEED_NOTE
+        note = HIDDEN_NOTE
+    return note
+
+
+HIDDEN_NOTE = "用了隐藏信息，战绩单独统计"
+SEED_NOTE = "用了种子还原，战绩单独统计"
+
+
 def _viewer():
     from hiro.cli.paths import REPO
 
@@ -71,13 +96,23 @@ def _viewer():
     return build_exam_view
 
 
+def is_lesson(label: str | None) -> bool:
+    """初 / N.I.A 的课程（hajime-lesson-vo-sp、nia-lesson-da…）：复盘页按考试切分时也算一段，但不是考试。"""
+    return "-lesson" in (label or "").lower()
+
+
 def exam_scores(base: str, traces: Path) -> list[dict]:
-    """每场考试的最终分（复盘页的考试切分）。读不了就空。"""
+    """每场考试的最终分（复盘页的考试切分，有结算名次页就用结算分）。课程不算考试（N80：「6 场考试：2 / 0 / 837 / 0 / 4 / 13,928」
+    把课程分也列进来，运行状态的成绩格同样）；课程照旧在复盘页里。读不了就空。"""
     try:
         data = _viewer().build(base, traces)
     except Exception:  # noqa: BLE001 复盘工具对老 trace 读不了不影响摘要
         return []
-    return [{"label": e.get("label"), "score": e.get("final_score")} for e in data.get("exams") or []]
+    return [
+        {"label": e.get("label"), "score": e.get("final_score")}
+        for e in data.get("exams") or []
+        if not is_lesson(e.get("label"))
+    ]
 
 
 def build_review_html(base: str, traces: Path) -> str:
@@ -114,6 +149,7 @@ def summarize(base: str) -> dict:
                 by_source[dec.get("source") or "?"] += 1
                 llm += len(dec.get("llm") or [])
             recov += sum(1 for n in rec.get("notes") or [] if str(n).startswith("recover:"))
+    hidden = uses_hidden(traces, base)
     return {
         "job": base,
         "segments": [s.name for s in segs],
@@ -124,6 +160,8 @@ def summarize(base: str) -> dict:
         "recoveries": recov,
         "final_page": final_page,
         "exams": exam_scores(base, traces),
+        "uses_hidden": hidden,  # 用过种子还原 / 隐藏信息：战绩单独统计，agent 读到分数时要带上这个标记
+        "hidden_note": hidden_note(traces, base) if hidden else "",
     }
 
 

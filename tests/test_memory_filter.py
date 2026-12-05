@@ -536,3 +536,197 @@ def test_direction_never_readable_snaps_and_stops():
     with pytest.raises(mf.MemoryFilterError, match="None → None"):
         mf.ensure_newest_first(p)
     assert p.dir_clicks == 1 and p.snaps == ["sort-direction-unknown"]
+
+
+def test_section_tolerates_one_misread_char_and_missing_other_labels():
+    """11-29 千奈写编成「滑了 10 次没找到『プラン』那一组」：标题读成「ブラン」、同组别的选项（共通）没读出来，
+    只要要点的那一项在标题和下一组标题之间就行。下一组的标题也允许读错一个字。"""
+    picker = FakePicker()
+    picker.ocr = lambda img: [("ブラン", 1.0, (60, 300, 140, 330)), ("センス", 1.0, (100, 360, 200, 390)),
+                              ("スキルカードタイフ", 1.0, (60, 600, 300, 630)), ("センス", 1.0, (100, 660, 200, 690))]  # fmt: skip
+    _h, got = mf._section(picker, "プラン", ("センス",), "スキルカードタイプ")
+    assert got["センス"][1] == 360  # 「タグ」组里的センス（标题下面那组之后）不算
+
+
+def test_section_missing_saves_snapshot():
+    picker = FakePicker()
+    picker.snaps = []
+    picker.snap = lambda img, tag: picker.snaps.append(tag)
+    picker.ocr = lambda img: [("何か", 1.0, (100, 300, 200, 320))]
+    with pytest.raises(mf.MemoryFilterError, match="没找到「プラン」那一组"):
+        mf._section(picker, "プラン", ("センス",), "スキルカードタイプ")
+    assert picker.snaps == ["filter-no-プラン"]
+
+
+def test_section_recovers_when_starting_on_sort_tab():
+    """今天 17:26 实机：点完重置进 _section 时弹窗切回了「ソート」页（有「表示順」），自动切回「フィルタ」并找到「プラン」和目标，不在ソート页空滑。"""
+    p = SelectedTabUnreadable()
+    p.popup, p.tab = True, "sort"
+    swipes = []
+    orig_swipe = p.swipe
+
+    def swipe(x1, y1, x2, y2):
+        swipes.append(p.tab)
+        orig_swipe(x1, y1, x2, y2)
+
+    p.swipe = swipe
+    _h, got = mf._section(p, "プラン", ("センス",), "スキルカードタイプ")
+    assert p.tab == "filter" and got["センス"][1] > 0
+    assert "sort" not in swipes
+
+
+def test_section_recovers_when_switched_to_sort_mid_scroll():
+    """往下滑找「プロデュース」途中弹窗突然切回「ソート」页，切回「フィルタ」继续找并成功命中。"""
+    p = SelectedTabUnreadable()
+    p.popup, p.tab = True, "filter"
+    swipes = []
+    orig_swipe = p.swipe
+
+    def swipe(x1, y1, x2, y2):
+        orig_swipe(x1, y1, x2, y2)
+        swipes.append(1)
+        if len(swipes) == 2:
+            p.tab = "sort"  # 第 2 次向下滑动后误切回ソート页
+
+    p.swipe = swipe
+    _h, got = mf._section(p, "プロデュース", ("FESTIVAL",), "保護済みメモリー")
+    assert p.tab == "filter" and got["FESTIVAL"][1] > 0
+
+
+def test_section_skips_scroll_top_in_first_round_and_falls_back_in_second():
+    """第 1 轮在当前画面/下方能找到时不调用向上回顶（y1 < y2）；若已滑过头第 1 轮找不到，第 2 轮先回顶再找到。"""
+    p = FakePicker()
+    p.popup, p.tab, p.offset = True, "filter", 0
+    up_swipes = []
+    orig_swipe = p.swipe
+
+    def swipe(x1, y1, x2, y2):
+        if y1 < y2:
+            up_swipes.append((y1, y2))
+        orig_swipe(x1, y1, x2, y2)
+
+    p.swipe = swipe
+    _h, got = mf._section(p, "プラン", ("センス",), "スキルカードタイプ")
+    assert got["センス"][1] > 0 and up_swipes == []  # 第 1 轮找到：0 次向上回顶
+    _h2, got2 = mf._section(p, "プロデュース", ("FESTIVAL",), "保護済みメモリー")
+    assert got2["FESTIVAL"][1] > 0 and up_swipes == []  # 紧接着找下面的プロデュース：同样 0 次向上回顶
+
+    # 已滑过头到「プラン」下面：第 1 轮找不到，第 2 轮 _scroll_top 回顶后找到
+    p.offset = 1500
+    _h3, got3 = mf._section(p, "プラン", ("センス",), "スキルカードタイプ")
+    assert got3["センス"][1] > 0 and 1 <= len(up_swipes) <= mf.TOP_SWIPES
+
+
+def test_empty_slice_followed_by_next_slice_scrolls_back_to_top():
+    """实机（12-03 Windows DMM）：sense:hif 命中空片后弹窗不关且停在「プロデュース」下方，紧接着扫 logic:hajime 时
+    原来第 1 轮直接往下滑到底、第 2 轮只回滑 6×400px 回不到「プラン」上方导致报错。
+    现在：弹窗本来就开着时先回顶，深列表 + 滑动衰减下也能顺利切到下一片。"""
+    p = FakePicker()
+    orig_click, orig_visible = p.click, p._visible
+    p.toast, p.empty_mode = False, True
+    down_swipes_after_empty = []
+
+    def swipe(x1, y1, x2, y2):
+        if not p.empty_mode and y1 > y2:
+            down_swipes_after_empty.append((y1, y2))
+        if p.popup and p.tab == "filter":
+            # 模拟深列表（4500px）+ DMM 拖拽衰减（65% 有效距离）
+            p.offset = max(0, min(4500, p.offset + int((y1 - y2) * 0.65)))
+
+    def click(x, y):
+        hit = next((t for t, (x1, y1, x2, y2) in p._visible() if x1 <= x <= x2 and y1 <= y <= y2), None)
+        if hit == "決定" and p.popup and p.empty_mode:
+            p.toast = True
+            return
+        orig_click(x, y)
+
+    p.swipe, p.click = swipe, click
+    p._visible = lambda: (
+        orig_visible() + ([("条件に当てはまるメモリーがありません", (200, 600, 520, 625))] if p.toast else [])
+    )
+    with pytest.raises(mf.EmptySlice):
+        mf.apply_slice(p, "sense:hif")
+    assert p.popup and p.offset > 1000  # 空片后弹窗开着且已越过「プラン」（y=890）停在下半段
+
+    # 下一片 logic:hajime：不该空滑 10 次到底，应先回顶后直接找到プラン和プロデュース
+    p.empty_mode, p.toast = False, False
+    mf.apply_slice(p, "logic:hajime")
+    assert not p.popup
+    assert checked_in(p, 890, 1091) == ["ロジック"]
+    assert checked_in(p, 2150, 2300) == ["定期公演『初』"]
+    assert len(down_swipes_after_empty) < mf.SCROLL_TRIES  # 没在第 1 轮白白往下滑满 10 次
+
+
+def test_scroll_top_reaches_plan_from_deep_bottom_with_slop():
+    """直接调用 _section 且起点已在「プラン」下方时，即便第 1 轮滑到 4500px 深底、每次滑距只有 65%，第 2 轮也能回顶找到。"""
+    p = FakePicker()
+    p.popup, p.tab, p.offset = True, "filter", 2200
+    p.swipe = lambda x1, y1, x2, y2: setattr(p, "offset", max(0, min(4500, p.offset + int((y1 - y2) * 0.65))))
+    _h, got = mf._section(p, "プラン", ("ロジック",), "スキルカードタイプ")
+    assert got["ロジック"][1] > 0
+
+
+@pytest.mark.parametrize(
+    ("ocr_text", "want"),
+    [
+        ("口ジック", "ロジック"),
+        ("ロジツク", "ロジック"),
+        ("口ジツク", "ロジック"),
+        ("ロシック", "ロジック"),
+        ("✓口シック", "ロジック"),
+        ("アノマリ一", "アノマリー"),
+        ("ゼンス", "センス"),
+    ],
+)
+def test_section_tolerates_option_ocr_misreads(ocr_text, want):
+    """Windows RapidOCR 常把「ロジック」读成「口ジック / ロジツク / ロシック」等：在组标题与下一组之间允许形近字折叠与单字容错。"""
+    p = FakePicker()
+    p.ocr = lambda img: [
+        ("プラン", 1.0, (60, 300, 140, 330)),
+        ("共通", 1.0, (100, 360, 180, 390)),
+        (ocr_text, 1.0, (100, 430, 220, 460)),
+        ("スキルカードタイプ", 1.0, (60, 520, 300, 550)),
+    ]
+    _h, got = mf._section(p, "プラン", (want,), "スキルカードタイプ")
+    assert got[want] == (100, 430, 220, 460)
+
+
+def test_section_two_char_label_does_not_fuzzy_match_other_word():
+    """2 字选项（「共通」）不做 1 字编辑距离模糊匹配，避免误点同组其它词。"""
+    boxes = [(mf.fold("共同"), (100, 360, 180, 390))]
+    assert mf._find_label(boxes, "共通", y_min=300, y_max=500) is None
+
+
+def test_section_error_notes_missing_option_when_header_was_seen():
+    """看到了「プラン」标题但组内选项认不出时，报错保留「没找到『プラン』那一组」并写明缺哪个选项。"""
+    p = FakePicker()
+    p.ocr = lambda img: [
+        ("プラン", 1.0, (60, 300, 140, 330)),
+        ("センス", 1.0, (100, 360, 180, 390)),
+        ("スキルカードタイプ", 1.0, (60, 520, 300, 550)),
+    ]
+    with pytest.raises(mf.MemoryFilterError, match=r"没找到「プラン」那一组.*看到了标题但没认出选项：ロジック"):
+        mf._section(p, "プラン", ("ロジック",), "スキルカードタイプ")
+
+
+def test_tab_skips_when_already_active_and_retries_once_on_drop():
+    """已经在目标页签时不点；点页签丢了一次时最多补点 1 次成功切过去。"""
+    p = SelectedTabUnreadable()
+    p.popup, p.tab = True, "filter"
+    mf._tab(p, "フィルタ")
+    assert p.clicks == []  # 已有「リセット」且无「表示順」：不重复点
+
+    # 切到ソート丢一次点击：第 2 下切成功
+    drops = [1]
+    orig_click = p.click
+
+    def flaky(x, y):
+        if drops:
+            drops.pop()
+            p.clicks.append((x, y))
+            return
+        orig_click(x, y)
+
+    p.click = flaky
+    mf._tab(p, "ソート")
+    assert p.tab == "sort" and len(p.clicks) == 2

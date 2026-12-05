@@ -8,12 +8,13 @@ import time
 
 from hiro import imgio
 from hiro.devices.active import sleep as _sleep
+from hiro.loop.errors import ResumeBlocked
 from hiro.vision.ocr import screen_texts
 
 logger = logging.getLogger(__name__)
 
 
-class MemoryMismatch(RuntimeError):
+class MemoryMismatch(ResumeBlocked):
     """本战开始确认页上选中的选拔回忆不是指定的那份：不开局。"""
 
 

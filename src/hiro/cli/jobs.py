@@ -7,7 +7,10 @@
 
 from __future__ import annotations
 
+import contextlib
+import functools
 import json
+import logging
 import os
 import re
 import secrets
@@ -19,10 +22,14 @@ from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import ClassVar
 
 import hiro
 from hiro.cli import reason_text
 from hiro.cli.catalog import idol_name
+from hiro.state.modes import DEFAULT_FAMILY
+
+logger = logging.getLogger(__name__)
 
 REPO = Path(hiro.__file__).resolve().parents[2]  # 仓库根（tools/ 下的脚本从这里找）
 LIVE = ("running", "paused", "takeover")
@@ -52,21 +59,54 @@ _EXC_SUFFIX = re.compile(r"(?:Error|Exception|Gone|Unavailable|Blocked|Page)$")
 _RECOVERED = re.compile(r"改用 RapidOCR|改到子进程里跑")
 
 
-def center_dmm_window() -> None:
-    """任务结束后把 DMM 游戏窗口放回屏幕正中（11-25 用户：后台点击会把窗口挪到最后一次点击的位置，
-    标题栏有时跑到屏幕外，手动都拖不回来）。只在 Windows + DMM 版；没有窗口 / 没权限就算了。
-    是不是 DMM 按 hiro.devices.device_name 判（HIRO_DEVICE 没设 = auto，Windows 上就是 DMM）：11-28 用户：原来只认字面上的
-    HIRO_DEVICE=dmm，初星助手不设这个变量，任务结束从来没居中过（未读剧情的居中走 device_name，所以那个一直好的）。"""
-    if sys.platform != "win32":
+_CENTERING: threading.Thread | None = None  # 还没返回的挪窗口线程（窗口无响应时会一直卡着）
+
+
+def _center_dmm_once(start: tuple[int, int, int, int] | None = None) -> None:
+    """任务结束时在后台线程挪 DMM 窗口（restore_dmm_window）、最多等 CENTER_TIMEOUT_S 秒（CodeRabbit #337）。
+    上一次的还卡着就不再开新的：免得卡住的线程越积越多，也免得它晚些时候突然把下一局摆好的窗口挪走。"""
+    global _CENTERING
+    if _CENTERING is not None and _CENTERING.is_alive():
+        _say("上一次任务结束时挪游戏窗口还没返回（游戏窗口无响应？），这次不挪")
         return
+    _CENTERING = threading.Thread(target=restore_dmm_window, args=(start,), name="restore-dmm", daemon=True)
+    _CENTERING.start()
+    _CENTERING.join(CENTER_TIMEOUT_S)
+
+
+def _is_dmm() -> bool:
+    """Windows + DMM 版（按 hiro.devices.device_name 判：HIRO_DEVICE 没设 = auto，Windows 上就是 DMM；11-28 用户：
+    原来只认字面上的 HIRO_DEVICE=dmm，初星助手不设这个变量，任务结束从来没挪过窗口）。"""
+    if sys.platform != "win32":
+        return False
+    from hiro.devices import device_name
+
+    return device_name(env=os.environ) == "dmm"
+
+
+def dmm_window_rect() -> tuple[int, int, int, int] | None:
+    """开局前游戏窗口的外框位置（任务结束时挪回去用，N211）；不是 DMM / 没窗口 / 读不了返回 None。"""
     try:
-        from hiro.devices import device_name, win_window
+        if not _is_dmm():
+            return None
+        from hiro.devices import win_window
 
-        if device_name(env=os.environ) != "dmm":
+        return win_window.rect()
+    except Exception:  # noqa: BLE001  记不到就按「没记到」处理
+        return None
+
+
+def restore_dmm_window(start: tuple[int, int, int, int] | None) -> None:
+    """任务结束后把 DMM 游戏窗口挪回开局前的位置（11-25 用户：后台点击会把窗口挪到最后一次点击的位置，标题栏有时跑到屏幕外）。
+    N211（12-04 和明日方舟 MuMu 同屏）：原来一律挪到屏幕正中，压进了右半边 MuMu 的区域。现在挪回开局前的位置；
+    没记到时只在窗口出屏 / 最小化时才居中（hiro.devices.win_window.restore_pos）。没有窗口 / 没权限就算了。"""
+    try:
+        if not _is_dmm():
             return
+        from hiro.devices import win_window
 
-        win_window.center()
-    except Exception:  # noqa: BLE001, S110  居中失败不影响任务结果
+        win_window.restore(start)
+    except Exception:  # noqa: BLE001, S110  挪窗口失败不影响任务结果
         pass
 
 
@@ -105,13 +145,45 @@ def failure_reason(lines: list[str]) -> str | None:
     return why if len(why) <= REASON_MAX else why[: REASON_MAX - 1] + "…"
 
 
+def _turns(produce_id: object) -> int | None:
+    """这种培育一共几步（主数据 Produce.steps）；没有主数据或认不出模式给 None。"""
+    if not isinstance(produce_id, str) or not produce_id:
+        return None
+    return _turns_of(produce_id)
+
+
+@functools.lru_cache(maxsize=32)
+def _turns_of(produce_id: str) -> int | None:
+    """按培育 id 记住（run events 每次轮询每一步都要问；没主数据时也别每步抛一次异常）。"""
+    try:
+        from hiro.state import modes
+
+        n = modes.steps(produce_id)
+    except Exception:  # noqa: BLE001  没有主数据、模式不认识：不写总数
+        return None
+    return n if isinstance(n, int) and n > 0 else None
+
+
+def _say(msg: str) -> None:
+    """诊断输出写服务的 stderr（缺省是同一块数据盘上的 service.log）：磁盘满时它也写不进，吞掉，别让调用的线程跟着退出（N147，CodeRabbit #301）。"""
+    with contextlib.suppress(OSError, ValueError):
+        print(msg, file=sys.stderr, flush=True)
+
+
 def step_event(rec: dict, trace: Path) -> dict:
-    """trace 的一步（steps.jsonl 一行）→ 事件字段：页面、动作、理由、谁定的（规则 / 算法 / LLM / 兜底）、截图。"""
+    """trace 的一步（steps.jsonl 一行）→ 事件字段：页面、动作、理由、谁定的（规则 / 算法 / LLM / 兜底）、截图，
+    培育时再带日程走到第几步（turn）和一共几步（turns），界面画「第 9 / 13 步」和进度条（11-30 界面美化）。"""
     obs = rec.get("observation") or {}
     dec = rec.get("decision") or {}
     seq = rec.get("seq")
     frame = trace / "frames" / f"{int(seq):05d}.jpg" if isinstance(seq, int) or str(seq).isdigit() else None
+    produce = (rec.get("state") or {}).get("produce") or {}
+    turn = produce.get("step")
+    turn = turn if isinstance(turn, int) and turn > 0 else None
+    turns = _turns(produce.get("mode")) if turn is not None else None
     return {
+        "turn": turn,
+        "turns": turns if turns is not None and turns >= (turn or 0) else None,
         "step": seq,
         "page": ((obs.get("page") or {}).get("name")),
         "action": ((dec.get("action") or {}).get("kind")),
@@ -401,7 +473,7 @@ def _produce_summary(name: str, default_level: str):
 
 
 def _write_formation_argv(p: dict, d: Path) -> list[str]:
-    argv = [_PY, str(REPO / "tools" / "write_formation.py"), "--mode", p.get("scenario") or "hif"]
+    argv = [_PY, str(REPO / "tools" / "write_formation.py"), "--mode", p.get("scenario") or DEFAULT_FAMILY]
     if p.get("what"):
         argv += ["--what", p["what"]]
     if p.get("dry_run"):
@@ -412,7 +484,7 @@ def _write_formation_argv(p: dict, d: Path) -> list[str]:
 
 
 def _write_formation_summary(p: dict) -> str:
-    mode = {"hif": "H.I.F", "hajime": "初", "nia": "N.I.A"}.get(p.get("scenario") or "hif", p.get("scenario"))
+    mode = {"hif": "H.I.F", "hajime": "初", "nia": "N.I.A"}.get(p.get("scenario") or DEFAULT_FAMILY, p.get("scenario"))
     if p.get("dry_run"):
         return f"对比 {mode} 编成差异"
     name = p.get("name") or ""
@@ -613,11 +685,13 @@ KINDS: dict[str, Kind] = {
             "-m",
             "hiro.produce.formation_survey",
             "--mode",
-            p.get("scenario") or "hif",
+            p.get("scenario") or DEFAULT_FAMILY,
             "--out",
             str(d / "out.json"),
         ],
-        lambda p: f"读取 {({'hif': 'H.I.F', 'hajime': '初', 'nia': 'N.I.A'}).get(p.get('scenario') or 'hif')} 编成位",
+        lambda p: (
+            f"读取{({'hif': ' H.I.F ', 'hajime': ' 初 ', 'nia': ' N.I.A ', 'open': '所有已开放模式的'}).get(p.get('scenario') or DEFAULT_FAMILY)}编成位"
+        ),
         output="formations",
         pausable=False,
     ),
@@ -654,22 +728,54 @@ RESUME_CHAIN = ("hif", "hajime", "nia")  # 续打时接上同一局上一段 tra
 RESUME_CHAIN_MAX_AGE_S = 2 * 86400  # 上一段停下超过两天就不接（中间多半在别处打完 / 放弃了）
 
 
-def resume_chain(jobs: Path, traces: Path, kind: str, params: dict) -> dict:
+def _account_info(home: Path) -> tuple[str | None, float | None]:
+    """信息库里的当前账号（首页扫描读到的プロデューサーID）和最近一次切换账号的时刻；没有信息库 / 读不了时 (None, None)。"""
+    db = home / "hiro.db"
+    if not db.exists():
+        return None, None
+    try:
+        from hiro.cli.store import Store
+
+        st = Store(db)
+        try:
+            return st.current_account(), st.account_switched_at()
+        finally:
+            st.db.close()  # 同 idol_locks.current_account：Windows 上连接不关会占住库文件
+    except Exception:  # noqa: BLE001  信息库坏了不该让开任务失败
+        return None, None
+
+
+def resume_chain(
+    jobs: Path, traces: Path, kind: str, params: dict, *, account: str | None = None, switched_at: float | None = None
+) -> dict:
     """续打（command=resume）接上同一局：找同种类最近一个任务，它没打完（不是 done）就沿用它的 trace 基名和偶像卡。
 
     N10 / N11（11-26 G1）：桌面端「接着打」每次用新任务号当 trace 名、不带偶像卡编号，
     hif.Core._prior_trace_dirs 按基名找不到上一段——拿过的卡、考完的场数、局面打底都丢了；偶像退回空，
     提示词的「偶像」一节当成篠澤広写（藤田ことね的局 LLM 理由里出现「和篠澤広的打法契合」）。
-    返回要并进参数的 {"trace": "<基名>-rN", "idol": ..., "difficulty": ...}；接不上返回 {}。调用方已给的 idol / difficulty 不覆盖。"""
+    返回要并进参数的 {"trace": "<基名>-rN", "idol": ..., "difficulty": ...}；接不上返回 {}。调用方已给的 idol / difficulty 不覆盖。
+
+    N205（12-03 Mac 账号 3）：续打拿了上一个账号的 trace。account：现在的账号，跳过记了别的账号的任务；
+    switched_at：最近一次切换账号的时刻，在那之前就停了的任务不接（老任务没记账号）。"""
     prev = None
     for d in sorted(jobs.glob("*"), reverse=True):
         try:
             j = json.loads((d / "job.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
-        if j.get("kind") == kind:
-            prev = j
-            break
+        if j.get("kind") != kind:
+            continue
+        if account and j.get("account") and j["account"] != account:
+            logger.info("续打：任务 %s 是账号 %s 的（现在是 %s），不接", j.get("id"), j["account"], account)
+            continue
+        prev = j
+        break
+    if prev is not None and switched_at is not None and not prev.get("account"):
+        # 切换时间只用来挡没记账号的老任务：记了账号的上面已按账号比过（A→B→A 切回来，A 自己那局照样接，#370 审查）
+        ended = float(prev.get("ended_at") or prev.get("started_at") or 0)
+        if ended < switched_at:
+            logger.info("续打：任务 %s 在切换账号之前就停了，不接", prev.get("id"))
+            return {}
     if prev is None or prev.get("state") in ("done", "running"):
         return {}  # 上一局打完了：这次续的是别处开的新局
     if time.time() - float(prev.get("ended_at") or prev.get("started_at") or 0) > RESUME_CHAIN_MAX_AGE_S:
@@ -694,14 +800,31 @@ def jobs_dir(home: Path) -> Path:
     return d
 
 
+TASKKILL_TIMEOUT_S = 10.0  # Windows 上一次 taskkill 最多等这么久
+CENTER_TIMEOUT_S = 5.0  # 任务结束时把 DMM 窗口挪回中间最多等这么久（窗口无响应时 SetWindowPos 会卡住）
+
+
 def _signal_tree(proc: subprocess.Popen, *, kill: bool) -> None:
     """结束 proc 和它的子孙进程。POSIX：任务进程用 start_new_session 起，自成一组，向整组发信号；
     Windows：taskkill /T 结束进程树（/F 强制）。"""
     if sys.platform == "win32":
-        r = subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", *(["/F"] if kill else [])],
-                           capture_output=True, check=False)  # fmt: skip
-        if r.returncode != 0:
-            proc.kill() if kill else proc.terminate()
+        tree = ["taskkill", "/PID", str(proc.pid), "/T"]
+
+        def taskkill(argv) -> bool:  # taskkill 卡住不能把停止流程卡住：超时按失败算（CodeRabbit #313）
+            try:
+                return (
+                    subprocess.run(argv, capture_output=True, check=False, timeout=TASKKILL_TIMEOUT_S).returncode == 0
+                )
+            except subprocess.TimeoutExpired:
+                return False
+
+        if not kill and taskkill(tree):
+            return
+        # N160（12-02 Windows）：任务进程没有窗口，不带 /F 的 taskkill 结束不了；原来退到 proc.terminate() 只结束最外层
+        # （uv venv 的 python 是启动壳），真正的解释器和 SIMD OCR 成了孤儿接着点游戏、拿着 stdout，任务一直「停止中」。
+        # 不带 /F 失败就强制结束整棵树；还失败才只结束直接子进程
+        if not taskkill([*tree, "/F"]):
+            proc.kill()
         return
     import signal
 
@@ -737,8 +860,19 @@ class Job:
         self.work = home / "work"
         self.work.mkdir(parents=True, exist_ok=True)
         self.flag = self.dir / "pause.flag"
+        self.account, switched_at = _account_info(home)  # N205：开局时的账号，续打按它挑上一局
         if params.get("command") == "resume" and kind.name in RESUME_CHAIN:
-            self.params = params = {**params, **resume_chain(jobs_dir(home), self.work / "traces", kind.name, params)}
+            self.params = params = {
+                **params,
+                **resume_chain(
+                    jobs_dir(home),
+                    self.work / "traces",
+                    kind.name,
+                    params,
+                    account=self.account,
+                    switched_at=switched_at,
+                ),
+            }
         # hif / tower / selftest 用 --trace <任务编号>；续打接上一段时是 <上一段基名>-rN（resume_chain）
         self.trace = self.work / "traces" / (params.get("trace") or self.id)
         self.state = "running"
@@ -751,17 +885,54 @@ class Job:
         self._ended = False
         self._seq = 0
         self._events = self.dir / "events.jsonl"
+        self._events_lost, self._events_lost_why = 0, ""  # 写不进 events.jsonl 丢掉的条数（emit）
+        self._events_trunc: int | None = None  # 写坏了半行、还没截回去的位置（_append_event 下次先截）
         self._on_exit = on_exit
         self.proc: subprocess.Popen | None = None
 
     # ----------------------------------------------------------------- 事件
     def emit(self, type_: str, text: str = "", **extra) -> dict:
         with self._lock:
-            ev = {"seq": self._seq, "t": time.time(), "type": type_, "text": text, **extra}
+            now = time.time()
+            if self._events_lost:  # 刚恢复：先补一条说明（自己的 seq，排在这条前面），客户端看得到中间缺了一段
+                note = {"seq": self._seq, "t": now, "type": "log",
+                        "text": f"有 {self._events_lost} 条日志没写进去（磁盘满了？）：{self._events_lost_why}"}  # fmt: skip
+                try:
+                    self._append_event(json.dumps(note, ensure_ascii=False) + "\n")
+                    self._seq += 1
+                    self._events_lost = 0
+                except OSError:
+                    pass  # 还没恢复：下面这条多半也写不进，按丢一条记
+            ev = {"seq": self._seq, "t": now, "type": type_, "text": text, **extra}
             self._seq += 1
-            with self._events.open("a", encoding="utf-8") as f:
-                f.write(json.dumps(ev, ensure_ascii=False) + "\n")
+            try:
+                self._append_event(json.dumps(ev, ensure_ascii=False) + "\n")
+            except OSError as e:
+                # N147（12-01 Mac）：数据盘写满，这里抛出去，读子进程输出的 _pump 线程跟着退出，再没人读管道：
+                # 子进程日志写满管道后堵在 write，任务一直「运行中」。写不进就丢这一条，照常往下读
+                self._events_lost += 1
+                self._events_lost_why = str(e)
+                if self._events_lost == 1:
+                    _say(f"任务 {self.id} 写事件失败，先丢掉接着读：{e}")
         return ev
+
+    def _append_event(self, line: str) -> None:
+        """追加一行；写到一半失败（磁盘满）就截回写之前的长度，免得半行和下一行拼成坏 JSON（CodeRabbit #301）。
+        截也失败就记下位置，下次追加前先截。"""
+        if self._events_trunc is not None:
+            os.truncate(self._events, self._events_trunc)
+            self._events_trunc = None
+        pos = self._events.stat().st_size if self._events.exists() else 0
+        try:
+            with self._events.open("a", encoding="utf-8") as f:
+                f.write(line)
+        except OSError:
+            try:
+                if self._events.exists() and self._events.stat().st_size != pos:
+                    os.truncate(self._events, pos)
+            except OSError:
+                self._events_trunc = pos
+            raise
 
     def events(self, since: int = 0) -> list[dict]:
         if not self._events.is_file():
@@ -788,6 +959,7 @@ class Job:
             "dir": str(self.dir),
             "pid": self.proc.pid if self.proc else None,
             "pausable": self.kind.pausable,
+            "account": self.account,
         }
 
     def _save(self) -> None:
@@ -814,9 +986,7 @@ class Job:
         over = strategy.parse_overrides(self.params.get("plugins"), self.params.get("sources"))
         cfg = strategy.from_dict(strategy.merge(base, over))
         texts = list(cfg.warnings)
-        want = [("observation_source", i) for i in cfg.sources]
-        want += [("exam_advisor", i) for i in sorted({v for v in cfg.exam.values() if v != plugins.BUILTIN})]
-        want += [("produce_advisor", i) for i in sorted(set(cfg.produce.values()))]
+        want = cfg.referenced_plugins()
         for kind, pid in want:
             if plugins.get_by_id(kind, pid) is None:
                 why = next((x.error for x in plugins.available(kind) if x.id == pid), None) or "没装"
@@ -856,6 +1026,7 @@ class Job:
             env["HIRO_FORMATION_PLAN"] = "off"  # 编成按你在游戏里选的（租借回忆），不按开局编成方案核对
             if self.params.get("farm_target"):
                 env["HIRO_FARM_TARGET"] = str(self.params["farm_target"])
+        self._pin_plan(env)
         env.update(exam_search_env(self.kind.name, self.params.get("exam_search"), env))
         if self.kind.name == "hif":  # run_hif 的编成号走环境变量
             for key, var in (("support_set", "HIRO_SUPPORT_SET"), ("memory_set", "HIRO_MEMORY_SET")):
@@ -864,6 +1035,8 @@ class Job:
         env.update(self._llm_env)
         if self._llm_off:
             env.pop("HIRO_LLM", None)
+            # 认不出画面时的看图兜底只看 HIRO_RESCUE_LLM，不看 --no-llm；HIRO_LLM 删了它会退回缺省 claude（终审 2 C1）
+            env["HIRO_RESCUE_LLM"] = "0"
         env.update({"HIRO_PAUSE_FLAG": str(self.flag), "PYTHONUNBUFFERED": "1", "PYTHONUTF8": "1"})
         # 模型用量流水账（hiro.usage.ledger）：写到 HIRO_HOME/usage，每行带任务编号（设计稿 §1）
         env.update({"HIRO_JOB_ID": self.id, "HIRO_HOME": str(self.work.parent)})
@@ -876,6 +1049,32 @@ class Job:
         env["PYTHONPATH"] = src + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
         return env
 
+    def _pin_plan(self, env: dict) -> None:
+        """开局任务读这位偶像 × 这个模式的方案（plans/<模式>/<偶像卡>.json），不读「当前方案」formation-plan.json。
+        11-29：当前方案在助手里给别的偶像生成开局确认卡、出方案时就会被换掉；写编成要十几分钟，期间换掉会把别人的方案记成
+        已写入，对局里的考试搜索也会拿别人的支援卡 / 回忆。外面指定了方案文件（HIRO_FORMATION_PLAN 不是缺省的当前方案）、
+        刷回忆（off）、没有按偶像卡存的那份时照旧。"""
+        from hiro.cli import paths
+
+        home = self.work.parent
+        fam = {"hif": "hif", "hajime": "hajime", "nia": "nia"}.get(self.kind.name)
+        idol = self.params.get("idol")
+        if fam is None or not idol:
+            return
+        cur_env = (env.get("HIRO_FORMATION_PLAN") or "").strip()
+        if not cur_env or cur_env.lower() == "off":
+            return
+        if Path(cur_env).resolve() != paths.plan_path(home).resolve():
+            return
+        plans_dir = home / "plans" / fam
+        if not plans_dir.is_dir():
+            return
+        want = f"{str(idol).replace('i_card-skin-', 'i_card-')}.json"
+        for p in plans_dir.iterdir():
+            if p.name == want and p.is_file():
+                env["HIRO_FORMATION_PLAN"] = str(p)
+                break
+
     def start(self) -> None:
         env = self.child_env()
         argv = self.kind.argv(self.params, self.dir)
@@ -887,6 +1086,7 @@ class Job:
         else:
             kw["start_new_session"] = True  # 自成一个进程组：停止时连下一层子进程一起结束（终审 I1）
         self.emit("start", self.kind.summary(self.params), kind=self.kind.name)
+        self._dmm_start = dmm_window_rect()  # 开局前游戏窗口在哪：结束时挪回这里（N211）
         try:
             self.strategy_warnings()
         except Exception as e:  # noqa: BLE001  配置检查出错不影响开局
@@ -976,9 +1176,12 @@ class Job:
 
     def _tail_trace(self) -> None:
         while self.proc and self.proc.poll() is None:
-            self._read_steps()
-            with self._tail_lock:  # 收尾时 _pump 也会读画面
-                self._read_frames()
+            try:
+                self._read_steps()
+                with self._tail_lock:  # 收尾时 _pump 也会读画面
+                    self._read_frames()
+            except OSError as e:  # 读 trace / 画面出错（磁盘满等，N147）：这一轮跳过，线程别退出，下一轮接着读
+                _say(f"任务 {self.id} 读步骤 / 画面出错，下一轮再读：{e}")
             time.sleep(TRACE_POLL)
 
     def _pump(self) -> None:
@@ -999,10 +1202,14 @@ class Job:
             if (awake := getattr(self, "_awake", None)) is not None:
                 self._awake = None
                 awake.release()
-        center_dmm_window()
-        self._read_steps()  # 最后几步
-        with self._tail_lock:  # 最后一帧（出错现场）：不等节流，补读后直接发（#221 评审）
-            self._read_frames(force=True)
+        # 游戏窗口卡成「応答なし」时把窗口挪回中间（SetWindowPos）也会跟着卡：放线程里、最多等几秒，不让任务停在「运行中」（CodeRabbit #337）
+        _center_dmm_once(getattr(self, "_dmm_start", None))
+        try:
+            self._read_steps()  # 最后几步
+            with self._tail_lock:  # 最后一帧（出错现场）：不等节流，补读后直接发（#221 评审）
+                self._read_frames(force=True)
+        except OSError as e:  # 磁盘满等（N147）：收尾读不了也要往下走到结束，不然线程退出、任务一直「运行中」
+            _say(f"任务 {self.id} 收尾读步骤 / 画面出错，跳过：{e}")
         self.flag.unlink(missing_ok=True)
         self.exit_code, self.ended_at = code, time.time()
         if self._on_exit:  # 扫描结果入库等收尾：在结束事件之前做完，跟事件流的客户端看到结束时信息库已经更新
@@ -1013,12 +1220,16 @@ class Job:
         # 先写结束事件、再改状态：客户端读到结束状态时，结束事件（含失败原因）一定已经在事件流里
         with self._end_lock:
             self._finish(code, tail, recent)
-        self._save()
+        try:
+            self._save()
+        except OSError as e:  # 磁盘满（N147）：内存里的状态已经是结束了，跟流的客户端照样看得到；记一句，线程正常收尾
+            _say(f"任务 {self.id} 结束状态写盘失败：{e}")
 
     def _finish(self, code: int, tail: list[str], recent) -> None:
         """写结束事件和最终状态（拿着 _end_lock 调）。"""
         self._ended = True
         if self.state == "stopping":
+            self.emit("log", f"进程已退出（退出码 {code}）", control="stop")  # N194
             self.emit("stopped", "已停止")
             self.state = "stopped"
         elif code == 0:
@@ -1054,6 +1265,13 @@ class Job:
         self.emit("running", "继续自动打")
         self._save()
 
+    _CONTROL_WORDS: ClassVar[dict[str, str]] = {"pause": "暂停", "takeover": "接手", "resume": "继续", "stop": "停止"}
+
+    def note_control(self, action: str, *, rejected: str = "") -> None:
+        """服务收到界面 / 命令行的控制请求时记一条事件（N194：「停止」点了没停下，事后分不清是没送到还是送到了没停）。"""
+        word = self._CONTROL_WORDS.get(action, action)
+        self.emit("log", f"收到{word}请求" + (f"，没执行：{rejected}" if rejected else ""), control=action)
+
     def request_stop(self) -> bool:
         """标成停止中（同步，给接口立刻回状态用）；任务已经结束返回 False。真正发信号、等退出在 stop() 里。"""
         with self._end_lock:
@@ -1069,10 +1287,14 @@ class Job:
         self.flag.unlink(missing_ok=True)
         # 结束整个进程组 / 进程树：一键全收集、开局前补扫多套了一层进程，只结束直接子进程时下一层还会接着点游戏（终审 I1）
         _signal_tree(proc, kill=False)
+        self.emit("log", f"已发结束信号（进程 {proc.pid}）", control="stop")
         try:
             proc.wait(STOP_GRACE)
         except subprocess.TimeoutExpired:
             _signal_tree(proc, kill=True)
+            # 只说发了信号：Windows 上 taskkill 失败时只结束直接子进程，结束没结束以「进程已退出」那条为准（CodeRabbit #345）
+            self.emit("log", f"{STOP_GRACE:.0f} 秒没退出，已发强制结束信号", control="stop")
+        # 「进程已退出」由 _finish 在写「已停止」之前记，跟事件流的客户端一定看得到（CodeRabbit #345）
 
 
 def _collect_all_summary(only: str | None) -> str:

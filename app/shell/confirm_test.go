@@ -9,6 +9,7 @@ import (
 
 	"github.com/matto49/hiro-gakumas-hero/app/hiroapi"
 	"github.com/matto49/hiro-gakumas-hero/app/plugin"
+	"github.com/matto49/hiro-gakumas-hero/app/plugins/plugintest"
 )
 
 func confirmApp(t *testing.T, expires float64) (*App, *SyncRunner, *fakeCall, *ui.Tester) {
@@ -181,5 +182,112 @@ func TestPendingArgsSurviveCard(t *testing.T) {
 	p, ok := pendingOf(card)
 	if !ok || p.Args["kind"] != "daily" {
 		t.Errorf("卡里读回的待确认 %+v", p)
+	}
+}
+
+// 11-30 critique P1-3 / P1-4：卡头写还剩多久过期（最后一分钟写「不到 1 分钟」）；键位是按键样式、紧贴按钮；代价行在；点了以后写「正在开始…」。
+func TestConfirmCardPolish(t *testing.T) {
+	a, run, _, tt := confirmApp(t, float64(fixedNow.Add(8*time.Minute+30*time.Second).Unix()))
+	for _, s := range []string{"还剩 8 分钟", "Esc", "↵", "会操作游戏 · 用掉 1 次培育"} {
+		if !tt.HasText(s) {
+			t.Errorf("确认卡没有 %q：%q", s, tt.Texts())
+		}
+	}
+	esc, _ := tt.Find("Esc")
+	cancel, _ := tt.AccessByRole(ui.RoleButton, "取消")
+	if esc.X-(cancel.Bounds.X+cancel.Bounds.W) > 8 {
+		t.Errorf("Esc 要紧贴「取消」：%v %v", esc, cancel.Bounds)
+	}
+	_ = run
+	a.ui.resolving = map[string]bool{"p1": true} // 点了确认、在等服务回话
+	a.ui.resolvingAct = map[string]string{"p1": "confirm"}
+	tt.Frame()
+	if !tt.HasText("正在开始…") {
+		t.Errorf("处理中要写在干什么：%q", tt.Texts())
+	}
+	if b, ok := tt.AccessByRole(ui.RoleButton, "确认开始"); !ok || !b.Disabled {
+		t.Error("处理中按钮点不动（读屏名不变）")
+	}
+
+	_, _, _, t2 := confirmApp(t, float64(fixedNow.Add(40*time.Second).Unix()))
+	if !t2.HasText("不到 1 分钟后过期") {
+		t.Errorf("最后一分钟：%q", t2.Texts())
+	}
+}
+
+func TestExpiresIn(t *testing.T) {
+	now := fixedNow
+	for _, c := range []struct {
+		at   float64
+		want string
+	}{
+		{0, ""}, {float64(now.Add(-time.Minute).Unix()), ""}, {float64(now.Add(30 * time.Second).Unix()), "不到 1 分钟后过期"},
+		{float64(now.Add(10 * time.Minute).Unix()), "还剩 10 分钟"}, {float64(now.Add(2 * time.Hour).Unix()), ""},
+	} {
+		if got := expiresIn(now, c.at); got != c.want {
+			t.Errorf("%v：%q，要 %q", c.at, got, c.want)
+		}
+	}
+}
+
+// 游戏没连上时确认卡上提醒一句（不挡，按钮照样能点：确认流程不变）。
+func TestConfirmCardWarnsGameOff(t *testing.T) {
+	call := &fakeCall{resp: map[string]hiroapi.Result{"confirm p1": ok(`{"job":{"id":"j7","kind":"hajime"}}`)}}
+	ask := func(context.Context, []Turn, string, string, func(string, string)) (Reply, error) {
+		return Reply{Text: "要开这一局吗？", Cards: []plugin.Card{ConfirmCard(hiroapi.Pending{ID: "p1", Command: "hiro run start hajime", Summary: "初", ExpiresAt: 4102444800})}}, nil
+	}
+	reg := viewReg()
+	reg.Add(&plugin.Plugin{ID: "game", Checks: func(plugin.Host) []plugin.Check {
+		return []plugin.Check{{Name: "游戏", Value: "没连上游戏", Fix: "检测连接"}}
+	}})
+	a, run := newTestApp(newMem(), call, ask, reg)
+	tt := ui.NewTester(a.View, 1280, 800)
+	a.Send("开一局")
+	run.Drain()
+	tt.Frame()
+	if !tt.HasText("游戏还没连上。先在左下角检测连接") {
+		t.Fatalf("要提醒游戏没连上：%q", tt.Texts())
+	}
+	if err := plugintest.ClickButton(tt, "确认开始"); err != nil {
+		t.Fatal(err)
+	}
+	run.Drain()
+	if !call.called("confirm p1") {
+		t.Error("提醒不挡：照样能确认")
+	}
+}
+
+// #277 审查：点的是「取消」时，在等回话期间取消键写「正在取消…」，主按钮不写「正在开始…」（不让人以为要开局了）。
+func TestConfirmCardCancelingLabel(t *testing.T) {
+	a, _, _, tt := confirmApp(t, 4102444800)
+	a.ui.resolving = map[string]bool{"p1": true}
+	a.ui.resolvingAct = map[string]string{"p1": "cancel"}
+	tt.Frame()
+	if !tt.HasText("正在取消…") || tt.HasText("正在开始…") {
+		t.Errorf("取消中：%q", tt.Texts())
+	}
+}
+
+// #277 审查：游戏连接检测中 / 还不知道时，确认卡不提醒「没连上」。
+func TestConfirmCardNoWarnWhileProbing(t *testing.T) {
+	for _, ch := range []plugin.Check{
+		{Name: "游戏", Value: "正在检测游戏连接…", Busy: true, Fix: "检测连接"},
+		{Name: "游戏", Value: "还没检测"},
+	} {
+		ch := ch
+		call := &fakeCall{resp: map[string]hiroapi.Result{}}
+		ask := func(context.Context, []Turn, string, string, func(string, string)) (Reply, error) {
+			return Reply{Text: "要开这一局吗？", Cards: []plugin.Card{ConfirmCard(hiroapi.Pending{ID: "p1", Command: "hiro run start hajime", Summary: "初", ExpiresAt: 4102444800})}}, nil
+		}
+		reg := viewReg()
+		reg.Add(&plugin.Plugin{ID: "game", Checks: func(plugin.Host) []plugin.Check { return []plugin.Check{ch} }})
+		a, run := newTestApp(newMem(), call, ask, reg)
+		tt := ui.NewTester(a.View, 1280, 800)
+		a.Send("开一局")
+		run.Drain()
+		tt.Frame()
+		if tt.HasText("游戏还没连上") {
+			t.Errorf("%q：检测中 / 不知道时不提醒", ch.Value)
+		}
 	}
 }

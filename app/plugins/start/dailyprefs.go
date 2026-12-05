@@ -7,6 +7,8 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"sort"
+	"strings"
 	"syscall"
 
 	"github.com/matto49/hiro-gakumas-hero/app/plugin"
@@ -24,10 +26,19 @@ type dailyPrefs struct {
 	ShopAP      [4]bool   `json:"shop_ap"`
 	GachaMode   int       `json:"gacha_mode"`
 	GachaN      [4]string `json:"gacha_n"`
+	// Skip 是日常清单里没勾的项（逗号分隔、按名字排序；硬币扭蛋看 GachaMode）。没有 = 全做（11-30）
+	Skip string `json:"skip,omitempty"`
 }
 
 func (s *state) dailyNow() dailyPrefs {
-	return dailyPrefs{s.contestPick, s.shopMode, s.shopItems, s.shopRefresh, s.shopAP, s.gachaMode, s.gachaN}
+	var skip []string
+	for id, off := range s.skip {
+		if off {
+			skip = append(skip, id)
+		}
+	}
+	sort.Strings(skip)
+	return dailyPrefs{s.contestPick, s.shopMode, s.shopItems, s.shopRefresh, s.shopAP, s.gachaMode, s.gachaN, strings.Join(skip, ",")}
 }
 
 // dailyLoad 读一次存着的日常选项（读不到、写错了的项照缺省）。
@@ -51,6 +62,18 @@ func (s *state) dailyLoad(h plugin.Host) {
 		p.ContestPick, p.ShopMode, p.GachaMode = clamp(p.ContestPick, 3), clamp(p.ShopMode, 2), clamp(p.GachaMode, 2)
 		s.contestPick, s.shopMode, s.shopItems, s.shopRefresh = p.ContestPick, p.ShopMode, p.ShopItems, p.ShopRefresh
 		s.shopAP, s.gachaMode, s.gachaN = p.ShopAP, p.GachaMode, p.GachaN
+		s.skip = map[string]bool{}
+		for _, id := range strings.Split(p.Skip, ",") {
+			for _, t := range dailyTasks { // 认不出的项不记（以后改名的旧文件）
+				if t.id == id && id != "coin_gacha" {
+					s.skip[id] = true
+				}
+			}
+		}
+	}
+	if len(s.skip) == 0 && !s.shopBuys() {
+		// 没记过勾选（新装、11-30 以前的旧文件）而且商店什么都不买：商店缺省不勾（设计稿；命令不变，原来也是空跑）
+		s.skip = map[string]bool{"shop": true}
 	}
 	s.dailySaved = s.dailyNow()
 }
