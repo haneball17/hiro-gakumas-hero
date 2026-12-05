@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<!-- show-me: slug=dmm-hif-roadmap | topic=用 H.I.F 游戏机制看 Windows DMM 路线图 | updated=2026-12-01 | facts=docs/hif-playbook.md;GitHub Issues 1–12;hiro 与 GakuAutoTools 2026-12-01 直读报告 | summary=开局编成、选拔到本战、R2 读数演练与两条工程路线 -->
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>从开局编成到本战 R2 · Windows DMM 路线图</title>
+<style>
+:root{color-scheme:light;--paper:#f5f2eb;--white:#fffdf8;--ink:#1d2928;--muted:#4f605b;--line:#d9ded5;--deep:#143731;--mint:#bce5d5;--plum:#5b3b68;--lav:#eee6f1;--warm:#f7e7c9}
+*{box-sizing:border-box} body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.7 "Segoe UI","Microsoft YaHei UI",sans-serif}
+a{color:inherit;text-underline-offset:.19em} a:hover{color:#18644f} :focus-visible{outline:3px solid #bc622d;outline-offset:4px} button{font:inherit;cursor:pointer}
+nav,.wrap{max-width:1180px;margin:auto;padding-inline:clamp(20px,5vw,58px)} nav{display:flex;justify-content:space-between;gap:16px;padding-block:16px;font-size:.85rem}
+nav strong{letter-spacing:.07em} nav a{margin-left:14px} header{background:var(--deep);color:#fafff8} header .wrap{padding-block:clamp(32px,7vw,79px)}
+.hero{display:grid;grid-template-columns:1.6fr 1fr;gap:35px;align-items:end}.eyebrow{font-size:.79rem;letter-spacing:.14em;font-weight:700;color:var(--mint);margin:0 0 12px}
+h1,h2,h3,p{margin:0} h1{font-size:clamp(2.3rem,6vw,5rem);line-height:1.11;letter-spacing:-.045em} h2{font-size:clamp(1.5rem,3.5vw,2.2rem);line-height:1.25} h3{line-height:1.4}
+.hero p:last-child{margin-top:18px;color:#dcece6;max-width:42em}.hero aside{border-left:1px solid #71988c;padding-left:22px}.hero aside p{margin:9px 0 0!important}
+main.wrap{padding-block:37px 58px} section+section{margin-top:38px}.sub{color:var(--muted);margin:8px 0 16px}.frame,.lane,.panel{background:var(--white);border:1px solid var(--line);border-radius:16px}
+.rail,.cases{display:grid;gap:8px;padding:12px;grid-template-columns:repeat(5,minmax(0,1fr))}.rail button,.cases button{color:var(--ink);background:#eff0e9;border:1px solid transparent;border-radius:9px;padding:9px 11px;text-align:left;font-weight:650;line-height:1.4;min-height:45px}.rail button span{display:block;font-size:.76rem;font-weight:400}.rail button[aria-pressed=true],.cases button[aria-pressed=true]{background:var(--deep);color:white}.rail button:not([aria-pressed=true]):hover,.cases button:not([aria-pressed=true]):hover{border-color:#6c9483}
+.panel{margin:0 12px 12px;padding:clamp(14px,3vw,25px);background:#fafbf6}.panel p+p,.lane p+p{margin-top:9px}.panel h3+div{margin-top:8px}.panel p strong{color:var(--deep)}
+.cases{grid-template-columns:repeat(4,minmax(0,1fr))}.battle{display:grid;grid-template-columns:.9fr 1.25fr;gap:24px}.hud{min-width:0;align-self:start;background:#213e38;border-radius:12px;color:white;padding:15px}.hud small{display:block;color:#d4eae1}.numbers{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px;margin-top:10px}.numbers span{display:block;text-align:center;font-size:.78rem}.numbers b{display:block;font-size:clamp(.91rem,2vw,1.32rem);font-variant-numeric:tabular-nums}.battle h3{margin:7px 0 4px}.battle p+p{margin-top:6px}
+.tag{display:inline-block;padding:2px 9px;border-radius:6px;background:var(--mint);color:#173d32;font-size:.78rem;font-weight:700}.tag.alt{background:var(--lav);color:var(--plum)}.tag.wait{background:var(--warm);color:#69461f}
+.lanes{display:grid;grid-template-columns:1.14fr 1fr;gap:14px}.lane{padding:18px 19px}.lane h3{margin:8px 0}.lane p{margin-bottom:9px}.lane details{border-top:1px solid var(--line);padding:8px 0}.lane summary{cursor:pointer;font-weight:650}.lane details p{padding:5px 0 1px 15px;color:var(--muted);margin:0}.lane details a{display:inline-block;margin-left:15px;font-size:.83rem}.evidence{display:grid;grid-template-columns:1fr 1fr;gap:17px;padding:19px}.evidence h3{margin:5px 0 6px}.evidence ul{margin:0;padding-left:1.25em} footer{margin-top:26px;color:var(--muted);font-size:.86rem}
+@media(max-width:720px){.hero,.battle,.lanes,.evidence{grid-template-columns:1fr;gap:13px}.hero aside{padding-left:12px}.rail,.cases{grid-template-columns:repeat(2,minmax(0,1fr))}nav{font-size:.78rem}nav a{margin-left:6px}}
+</style>
+</head>
+<body>
+<nav><strong>数字小广 · H.I.F</strong><div><a href="#round">R2 演练</a><a href="#roadmap">工程路线</a><a href="project-overview.html">项目总览</a></div></nav>
+<header><div class="wrap hero"><div>
+<p class="eyebrow">WINDOWS DMM · 2026-12-01</p>
+<h1>从开局编成<br>到本战 R2</h1>
+<p>用一局 H.I.F 看懂两条工程路线。正式切换要证明能在同一 DMM 会话里安全操作、正确交接 R2 读数，并能完成版本回滚。账号直读处理库存和编成，可单独关闭。</p>
+</div><aside><strong>现在先做什么</strong><p>正式路线先认准候选游戏会话与统一接入基线。账号路线可并行确定快照归属和数据边界。</p></aside></div></header>
+<main class="wrap">
+<section id="play"><h2>沿着玩家的一局走</h2><p class="sub">点一个阶段，查看它的玩法和对应的工程验收。</p>
+<div class="frame">
+<div class="rail" role="group" aria-label="H.I.F 赛程">
+<button type="button" data-stage="setup" aria-pressed="true">开局编成<span>偶像、支援卡、回忆</span></button>
+<button type="button" data-stage="qualify" aria-pressed="false">选拔三场<span>过线，产出回忆</span></button>
+<button type="button" data-stage="r1" aria-pressed="false">本战 R1<span>基础 9 回合</span></button>
+<button type="button" data-stage="interval" aria-pressed="false">轮间相談<span>补牌、饮料、体力</span></button>
+<button type="button" data-stage="r2" aria-pressed="false">本战 R2<span>基础 12 回合</span></button>
+</div>
+<div id="stage" class="panel" aria-live="polite">
+<h3>开局前先认准账号与编成</h3><div><p><strong>游戏里。</strong> 选定偶像卡，确认支援卡与回忆编成。有选拔回忆的玩家也可以从本战段开始。</p><p><strong>工程上。</strong> 登录账号决定库存属于谁，游戏进程会话决定请求送到哪。切号后再开局，必须在读取或使用编成前确认账号；H.I.F 的选拔和本战入口都要请求 H.I.F 编成。</p></div></div>
+</div></section>
+<section id="round"><h2>同一回合，也可能已经变了</h2><p class="sub">示意演练。数值仅用于演示读数来源，实际采用判据仍待实机证据。</p>
+<div class="frame"><div class="cases" role="group" aria-label="R2 读数场景">
+<button type="button" data-case="normal" aria-pressed="true">正常直读</button><button type="button" data-case="stale" aria-pressed="false">动作后仍是旧值</button><button type="button" data-case="missing" aria-pressed="false">直读缺一项</button><button type="button" data-case="recovered" aria-pressed="false">下一次已恢复</button>
+</div><div class="panel battle" aria-live="polite">
+<div class="hud"><small id="hud-title">策略收到的同一组读数</small><div class="numbers"><span><b id="turn">4</b>剩余回合</span><span><b id="hp">19</b>当前体力</span><span><b id="score">420,000</b>当前分数</span></div></div>
+<div><span id="source" class="tag">直读</span><h3 id="case-title">三项读数来自同一决策点</h3><p id="case-body">确认快照已反映上次动作，且画面已稳定，再把剩余回合、体力与分数一起交给记账和出牌。</p></div>
+</div></div></section>
+<section id="roadmap"><h2>两条路线，各有放行条件</h2><p class="sub">GitHub 快照中十张子工单均开放且未分派。展开步骤可查看前置条件和证据。</p>
+<div class="lanes">
+<article class="lane"><span class="tag">正式切换</span><h3>同一会话跑通、读准、可回滚</h3>
+<details open><summary>确认候选会话，并收拢统一基线</summary><p>两个决定可先推进。核对插件、游戏版本及目标进程归属；确定设备、菜单、生命周期与考试读数进入哪个统一工作树。</p><a href="https://github.com/haneball17/hiro-gakumas-hero/issues/2">候选会话</a><a href="https://github.com/haneball17/hiro-gakumas-hero/issues/5">统一接入基线</a></details>
+<details><summary>会话确认后，验证操控并采集 R2 时序</summary><p>操控侧观察后台点击、滑动、编成改名读回和绑定实例正常退出。R2 侧对照同回合出牌或喝饮料、回合切换、分数滚动与弹窗。采样完成后才能确定稳定、回退和切回的判据。</p><a href="https://github.com/haneball17/hiro-gakumas-hero/issues/3">候选操控能力</a><a href="https://github.com/haneball17/hiro-gakumas-hero/issues/4">R2 时序证据</a><a href="https://github.com/haneball17/hiro-gakumas-hero/issues/6">读数采用判据</a></details>
+<details><summary>操控、基线与 R2 判据就绪后，安排同局验收</summary><p>同一候选组合从初星助手、CLI 与脚本的正常入口验收。用实机 H.I.F 跑局证明正常直读、受控故障后整组回退、可用后切回，并单独复验安装升级、人工接管和退回上一版。</p><a href="https://github.com/haneball17/hiro-gakumas-hero/issues/7">同局验收</a><a href="https://github.com/haneball17/hiro-gakumas-hero/issues/8">实施清单</a></details>
+</article>
+<article class="lane"><span class="tag alt">可选能力</span><h3>账号库存与编成读准后开放试用</h3>
+<details open><summary>并行定账号归属与发布数据边界</summary><p>覆盖账号、偶像卡、支援卡、回忆、编成。库存写入先确认响应所属账号，区分真实空编成和未就绪。现有中间 JSON 可包含账号标识与昵称，发布前须明确各处可保留的字段。</p><a href="https://github.com/haneball17/hiro-gakumas-hero/issues/9">归属与入库</a><a href="https://github.com/haneball17/hiro-gakumas-hero/issues/10">发布数据边界</a></details>
+<details><summary>两个决定和候选基线就绪后，实测切号</summary><p>用隔离的本地数据目录验证 A → B → A，覆盖普通扫描与开局编成准备、标题页拒写、缺单类能力、H.I.F 两阶段编成、真实空编成与旧快照保护。可以确认账号时，库存失败按类别尝试 OCR。</p><a href="https://github.com/haneball17/hiro-gakumas-hero/issues/11">切号与单类回退</a></details>
+<details><summary>切号验收后，确定试用和停用条件</summary><p>依据试用证据选择候选版本，确定独立开关、可观察的回退原因，以及游戏、插件或主数据变化以后要复验哪些行为。</p><a href="https://github.com/haneball17/hiro-gakumas-hero/issues/12">试用与回退条件</a></details>
+</article></div></section>
+<section><h2>已有证据与待补缺口</h2><p class="sub">账号直读报告覆盖 DMM 3.6.1 的单账号实机样本。</p><div class="panel evidence" style="margin:0">
+<div><span class="tag">报告已验证</span><h3>登录前后会正确区分就绪</h3><ul><li>标题页五类接口均返回 503；登录后五类可读。</li><li>116 张偶像卡、172 张支援卡、977 张回忆的样本匹配主数据，筛出 12 张全力偶像卡。</li><li>hiro 定向回归记录 83 通过、1 跳过。</li></ul></div>
+<div><span class="tag wait">仍待验收</span><h3>两账号、正常入口、同一候选组合</h3><ul><li>切号前后的库存归属、H.I.F 编成模式和任务输出范围。</li><li>同一正式候选中的后台输入、R2 读数时序、故障恢复和版本回滚。</li></ul></div>
+</div></section>
+<footer>依据 <a href="../hif-playbook.md">H.I.F 决策手册</a>、2026-12-01 两仓账号直读报告、<a href="https://github.com/haneball17/hiro-gakumas-hero/issues/1">GitHub 路线图</a>。页面可离线打开，工单链接需要联网。</footer>
+</main>
+<script>
+const stages={
+setup:["开局前先认准账号与编成","选定偶像卡，确认支援卡与回忆编成。有选拔回忆的玩家也可以从本战段开始。","登录账号决定库存属于谁，游戏进程会话决定请求送到哪。切号后再开局，必须在读取或使用编成前确认账号；H.I.F 的选拔和本战入口都要请求 H.I.F 编成。"],
+qualify:["选拔三次过线，做出本战回忆","穿插课程、事件和考试，根据对手排名过线。前两次考完还要留些体力给下一段训练。","从正常入口持续识别页面、操作并确认结果。遇到已有培育或危险确认，执行现有守卫；输入结果不明时冻结并核对。"],
+r1:["本战第一轮，牌组与资源开始兑现","基础 9 回合。R1 按原始分的 1.2 倍向下取整结算。首轮回报与之后的牌组、饮料消耗一起考虑。","验证候选后端通过正常路径完成操控和记账。首批考试直读的验收在 R2，覆盖剩余回合、体力和当前分数。"],
+interval:["轮间相談，按体力和牌组补给","两轮之间不会自动回血。可以在相談按需求买回复或 R2 饮料，并为第二轮补牌。","从 R1 结算到相談再到 R2，操控与观察要绑定同一游戏会话。R2 首次决策前核对读数，确保它属于当前考试。"],
+r2:["本战第二轮，三项读数整组交接","基础 12 回合。手牌、饮料和属性决定能怎么打，剩余回合、体力和分数影响什么时候启动或冲分；最终看两轮合计排名。","首批直读采用同一决策点的三项数据。缺字段或证据不足时整组回到视觉；两路都不足时等待或停下。健康快照恢复后，下一次可用决策切回。"]
+};
+const cases={
+normal:["直读","tag","三项读数来自同一决策点","确认快照已反映上次动作，且画面已稳定，再把剩余回合、体力与分数一起交给记账和出牌。","4","19","420,000"],
+stale:["等待核对","tag wait","剩余回合还是 4，动作可能已生效","喝饮料或追加行动不一定推进回合。旧快照无法证明已跨过上次动作；画面也没稳定时，暂缓出牌。","—","—","—"],
+missing:["整组视觉回退","tag alt","直读缺体力，视觉三项齐全","同一会话的最新稳定画面提供三项读数。三项一起交给策略，避免把不同观测时点的数据拼在一起。","4","16","458,000"],
+recovered:["恢复直读","tag","在下一次可用决策切回","重新校验快照归属、动作时序与稳定性。三项齐全后，恢复由直读统一驱动记账和出牌。","3","16","512,000"]
+};
+function bind(group, attribute, apply){
+ const buttons=[...document.querySelectorAll(group)];
+ buttons.forEach(button=>button.addEventListener("click",()=>{
+  buttons.forEach(item=>item.setAttribute("aria-pressed",String(item===button)));
+  apply(button.dataset[attribute]);
+ }));
+}
+bind("[data-stage]","stage",key=>{
+ const [title,game,engineering]=stages[key];
+ document.querySelector("#stage h3").textContent=title;
+ const paragraphs=document.querySelectorAll("#stage p");
+ [game,engineering].forEach((item,index)=>{paragraphs[index].lastChild.textContent=" "+item;});
+});
+bind("[data-case]","case",key=>{
+ const [source,label,title,body,turn,hp,score]=cases[key];
+ document.querySelector("#source").className=label;
+ const values={"#source":source,"#case-title":title,"#case-body":body,"#turn":turn,"#hp":hp,"#score":score};
+ Object.entries(values).forEach(([selector,value])=>{document.querySelector(selector).textContent=value;});
+});
+</script>
+</body>
+</html>
