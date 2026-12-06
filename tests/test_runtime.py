@@ -895,3 +895,74 @@ def test_short_handler_still_stops_when_screen_stalls_past_stall_s():
         rt.step()  # 0 -> 180s
     with pytest.raises(ResumeBlocked, match="没变化，停机"):
         rt.step()  # t=180 -> 触发 STALL_S (180s)
+
+
+def test_geometry_changed_on_orientation_switch_is_absorbed_and_recovers():
+    """横竖屏切换瞬态 GeometryChangedError 应被吸收并在下一拍重抓恢复；连续 ERROR_LIMIT 次仍停机。"""
+    from hiro.devices.gaku_autotools import GeometryChangedError
+    from hiro.runtime import loop
+
+    sess, rec, _ = _fake_session()
+    boom = {"on": True}
+
+    def flaky_advance(rt, f, hit):
+        if boom["on"]:
+            raise GeometryChangedError(
+                "客户区尺寸 960x540 与抓帧尺寸 1080x1920 不一致",
+                details={"client_size": (960, 540), "frame_size": (1080, 1920)},
+            )
+        return True
+
+    rt, _ = runtime([frame()], advance=flaky_advance, session=sess)
+    assert rt.step() is STAY
+    assert len(rec) == 1 and rec[0][0] == "unhandled" and "GeometryChangedError" in rec[0][1]
+
+    boom["on"] = False
+    assert rt.step() is DONE  # 下一拍重抓后正常推进且错误计数清零
+
+    boom["on"] = True
+    for _ in range(loop.ERROR_LIMIT - 1):
+        assert rt.step() is STAY
+    with pytest.raises(ResumeBlocked, match=f"连续 {loop.ERROR_LIMIT} 次"):
+        rt.step()
+
+    # drive() 中遇到瞬态几何变化也能吸收并在下一拍完成
+    drive_calls = {"n": 0}
+
+    def drive_step(_f):
+        drive_calls["n"] += 1
+        if drive_calls["n"] == 1:
+            raise GeometryChangedError(
+                "客户区尺寸 960x540 与抓帧尺寸 1080x1920 不一致",
+                details={"client_size": (960, 540), "frame_size": (1080, 1920)},
+            )
+        return "ok"
+
+    rt2, _ = runtime([frame()], session=_fake_session()[0])
+    assert rt2.drive(drive_step, 60, "横屏切换测试") == "ok"
+    assert drive_calls["n"] == 2
+
+
+def test_geometry_changed_window_minimized_and_fatal_device_errors_still_propagate():
+    """窗口最小化 GeometryChangedError 及致命设备异常仍应立即透传停机，不被吸收。"""
+    from hiro.devices.base import DeviceGone
+    from hiro.devices.gaku_autotools import GeometryChangedError, InputFrozenError, SessionMismatchError
+
+    fatal_errors = (
+        GeometryChangedError("游戏窗口已最小化或客户区不可用", details={"kind": "window_minimized"}),
+        SessionMismatchError("进程 PID 变化"),
+        InputFrozenError("会话自动输入已冻结"),
+        DeviceGone("设备已断开"),
+    )
+    for exc in fatal_errors:
+
+        def handler(_rt, _f, _hit, exc=exc):
+            raise exc
+
+        rt, _ = runtime(
+            [frame()],
+            classify=lambda _img: PageHit("ACTION_SELECT", "pixel"),
+            handlers={"ACTION_SELECT": handler},
+        )
+        with pytest.raises(type(exc)):
+            rt.step()

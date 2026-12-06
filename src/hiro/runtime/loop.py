@@ -41,6 +41,20 @@ def _pass_through() -> tuple[type[BaseException], ...]:
     return tuple(_PASS)
 
 
+def _is_recoverable_geometry_change(e: BaseException) -> bool:
+    """横竖屏切换 / 客户区尺寸变化抛出的瞬态 GeometryChangedError 可在下一拍重抓恢复；窗口最小化仍立即透传。"""
+    from hiro.devices.gaku_autotools import GeometryChangedError
+
+    if not isinstance(e, GeometryChangedError):
+        return False
+    details = getattr(e, "details", None) or {}
+    return details.get("kind") != "window_minimized"
+
+
+def _is_pass_through(e: BaseException) -> bool:
+    return isinstance(e, _pass_through()) and not _is_recoverable_geometry_change(e)
+
+
 TICK = 0.3  # wait_until 两拍之间至少隔这么久
 UNKNOWN_ALERT_S = 30.0  # 认不出的画面连续这么久起报警
 INTERRUPT_EXTRA = 3.0  # drive / wait_until：处理中断（设置弹窗等）花的时间不算超时，最多顺延 timeout 的这么多倍
@@ -203,7 +217,7 @@ class Runtime:
         try:
             done = _interrupts.check(f, self, self.interrupts)
         except Exception as e:  # noqa: BLE001  中断层的识别异常：记下来，这一拍当「处理过」（不拿这一帧做判断），下一拍重截
-            if isinstance(e, _pass_through()):
+            if _is_pass_through(e):
                 raise
             self.absorb(e, "中断层", f)
             done = f"中断层异常（{type(e).__name__}）"
@@ -256,7 +270,7 @@ class Runtime:
         while True:
             t1 = self.clock()
             f, done = self.tick()
-            if done is None and self._live_beat(f):
+            if done is None and self._guarded(self._live_beat, f, "横屏 LIVE"):
                 # 横屏 LIVE（初 True End 等结算流程里的演出，协调 11-17）：步骤是竖屏流程，不交给它点（原来点 (12,12) 空点、黑屏也不切全屏）；
                 # 演出的时间不算这一段的超时（最多 LIVE_MAX_S）
                 live = min(live + self.clock() - t1 + every, LIVE_MAX_S)
@@ -297,7 +311,7 @@ class Runtime:
         try:
             out = self._step()
         except Exception as e:  # noqa: BLE001  总兜底：一处异常不打死整局
-            if isinstance(e, _pass_through()):
+            if _is_pass_through(e):
                 raise
             self.absorb(e, "判页 / 处理器", self.screen.frame)
             self.sleep(TICK)
@@ -311,7 +325,7 @@ class Runtime:
         try:
             r = fn(f)
         except Exception as e:  # noqa: BLE001
-            if isinstance(e, _pass_through()):
+            if _is_pass_through(e):
                 raise
             self.absorb(e, where, f)
             return None
@@ -326,9 +340,14 @@ class Runtime:
         n = self._err[1] + 1 if self._err is not None and self._err[0] == sig else 1
         self._err = (sig, n)
         tb = "".join(traceback.format_exception(type(e), e, e.__traceback__))
-        logger.error(
-            "%s抛了异常（连续第 %d 次，到 %d 次停机）：%s: %s\n%s", where, n, ERROR_LIMIT, type(e).__name__, e, tb
-        )
+        if _is_recoverable_geometry_change(e):
+            logger.warning(
+                "窗口几何变化，放弃本拍并重抓定位（连续第 %d 次，到 %d 次停机）：%s", n, ERROR_LIMIT, e
+            )
+        else:
+            logger.error(
+                "%s抛了异常（连续第 %d 次，到 %d 次停机）：%s: %s\n%s", where, n, ERROR_LIMIT, type(e).__name__, e, tb
+            )
         if self.session is not None:
             shot = None
             try:
@@ -417,7 +436,7 @@ class Runtime:
                 if rec is None:
                     return False
         except Exception as e:  # noqa: BLE001  兜底出错：照旧按空闲计时；设备没了 / 停机类照常传出主循环（CodeRabbit #312）
-            if isinstance(e, _pass_through()):
+            if _is_pass_through(e):
                 raise
             logger.warning("LLM 兜底出错：%r", e)
             return False
@@ -442,7 +461,7 @@ class Runtime:
             try:
                 pct = download_percent(self.screen.shot())
             except Exception as e:  # noqa: BLE001  截不到：照常交 LLM；设备没了 / 停机类照常往外抛（CodeRabbit #312）
-                if isinstance(e, _pass_through()):
+                if _is_pass_through(e):
                     raise
                 break
         if pct is None:
