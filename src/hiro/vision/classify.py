@@ -240,6 +240,8 @@ SIGNATURE_DEFER = {"OUTING", "STUDY"}
 # 所以签名给出这两页时，再按提示文字 / 卡角标定（_card_or_drink）
 CARD_OR_DRINK = {"SELECT_CARD", "SELECT_DRINK"}
 ACQUIRE_OVER = {"CONSULT"}  # 模板判出这些页面时，先看是否被获得演出盖住
+# OCR 认出的弹窗种类（pages.DIALOG_KINDS）→ 模板认得出时的页面名：模板没命中时照样交给那一页的处理器
+DIALOG_SCENE = {"pdrink_max": "PDRINK_MAX", "reward_skip": "PDRINK_MAX_CONFIRM"}
 DRINK_DIALOG_MIN_SCORE = 0.6  # 饮料弹窗三格最高分实测 0.74；选卡弹窗用不到这条（先按卡判）
 
 
@@ -329,6 +331,10 @@ def classify_scene(img) -> PageHit:
         if (selecting := selecting_dialog(img)) is not None:
             return PageHit(selecting, "pixel")
         if (hit := classify_page(img)) is not None:  # 模板认不出的 H.I.F 页面（弹窗、获得演出、考前说明、定制、菜单…）
+            if hit[0] == "DIALOG" and not hit[1].get("danger") and hit[1].get("kind") in DIALOG_SCENE:
+                # 饮料溢出 / 報酬スキップ 弹窗模板没认出（11-29 DMM 窗口 540x960 放大后标题字形对不上，白字 0.53 / 阈值 0.8），
+                # OCR 标题认出来了：交给同一个处理器，不然 DIALOG 没有处理器，180 秒停机
+                return PageHit(DIALOG_SCENE[hit[1]["kind"]], "page_ocr", "produce", hit[1])
             return PageHit(
                 hit[0],
                 "page_ocr",

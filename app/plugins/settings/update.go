@@ -112,7 +112,8 @@ func trimTag(ref string) string {
 func (s *S) updateSection(c *ui.Context, h plugin.Host) {
 	s.versionLine(c)
 	u := s.d.AppUpdate
-	if u == nil {
+	if u == nil { // 原来这里什么都不画，标题下面一片空，像页面坏了（11-30 critique）
+		kit.Note(c, "这是本机开发构建：没有发布版本号，也不能在这里自动更新。")
 		return
 	}
 	if !u.Enabled() {
@@ -138,15 +139,15 @@ func (s *S) updateSection(c *ui.Context, h plugin.Host) {
 	case s.upd.checking:
 		ui.Text(c, "正在检查更新…").FontSize(kit.FSmall).TextColor(kit.Ink2)
 	case s.upd.err != "":
-		ui.Text(c, "检查失败："+s.upd.err).FontSize(kit.FSmall).TextColor(kit.Bad).Wrap()
+		ui.Text(c, "检查失败："+s.upd.err).FontSize(kit.FSmall).TextColor(kit.BadInk).Wrap()
 	case s.upd.upToDate:
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, kit.IcCheck).FontSize(14).TextColor(kit.Good)
+		ui.Row(c).Gap(kit.S2).AlignItems(ui.Center).Children(func() {
+			ui.Icon(c, kit.IcCheck).FontSize(kit.IconS).TextColor(kit.GoodInk)
 			ui.Text(c, "已是最新版本（"+s.upd.at.Format("15:04")+" 查的）").FontSize(kit.FSmall).TextColor(kit.Ink)
 		})
 	}
 	if s.upd.installErr != "" {
-		ui.Text(c, "更新失败："+s.upd.installErr+"（当前版本不受影响）").FontSize(kit.FSmall).TextColor(kit.Bad).Wrap()
+		ui.Text(c, "更新失败："+s.upd.installErr+"（当前版本不受影响）").FontSize(kit.FSmall).TextColor(kit.BadInk).Wrap()
 	}
 	if s.upd.found == nil && !s.upd.installing && !s.upd.ready {
 		if kit.Secondary(c, "检查更新").Key("check-update").Disabled(s.upd.checking).Clicked() {
@@ -164,7 +165,7 @@ func installProgress(done, total int64) string {
 
 func (s *S) foundBlock(c *ui.Context, h plugin.Host) {
 	f := s.upd.found
-	ui.Column(c).Gap(8).Padding(12, 14).Radius(kit.R12).Background(kit.WarnT).Border(kit.Hair, kit.Warn).Children(func() {
+	ui.Column(c).Gap(kit.S3).Padding(kit.S4, kit.S4).Radius(kit.R12).Background(kit.WarnT).Border(kit.Hair, kit.Warn).Children(func() {
 		ui.Text(c, "有新版本 "+f.Version).FontSize(kit.FBody).FontWeight(650).TextColor(kit.WarnInk)
 		if f.Notes != "" {
 			ui.Text(c, f.Notes).FontSize(kit.FNote).TextColor(kit.Ink2).Wrap().MaxLines(12).Ellipsis("…")
@@ -182,7 +183,7 @@ func (s *S) foundBlock(c *ui.Context, h plugin.Host) {
 
 // readyBlock：新版装好了、等重启（下载期间开了任务）。任务结束后点「现在重启」；不点的话关掉助手、下次打开也是新版。
 func (s *S) readyBlock(c *ui.Context, h plugin.Host) {
-	ui.Column(c).Gap(8).Padding(12, 14).Radius(kit.R12).Background(kit.WarnT).Border(kit.Hair, kit.Warn).Children(func() {
+	ui.Column(c).Gap(kit.S3).Padding(kit.S4, kit.S4).Radius(kit.R12).Background(kit.WarnT).Border(kit.Hair, kit.Warn).Children(func() {
 		v := ""
 		if s.upd.found != nil {
 			v = " " + s.upd.found.Version
@@ -279,8 +280,8 @@ func (s *S) updateFooter(c *ui.Context, h plugin.Host) {
 		return
 	}
 	text := "有新版本 " + s.upd.found.Version + "（点击更新）"
-	if kit.RowButton(c, "update-available", text, false).Padding(3, 0).Children(func() {
-		ui.Icon(c, kit.IcArrowUp).FontSize(12).TextColor(kit.Brand)
+	if kit.RowButton(c, "update-available", text, false).Padding(kit.S0, 0).Children(func() {
+		ui.Icon(c, kit.IcArrowUp).FontSize(kit.IconS).TextColor(kit.BrandInk)
 		ui.Text(c, text).FontSize(kit.FNote).FontWeight(600).TextColor(kit.WarnInk).MaxLines(1).Ellipsis("…")
 	}).Clicked() {
 		s.lastRoute = ""               // 设置页已开着、路由还是 env 但被切到别的标签时，也要切回「运行环境」（#224 评审）

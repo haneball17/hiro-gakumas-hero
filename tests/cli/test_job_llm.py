@@ -60,3 +60,15 @@ def test_only_model_variables_are_forwarded(hiro_home):
     job = Job(hiro_home, KINDS["selftest"], {}, llm_env={"HIRO_LLM": "codex", "PATH": "/evil", "PYTHONPATH": "/evil"})
     env = job.child_env()
     assert env["HIRO_LLM"] == "codex" and env["PATH"] != "/evil" and "/evil" not in env["PYTHONPATH"]
+
+
+def test_llm_off_also_turns_off_screen_rescue(hiro_home, monkeypatch):
+    # 终审 2 C1：关了「育成兜底」，认不出画面时的看图兜底（hiro.loop.rescue，只看 HIRO_RESCUE_LLM）也要关，
+    # 否则 HIRO_LLM 被删后它退回缺省 claude:sonnet，截图照样发给模型
+    from hiro.cli.jobs import KINDS, Job
+
+    monkeypatch.setenv("HIRO_RESCUE_LLM", "1")
+    job = Job(hiro_home, KINDS["hif"], {}, llm_env={"HIRO_LLM": "off"})
+    assert job.child_env().get("HIRO_RESCUE_LLM") == "0"
+    on = Job(hiro_home, KINDS["hif"], {}, llm_env={"HIRO_LLM": "codex"})
+    assert on.child_env().get("HIRO_RESCUE_LLM") != "0"

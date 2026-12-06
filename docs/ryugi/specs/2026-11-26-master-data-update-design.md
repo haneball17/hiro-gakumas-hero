@@ -94,7 +94,7 @@
 - 表哈希的来源：`catalog.sqlite` 的 metadata 新增一条 `table_sha256`（`{表名: sha256}`），新构建 / 新组装的库都写；旧库没有这条时，当场从 records 算这几张表（都是小表）。
 - `bump_master.py` 不再改日程的 `master_commit`；它照旧比较上游这三张表的 YAML 有没有变，变了就让自动升级 PR 开成草稿、写明要人核对（这时还要人重算 `master_tables`）。
 - 实现时先核对 `hajime_nia.py` 实际依赖哪几张表；如果和 hif 不同，各自记各自的。
-- **哈希以 CI 构建的为准**：表哈希取决于 PyYAML 解析后的 JSON 文本，PyYAML 版本不同可能差一个字节。所以：构建主数据的地方都钉 `pyyaml==6.0.3`（`pyproject.toml` 的 play 组、`master-update.yml`、`master-publish.yml`）；一个共用函数算表哈希（日程校验、`pack_master.py`、`bump_master.py` 都调它）；`master-update.yml` 和 `master-publish.yml` 在构建完以后复算日程依赖的那几张表，和代码里的 `master_tables` 对不上就失败、不发布（升级 PR 里会直接看到）。
+- **哈希以 CI 构建的为准**：表哈希取决于 PyYAML 解析后的 JSON 文本，PyYAML 版本不同可能差一个字节。所以：构建主数据的地方都钉 `pyyaml==6.0.4`（`pyproject.toml` 的 play 组、`master-update.yml`、`master-publish.yml`）；一个共用函数算表哈希（日程校验、`pack_master.py`、`bump_master.py` 都调它）；`master-update.yml` 和 `master-publish.yml` 在构建完以后复算日程依赖的那几张表，和代码里的 `master_tables` 对不上就失败、不发布（升级 PR 里会直接看到）。
 - 日程对不上时的报错信息补一句怎么办：安装模式提示「到设置页更新游戏数据」，开发者模式提示跑 `fetch_master.py`。
 - **数据需要的系统版本**：日程表之外，引擎读的其余几百张表如果改了结构，旧程序也可能出错。用 P1 的版本要求写法：代码里一个常量 `MASTER_REQUIRES_HIRO`（初值 `">=0.2.0"`，只在「旧程序读新数据会出问题」时手动改成新的下限），`pack_master.py` 把发布时 main 上的值写进 manifest 的 `requires.hiro`；客户端用 P1 的版本比较函数判断本机系统版本满不满足，不满足就拒绝更新，原因同「需要新程序」。平时不改它，新数据照常能更新。
 
@@ -189,7 +189,7 @@ HIRO_HOME/master/
 7. **界面放在设置页「运行环境」里**，不新建插件。
 8. **更新完让后台服务退出重启**，不在服务进程里热替换主数据。
 9. **安装模式才用 `HIRO_HOME/master`**：判定规则是代码目录就是 `HIRO_HOME/src`；开发者的仓库和 worktree 一律读仓库里的数据，行为不变。
-10. **钉 `pyyaml==6.0.3`，表哈希以 CI 构建为准**，CI 复算日程表哈希，对不上就不发布。
+10. **钉 `pyyaml==6.0.4`，表哈希以 CI 构建为准**，CI 复算日程表哈希，对不上就不发布。
 11. **数据用 P1 的版本要求写法声明需要的系统版本**（`requires.hiro`，代码常量 `MASTER_REQUIRES_HIRO` 手动维护），挡住「旧程序配新数据」；日程表之外的改动平时不拦。
 12. **发布细节**：Release 名带格式版本（`master-v1-<提交>`）；构建或打包脚本变了也重发；手动发非主线提交时不动 `master-latest`。
 
@@ -205,10 +205,10 @@ HIRO_HOME/master/
 
 ## 第 3 版：11-29 按现状调整（用户 11-29「这两个我们也做一下吧」，开始实现）
 
-11-26 以后 main 变了：#209 已经发预构建整库（Release `master-<提交 12 位>` 里的 `catalog.sqlite.gz`，约 38 MB，`fetch_master.py` 先下它、失败退回 YAML）；
+11-26 以后 main 变了：#209 已经发预构建整库（Release `master-<提交 12 位>` 里的 `master-<提交 12 位>.sqlite.gz`，解压出来就是 `catalog.sqlite`，约 38 MB，`fetch_master.py` 先下它、失败退回 YAML）；
 P1 版本体系还没做；P3 程序更新换成了 PR #224 的最小版（mygo 应用内更新 + 重启后自动「更新运行环境」）。以下几条盖过上文：
 
-1. **整包就用 #209 的 `catalog.sqlite.gz`**，不再另做 `all.jsonl.gz`。按表文件（`t.<表名>.<sha16>.jsonl.gz`）和 `manifest.json` 加到同一个 Release `master-<提交 12 位>` 里（不改名成 `master-v1-…`；manifest 的 `schema` 管格式版本）。manifest 的 `all` 换成 `full: {"asset": "catalog.sqlite.gz", "sha256", "bytes"}`，指向 #209 的那个文件。已发过整库、没有 manifest 的 Release（比如现在的 `master-928da0de7285`）由工作流补传按表文件和 manifest。
+1. **整包就用 #209 的 `master-<提交 12 位>.sqlite.gz`**，不再另做 `all.jsonl.gz`。按表文件（`t.<表名>.<sha16>.jsonl.gz`）和 `manifest.json` 加到同一个 Release `master-<提交 12 位>` 里（不改名成 `master-v1-…`；manifest 的 `schema` 管格式版本）。manifest 的 `all` 换成 `full: {"asset": "master-<提交 12 位>.sqlite.gz", "sha256", "bytes"}`，指向 #209 的那个文件（客户端只认这个名字，别的整份清单拒绝；打包脚本 `pack_master.py` 也按这个名字打）。已发过整库、没有 manifest 的 Release（比如现在的 `master-928da0de7285`）由工作流补传按表文件和 manifest。
 2. **发布放在现有 `master-update.yml` 的 `publish-prebuilt` 任务里**扩展，不新建工作流；它同时更新固定 Release `master-latest` 里的 `master-latest.json`（`--latest=false`）。
 3. **系统版本和版本要求（P1 没做之前的最小版）**：Python 新增 `hiro.version`：`system_version()` 先读环境变量 `HIRO_APP_VERSION`（初星助手调命令时传，见第 6 条），再读 `HIRO_HOME/src/.hiro-source.json` 里 `source=tag` 的 `desktop-v<版本>`；都没有（开发环境）返回 None，视为满足。`satisfies(version, spec)` 支持 `>=x.y.z[-pre]`，按语义化版本比较（预发布小于正式版、`rc.10` 大于 `rc.9`）。`MASTER_REQUIRES_HIRO` 初值 `">=0.1.1-rc.15"`（能读数据包的第一个版本）。P1 做的时候换成它的实现。
 4. **「需要新程序」**：拒绝更新的原因写「这次游戏数据要新版初星助手：到设置 →「版本与更新」先更新程序」（#224 合入后那里就有入口；没合入时也只是一句话）。

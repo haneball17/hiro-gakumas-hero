@@ -10,11 +10,14 @@ rt 是 hiro.runtime.loop.Runtime：rt.device（带危险点击拦截）、rt.scr
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 
 from hiro.loop import comm_error, date_change, skip_settings
 from hiro.loop.errors import ResumeBlocked
 from hiro.vision.ocr import screen_texts
+
+logger = logging.getLogger(__name__)
 
 # 维护进行中 / 别处登录被踢：用户 11-14 定直接停机，不重试、不等待。宁窄勿宽：登录后的「メンテナンスのお知らせ」（预告）
 # 不能停，所以只认进行中的说法，或者标题就是「メンテナンス」的弹窗。还没有实机样本，碰到新说法再补（配实机帧当用例）。
@@ -595,6 +598,126 @@ def decision_confirm(frame, rt) -> str | None:
 lesson_lowhp_confirm = decision_confirm  # 旧名（ea62356）
 
 
+PARAM_CAP_TITLE = "レッスンパラメータ上限"
+PARAM_CAP_BODY = "上限に到達"  # 正文「選択したレッスンで上昇するパラメータはすでに上限に到達しています。」
+
+
+def _mark_param_capped(rt, attr: str) -> int | None:
+    """把局面里这项属性记成上限值（produce.params[attr] = 上限），选行动的「到上限的课程不选」（hajime_nia._uncapped）下次就会跳过它。
+    返回记的上限；不知道上限时 None（不改）。"""
+    state = getattr(getattr(rt, "session", None), "state", None)
+    if state is None:
+        return None
+    prod = dict(state.produce or {})
+    cap = prod.get("param_cap")
+    if not cap and prod.get("mode"):
+        from hiro.brain.hajime_nia import param_cap
+
+        cap = param_cap(prod["mode"])
+    if not cap:
+        return None
+    prod["params"] = {**(prod.get("params") or {}), attr: int(cap)}
+    state.produce = prod
+    return int(cap)
+
+
+def lesson_param_cap(frame, rt) -> str | None:
+    """「レッスンパラメータ上限」（选的课程要涨的属性已经到上限，问还开不开始）：点「キャンセル」，把刚选那门课的属性记成上限值，
+    回选行动页后决策器的上限过滤就会跳过它。N136（12-01 Windows 秦谷美鈴）：属性满值 1000 被读成 10、当读错丢掉，局面里还是旧值，
+    规则照选 Vo SP；这个框没有处理器，LLM 兜底又不敢点「開始する / キャンセル」，180 秒停机。
+    最近的决策读不到属性时（续跑后第一拍）只点キャンセル，这一周不再选课程（declined_options），换周再按读到的属性选。"""
+    if not frame.has_dialog:
+        return None
+    title = str((frame.dialog or {}).get("title") or "")
+    texts = [t.text.replace(" ", "") for t in frame.texts]
+    if PARAM_CAP_TITLE not in title and not any(PARAM_CAP_TITLE in t or PARAM_CAP_BODY in t for t in texts):
+        return None
+    if _recently(rt, "lesson_param_cap"):
+        return f"{PARAM_CAP_TITLE}：刚点过「キャンセル」，等框关"
+    btn = next((t for t in frame.texts if "キャンセル" in t.text and t.rect.center.y > 1000), None)
+    rt.device.tap(*(btn.rect.center if btn is not None else LESSON_CONFIRM_CANCEL))
+    _tapped(rt, "lesson_param_cap")
+    last = getattr(getattr(rt, "session", None), "last_decision", None)
+    args = (last[1].action.args or {}) if last and last[0] == "ACTION_SELECT" else {}
+    attr = args.get("attr") if args.get("option") == "training" else None
+    cap = _mark_param_capped(rt, attr) if attr else None
+    if cap is not None:
+        return f"{PARAM_CAP_TITLE}：点「キャンセル」，{attr} 记成上限 {cap}，回选行动页不再选 {attr} 课程"
+    _decline(rt, "training")
+    return f"{PARAM_CAP_TITLE}：点「キャンセル」，不知道是哪门课的属性，这一周不再选课程（declined_options）"
+
+
+SUPPORT_EVENT_TITLE = "サポートイベント効果"
+SUPPORT_EVENT_OK = (382, 1160)  # 框底部唯一的「✕ OK」（读不到字时）
+SUPPORT_EVENT_BLOCK = ("購入", "ジュエル", "破棄", "削除")
+SUPPORT_EVENT_BODY = "発揮"  # 正文「…イベント効果は発揮されませんでした。」（OCR 常把它断成两行）
+
+
+def support_event_effect(frame, rt) -> str | None:
+    """培育里「サポートイベント効果」通知框（効果による影響がないため、イベント効果は発揮されませんでした。/ OK）：只有一个「OK」，
+    点掉。N138（12-01 随机偶像探索）：一天 6 次都没有处理器、靠 LLM 兜底点 OK。"""
+    if not frame.has_dialog:  # 没有弹窗不读字（frame.texts 会跑整帧 OCR）
+        return None
+    texts = [t.text.replace(" ", "") for t in frame.texts]
+    if not any(SUPPORT_EVENT_TITLE in t for t in texts) or any(b in t for t in texts for b in SUPPORT_EVENT_BLOCK):
+        return None
+    if _recently(rt, "support_event"):
+        return "サポートイベント効果：刚点过「OK」，等框关"
+    btn = next((t for t in frame.texts if t.text.replace(" ", "").endswith("OK") and t.rect.center.y > 1000), None)
+    if btn is None and not any(SUPPORT_EVENT_BODY in t for t in texts):
+        return None  # 读不到「OK」、正文也不是见过的那种：不按固定坐标盲点，交给兜底（#285 review）
+    rt.device.tap(*(btn.rect.center if btn is not None else SUPPORT_EVENT_OK))
+    _tapped(rt, "support_event")
+    return "サポートイベント効果：点「OK」"
+
+
+LEGEND_CARD_TITLE = "レジェンドスキルカード獲得確認"
+LEGEND_CARD_DECIDE = (523, 1160)
+LEGEND_CARD_BLOCK = ("ジュエル", "購入", "破棄", "削除")
+
+
+def legend_card_confirm(frame, rt) -> str | None:
+    """初 LEGEND 选卡时选了レジェンドスキルカード，游戏弹「レジェンドスキルカード獲得確認」（所持上限说明、次回以降表示しない、
+    キャンセル / 決定）：是程序自己选卡的确认、不花东西，点「決定」。N165（12-03 Mac 紫雲清夏 LEGEND）：没有处理器，LLM 判成
+    「程序做到一半的确认」选停，180 s 停机。带ジュエル / 購入等字样的框不点。"""
+    if not frame.has_dialog:
+        return None
+    title = str((frame.dialog or {}).get("title") or "")
+    texts = [t.text.replace(" ", "") for t in frame.texts]
+    if LEGEND_CARD_TITLE not in title and not any(LEGEND_CARD_TITLE in t for t in texts):
+        return None
+    if any(b in t for t in texts for b in LEGEND_CARD_BLOCK):
+        return None
+    if _recently(rt, "legend_card"):
+        return "レジェンドスキルカード獲得確認：刚点过「決定」，等框关"
+    btn = next((t for t in frame.texts if t.text.replace(" ", "").endswith("決定") and t.rect.center.y > 1000), None)
+    rt.device.tap(*(btn.rect.center if btn is not None else LEGEND_CARD_DECIDE))
+    _tapped(rt, "legend_card")
+    return "レジェンドスキルカード獲得確認：点「決定」（程序自己选的卡）"
+
+
+RETRY_END_TITLE = "再挑戦確認"
+RETRY_END_ASK = "本当に終了"  # 「再挑戦が可能ですが本当に終了しますか？」
+
+
+def retry_end_confirm(frame, rt) -> str | None:
+    """「再挑戦確認：再挑戦が可能ですが本当に終了しますか？プロデュース終了を選択した場合は失敗となります」（不合格后程序没再挑戦、
+    点了次へ）：选「プロデュース終了」这局就失败结束，不替用户选，停下写明。N199（12-03 Mac 藤田ことね N.I.A MASTER）：原来
+    没有处理器，「DIALOG 页 16s 认不出」停机，看不出是要决定结束还是再挑戦。用券的再挑戦确认框（再挑戦チケットを消費して…）不归这里。"""
+    if not frame.has_dialog:
+        return None
+    title = str((frame.dialog or {}).get("title") or "")
+    texts = [t.text.replace(" ", "") for t in frame.texts]
+    if RETRY_END_TITLE not in title and not any(RETRY_END_TITLE in t for t in texts):
+        return None
+    if not any(RETRY_END_ASK in t for t in texts):
+        return None
+    raise ResumeBlocked(
+        "试镜不合格后弹「再挑戦確認」（再挑戦が可能ですが本当に終了しますか）：程序没有再挑戦（次数到上限 / 关了自动再挑戦 / "
+        "只剩要花ジュエル的次数），选「プロデュース終了」这局就算失败，不替你选；要再挑戦就点「再挑戦」后让我继续"
+    )
+
+
 TAP_NEXT = "TAPで次へ"
 TAP_NEXT_BLOCK = ("キャンセル", "購入", "ジュエル", "破棄", "削除")
 
@@ -663,15 +786,58 @@ DEFAULT: tuple[Interrupt, ...] = (
     drink_detail,
     rest_confirm,
     kenshu_guide,
+    lesson_param_cap,
     decision_confirm,
+    support_event_effect,
+    legend_card_confirm,
+    retry_end_confirm,
     tap_next_dialog,
     live_resume,
 )
 
 
+STREAK_MAX_S = 90.0  # 同一个中断连着处理这么久（框一直不关）：不再拦，交回判页 / 看门狗（N143）
+STREAK_GAP_S = (
+    10.0  # 两次处理隔了这么久（中间它没被轮到：前面的处理器拿了拍、抛了异常、日切恢复）就不算「连着」，重新计时
+)
+STREAK_EXEMPT = (
+    "red_line",  # 自己有上限 / 本来就该停的
+    "comm",
+    "stop_notice",
+    "date_changed",
+    "achievement_toast",
+    "customize_confirm",  # 带「没读到 決定 / キャンセル、有消耗字样就停机」「婉拒」判断：跳过就少一层保护（CodeRabbit #292）
+    "reroll_confirm",
+    "decision_confirm",
+)  # 可调用对象（日常的 Popup 等）没有函数名：自己设 streak_exempt = True
+
+
 def check(frame, rt, interrupts: tuple[Interrupt, ...] = DEFAULT) -> str | None:
-    """按顺序过中断，第一个处理了的返回它的说明；都不是返回 None。"""
+    """按顺序过中断，第一个处理了的返回它的说明；都不是返回 None。
+    N143（CodeRabbit #285）：点按钮的中断处理器点了框没关时会每拍重复点、把这一拍吃掉，看门狗永远等不到「没进展」。
+    同一个处理器连着处理超过 STREAK_MAX_S 秒就跳过它（记一次警告），让主循环的判页 / 兜底 / 停机去管；它有一拍没处理就重新计时。
+    跳过时不调用它（调用就会点），冷却 STREAK_MAX_S 秒后再给它机会。"""
+    streak = rt.__dict__.setdefault("_interrupt_streak", {})
+    now = rt.clock() if callable(getattr(rt, "clock", None)) else None
     for fn in interrupts:
-        if (done := fn(frame, rt)) is not None:
-            return done
+        name = getattr(fn, "__name__", repr(fn))
+        capped = name not in STREAK_EXEMPT and not getattr(fn, "streak_exempt", False)
+        if capped and now is not None:
+            off = f"{name}:off"
+            if (until := streak.get(off)) is not None:
+                if now < until:
+                    continue  # 冷却中：不调用它（一调用就会点按钮，主循环再拿同一帧判页 / 兜底就成了一拍两方动手）
+                streak.pop(off)  # 冷却完：重新给它机会
+            elif (run := streak.get(name)) is not None and now - run[1] <= STREAK_GAP_S and now - run[0] > STREAK_MAX_S:
+                streak[off] = now + STREAK_MAX_S
+                streak.pop(name)
+                logger.warning("中断「%s」连着处理了 %.0fs 还没过去，不再拦（交回判页 / 看门狗）", name, now - run[0])
+                continue
+        if (done := fn(frame, rt)) is None:
+            streak.pop(name, None)
+            continue
+        if capped and now is not None:
+            run = streak.get(name)
+            streak[name] = (run[0] if run is not None and now - run[1] <= STREAK_GAP_S else now, now)
+        return done
     return None

@@ -1,0 +1,365 @@
+diff --git a/crates/engine-bench/src/policy.rs b/crates/engine-bench/src/policy.rs
+index d00d308..b1fa3d1 100644
+--- a/crates/engine-bench/src/policy.rs
++++ b/crates/engine-bench/src/policy.rs
+@@ -22,7 +22,7 @@ use std::sync::Arc;
+ use std::time::Instant;
+ 
+ /// Shared starting point for made-up worlds, independent of problem, slot, and judge.
+-pub(crate) const PUBLIC_TAPE_START: u32 = 0x574f_524c;
++pub const PUBLIC_TAPE_START: u32 = 0x574f_524c;
+ 
+ /// Loaded `GKNet` weights + matching `NnVocab` for zero-overhead inference across episodes.
+ pub struct NnBundle {
+@@ -147,6 +147,10 @@ fn finite_repeats(b: &Engine) -> usize {
+ }
+ 
+ impl ObsTracker {
++    pub fn public_retired(&self) -> bool {
++        self.public_guard.retired()
++    }
++
+     pub fn turn_score(&self) -> i32 {
+         (self.cur_score - self.turn_start_score).max(0)
+     }
+diff --git a/crates/engine-bench/src/seedlock.rs b/crates/engine-bench/src/seedlock.rs
+index 3db6cbc..407004e 100644
+--- a/crates/engine-bench/src/seedlock.rs
++++ b/crates/engine-bench/src/seedlock.rs
+@@ -21,6 +21,20 @@ use std::time::{Duration, Instant};
+ 
+ const STEP_SCAN_CAP_MS: u64 = 2200;
+ 
++fn scan_threads() -> usize {
++    if let Ok(raw) = std::env::var("GAKUMAS_SCAN_THREADS") {
++        if let Ok(n) = raw.trim().parse::<usize>() {
++            if n >= 1 {
++                return n.min(64);
++            }
++        }
++    }
++    std::thread::available_parallelism()
++        .map(|n| n.get())
++        .unwrap_or(8)
++        .clamp(1, 24)
++}
++
+ #[inline(always)]
+ fn advance(state: &mut u32) {
+     *state ^= *state << 13;
+@@ -283,7 +297,7 @@ fn filter_candidates_draw_stream(
+     };
+     let check_turn_start_hand = plays == 0 && obs_turn >= 2 && just_drawn > 0;
+     let hand_tail_start = hand_n.saturating_sub(just_drawn);
+-    let threads = 24usize.min(cands.len()).max(1);
++    let threads = scan_threads().min(cands.len()).max(1);
+     let chunk_sz = cands.len().div_ceil(threads);
+ 
+     let per_t: Vec<Vec<(u32, u8)>> = std::thread::scope(|sc| {
+@@ -1321,7 +1335,7 @@ impl SeedTracker {
+             return true;
+         };
+         let t0 = Instant::now();
+-        let threads = 24usize;
++        let threads = scan_threads();
+         let cursor = AtomicU64::new(st.next_seed);
+         let end = st.end_seed;
+         let block_sz = if deadline.saturating_duration_since(t0) < Duration::from_millis(400) { 250_000 } else { 4_000_000 };
+@@ -1410,7 +1424,7 @@ impl SeedTracker {
+         if start_idx >= cands.len() {
+             return (Vec::new(), cands.len(), true);
+         }
+-        let threads = 24usize.min(cands.len() - start_idx).max(1);
++        let threads = scan_threads().min(cands.len() - start_idx).max(1);
+         let hist = &self.history;
+         let cursor = AtomicU64::new(start_idx as u64);
+         let end = cands.len() as u64;
+diff --git a/crates/engine-cli/src/main.rs b/crates/engine-cli/src/main.rs
+index 4e8e642..e6abe5b 100644
+--- a/crates/engine-cli/src/main.rs
++++ b/crates/engine-cli/src/main.rs
+@@ -7,10 +7,11 @@
+ //!   - `bench`                        Multi-threaded fork+step / fork+line throughput benchmark
+ use clap::{Parser, Subcommand};
+ use engine_bench::{
+-    generate_adv_training_dataset, generate_cases, generate_corpus_training_dataset,
++    decide_action, generate_adv_training_dataset, generate_cases, generate_corpus_training_dataset,
+     generate_training_dataset, load_cases, load_jsonl_rows, load_problems,
+     print_comparison_report, run_hosted_eval, run_offline_eval, run_offline_oracle,
+-    BenchMasterIndex, GenDataConfig, HostedConfig, NnBundle, PimcConfig, DEFAULT_BASE_URL,
++    BenchMasterIndex, GenDataConfig, HostedConfig, NnBundle, ObsTracker, PimcConfig,
++    DEFAULT_BASE_URL,
+ };
+ use engine_core::{master_pack, Engine, Master, R};
+ use engine_corpus::{
+@@ -18,7 +19,7 @@ use engine_corpus::{
+ };
+ use std::collections::HashMap;
+ use std::fs::{self, File};
+-use std::io::{BufWriter, Write};
++use std::io::{self, BufRead, BufWriter, Write};
+ use std::path::{Path, PathBuf};
+ use std::sync::Arc;
+ use std::time::Instant;
+@@ -110,6 +111,24 @@ enum Commands {
+         #[command(subcommand)]
+         action: GkbenchCmd,
+     },
++    /// Long-lived newline-delimited JSON stdin/stdout decision server for runtime plugins
++    Serve {
++        /// Path to `.gkmp` master pack or raw master dir
++        #[arg(short, long)]
++        master: PathBuf,
++        /// Optional `.gknn` policy/value model (gracefully falls back to no-NN on vocab mismatch)
++        #[arg(long)]
++        nn_model: Option<PathBuf>,
++        /// Default worker threads per decision (0 = auto)
++        #[arg(short = 'j', long, default_value_t = 0)]
++        threads: usize,
++        /// Default mode (`seedlock-fast` | `public-tree` | `hybrid`)
++        #[arg(long, default_value = "seedlock-fast")]
++        mode: String,
++        /// Default per-step budget in milliseconds
++        #[arg(short, long, default_value_t = 800)]
++        budget_ms: u64,
++    },
+ }
+ 
+ #[derive(Subcommand)]
+@@ -779,7 +798,236 @@ fn run() -> R<i32> {
+             Ok(0)
+         }
+         Commands::Gkbench { action } => run_gkbench(action),
++        Commands::Serve {
++            master,
++            nn_model,
++            threads,
++            mode,
++            budget_ms,
++        } => run_serve(&master, nn_model.as_deref(), threads, &mode, budget_ms),
++    }
++}
++
++fn default_serve_threads(requested: usize) -> usize {
++    if requested >= 1 {
++        return requested.min(64);
++    }
++    let avail = std::thread::available_parallelism()
++        .map(|n| n.get())
++        .unwrap_or(4);
++    avail.saturating_sub(1).clamp(1, 16)
++}
++
++fn run_serve(
++    master_path: &Path,
++    nn_path: Option<&Path>,
++    threads: usize,
++    default_mode: &str,
++    default_budget_ms: u64,
++) -> R<i32> {
++    let t0 = Instant::now();
++    let master = Arc::new(Master::open(master_path)?);
++    let idx = BenchMasterIndex::build(Arc::clone(&master));
++    let mut nn_loaded = false;
++    let mut nn_note: Option<String> = None;
++    let nn_bundle = if let Some(p) = nn_path {
++        match NnBundle::load(&idx, p) {
++            Ok(b) => {
++                nn_loaded = true;
++                Some(b)
++            }
++            Err(e) => {
++                eprintln!("[serve] nn disabled ({}): {e}", p.display());
++                nn_note = Some(e);
++                None
++            }
++        }
++    } else {
++        None
++    };
++
++    let def_threads = default_serve_threads(threads);
++    let mut base_cfg = PimcConfig {
++        mode: default_mode.to_owned(),
++        budget_ms: default_budget_ms.clamp(50, 2100),
++        threads: def_threads,
++        nn: nn_bundle,
++        ..PimcConfig::default()
++    };
++
++    let stdout = io::stdout();
++    let mut out = stdout.lock();
++    let write_reply = |out: &mut io::StdoutLock<'_>, val: &serde_json::Value| -> R<()> {
++        serde_json::to_writer(&mut *out, val).map_err(|e| format!("encode reply: {e}"))?;
++        out.write_all(b"\n").map_err(|e| format!("write reply: {e}"))?;
++        out.flush().map_err(|e| format!("flush reply: {e}"))?;
++        Ok(())
++    };
++
++    write_reply(
++        &mut out,
++        &serde_json::json!({
++            "ok": true,
++            "ready": true,
++            "protocol": 1,
++            "threads": def_threads,
++            "nn_loaded": nn_loaded,
++            "nn_note": nn_note,
++            "load_ms": (t0.elapsed().as_secs_f64() * 1000.0).round(),
++        }),
++    )?;
++
++    let mut tracked = ObsTracker::default();
++    tracked.seed_tracker.online_hosted = true;
++    let mut loadout = serde_json::json!({});
++    let mut world_rng = engine_bench::policy::PUBLIC_TAPE_START;
++    let mut undo_snapshot: Option<(ObsTracker, u32)> = None;
++
++    let stdin = io::stdin();
++    for line_res in stdin.lock().lines() {
++        let line = match line_res {
++            Ok(l) => l,
++            Err(e) => return Err(format!("read stdin: {e}")),
++        };
++        let trimmed = line.trim();
++        if trimmed.is_empty() {
++            continue;
++        }
++        let req: serde_json::Value = match serde_json::from_str(trimmed) {
++            Ok(v) => v,
++            Err(e) => {
++                write_reply(&mut out, &serde_json::json!({"ok": false, "error": format!("invalid json: {e}")}))?;
++                continue;
++            }
++        };
++        let cmd = req.get("cmd").and_then(serde_json::Value::as_str).unwrap_or("");
++        match cmd {
++            "ping" => {
++                write_reply(&mut out, &serde_json::json!({"ok": true, "pong": true}))?;
++            }
++            "quit" | "exit" => {
++                write_reply(&mut out, &serde_json::json!({"ok": true}))?;
++                break;
++            }
++            "begin" => {
++                tracked = ObsTracker::default();
++                tracked.seed_tracker.online_hosted = req
++                    .get("online_hosted")
++                    .and_then(serde_json::Value::as_bool)
++                    .unwrap_or(true);
++                world_rng = req
++                    .get("world_seed")
++                    .and_then(serde_json::Value::as_u64)
++                    .map(|v| v as u32)
++                    .unwrap_or(engine_bench::policy::PUBLIC_TAPE_START);
++                if let Some(lo) = req.get("loadout") {
++                    loadout = lo.clone();
++                } else {
++                    loadout = serde_json::json!({});
++                }
++                if let Some(m) = req.get("mode").and_then(serde_json::Value::as_str) {
++                    if !m.is_empty() {
++                        base_cfg.mode = m.to_owned();
++                    }
++                }
++                if let Some(b) = req.get("budget_ms").and_then(serde_json::Value::as_u64) {
++                    if b >= 50 {
++                        base_cfg.budget_ms = b.clamp(50, 2100);
++                    }
++                }
++                if let Some(t) = req.get("threads").and_then(serde_json::Value::as_u64) {
++                    if t >= 1 {
++                        base_cfg.threads = (t as usize).min(64);
++                    }
++                }
++                if let Some(w) = req.get("worlds").and_then(serde_json::Value::as_u64) {
++                    base_cfg.worlds = w as usize;
++                }
++                if let Some(lv) = req.get("level").and_then(serde_json::Value::as_u64) {
++                    base_cfg.level = lv.clamp(1, 2) as u8;
++                }
++                if let Some(inn) = req.get("inner_iter").and_then(serde_json::Value::as_u64) {
++                    base_cfg.inner_iter = inn.clamp(4, 64) as usize;
++                }
++                undo_snapshot = None;
++                write_reply(
++                    &mut out,
++                    &serde_json::json!({
++                        "ok": true,
++                        "mode": base_cfg.mode,
++                        "budget_ms": base_cfg.budget_ms,
++                        "threads": base_cfg.threads,
++                        "online_hosted": tracked.seed_tracker.online_hosted,
++                    }),
++                )?;
++            }
++            "undo" => {
++                let restored = if let Some((prev_t, prev_rng)) = undo_snapshot.take() {
++                    tracked = prev_t;
++                    world_rng = prev_rng;
++                    true
++                } else {
++                    false
++                };
++                write_reply(&mut out, &serde_json::json!({"ok": true, "restored": restored}))?;
++            }
++            "decide" => {
++                let Some(obs) = req.get("obs") else {
++                    write_reply(&mut out, &serde_json::json!({"ok": false, "error": "missing obs"}))?;
++                    continue;
++                };
++                if let Some(lo) = req.get("loadout") {
++                    loadout = lo.clone();
++                }
++                let mut step_cfg = base_cfg.clone();
++                if let Some(m) = req.get("mode").and_then(serde_json::Value::as_str) {
++                    if !m.is_empty() {
++                        step_cfg.mode = m.to_owned();
++                    }
++                }
++                if let Some(b) = req.get("budget_ms").and_then(serde_json::Value::as_u64) {
++                    if b >= 50 {
++                        step_cfg.budget_ms = b.clamp(50, 2100);
++                    }
++                }
++                let prev_state = (tracked.clone(), world_rng);
++                tracked.observe(obs);
++                match decide_action(&idx, obs, &loadout, &mut tracked, &mut world_rng, &step_cfg) {
++                    Ok(dec) => {
++                        tracked.record_action(obs, &dec.action);
++                        undo_snapshot = Some(prev_state);
++                        write_reply(
++                            &mut out,
++                            &serde_json::json!({
++                                "ok": true,
++                                "action": dec.action,
++                                "meta": dec.meta,
++                                "elapsed_ms": (dec.elapsed_ms * 100.0).round() / 100.0,
++                                "rollouts": dec.rollouts,
++                                "early_stop": dec.early_stop,
++                                "locked": tracked.seed_tracker.is_locked(),
++                                "seed": tracked.seed_tracker.locked_seed,
++                                "burn": tracked.seed_tracker.locked_burn,
++                                "public_retired": tracked.public_retired(),
++                            }),
++                        )?;
++                    }
++                    Err(e) => {
++                        tracked = prev_state.0;
++                        world_rng = prev_state.1;
++                        write_reply(&mut out, &serde_json::json!({"ok": false, "error": e}))?;
++                    }
++                }
++            }
++            other => {
++                write_reply(
++                    &mut out,
++                    &serde_json::json!({"ok": false, "error": format!("unknown cmd: {other}")}),
++                )?;
++            }
++        }
+     }
++    Ok(0)
+ }
+ 
+ fn run_gkbench(action: GkbenchCmd) -> R<i32> {

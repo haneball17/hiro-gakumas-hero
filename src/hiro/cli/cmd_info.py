@@ -65,7 +65,7 @@ def normalize_idols(inv: dict) -> list[dict]:
 
 def normalize_formations(inv: dict) -> list[dict]:
     """编成位现状（hiro.produce.formation_survey）→ 每个编成号一行（模式写在每行里，换模式读会覆盖整份）。"""
-    return [{"mode": inv.get("mode"), "kind": r.get("kind"), "set": r.get("set"), "filled": r.get("filled"), "cards": r.get("cards")}
+    return [{"mode": r.get("mode") or inv.get("mode"), "kind": r.get("kind"), "set": r.get("set"), "filled": r.get("filled"), "cards": r.get("cards")}
             for r in inv.get("sets") or []]  # fmt: skip
 
 
@@ -154,12 +154,26 @@ def import_inventory(kind: str, inv: dict, source: str) -> dict:
             r = st.save_slice(sl["key"], sl["entries"], mode=mode, complete=sl["complete"],
                               context=inv.get("context"), scanned_at=inv.get("scanned_at"))  # fmt: skip
             read, added = read + r["read"], added + r["added"]
+        from hiro.state import unlocks as u
+
+        arch, cov = st.unlocks(), st.slice_coverage()
+        for x in inv.get("skipped") or []:
+            # 入库前复查（#371 CodeRabbit）：档案里这个模式现在还锁着才写；已经有条目的片不拿空片覆盖
+            if u.state_of(arch, f"modes.{x['key'].rpartition(':')[2]}") != u.LOCKED or (cov.get(x["key"]) or {}).get(
+                "count"
+            ):
+                continue
+            # 模式没解锁的片（低等级账号设计 5.1）：这个模式还玩不了，不会有它的回忆，记成全读、0 份，
+            # 覆盖率、出方案、开局补扫才不会一直当它「没扫过」（终审 Important 2）
+            ctx = {**(inv.get("context") or {}), "locked_skip": True}  # 模式解锁时据此清掉（#371 CodeRabbit）
+            st.save_slice(x["key"], [], mode="full", complete=True, context=ctx, scanned_at=inv.get("scanned_at"))
         return {
             "kind": kind,
             "slices": sum(not x.get("rejected") for x in inv["slices"]),
             "count": read,
             "added": added,
             "pending": inv.get("pending") or [],
+            "skipped": [x["key"] for x in inv.get("skipped") or []],  # 模式没解锁、没扫的片（低等级账号设计 5.1）
         }
     st = open_store()
     if kind == "idols":
@@ -181,6 +195,10 @@ def import_inventory(kind: str, inv: dict, source: str) -> dict:
         if st.switch_account(pid):
             logger.info("信息库切到账号 %s（%s）", pid, inv.get("name") or "?")
         out["account"] = pid
+    if (
+        kind == "account" and inv.get("unlocks") and "account" in out
+    ):  # 没认出账号（没切）就不写，免得记到别的号  # 开放档案（低等级账号设计 4.1）：切到这个账号之后再写，记在它名下
+        st.save_unlocks(inv["unlocks"])
     sid = st.save_snapshot(kind, rows, source=source, scanned_at=scanned_at, complete=complete, raw=inv)
     return {"kind": kind, "snapshot": sid, "count": len(rows), **out}
 

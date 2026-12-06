@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -73,7 +74,7 @@ func TestPanelOfficialGroup(t *testing.T) {
 	tt := panelTester(m, h)
 	mustText(t, tt, "官方", "已安装", "官方的示例", "me/demo", "尚未安装外部插件。")
 	click(t, tt, "安装")
-	mustText(t, tt, "已安装 0.1.0", "已安装「示例插件」0.1.0，请确认权限后启用。", "GitHub me/demo", "未授权")
+	mustText(t, tt, "已安装 0.1.0", "已安装「示例插件」0.1.0，请确认权限后启用。", "GitHub me/demo", "未授权", "好了") // 做完标「好了」（#275 复核）
 }
 
 // 端到端（离屏界面 + 假 GitHub）：从 GitHub 装 v0.1.0 → 查到更新 → 更新到 v0.2.0（权限变多，停在「权限已变更」）
@@ -250,4 +251,44 @@ func TestPanelGitHubInstallErrorKeepsInput(t *testing.T) {
 	if !found || m.repo != "me/nothing" {
 		t.Errorf("失败时写原因、留着仓库名：%q %q", tt.Texts(), m.repo)
 	}
+}
+
+// 11-30 critique：「插件以你的权限运行」是页首的警示提示块；装 / 更新的结果画在页首（原来在整页最底），出错标「没做成」、能关掉。
+func TestPanelTrustAndResultOnTop(t *testing.T) {
+	m := &Manager{Home: t.TempDir(), Reg: (&pluginRegistry{}).r()}
+	h := plugintest.New(nil)
+	tt := panelTester(m, h)
+	mustText(t, tt, "只装信得过的插件", "能读写你的文件", "经初星助手发起的游戏操作", "插件绕开助手自己做的事，助手管不住")
+	m.src = filepath.Join(t.TempDir(), "没有这个目录")
+	tt.Frame()
+	var local ui.AccessInfo // 页面上两个「安装」：点「从文件夹安装」那个（在下面）
+	for _, x := range tt.AccessAll() {
+		if x.Role == ui.RoleButton && x.Name == "安装" && x.Bounds.Y > local.Bounds.Y {
+			local = x
+		}
+	}
+	tt.ClickAt(local.Bounds.X+local.Bounds.W/2, local.Bounds.Y+local.Bounds.H/2)
+	tt.Frame()
+	tt.Frame()
+	mustText(t, tt, "没做成")
+	note, ok1 := tt.Find("没做成")
+	gh, ok2 := tt.Find("从文件夹安装")
+	if !ok1 || !ok2 || note.Y > gh.Y {
+		t.Errorf("结果要在页首（在「从文件夹安装」上面）：%v %v", note, gh)
+	}
+	mustText(t, tt, "插件：没做成") // 按钮可能在页面下面：同时弹提示条（改后 critique P1）
+	click(t, tt, "知道了")
+	for _, x := range tt.Texts() {
+		if x == "没做成" {
+			t.Errorf("点「知道了」后页首的块要关掉：%q", tt.Texts())
+		}
+	}
+	tt.Advance(10 * time.Second) // 提示条到时消失
+	tt.Frame()
+	noText(t, tt, "插件：没做成")
+	// 再装一次、同样的错：照样弹（去重按每次结果，不按文字，#275 CodeRabbit）
+	tt.ClickAt(local.Bounds.X+local.Bounds.W/2, local.Bounds.Y+local.Bounds.H/2)
+	tt.Frame()
+	tt.Frame()
+	mustText(t, tt, "插件：没做成")
 }

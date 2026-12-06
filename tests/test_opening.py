@@ -238,6 +238,28 @@ def test_step1_idol_missing_stops(monkeypatch):
         opening.step1(rt, "i_card-skin-none")
 
 
+def test_step1_retries_by_name_after_first_pick(monkeypatch):
+    """N141（12-01 Windows）：按图选过一次还不对，第 2 次起点开读名字找（by_name），不再按图重复选错。"""
+    monkeypatch.setattr(opening, "idol_selected", lambda f, skin: False)
+    calls = []
+    monkeypatch.setattr(opening, "select_idol", lambda rt, skin, *, by_name=False: calls.append(by_name))
+    s1 = frame({"Produce.TextStepIndicator1": (1, 1)})
+    rt, _ = rig(monkeypatch, [s1])
+    with pytest.raises(ResumeBlocked, match="仍不是"):
+        opening.step1(rt, "i_card-skin-ssmk-3-001")
+    assert calls == [False] + [True] * (opening.IDOL_TRIES - 1)
+
+
+def test_select_idol_forwards_by_name(monkeypatch):
+    seen = []
+    monkeypatch.setattr("hiro.produce.idol_select.locate", lambda skin, **kw: seen.append(kw.get("by_name")))
+    s1 = frame({"Produce.TextStepIndicator1": (1, 1), "Produce.IdolOverview.ButtonConfirm": (500, 1160)})
+    rt, _ = rig(monkeypatch, [s1])
+    with pytest.raises(ResumeBlocked, match="找不到"):
+        opening.select_idol(rt, "i_card-skin-ssmk-3-001", by_name=True)
+    assert seen == [True]
+
+
 # ---------------------------------------------------------------- 第 2 步支援卡 + 租借
 def _step2(monkeypatch, *, enabled_after_pick=True, picked=True, mismatch=False):
     calls = {"set": [], "pick": []}
@@ -689,3 +711,125 @@ def test_press_finals_start_stops_if_still_insufficient_after_refill(monkeypatch
     rt, _ = rig(monkeypatch, [start_page], on_tap=lambda taps: [ap_dlg])
     with pytest.raises(ResumeBlocked, match="仍然 AP 不足"):
         opening._press_finals_start(rt)
+
+
+def test_idol_switch_dialog_misread_title_on_dmm_frame():
+    """N112（11-29 Windows DMM 540×960，SIMD）：画面稳了那一帧标题读成「プロテュースアイドル変更」（デ→テ），原来认不出、
+    20 秒停机。按「アイドル変更」或正文「切り替えますか」认。"""
+    from hiro.vision.offline import load
+
+    import cv2
+
+    path = os.path.join(os.environ.get("HIRO_FIXTURES", os.path.join(os.path.dirname(__file__), "fixtures")),
+                        "opening/idol-switch-dialog-dmm-20261129.jpg")  # fmt: skip
+    if not os.path.exists(path):
+        pytest.skip("需要实机截图 opening/idol-switch-dialog-dmm-20261129.jpg")
+    f = Frame(load(cv2.imread(path)), 0.0)
+    assert opening._is_idol_switch(f) and opening._idol_switch_keep(f) is not None
+
+
+def test_idol_switch_matches_by_body_when_title_misread():
+    from types import SimpleNamespace as NS
+
+    misread = NS(
+        has_dialog=True, dialog={"title": "プロテュースアイドノレ変更", "body": "新しく切り替え可能な…切り替えますか?"}
+    )
+    assert opening._is_idol_switch(misread)
+    other = NS(has_dialog=True, dialog={"title": "スキップ確認", "body": "コミュをスキップしますか?"})
+    assert not opening._is_idol_switch(other)
+    assert not opening._is_idol_switch(NS(has_dialog=False, dialog=None))
+
+
+def _switch_dialog(texts=()):
+    f = frame({}, texts)
+    f.__dict__.update(
+        has_dialog=True,
+        dialog={"kind": "other", "title": "プロデュースアイドル変更", "danger": False, "y": 590, "body": ""},
+    )
+    return f
+
+
+def test_step1_idol_switch_waits_for_buttons_while_sliding_in(monkeypatch):
+    """N210（12-04 00:05 Windows 第 24 张【Fluorite】有村麻央 H.I.F 选拔）：点次へ 1.5 秒后认出「プロデュースアイドル変更」时框还在滑入、
+    底部按钮还没出来，当场判「没找到切り替えない」停机（屏幕上按钮之后完整出现）。认出弹框后等一会儿按钮再判。"""
+    from hiro.vision.ocr import Box as OBox
+
+    _step1(monkeypatch, None)
+    s1 = frame({"Produce.TextStepIndicator1": (93, 49), "Produce.Step1.ButtonNext": (353, 1093)})
+    s1.selected = True
+    sliding = _switch_dialog()  # 标题认出了，按钮还没有
+    full = _switch_dialog(
+        [Text("×切り替えない", OBox(130, 1140, 330, 1180)), Text("✓切り替える", OBox(400, 1140, 620, 1180))]
+    )
+    s2 = frame({"Produce.TextStepIndicator2": (1, 1)})
+    rt, _ = rig(monkeypatch, [s1], on_tap=lambda taps: [sliding, sliding, full] if len(taps) == 1 else [s2])
+    opening.step1(rt, "i_card-amao-3-000")
+    assert rt.raw_device.taps == [(353, 1093), (230, 1160)]
+
+
+def test_step1_idol_switch_without_buttons_still_stops(monkeypatch):
+    """按钮一直不出来（不是滑入，是真认不出）：等过 IDOL_SWITCH_WAIT_S 照旧停，不乱点。"""
+    _step1(monkeypatch, None)
+    s1 = frame({"Produce.TextStepIndicator1": (93, 49), "Produce.Step1.ButtonNext": (353, 1093)})
+    s1.selected = True
+    rt, t = rig(monkeypatch, [s1], on_tap=lambda taps: [_switch_dialog()])
+    with pytest.raises(ResumeBlocked, match="切り替えない"):
+        opening.step1(rt, "i_card-amao-3-000")
+    assert rt.raw_device.taps == [(353, 1093)] and t["now"] < opening.STEP_TIMEOUT
+
+
+def test_step2_slow_transition_retap_lands_on_step3_rent_tip(monkeypatch):
+    """N207（12-03 Windows 用户亲手开 H.I.F 选拔【荆棘之路】筱泽广）：第 2 步点次へ后页面 9 秒还没换（机器卡），
+    过了 STEP1_RETAP_S 又点一下，落在已经出来的第 3 步次へ上，弹「レンタル可能（レンタルメモリーを編成せず次へ進みますか）」，
+    第 2 步一直等第 3 步指示器，20 秒停机。这个框只有第 3 步点次へ才会出：说明已到第 3 步，点キャンセル关框、算第 2 步完成。"""
+    _step2(monkeypatch)
+    s2 = frame({"Produce.TextStepIndicator2": (1, 1), "Produce.Step2.ButtonNext": (500, 1150)})
+    s2.lit = True
+    tip = frame(
+        {"Produce.TextRentAvailable": (360, 600), "Produce.RentAvailableConfirmButton": (500, 1160)},
+        [Text("レンタルメモリーを編成せず次へ進みますか?", Box(100, 975, 620, 1000)),
+         Text("キャンセル", Box(180, 1145, 300, 1175)), Text("次へ", Box(460, 1145, 540, 1175))],
+    )  # fmt: skip
+    s3 = frame({"Produce.TextStepIndicator3": (1, 1)})
+    # 第 1 下没反应（页面还是第 2 步），第 2 下出现第 3 步的租借提示，点キャンセル后是第 3 步
+    rt, _ = rig(monkeypatch, [s2], on_tap=lambda taps: None if len(taps) == 1 else ([tip] if len(taps) == 2 else [s3]))
+    opening.step2(rt, set_no=4)
+    assert rt.raw_device.taps == [(500, 1150), (500, 1150), (240, 1160)]  # 没点提示框里的「次へ」
+
+
+def test_step2_support_rent_tip_is_not_taken_as_step3(monkeypatch):
+    """第 2 步自己弹的支援卡租借提示（没有「メモリー」字样）：不当成已到第 3 步、不点キャンセル，照原来等（到时限停）。"""
+    _step2(monkeypatch)
+    tip = frame(
+        {"Produce.TextRentAvailable": (360, 600), "Produce.RentAvailableConfirmButton": (500, 1160)},
+        [Text("レンタルサポートカードを編成せず次へ進みますか?", Box(100, 975, 620, 1000)),
+         Text("キャンセル", Box(180, 1145, 300, 1175)), Text("次へ", Box(460, 1145, 540, 1175))],
+    )  # fmt: skip
+    s2 = frame({"Produce.TextStepIndicator2": (1, 1), "Produce.Step2.ButtonNext": (500, 1150)})
+    s2.lit = True
+    rt, _ = rig(monkeypatch, [s2], on_tap=lambda taps: [tip])
+    with pytest.raises(ResumeBlocked, match="第 2 步点次へ"):
+        opening.step2(rt, set_no=4)
+    assert (240, 1160) not in rt.raw_device.taps
+
+
+def test_step2_rent_tip_real_frame_n207():
+    """N207 实机帧（Windows DMM）：第 3 步「レンタル可能」框盖住步骤指示器（第 3 步指示器认不出，原来一直等到 20 秒），
+    能认出提示、取到「キャンセル」；第 2 步点了次へ 9 秒后的帧还是第 2 步。"""
+    from hiro.vision.offline import load
+
+    import cv2
+
+    root = os.path.join(os.environ.get("HIRO_FIXTURES", os.path.join(os.path.dirname(__file__), "fixtures")), "opening")
+    tip_path = os.path.join(root, "n207-step3-rent-tip-after-step2-retap-win.jpg")
+    s2_path = os.path.join(root, "n207-step2-still-after-next-9s-win.jpg")
+    if not (os.path.exists(tip_path) and os.path.exists(s2_path)):
+        pytest.skip("需要实机截图 opening/n207-*.jpg")
+    tip = Frame(load(cv2.imread(tip_path)), 0.0)
+    assert nav.find(tip, "Produce.TextRentAvailable") is not None
+    assert nav.find(tip, "Produce.TextStepIndicator3") is None
+    assert opening._rent_tip_is_memory(tip)  # 框里读得到「メモリー」：是第 3 步回忆的租借提示
+    x, y = opening._dialog_cancel(tip)
+    assert 150 < x < 330 and 1130 < y < 1190
+    s2 = Frame(load(cv2.imread(s2_path)), 0.0)
+    assert nav.find(s2, "Produce.TextStepIndicator2") is not None and nav.find(s2, "Produce.TextRentAvailable") is None

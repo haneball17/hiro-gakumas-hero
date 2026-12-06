@@ -91,6 +91,22 @@ def test_rule_fallback_targets_half_hp_and_skips_junk(monkeypatch):
     assert d.action.kind.value == "IntervalEnd"  # 不为ワッペン 买 がむしゃら+（废卡），不回满
 
 
+def test_rule_fallback_tells_executor_the_same_hp_target(monkeypatch):
+    """12-02 千奈 H.I.F 本战 R1 后轮间（DMM）：规则兜底按偶像定体力目标 40（22/40 → 回体力），没写 interval_target_hp，
+    执行侧只能用「刚过半血」21 → 「体力 22/40 已到目标 21」失败，决策还要回体力，同一局面连续 3 次停机（续跑又停一次）。
+    规则路径和模拟路径一样，把目标交给执行侧（hif._interval 的 hp_target 取 max(兜底, interval_target_hp)）。"""
+    import hiro.state.knowledge as kn
+
+    monkeypatch.setattr(iv, "plan_tiered", lambda *a, **k: None)
+    monkeypatch.setattr(kn, "interval_hp_target", lambda idol, max_hp: max_hp)  # 千奈：回到 40
+    st = GameState(page_fields={"stamina": 22, "max_stamina": 40, "produce_point": 162, "interval": dict(SHELF, drinks=[], cards=[])},
+                   produce={"mode": "produce-008", "star": 865, "drink_capacity": 4})  # fmt: skip
+    dec = ProduceDeciders(CAMPUS_HIRO, None)
+    d = dec.decide("HIF_ROUND_INTERVAL", st)
+    assert d.action.args == {"service": "recover", "target_hp": 40} and "目标 40" in d.reason
+    assert dec.interval_target_hp == 40
+
+
 def test_plan_runs_with_missing_attr_permil(monkeypatch):
     """第十局续跑：读回的 R1 倍率只有 Vo / Da（画面没读到 Vi 回合），plan() 曾直接返回 None、轮间走兜底什么都没买。"""
     monkeypatch.setattr(
@@ -226,3 +242,67 @@ def test_interval_loop_preserves_explicit_target_hp_over_fallback(monkeypatch):
     buys_fb = [a for a in seen_fallback if a.kind is ActionKind.INTERVAL_BUY]
     assert len(buys_fb) == 1
     assert buys_fb[0].args == {"service": "recover", "target_hp": 18}
+
+
+def _run_interval_loop(dec, page, produce):
+    """真决策器 + hif 的执行目标 + 按 interval._recover 规则判失败的假执行（体力已到目标 → 失败），跑完整个轮间。"""
+    from hiro.contracts import Action, ActionKind, ExecutionResult
+    from hiro.produce.hif import interval_hp_goal
+    from hiro.produce.interval import interval_loop
+
+    pf, results = dict(page), []
+
+    def execute(action: Action, _pf) -> ExecutionResult:
+        a = action.args or {}
+        if action.kind is ActionKind.INTERVAL_BUY and a.get("service") == "recover":
+            hp, m, t = pf["stamina"], pf["max_stamina"], a.get("target_hp")
+            goal = m if t is None else min(t, m)
+            if hp >= goal:
+                return ExecutionResult(action=action.kind.value, ok=False, error=f"体力 {hp}/{m} 已到目标 {t}")
+            pf["produce_point"] -= 10 * -(-(goal - hp) // 2)
+            pf["stamina"] = goal
+        return ExecutionResult(action=action.kind.value, ok=True)
+
+    left = interval_loop(lambda: dict(pf), lambda p: dec.decide("HIF_ROUND_INTERVAL", GameState(page_fields=p, produce=produce)),
+                         lambda d, r: results.append(r), execute=execute,
+                         status=lambda: (pf["stamina"], pf["max_stamina"], pf["produce_point"]),
+                         hp_target=lambda m: interval_hp_goal(dec, m))  # fmt: skip
+    return left, pf, [r.error for r in results if not r.ok]
+
+
+def test_rule_fallback_recover_runs_to_target_in_interval_loop(monkeypatch):
+    """12-02 千奈本战：规则兜底说「回体力到目标 40（22/40）」，执行拿到目标 21 →「已到目标 21」×3 → 重复无效动作停机。"""
+    import hiro.state.knowledge as kn
+
+    monkeypatch.setattr(iv, "plan_tiered", lambda *a, **k: None)
+    monkeypatch.setattr(kn, "interval_hp_target", lambda idol, max_hp: max_hp)
+    page = {"stamina": 22, "max_stamina": 40, "produce_point": 162, "interval": dict(SHELF, drinks=[], cards=[])}
+    left, pf, fails = _run_interval_loop(
+        ProduceDeciders(CAMPUS_HIRO, None), page, {"mode": "produce-008", "star": 865, "drink_capacity": 4}
+    )
+    assert left and fails == [] and pf["stamina"] == 40
+
+
+def test_no_shelf_recover_runs_to_target_in_interval_loop():
+    """货架没认出（轮间第一帧 / 刷新后）：决策说回满，执行不能按刚过半血判「已到目标」。"""
+    page = {"stamina": 20, "max_stamina": 33, "produce_point": 162}
+    left, pf, fails = _run_interval_loop(
+        ProduceDeciders(CAMPUS_HIRO, None), page, {"mode": "produce-008", "star": 865, "drink_capacity": 4}
+    )
+    assert left and fails == [] and pf["stamina"] == 33
+
+
+def test_no_shelf_after_plan_keeps_planned_target():
+    """刷新货架后一帧没认出：之前已定目标 24（模拟方案），不能改成回满 33，把方案留给饮料的 P 花掉。"""
+    from hiro.contracts import ActionKind
+
+    dec = ProduceDeciders(CAMPUS_HIRO, None)
+    dec.interval_target_hp = 24
+    produce = {"mode": "produce-008", "star": 865, "drink_capacity": 4}
+    d = dec.decide(
+        "HIF_ROUND_INTERVAL",
+        GameState(page_fields={"stamina": 24, "max_stamina": 33, "produce_point": 162}, produce=produce),
+    )
+    assert d.action.kind is ActionKind.WAIT and dec.interval_target_hp == 24, d.reason
+    left, pf, fails = _run_interval_loop(dec, {"stamina": 20, "max_stamina": 33, "produce_point": 162}, produce)
+    assert left and fails == [] and pf["stamina"] == 24 and pf["produce_point"] == 142

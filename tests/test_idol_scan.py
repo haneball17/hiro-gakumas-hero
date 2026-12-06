@@ -193,3 +193,56 @@ def test_scan_stops_when_list_cannot_move():
     out = m.scan(lambda: np.zeros((1280, 720, 3), np.uint8), lambda x, y: None, lambda *a: swipes.append(a),
                  lambda img: head("A卡", "有村麻央"), sleep=lambda s: None)  # fmt: skip
     assert out["complete"] is True and len(swipes) == 1 + m.SWIPE_RETRIES  # 滑了又滑都不动：到底
+
+
+def test_scan_stops_when_list_lost():
+    """N203（12-03 Mac 账号 3 一键全收集）：读完第 1 张后画面回到首页，scan 继续按网格坐标盲点，点开了活动页、又差点点进培育。
+    N212 起每次点击前核还在不在一览；不在就停（ListLost），不再盲点，已读到的卡带在异常里。"""
+    import pytest
+
+    taps = []
+    states = iter([True, False])  # 第 1 下前还在一览，第 2 下前已经离开
+
+    def tap(x, y):
+        taps.append((x, y))
+
+    ocr = lambda img: head("A卡", "有村麻央") if len(taps) == 1 else []  # noqa: E731
+    with pytest.raises(m.ListLost) as e:
+        m.scan(lambda: None, tap, lambda *a: None, ocr, sleep=lambda s: None, on_list=lambda img: next(states))
+    assert len(taps) == 1  # 离开一览后第一下就不点
+    assert [c["title"] for c in e.value.partial["idols"]] == ["A卡"]
+
+
+def test_scan_keeps_going_when_still_on_list():
+    taps = []
+    ocr = lambda img: head("A卡", "有村麻央") if len(taps) == 1 else []  # noqa: E731
+    out = m.scan(lambda: None, lambda x, y: taps.append((x, y)), lambda *a: None, ocr, sleep=lambda s: None,
+                 on_list=lambda img: True)  # fmt: skip
+    assert [c["title"] for c in out["idols"]] == ["A卡"]
+
+
+def test_scan_last_tap_leaves_list_is_not_reported_complete():
+    """一屏最后一下点完画面已经离开一览（读不到卡头就 continue）：屏末先核，抛 ListLost，不点 BACK、不报完整（CodeRabbit #367）。"""
+    import pytest
+
+    cells = len(m.ROW_Y) * len(m.COL_X)
+    taps = []
+    ocr = lambda img: head("A卡", "有村麻央") if len(taps) == 1 else []  # noqa: E731
+    with pytest.raises(m.ListLost) as e:
+        m.scan(lambda: None, lambda x, y: taps.append((x, y)), lambda *a: None, ocr, sleep=lambda s: None,
+               on_list=lambda img: len(taps) < cells)  # fmt: skip
+    assert len(taps) == cells and m.BACK not in taps
+    assert e.value.partial["complete"] is False and [c["title"] for c in e.value.partial["idols"]] == ["A卡"]
+
+
+def test_scan_leaving_list_during_swipe_does_not_tap_back():
+    """滑动时离开了一览（网格看起来没动 = 滑不动）：不当成到底、不盲点 BACK，抛 ListLost。"""
+    import numpy as np
+    import pytest
+
+    taps, swipes = [], []
+    with pytest.raises(m.ListLost):
+        m.scan(lambda: np.zeros((1280, 720, 3), np.uint8), lambda x, y: taps.append((x, y)),
+               lambda *a: swipes.append(a), lambda img: head("A卡", "有村麻央"), sleep=lambda s: None,
+               on_list=lambda img: not swipes)  # fmt: skip
+    assert m.BACK not in taps and len(swipes) >= 1

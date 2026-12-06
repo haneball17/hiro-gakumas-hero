@@ -68,3 +68,32 @@ def test_stops_after_three_waits(monkeypatch):
     with pytest.raises(RuntimeError):
         core.on_select_pitem(None)
     assert not commits and "重读 3 次" in stops[0]
+
+
+@pytest.mark.parametrize("ocr_title", ["カスタム 後 を 選択 して ください", "カスタムを選択してください"])
+def test_custom_pitem_tolerates_ocr_spaces_and_missing_char(monkeypatch, ocr_title):
+    """小窗口 OCR 插空格或丢「後」字时仍按定制三选一走，不退回背包颜色打分；「カスタムPアイテム」过场不算定制。"""
+    core, commits, _stops = _core(monkeypatch, [PICK], ["ready"])
+    monkeypatch.setattr(hif, "screen_texts", lambda img: [NS(text=ocr_title)])
+    seen = []
+    monkeypatch.setattr(
+        hif.HifCore,
+        "_custom_options",
+        lambda self, img, opts: seen.append("custom") or [{"slot": i, "name": f"x{i}"} for i in range(3)],
+    )
+    core.on_select_pitem(None)
+    assert seen == ["custom"] and commits == [2]
+    assert not hif.HifCore._is_custom_pitem_title("カスタムPアイテム")
+
+
+def test_force_custom_flag_uses_custom_even_when_reread_drops_title(monkeypatch):
+    core, commits, _stops = _core(monkeypatch, [PICK], ["ready"])
+    monkeypatch.setattr(hif, "screen_texts", lambda img: [NS(text="ノイズ")])
+    seen = []
+    monkeypatch.setattr(
+        hif.HifCore,
+        "_custom_options",
+        lambda self, img, opts: seen.append("custom") or [{"slot": i, "name": f"x{i}"} for i in range(3)],
+    )
+    core.on_select_pitem(None, custom=True)
+    assert seen == ["custom"] and commits == [2]

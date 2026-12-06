@@ -7,12 +7,12 @@ import (
 	"log"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
+	agentdocs "github.com/matto49/hiro-gakumas-hero/app/agent"
 	"github.com/matto49/hiro-gakumas-hero/app/locales"
 	"github.com/matto49/hiro-gakumas-hero/app/shell"
 )
@@ -26,16 +26,13 @@ const restartServiceFlag = "--restart-service"
 
 func main() {
 	fixPath()
-	for _, a := range os.Args[1:] {
-		if v, ok := strings.CutPrefix(a, hiroHomeFlag); ok && v != "" {
-			_ = os.Setenv("HIRO_HOME", v) // 应用内更新重启时带过来的（appupdate.go relaunchArgs）
-		}
-		if a == restartServiceFlag {
-			shutdownService(5 * time.Second) // 旧窗口留下的普通权限服务：关掉，之后按需拉起本进程权限的
-		}
-	}
+	applyLaunchArgs(os.Args[1:], func() { shutdownService(5 * time.Second) })
 	home := HiroHome()
 	logToHome(home)
+	// 应用内 agent 的 AGENTS.md 和 skills 写到 HIRO_HOME/agent/（hiro skill read、Claude / Codex 命令行从这里读；设计 2026-12-04）
+	if err := agentdocs.Sync(home); err != nil {
+		log.Printf("写 agent 说明失败：%v", err)
+	}
 	hiro := &Hiro{}
 	assistant := &Assistant{Home: home, Keys: fileKeys{Path: filepath.Join(home, "model-keys.json")}, Hiro: hiro}
 	hiro.Env = assistant.jobEnv

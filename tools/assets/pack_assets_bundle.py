@@ -148,7 +148,8 @@ def pack_source(repo_dir: Path, version: str, out_dir: Path, *, ref: str = "HEAD
         tarfile.open(fileobj=gz, mode="w", format=tarfile.PAX_FORMAT) as dst_tf,
     ):
         for m in src_tf.getmembers():
-            rel = m.name.lstrip("./").rstrip("/")
+            # 只去掉开头的「./」：lstrip("./") 会把 .github 剥成 github（漏过排除）、.gitignore 剥成 gitignore
+            rel = m.name.removeprefix("./").rstrip("/")
             if not rel or _should_exclude(rel):
                 continue
             if not (m.isfile() or m.isdir()):

@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -152,7 +154,7 @@ func TestExplainOtherKinds(t *testing.T) {
 
 func TestPanelStartsWithChosenIdol(t *testing.T) {
 	h, p := host(), New()
-	tt := ui.NewTester(plugintest.PanelView(func(c *ui.Context) { p.Panel(c, h, "") }), 560, 760)
+	tt := ui.NewTester(plugintest.PageView(p, h, ""), 560, 760)
 	if err := tt.Click("初"); err != nil {
 		t.Fatal(err)
 	}
@@ -185,55 +187,88 @@ func TestContextCountsRecentAndFrequent(t *testing.T) {
 	}
 }
 
-func TestStartersFromRecentRuns(t *testing.T) {
-	h, p := host(), New()
+// produceDialog 打开首页「开始培育」弹窗（11-30），返回画弹窗的测试器。
+func produceDialog(t *testing.T, h *plugintest.Host, p *plugin.Plugin) *ui.Tester {
+	t.Helper()
 	p.Starters(h) // 第一次在后台读最近几局（假宿主同步）
 	st := p.Starters(h)
-	if len(st) < 2 || st[0].Label != "初 · 月村手毬" || st[0].Say != "用月村手毬打一把初" || st[0].Art != "/tmp/none.webp" {
-		t.Fatalf("引导卡 %+v", st)
+	if len(st) != 2 || st[0].Label != "开始培育" || st[0].Run == nil {
+		t.Fatalf("首页第一张卡要是「开始培育」：%+v", st)
 	}
-	found := false
-	for _, s := range st {
-		if s.Label == "领日常奖励" && s.Run != nil {
-			found = true
+	st[0].Run(h)
+	tt := ui.NewTester(func(c *ui.Context) { p.Overlay(c, h) }, 900, 900)
+	tt.Frame()
+	return tt
+}
+
+// pickAndStart 在弹窗里选一项、点主按钮。
+func pickAndStart(t *testing.T, tt *ui.Tester, option, primary string) {
+	t.Helper()
+	if err := plugintest.ClickButton(tt, option); err != nil {
+		t.Fatalf("%v：%q", err, tt.Texts())
+	}
+	tt.Frame()
+	if err := plugintest.ClickButton(tt, primary); err != nil {
+		t.Fatalf("%v：%q", err, tt.Texts())
+	}
+	tt.Frame()
+}
+
+// 11-30：首页只两张卡「开始培育」「领日常奖励」，都先弹窗；「再打一把」并进开始培育弹窗。
+func TestStartersFromRecentRuns(t *testing.T) {
+	h, p := host(), New()
+	tt := produceDialog(t, h, p)
+	st := p.Starters(h)
+	if !strings.HasPrefix(st[0].Sub, "上次：初 · 月村手毬") || st[0].Art != "/tmp/none.webp" || st[0].Action != "选择并开始" {
+		t.Errorf("开始培育卡：%+v", st[0])
+	}
+	if st[1].Label != "领日常奖励" || st[1].Run == nil || st[1].Action != "勾选并开始" {
+		t.Errorf("领日常奖励卡：%+v", st[1])
+	}
+	for _, want := range []string{"再打一把 初 · 月村手毬", "接着游戏里正在进行的培育", "选别的偶像"} {
+		if !tt.HasText(want) {
+			t.Errorf("弹窗里没有 %q：%q", want, tt.Texts())
 		}
 	}
-	if !found {
-		t.Error("要有领日常奖励")
+	if len(h.RunArgs_) != 0 {
+		t.Fatalf("点首页卡不能直接开局：%v", h.RunArgs_)
+	}
+	pickAndStart(t, tt, "再打一把 初 · 月村手毬", "再打一把")
+	if len(h.RunArgs_) != 1 || !strings.Contains(strings.Join(h.RunArgs_[0], " "), "run start hajime --idol i_card-skin-ttmr-3-0012") {
+		t.Errorf("再打一把：%v", h.RunArgs_)
 	}
 }
 
-// CodeRabbit #197：偶像之路的参数是偶像名，资料库按编号查不到，首页照样给「再打一把」。
+// CodeRabbit #197：偶像之路的参数是偶像名，资料库按编号查不到，照样给「再打一把」。
 func TestStartersTowerByName(t *testing.T) {
 	h, p := host(), New()
 	h.Resp["run status"] = okResult(`{"current":null,"recent":[{"id":"j1","kind":"tower","state":"done","started_at":1764000000,"params":{"idol":"篠澤広"}}]}`)
-	p.Starters(h)
-	st := p.Starters(h)
-	if len(st) == 0 || st[0].Label != "偶像之路 · 篠澤広" {
-		t.Errorf("偶像之路的再打一把：%+v", st)
+	tt := produceDialog(t, h, p)
+	if !tt.HasText("再打一把 偶像之路 · 篠澤広") {
+		t.Errorf("偶像之路的再打一把：%q", tt.Texts())
 	}
 }
 
-// CodeRabbit #198：重放不了的记录（刷回忆的局）不占首页名额、不挡住同一偶像更早的普通局；全都重放不了时保留「选个偶像开一局」。
+// CodeRabbit #198：重放不了的记录（刷回忆的局）不占名额、不挡住同一偶像更早的普通局；全都重放不了时只剩接着打和选别的偶像。
 func TestStartersSkipUnreplayable(t *testing.T) {
 	h, p := host(), New()
 	h.Resp["run status"] = okResult(`{"current":null,"recent":[
 		{"id":"f1","kind":"hajime","state":"done","started_at":1764000000,"params":{"idol":"i_card-skin-ttmr-3-0012","command":"resume","farm":"bad","farm_target":"輝くキミへ"}},
 		{"id":"f2","kind":"hajime","state":"done","started_at":1763990000,"params":{"idol":"i_card-skin-ttmr-3-0012","command":"resume","farm":"bad","farm_target":"輝くキミへ"}},
 		{"id":"j1","kind":"hajime","state":"done","started_at":1763900000,"params":{"idol":"i_card-skin-ttmr-3-0012","command":"new"}}]}`)
-	p.Starters(h)
-	st := p.Starters(h)
-	if len(st) < 2 || st[0].Label != "初 · 月村手毬" || st[0].Page == nil || st[1].Label != "领日常奖励" {
-		t.Fatalf("刷回忆的局不占名额，下面那局普通的照样出：%+v", st)
+	tt := produceDialog(t, h, p)
+	if !tt.HasText("再打一把 初 · 月村手毬") {
+		t.Fatalf("刷回忆的局不占名额，下面那局普通的照样出：%q", tt.Texts())
 	}
 
 	h, p = host(), New()
 	h.Resp["run status"] = okResult(`{"current":null,"recent":[
 		{"id":"f1","kind":"hajime","state":"done","started_at":1764000000,"params":{"idol":"i_card-skin-ttmr-3-0012","command":"resume","farm":"bad"}}]}`)
-	p.Starters(h)
-	st = p.Starters(h)
-	if len(st) == 0 || st[0].Say != "/开局" {
-		t.Errorf("全都重放不了时保留「选个偶像开一局」：%+v", st)
+	tt = produceDialog(t, h, p)
+	for _, s := range tt.Texts() {
+		if strings.HasPrefix(s, "再打一把") {
+			t.Errorf("全都重放不了时不出再打一把：%q", tt.Texts())
+		}
 	}
 }
 
@@ -256,26 +291,24 @@ func TestReplayResumeWithoutDifficulty(t *testing.T) {
 	h.Resp["run status"] = okResult(`{"current":null,"recent":[
 		{"id":"r1","kind":"hajime","state":"done","started_at":1764000000,"params":{"idol":"i_card-skin-ttmr-3-0012","command":"resume"}},
 		{"id":"j1","kind":"hajime","state":"done","started_at":1763900000,"params":{"idol":"i_card-skin-ttmr-3-0012","command":"new","difficulty":"pro"}}]}`)
-	p.Starters(h)
-	st := p.Starters(h)
-	if len(st) < 2 || st[0].Label != "初 · 月村手毬" || st[0].Page == nil {
-		t.Fatalf("缺难度的续打不占名额，更早那局完整的照样出：%+v", st)
-	}
-	ph := plugintest.New(nil)
-	st[0].Page(ph)
-	if len(ph.RunArgs_) != 1 || !strings.Contains(strings.Join(ph.RunArgs_[0], " "), "--difficulty pro") {
-		t.Errorf("按那局的难度开：%q", ph.RunArgs_)
+	tt := produceDialog(t, h, p)
+	pickAndStart(t, tt, "再打一把 初 · 月村手毬", "再打一把")
+	if len(h.RunArgs_) != 1 || !strings.Contains(strings.Join(h.RunArgs_[0], " "), "--difficulty pro") {
+		t.Errorf("按那局的难度开：%q", h.RunArgs_)
 	}
 }
 
+// 没有最近几局：卡上写能做什么；弹窗里「选别的偶像」去开局页。
 func TestStartersWithoutHistoryOpenPanel(t *testing.T) {
 	h, p := host(), New()
-	h.Resp["run status"] = h.Resp["info idols"] // 形状不对 → 当没有最近几局
 	h.Resp["run status"] = okResult(`{"current":null,"recent":[]}`)
-	p.Starters(h)
-	st := p.Starters(h)
-	if len(st) == 0 || st[0].Say != "/开局" {
-		t.Errorf("没有最近几局时引导去开局面板：%+v", st)
+	tt := produceDialog(t, h, p)
+	if st := p.Starters(h); st[0].Art != "" || !strings.Contains(st[0].Sub, "选别的偶像") {
+		t.Errorf("没有最近几局时的卡：%+v", st[0])
+	}
+	pickAndStart(t, tt, "选别的偶像", "去开局页")
+	if h.Panel != [2]string{"start", ""} || len(h.RunArgs_) != 0 {
+		t.Errorf("选别的偶像要去开局页、不发起：%v %v", h.Panel, h.RunArgs_)
 	}
 }
 
@@ -286,7 +319,7 @@ func TestIdolPickerShowsChineseName(t *testing.T) {
 	h, p := host(), New()
 	h.Resp["catalog lookup"] = hiroapi.Result{OK: true, Data: []byte(`{"items":{"i_card-skin-kcna-3-0099":{"kind":"idols","name":"【荆棘之路】仓本千奈","rarity":"SSR","asset":"idol-i_card-kcna-3-0099"}}}`)}
 	h.Resp["info idols"] = hiroapi.Result{OK: true, Data: []byte(`{"items":[{"id":"i_card-skin-kcna-3-0099","name":"【ガラクタロード】倉本千奈","rarity":"SSR"}]}`)}
-	tt := ui.NewTester(plugintest.PanelView(func(c *ui.Context) { p.Panel(c, h, "") }), 560, 760)
+	tt := ui.NewTester(plugintest.PageView(p, h, ""), 560, 760)
 	if err := tt.Click("初"); err != nil {
 		t.Fatal(err)
 	}
@@ -302,28 +335,31 @@ func TestIdolPickerShowsChineseName(t *testing.T) {
 	}
 }
 
-func TestScanIdolsEndReloadsList(t *testing.T) {
-	h, p := host(), New()
-	tt := ui.NewTester(plugintest.PanelView(func(c *ui.Context) { p.Panel(c, h, "") }), 560, 760)
-	if err := tt.Click("初"); err != nil {
-		t.Fatal(err)
-	}
-	n := 0
-	for _, c := range h.Calls {
-		if strings.Join(c, " ") == "info idols" {
-			n++
-		}
-	}
-	p.OnJobEnd(h, "J1", &plugin.JobView{Job: &plugin.Job{ID: "J1", Kind: "scan-idols"}, State: "done"})
-	tt.Frame()
-	m := 0
-	for _, c := range h.Calls {
-		if strings.Join(c, " ") == "info idols" {
-			m++
-		}
-	}
-	if m != n+1 {
-		t.Errorf("扫完偶像卡没重读列表：%d → %d", n, m)
+// 扫完偶像卡、一键全收集（也扫偶像卡）结束：偶像列表都要重读（12-03 群友：全收集后开局页还是扫描前的空列表）
+func TestIdolScanJobsEndReloadList(t *testing.T) {
+	for _, kind := range []string{"scan-idols", "collect-all"} {
+		t.Run(kind, func(t *testing.T) {
+			h, p := host(), New()
+			tt := ui.NewTester(plugintest.PageView(p, h, ""), 560, 760)
+			if err := tt.Click("初"); err != nil {
+				t.Fatal(err)
+			}
+			count := func() int {
+				n := 0
+				for _, c := range h.Calls {
+					if strings.Join(c, " ") == "info idols" {
+						n++
+					}
+				}
+				return n
+			}
+			n := count()
+			p.OnJobEnd(h, "J1", &plugin.JobView{Job: &plugin.Job{ID: "J1", Kind: kind}, State: "done"})
+			tt.Frame()
+			if m := count(); m != n+1 {
+				t.Errorf("%s 结束没重读偶像列表：%d → %d", kind, n, m)
+			}
+		})
 	}
 }
 
@@ -512,7 +548,7 @@ func TestFarmArgs(t *testing.T) {
 	}
 	// 审查 #198 第 8 条：程序不选租借回忆，刷回忆不能新开一局（按钮灰掉，提示先在游戏里开局再接着打）
 	s.farmTarget, s.resume = "p_card-02-act-3_186", false
-	if a, label := s.args(); a != nil || !strings.Contains(label, "继续当前培育") {
+	if a, label := s.args(); a != nil || !strings.Contains(label, "接着游戏里正在进行的培育") {
 		t.Errorf("刷回忆新开一局不能发起：%q %q", a, label)
 	}
 	s.resume = true
@@ -600,5 +636,136 @@ func TestExplainHajimeLegend(t *testing.T) {
 	e, ok := p.Explain(h, pd)
 	if !ok || !strings.Contains(e.Subtitle, "LEGEND") {
 		t.Errorf("解读 %+v", e)
+	}
+}
+
+// 11-30 界面美化：开局页「考试出牌」「刷回忆」收进「更多设置」（收起时写摘要）；有任务在跑时「开始」灰掉、写原因。
+func TestStartPagePolish(t *testing.T) {
+	h, p := host(), New()
+	h.HomeDir = t.TempDir()
+	tt := ui.NewTester(plugintest.PageView(p, h, ""), 900, 1400)
+	tt.Frame()
+	if err := tt.Click("初"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText("更多设置 · 考试出牌：") || tt.HasText("BAD 育成刷回忆（目标评价 B）") {
+		t.Errorf("收起时写摘要、不摊开选项：%q", tt.Texts())
+	}
+	if !tt.HasText("先选一张偶像卡") && !tt.HasText("先选好上面的设置") {
+		t.Errorf("没选偶像时写原因：%q", tt.Texts())
+	}
+	h.Live = "j9"
+	tt.Frame()
+	if !tt.HasText("有任务在跑，跑完再开始") {
+		t.Errorf("有任务在跑：%q", tt.Texts())
+	}
+	_ = plugintest.ClickButton(tt, "开始")
+	if len(h.RunArgs_) != 0 {
+		t.Errorf("有任务在跑不能开始：%v", h.RunArgs_)
+	}
+}
+
+// 改后 critique P1：「开始」「开始日常」钉在页面底部，窗口再矮也不用滚到底；日常一项没勾时写原因、点不动。
+func TestStartButtonsPinned(t *testing.T) {
+	h, p := host(), New()
+	tt := ui.NewTester(plugintest.PageView(p, h, ""), 560, 420)
+	tt.Frame()
+	if a, ok := tt.AccessByRole(ui.RoleButton, "开始"); !ok || a.Bounds.Y+a.Bounds.H > 420 {
+		t.Errorf("开局页：「开始」要在窗口里：%v %v", ok, a.Bounds)
+	}
+	td := ui.NewTester(plugintest.PageView(p, h, "daily"), 560, 360)
+	td.Frame()
+	a, ok := td.AccessByRole(ui.RoleButton, "开始日常")
+	if !ok || a.Bounds.Y+a.Bounds.H > 360 {
+		t.Fatalf("日常页：「开始日常」要在窗口里：%v %v", ok, a.Bounds)
+	}
+	if err := td.Click("全不选"); err != nil {
+		t.Fatal(err)
+	}
+	td.Frame()
+	if a, _ := td.AccessByRole(ui.RoleButton, "开始日常"); !a.Disabled || !td.HasText("至少勾选一项") {
+		t.Errorf("一项没勾：点不动、写原因：%v %q", a.Disabled, td.Texts())
+	}
+}
+
+// #270 审查：「更多设置」收起时也按存着的考试出牌（start-prefs.json）发命令、写摘要（原来只在展开时才读）。
+func TestStartUsesSavedExamSearchWhenCollapsed(t *testing.T) {
+	h, p := host(), New()
+	h.HomeDir = t.TempDir()
+	prefs := `{"exam_search":{"hajime":{"mid1":false,"final":false,"lesson":false}}}`
+	if err := os.WriteFile(filepath.Join(h.HomeDir, "start-prefs.json"), []byte(prefs), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tt := ui.NewTester(plugintest.PageView(p, h, ""), 560, 760)
+	for _, s := range []string{"初", "篠澤広", "PRO"} {
+		if err := tt.Click(s); err != nil {
+			t.Fatalf("%s：%v %q", s, err, tt.Texts())
+		}
+	}
+	tt.Frame()
+	if tt.HasText("搜索：") {
+		t.Errorf("收起时摘要也要按存着的选择（三场都快速）：%q", tt.Texts())
+	}
+	if err := plugintest.ClickButton(tt, "开始"); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.RunArgs_) != 1 || !strings.Contains(strings.Join(h.RunArgs_[0], " "), "--exam-search none") {
+		t.Errorf("要按存着的选择发 --exam-search none：%v", h.RunArgs_)
+	}
+}
+
+// #270 审查（行为变化，PR 里写明）：有任务在跑时开局页「开始」点不动、写原因，和首页弹窗一致。
+func TestStartDisabledWhileJobRuns(t *testing.T) {
+	h, p := host(), New()
+	tt := ui.NewTester(plugintest.PageView(p, h, ""), 560, 760)
+	for _, s := range []string{"初", "篠澤広", "PRO"} {
+		if err := tt.Click(s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tt.Frame()
+	if a, _ := tt.AccessByRole(ui.RoleButton, "开始"); a.Disabled {
+		t.Fatalf("选好了、空闲时要能点：%q", tt.Texts())
+	}
+	h.Live = "j1"
+	tt.Frame()
+	a, _ := tt.AccessByRole(ui.RoleButton, "开始")
+	_ = plugintest.ClickButton(tt, "开始")
+	if !a.Disabled || len(h.RunArgs_) != 0 || !tt.HasText("有任务在跑，跑完再开始") {
+		t.Errorf("有任务在跑：点不动、写原因：%v %v %q", a.Disabled, h.RunArgs_, tt.Texts())
+	}
+}
+
+// #270 审查：接着打 H.I.F 时，收起摘要把选拔、本战两组都算上。
+func TestMoreSummaryResumeHIF(t *testing.T) {
+	s := &state{}
+	for i, m := range modes {
+		if m.id == "hif" {
+			s.mode = i
+		}
+	}
+	s.search.loaded = true
+	s.search.set("hif-q", examRounds["hif-q"][0].key, true)
+	s.resume = true
+	got := s.moreSummary("hif", examGroups("hif", 0, true))
+	if !strings.Contains(got, examRounds["hif-q"][0].name) || !strings.Contains(got, examRounds["hif-m"][0].name) {
+		t.Errorf("接着打要写两组：%q", got)
+	}
+}
+
+// 只开 H.I.F 本战（PUBじ 12-03 群反馈）：本战不走编成、用选拔得到的回忆，确认卡不能写「沿用游戏当前编成」。
+func TestExplainHifMainNoFormationRow(t *testing.T) {
+	h := host()
+	p := New()
+	pd := hiroapi.Pending{Command: "hiro run start hif --command new --mode main --idol i_card-skin-ttmr-3-0012", Summary: "H.I.F 本战"}
+	e, ok := p.Explain(h, pd)
+	if !ok {
+		t.Fatal("认不出 run start")
+	}
+	// #372 评审：本战不选偶像，确认卡要写明打的是游戏里那一局
+	if len(e.Rows) == 0 || e.Rows[0][0] != "编成" || !strings.Contains(e.Rows[0][1], "选拔") ||
+		!strings.Contains(e.Rows[0][1], "以游戏为准") || strings.Contains(e.Rows[0][1], "当前编成") {
+		t.Errorf("本战的编成行 %+v", e.Rows)
 	}
 }

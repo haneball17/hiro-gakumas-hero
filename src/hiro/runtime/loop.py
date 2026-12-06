@@ -41,6 +41,20 @@ def _pass_through() -> tuple[type[BaseException], ...]:
     return tuple(_PASS)
 
 
+def _is_recoverable_geometry_change(e: BaseException) -> bool:
+    """横竖屏切换 / 客户区尺寸变化抛出的瞬态 GeometryChangedError 可在下一拍重抓恢复；窗口最小化仍立即透传。"""
+    from hiro.devices.gaku_autotools import GeometryChangedError
+
+    if not isinstance(e, GeometryChangedError):
+        return False
+    details = getattr(e, "details", None) or {}
+    return details.get("kind") != "window_minimized"
+
+
+def _is_pass_through(e: BaseException) -> bool:
+    return isinstance(e, _pass_through()) and not _is_recoverable_geometry_change(e)
+
+
 TICK = 0.3  # wait_until 两拍之间至少隔这么久
 UNKNOWN_ALERT_S = 30.0  # 认不出的画面连续这么久起报警
 INTERRUPT_EXTRA = 3.0  # drive / wait_until：处理中断（设置弹窗等）花的时间不算超时，最多顺延 timeout 的这么多倍
@@ -52,6 +66,9 @@ ERROR_LIMIT = (
 LIVE_MAX_S = 600.0  # LIVE 演出（含黑屏切全屏）最多不受看门狗管这么久；一直黑 / 横着超过这个就照常停机
 INTERRUPT_FRAME_GAP_S = 60.0  # 同一句中断说明这么久内只存一帧
 STALL_S = 180.0  # 页面没变、画面也没变（缩略图差 < repeat_guard.SCREEN_DIFF）这么久就停机；认不出的画面同样适用
+LOADING_DL_CHECK_S = 60.0  # 在 LOADING 页待了这么久才开始读下载百分比（N145，#293 review）
+LOADING_DL_RECHECK_S = 20.0  # 之后隔这么久才再读（百分比不动 / 读不到时别每帧整帧 OCR，CodeRabbit #293）
+DL_REREAD = 2  # 要交 LLM 的那一拍读不到下载百分比时，重截几帧再读（N159）
 
 
 DOWNLOAD_WORDS = ("ダウンロード中",)
@@ -162,6 +179,10 @@ class Runtime:
                 self.menu_navigator = navigator_for_runtime(self)
         self._unknown_since: float | None = None
         self._download_pct: float | None = None  # 资源下载页上次读到的百分比
+        self._rescue_download_pct: float | None = None  # 资源下载页上次要交 LLM 时读到的百分比（_download_moving）
+        # LOADING 页上次读下载百分比的时刻（_loading_download_moved 限频）、连续停在 LOADING 页的起始时刻
+        self._loading_dl_checked: float | None = None
+        self._loading_since: float | None = None
         self._base: tuple[str, object, float] | None = None  # 进展看门狗的基准：(页面, 缩略图, 时刻)
         self._live_since: float | None = None
         self._acted_at: float | None = None  # 最近一次有操作（处理器 DONE / advance 点了 / 中断处理）的时刻
@@ -196,7 +217,7 @@ class Runtime:
         try:
             done = _interrupts.check(f, self, self.interrupts)
         except Exception as e:  # noqa: BLE001  中断层的识别异常：记下来，这一拍当「处理过」（不拿这一帧做判断），下一拍重截
-            if isinstance(e, _pass_through()):
+            if _is_pass_through(e):
                 raise
             self.absorb(e, "中断层", f)
             done = f"中断层异常（{type(e).__name__}）"
@@ -249,7 +270,7 @@ class Runtime:
         while True:
             t1 = self.clock()
             f, done = self.tick()
-            if done is None and self._live_beat(f):
+            if done is None and self._guarded(self._live_beat, f, "横屏 LIVE"):
                 # 横屏 LIVE（初 True End 等结算流程里的演出，协调 11-17）：步骤是竖屏流程，不交给它点（原来点 (12,12) 空点、黑屏也不切全屏）；
                 # 演出的时间不算这一段的超时（最多 LIVE_MAX_S）
                 live = min(live + self.clock() - t1 + every, LIVE_MAX_S)
@@ -290,7 +311,7 @@ class Runtime:
         try:
             out = self._step()
         except Exception as e:  # noqa: BLE001  总兜底：一处异常不打死整局
-            if isinstance(e, _pass_through()):
+            if _is_pass_through(e):
                 raise
             self.absorb(e, "判页 / 处理器", self.screen.frame)
             self.sleep(TICK)
@@ -304,7 +325,7 @@ class Runtime:
         try:
             r = fn(f)
         except Exception as e:  # noqa: BLE001
-            if isinstance(e, _pass_through()):
+            if _is_pass_through(e):
                 raise
             self.absorb(e, where, f)
             return None
@@ -319,9 +340,14 @@ class Runtime:
         n = self._err[1] + 1 if self._err is not None and self._err[0] == sig else 1
         self._err = (sig, n)
         tb = "".join(traceback.format_exception(type(e), e, e.__traceback__))
-        logger.error(
-            "%s抛了异常（连续第 %d 次，到 %d 次停机）：%s: %s\n%s", where, n, ERROR_LIMIT, type(e).__name__, e, tb
-        )
+        if _is_recoverable_geometry_change(e):
+            logger.warning(
+                "窗口几何变化，放弃本拍并重抓定位（连续第 %d 次，到 %d 次停机）：%s", n, ERROR_LIMIT, e
+            )
+        else:
+            logger.error(
+                "%s抛了异常（连续第 %d 次，到 %d 次停机）：%s: %s\n%s", where, n, ERROR_LIMIT, type(e).__name__, e, tb
+            )
         if self.session is not None:
             shot = None
             try:
@@ -403,15 +429,72 @@ class Runtime:
             else:
                 if not r.due(idle, dialog=hit.name == "DIALOG", img=f.img):
                     return False
+                if self._download_moving(hit, f):
+                    return True
                 logger.info("页面 %s：%.0fs 没有操作、没有处理器，截图交给 LLM 看（后台）", hit.name, idle)
                 rec = r.begin(f.img, {"page": hit.name, "idle_s": round(idle)})
                 if rec is None:
                     return False
-        except Exception as e:  # noqa: BLE001  兜底出错：照旧按空闲计时
+        except Exception as e:  # noqa: BLE001  兜底出错：照旧按空闲计时；设备没了 / 停机类照常传出主循环（CodeRabbit #312）
+            if _is_pass_through(e):
+                raise
             logger.warning("LLM 兜底出错：%r", e)
             return False
         a = (rec.get("action") or {}).get("action")
-        return a in ("tap_box", "tap_blank", "wait") and not rec.get("blocked") and not rec.get("skipped")
+        return a in ("tap_box", "tap_blank", "tap_close", "wait") and not rec.get("blocked") and not rec.get("skipped")
+
+    def _download_moving(self, hit: PageHit, f: Frame) -> bool:
+        """资源下载页（「データダウンロード中 16.46%」）百分比比上次要交 LLM 时涨了：在下载，不交 LLM，算有进展。
+        12-01 Mac 【極光】リーリヤ：首次播 LIVE 前下载，快速判页认成 LOADING（认不出的页由 _watch_progress 管，LOADING 不管），
+        LLM 连着两次说「等」就判成「停」。只在要交 LLM 的那一拍读字；百分比不动照常交 LLM。"""
+        if hit.name not in ("LOADING", UNKNOWN.name):
+            return False
+        pct = download_percent(f)
+        texts = [t.text.replace(" ", "") for t in (getattr(f, "texts", None) or [])]  # 同 download_percent 去空格
+        if pct is None and not any(w in t for t in texts for w in DOWNLOAD_WORDS):
+            return False  # 画面上没有「ダウンロード中」：不是下载页，不多截图（DMM 上多截一帧可能抛错停机，CodeRabbit #312）
+        for _ in range(DL_REREAD):
+            if pct is not None:
+                break
+            # N159（12-02 Windows）：每拍都认出「还在下」，偶尔一帧 OCR 没读到百分比，那一拍就交了 LLM（20 s、129 s 各一次）。
+            # 读不到就重截几帧再读；真读不到才交
+            try:
+                pct = download_percent(self.screen.shot())
+            except Exception as e:  # noqa: BLE001  截不到：照常交 LLM；设备没了 / 停机类照常往外抛（CodeRabbit #312）
+                if _is_pass_through(e):
+                    raise
+                break
+        if pct is None:
+            return False
+        last = self._rescue_download_pct
+        if last is not None and pct <= last:
+            return False  # 没涨（不动或变小）：照常交 LLM
+        self._rescue_download_pct = pct
+        self._base = (
+            None  # 在下载：看门狗「画面没变」的基准重来（冻结计时原来一直累计，N159 第二次交 LLM 时已经 129 s）
+        )
+        if self._unknown_since is not None:
+            self._unknown_since = f.t  # 「认不出」的停机计时也重来（主循环帧一直漏读百分比时，CodeRabbit #312）
+        logger.info("页面 %s 是资源下载页，%.2f%%，还在下：不交 LLM", hit.name, pct)
+        return True
+
+    def _loading_download_moved(self, f: Frame) -> bool:
+        """LOADING 页上的下载百分比比读到过的最高值还高（第一次读到也算）。隔 LOADING_DL_RECHECK_S 才读一次；变小不算进展。
+        涨了顺带清掉通信エラー 的连续リトライ 计数（同 UNKNOWN 页）。"""
+        if self._loading_dl_checked is not None and f.t - self._loading_dl_checked < LOADING_DL_RECHECK_S:
+            return False
+        self._loading_dl_checked = f.t
+        if (pct := download_percent(f)) is None:
+            return False
+        last = self._download_pct
+        if last is not None and pct <= last:
+            return False
+        self._download_pct = pct
+        if last is not None:  # 第一次读到还不知道在不在涨：不动通信エラー 的计数
+            self._comm_retry = None  # 下载在涨：两次 E209 之间有进展，通信エラー 的连续リトライ 计数重新算
+        self._mark_acted(f.t)  # 下载在涨也算有操作：关了 LLM 兜底时空闲计时（idle_stop_s）不停机（CodeRabbit #293）
+        logger.info("LOADING 页是资源下载页，%.2f%%，还在下：不按画面没变停机", pct)
+        return True
 
     def _mark_acted(self, t: float) -> None:
         self._acted_at, self._idle_warned = t, False
@@ -448,7 +531,24 @@ class Runtime:
         else:
             self._live_since = None
         th = _thumb(f.img)
-        if self._base is None or self._base[0] != hit.name or float(np.abs(th - self._base[1]).mean()) >= SCREEN_DIFF:
+        # 资源下载页被认成 LOADING（N145）：进度条那点变化到不了 SCREEN_DIFF，下得慢时 STALL_S 就停机；画面有动画时看门狗基准
+        # 一直重置、却不算「有操作」，关了 LLM 兜底就按空闲计时停机（CodeRabbit #293）。在 LOADING 页待满 LOADING_DL_CHECK_S
+        # 才读百分比（不给普通加载页 OCR；之后限频见 _loading_download_moved），涨了算进展、也算有操作
+        if hit.name != "LOADING":
+            self._loading_since = None
+        elif self._loading_since is None:
+            self._loading_since = f.t
+        moved = (
+            self._loading_since is not None
+            and f.t - self._loading_since >= LOADING_DL_CHECK_S
+            and self._loading_download_moved(f)
+        )
+        if (
+            moved
+            or self._base is None
+            or self._base[0] != hit.name
+            or float(np.abs(th - self._base[1]).mean()) >= SCREEN_DIFF
+        ):
             self._base = (hit.name, th, f.t)
         elif (stuck := f.t - self._base[2]) >= STALL_S:
             raise ResumeBlocked(f"{hit.name} 页面和画面 {stuck:.0f}s 没变化，停机")
@@ -460,6 +560,7 @@ class Runtime:
             self._download_pct, self._unknown_since = pct, f.t
             self._base = None
             self._comm_retry = None  # 下载在涨：两次 E209 之间有进展，通信エラー 的连续リトライ 计数重新算
+            self._mark_acted(f.t)  # 同上：空闲计时也算进展（CodeRabbit #293）
             logger.info("资源下载中 %.2f%%", pct)
         elif self._unknown_since is None:
             self._unknown_since = f.t

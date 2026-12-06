@@ -30,6 +30,10 @@ TB = ["Traceback (most recent call last):", '  File "x.py", line 1, in <module>'
             "hiro.devices.base.DeviceUnavailable: 截图失败（printwindow）：[WinError 5] PrintWindow 失败（错误码 5）",
             "系统拒绝了初星助手操作游戏",
         ),
+        (
+            "hiro.devices.base.DeviceUnavailable: 游戏窗口 60 秒无响应（Windows 判「応答なし」）：截图和点击都会卡住。",
+            "游戏窗口 60 秒没有响应",
+        ),
         ("hiro.runtime.loop.ResumeBlocked: 回首页：60s 没完成", "回首页：60s 没完成"),
         ("KeyError: 'step'", "程序出错停下了：'step'"),
         ("Exception: 任务执行失败", "程序出错停下了：任务执行失败"),

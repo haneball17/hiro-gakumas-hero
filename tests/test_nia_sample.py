@@ -296,3 +296,52 @@ def test_quiet_capped():
         ns._quiet_tap(rt, Frame(img, 0.0), st)
         t[0] += 4.0
     assert len(taps) == ns.QUIET_TAP_MAX
+
+
+def test_unknown_timer_resets_when_a_handler_acted_within_idle_gap(tmp_path, monkeypatch):
+    """N173（12-03 Windows 第 13 张 N.I.A MASTER）：03:54:11 进特別指導，特別指導 / 里面的 SELECT_CARD 处理器干活 24 秒（不调 advance，
+    隔 26 秒没到 IDLE_GAP_S 30 秒），出来第一张 P 道具效果条就「unknown 26s」停机。Runtime 记的最后一次操作（_acted_at）晚于上次
+    advance 调用，就说明中间有处理器干过活，重新计时。"""
+    from hiro.runtime import play
+    from hiro.runtime.frame import Frame
+
+    monkeypatch.setattr(play, "advance", lambda *a: pytest.fail("认不出的画面不交给 play.advance"))
+    monkeypatch.setattr(ns, "_quiet_tap", lambda rt, frame, state: False)
+    now = [0.0]
+    rt, _ = _rt(tmp_path, now)
+    rt._acted_at = None
+    adv = ns.make_advance(ns.Sampler(lambda img: UNKNOWN, tmp_path / "frames"), stop_s=15)
+    f = Frame(np.full((1280, 720, 3), 90, np.uint8), 0.0)
+    f.__dict__["texts"] = []
+    assert adv(rt, f, UNKNOWN) is False  # 进特別指導前的一帧：开始计时
+    rt._acted_at = 24.0  # 特別指導 / SELECT_CARD 处理器干完活的时刻
+    now[0] = 26.0
+    assert adv(rt, f, UNKNOWN) is False  # P 道具效果条：不停，重新计时
+    now[0] = 35.0
+    assert adv(rt, f, UNKNOWN) is False
+    now[0] = 42.0  # 之后连续认不出超过 stop_s：照旧停
+    with pytest.raises(ResumeBlocked, match="认不出"):
+        adv(rt, f, UNKNOWN)
+
+
+def test_unknown_timer_resets_after_other_handlers_ran(tmp_path, monkeypatch):
+    """N121（11-30 Mac G2r2 rc.18）：考试前一张过场让计时开始，考试那 3 分钟由考试执行器处理（不调 advance），
+    考试一完第一张过场就算「认不出 177s」停机。advance 两次调用隔了很久（中间别的处理器在干活）就重新计时。"""
+    from hiro.runtime import play
+    from hiro.runtime.frame import Frame
+
+    monkeypatch.setattr(play, "advance", lambda *a: pytest.fail("认不出的画面不交给 play.advance"))
+    monkeypatch.setattr(ns, "_quiet_tap", lambda rt, frame, state: False)
+    now = [0.0]
+    rt, _ = _rt(tmp_path, now)
+    adv = ns.make_advance(ns.Sampler(lambda img: UNKNOWN, tmp_path / "frames"), stop_s=15)
+    f = Frame(np.full((1280, 720, 3), 90, np.uint8), 0.0)
+    f.__dict__["texts"] = []
+    assert adv(rt, f, UNKNOWN) is False  # 考试前的过场：开始计时
+    now[0] = 177.0  # 考试打了 3 分钟，期间 advance 没被调用
+    assert adv(rt, f, UNKNOWN) is False  # 考试后的第一张过场：不停，重新计时
+    now[0] = 185.0
+    assert adv(rt, f, UNKNOWN) is False
+    now[0] = 193.0  # 连续认不出（advance 一直在被调用）超过 stop_s：照旧停
+    with pytest.raises(ResumeBlocked, match="认不出"):
+        adv(rt, f, UNKNOWN)

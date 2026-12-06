@@ -49,12 +49,17 @@ func sliceLine(sl map[string]any) string {
 }
 
 type state struct {
-	lists    map[string]*listing
-	loading  map[string]bool
-	errs     map[string]string
-	query    string
-	results  []map[string]any
-	searched string
+	lists     map[string]*listing
+	loading   map[string]bool
+	errs      map[string]string
+	query     string
+	results   []map[string]any
+	searched  string
+	searching bool
+	searchErr string   // 搜索出错（原来吞掉、说成「未找到」）
+	route     string   // 上一帧画的是哪个标签
+	pendingQ  string   // 搜索中又提交的词：这次搜完接着搜它
+	sum       *summary // 概况：账号数值和三类库存（s.lists["_summary"] 是「读过了」的标记，任务结束删掉就重读）
 
 	greet        string
 	greetAt      time.Time
@@ -112,6 +117,7 @@ var jobListings = map[string][]string{
 	"scan-formations": {"formations", "_summary"},
 	"check-settings":  {"game_settings", "_summary"},
 	"write-formation": {"formations", "_summary"},
+	"collect-all":     {"supports", "memories", "idols", "formations", "game_settings", "_summary"}, // 一键全收集结束：概况和各列表都重读（#274 审查）
 }
 
 func str(m map[string]any, k string) string {
@@ -145,7 +151,7 @@ func (s *state) infoCard(c *ui.Context, h plugin.Host, card plugin.Card) {
 	scanned, _ := card["scannedAt"].(string)
 	hint, _ := card["hint"].(string)
 	kit.Card(c).MaxWidth(620).Children(func() {
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+		ui.Row(c).Gap(kit.S3).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, title).FontSize(kit.FSmall).FontWeight(600).TextColor(kit.Ink)
 			meta := fmt.Sprintf("共 %d 条", len(items))
 			if scanned != "" {
@@ -153,7 +159,7 @@ func (s *state) infoCard(c *ui.Context, h plugin.Host, card plugin.Card) {
 			}
 			ui.Text(c, meta).FontSize(kit.FNote).TextColor(kit.Ink3)
 			ui.Spacer(c)
-			ui.Text(c, "资料库").FontSize(11).TextColor(kit.Ink3)
+			ui.Text(c, "资料库").FontSize(kit.FTag).TextColor(kit.Ink3)
 		})
 		if sl, _ := card["slices"].(map[string]any); sliceLine(sl) != "" {
 			kit.Note(c, sliceLine(sl))
@@ -185,7 +191,7 @@ func choiceCard(c *ui.Context, h plugin.Host, card plugin.Card) {
 	busy := !done && h.Busy() // 助手还在回复：这时点选会被丢掉（CodeRabbit #79）
 	kit.Card(c).MaxWidth(620).Children(func() {
 		ui.Text(c, or(q, "选一张偶像卡")).FontSize(kit.FSmall).FontWeight(600).TextColor(kit.Ink)
-		ui.Row(c).Gap(10).Wrap().Children(func() {
+		ui.Row(c).Gap(kit.S3).Wrap().Children(func() {
 			for _, it := range toItems(card["options"]) {
 				id := str(it, "id")
 				name, title, chara, rarity, plan, art := idolLabel(h, it)
@@ -194,7 +200,7 @@ func choiceCard(c *ui.Context, h plugin.Host, card plugin.Card) {
 					name, chara, title = "加载中", "加载中…", ""
 				}
 				sel := picked == id
-				b := ui.ButtonBase(c).Key("pick-"+id).Label("选"+name).Width(132).Padding(10).Radius(kit.R12).
+				b := ui.ButtonBase(c).Key("pick-"+id).Label("选"+name).Width(132).Padding(kit.S3).Radius(kit.R12).
 					Background(kit.CardBg).Border(kit.Hair, kit.Line).Disabled(done || busy || unknown)
 				switch {
 				case sel:
@@ -205,18 +211,18 @@ func choiceCard(c *ui.Context, h plugin.Host, card plugin.Card) {
 					b = b.Background(kit.Surface2).Border(1, kit.Warn)
 				}
 				if b.Children(func() {
-					ui.Column(c).Gap(5).AlignItems(ui.Center).Children(func() {
+					ui.Column(c).Gap(kit.S1).AlignItems(ui.Center).Children(func() {
 						kit.Thumb(c, art, 72, 72, 12)
-						ui.Text(c, chara).FontSize(12.5).FontWeight(600).TextColor(kit.Ink).MaxLines(1).Ellipsis("…")
+						ui.Text(c, chara).FontSize(kit.FNote).FontWeight(600).TextColor(kit.Ink).MaxLines(1).Ellipsis("…")
 						if title != "" {
-							ui.Text(c, "【"+title+"】").FontSize(11).TextColor(kit.Ink2).MaxLines(2).Ellipsis("…")
+							ui.Text(c, "【"+title+"】").FontSize(kit.FTag).TextColor(kit.Ink2).MaxLines(2).Ellipsis("…")
 						}
-						ui.Row(c).Gap(6).Children(func() {
+						ui.Row(c).Gap(kit.S2).Children(func() {
 							if rarity != "" {
-								ui.Text(c, rarity).FontSize(10.5).FontWeight(700).TextColor(rarityColor(rarity))
+								ui.Text(c, rarity).FontSize(kit.FMicro).FontWeight(700).TextColor(kit.InkOf(rarityColor(rarity)))
 							}
 							if plan != "" {
-								ui.Text(c, planName(plan)).FontSize(10.5).TextColor(kit.Ink3)
+								ui.Text(c, planName(plan)).FontSize(kit.FMicro).TextColor(kit.Ink3)
 							}
 						})
 					})
@@ -315,10 +321,15 @@ func formationRow(c *ui.Context, it map[string]any) {
 	if filled == "0" {
 		state, color = "空", kit.Good
 	}
-	ui.Row(c).Gap(8).AlignItems(ui.Center).Padding(2, 0).Children(func() {
-		ui.Text(c, kind+" "+str(it, "set")+" 号").FontSize(kit.FSmall).TextColor(kit.Ink)
+	ui.Row(c).Gap(kit.S3).AlignItems(ui.Center).Padding(kit.S0, 0).Children(func() {
+		name := kind + " " + str(it, "set") + " 号"
+		// 一键全收集读所有已开放的模式（低等级账号设计）：写上是哪个模式，三份同号的编成位才分得清
+		if m := map[string]string{"hajime": "初", "nia": "N.I.A", "hif": "H.I.F"}[str(it, "mode")]; m != "" {
+			name = m + " " + name
+		}
+		ui.Text(c, name).FontSize(kit.FSmall).TextColor(kit.Ink)
 		ui.Spacer(c)
-		ui.Text(c, state).FontSize(kit.FNote).FontWeight(600).TextColor(color)
+		ui.Text(c, state).FontSize(kit.FNote).FontWeight(600).TextColor(kit.InkOf(color))
 	})
 }
 
@@ -346,13 +357,13 @@ func idolRow(c *ui.Context, h plugin.Host, it map[string]any) {
 	if t, ch := common.SplitIdolName(common.Shared.Name(h, id, "")); ch != "" {
 		chara, title = ch, t
 	}
-	ui.Row(c).Gap(10).AlignItems(ui.Center).Padding(4, 0).Children(func() {
+	ui.Row(c).Gap(kit.S3).AlignItems(ui.Center).Padding(kit.S1, 0).Children(func() {
 		kit.Thumb(c, art, 40, 40, 9)
-		ui.Column(c).Gap(2).Shrink(1).Children(func() {
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+		ui.Column(c).Gap(kit.S0).Shrink(1).Children(func() {
+			ui.Row(c).Gap(kit.S2).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, chara).FontSize(kit.FSmall).FontWeight(600).TextColor(kit.Ink)
 				if r := str(it, "rarity"); r != "" {
-					ui.Text(c, r).FontSize(10.5).FontWeight(700).TextColor(rarityColor(r))
+					ui.Text(c, r).FontSize(kit.FMicro).FontWeight(700).TextColor(kit.InkOf(rarityColor(r)))
 				}
 			})
 			if title != "" {
@@ -361,7 +372,7 @@ func idolRow(c *ui.Context, h plugin.Host, it map[string]any) {
 		})
 		ui.Spacer(c)
 		if p := str(it, "plan"); p != "" {
-			ui.Text(c, planName(p)).FontSize(11.5).TextColor(kit.Ink2).Padding(2, 8).Radius(99).Border(kit.Hair, kit.Line)
+			ui.Text(c, planName(p)).FontSize(kit.FLabel).TextColor(kit.Ink2).Padding(kit.S0, kit.S3).Radius(99).Border(kit.Hair, kit.Line)
 		}
 	})
 }
@@ -394,7 +405,7 @@ func supportRow(c *ui.Context, h plugin.Host, it map[string]any) {
 	if b := str(it, "breaks"); b != "" {
 		meta += " · 突破 " + b
 	}
-	row := ui.Row(c).Gap(10).AlignItems(ui.Center).Padding(4, 0)
+	row := ui.Row(c).Gap(kit.S3).AlignItems(ui.Center).Padding(kit.S1, 0)
 	if id != "" {
 		row = row.Tooltip(common.Tip(e, common.Both(name, ja), strings.TrimSpace(meta)))
 	}
@@ -403,10 +414,10 @@ func supportRow(c *ui.Context, h plugin.Host, it map[string]any) {
 		ui.Box(c).Size(7, 7).Radius(4).Background(kit.AttrColor(str(it, "attr"))).Shrink(0)
 		ui.Text(c, name).FontSize(kit.FSmall).TextColor(kit.Ink).MaxLines(1).Ellipsis("…").Shrink(1)
 		if ja != "" && ja != name {
-			ui.Text(c, ja).FontSize(11.5).TextColor(kit.Ink3).MaxLines(1).Ellipsis("…").Shrink(2)
+			ui.Text(c, ja).FontSize(kit.FLabel).TextColor(kit.Ink3).MaxLines(1).Ellipsis("…").Shrink(2)
 		}
 		ui.Spacer(c)
-		ui.Text(c, strings.TrimSpace(meta)).FontSize(11.5).TextColor(kit.Ink2).SingleLine()
+		ui.Text(c, strings.TrimSpace(meta)).FontSize(kit.FLabel).TextColor(kit.Ink2).SingleLine()
 	})
 }
 
@@ -431,7 +442,7 @@ func memoryRow(c *ui.Context, h plugin.Host, it map[string]any) {
 	}
 	stats := "Vo " + num("Vo") + " · Da " + num("Da") + " · Vi " + num("Vi")
 	timing := or(labels.Timing(str(it, "timing")), "?")
-	row := ui.Row(c).Gap(10).AlignItems(ui.Center).Padding(4, 0)
+	row := ui.Row(c).Gap(kit.S3).AlignItems(ui.Center).Padding(kit.S1, 0)
 	if id != "" {
 		row = row.Tooltip(common.Tip(e, common.Both(name, ja), "用在："+timing, stats))
 	}
@@ -439,11 +450,11 @@ func memoryRow(c *ui.Context, h plugin.Host, it map[string]any) {
 		kit.Thumb(c, art, 36, 36, 8)
 		ui.Text(c, name).FontSize(kit.FSmall).TextColor(kit.Ink).MaxLines(1).Ellipsis("…").Shrink(1)
 		if ja != "" && ja != name {
-			ui.Text(c, ja).FontSize(11.5).TextColor(kit.Ink3).MaxLines(1).Ellipsis("…").Shrink(2)
+			ui.Text(c, ja).FontSize(kit.FLabel).TextColor(kit.Ink3).MaxLines(1).Ellipsis("…").Shrink(2)
 		}
 		ui.Spacer(c)
-		ui.Text(c, stats).FontSize(11.5).TextColor(kit.Ink2).SingleLine()
-		ui.Text(c, timing).FontSize(11).TextColor(kit.Ink2).Padding(1, 6).Radius(5).Background(kit.Surface2).Shrink(0)
+		ui.Text(c, stats).FontSize(kit.FLabel).TextColor(kit.Ink2).SingleLine()
+		ui.Text(c, timing).FontSize(kit.FTag).TextColor(kit.Ink2).Padding(kit.S0, kit.S2).Radius(5).Background(kit.Surface2).Shrink(0)
 	})
 }
 
@@ -470,10 +481,10 @@ func settingRow(c *ui.Context, it map[string]any) {
 			col = kit.Bad
 		}
 	}
-	ui.Row(c).Padding(4, 0).Children(func() {
+	ui.Row(c).Padding(kit.S1, 0).Children(func() {
 		ui.Text(c, str(it, "item")).FontSize(kit.FSmall).TextColor(kit.Ink)
 		ui.Spacer(c)
-		ui.Text(c, text).FontSize(kit.FNote).FontWeight(700).TextColor(col)
+		ui.Text(c, text).FontSize(kit.FNote).FontWeight(700).TextColor(kit.InkOf(col))
 	})
 }
 
@@ -483,7 +494,7 @@ func (s *state) load(h plugin.Host, kind string, force bool) *listing {
 	if l, ok := s.lists[kind]; ok && !force {
 		return l
 	}
-	if s.loading[kind] {
+	if s.loading[kind] || (!force && s.errs[kind] != "") { // 读出错后不每帧重读，等「重试」（force）
 		return s.lists[kind]
 	}
 	s.loading[kind] = true
@@ -504,9 +515,9 @@ func (s *state) load(h plugin.Host, kind string, force bool) *listing {
 }
 
 func (s *state) tabs(c *ui.Context, h plugin.Host, route string) {
-	ui.Row(c).Gap(6).Wrap().Children(func() {
+	ui.Row(c).Gap(kit.S2).Wrap().Children(func() {
 		for _, t := range [][2]string{{"", "概况"}, {"supports", "支援卡"}, {"memories", "回忆"}, {"idols", "偶像卡"}, {"search", "搜索"}, {"scan", "扫描"}} {
-			b := ui.Button(c, t[1]).Key("tab-"+t[0]).FontSize(kit.FNote).Padding(4, 10).Radius(99)
+			b := ui.Button(c, t[1]).Key("tab-"+t[0]).FontSize(kit.FNote).Padding(kit.S1, kit.S3).Radius(99)
 			if t[0] == route {
 				b = b.Background(kit.BrandT).TextColor(kit.WarnInk).Border(kit.Hair, kit.Warn)
 			} else {
@@ -520,6 +531,14 @@ func (s *state) tabs(c *ui.Context, h plugin.Host, route string) {
 }
 
 func (s *state) panel(c *ui.Context, h plugin.Host, route string) {
+	if route != s.route { // 换了标签 / 重新打开：这一页上次的读取错误作废，再读一次（CLI 第一次没就绪时不会一直卡在错误，#274 审查）
+		s.route = route
+		key := route
+		if key == "" {
+			key = "_summary"
+		}
+		delete(s.errs, key)
+	}
 	s.tabs(c, h, route)
 	switch route {
 	case "supports", "memories", "idols", "affection", "game_settings", "formations":
@@ -535,32 +554,47 @@ func (s *state) panel(c *ui.Context, h plugin.Host, route string) {
 
 func (s *state) listPanel(c *ui.Context, h plugin.Host, kind string) {
 	l := s.load(h, kind, false)
-	ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+	ui.Row(c).Gap(kit.S3).AlignItems(ui.Center).Children(func() {
 		meta := "读取中…"
+		if l == nil && s.errs[kind] != "" {
+			meta = "读取失败" // 和下面的出错块一致（#274 审查）
+		}
 		if l != nil {
 			meta = fmt.Sprintf("共 %d 条", len(l.Items))
 			if l.ScannedAt != nil {
 				meta += " · 上次扫描 " + shortDate(*l.ScannedAt)
 			}
 		}
-		ui.Text(c, kindName[kind]).FontSize(15).FontWeight(650).TextColor(kit.Ink)
+		ui.Text(c, kindName[kind]).FontSize(kit.FLead).FontWeight(650).TextColor(kit.Ink)
 		ui.Text(c, meta).FontSize(kit.FNote).TextColor(kit.Ink3)
 		ui.Spacer(c)
 		if kit.Ghost(c, "刷新").Key("reload-" + kind).Clicked() {
 			s.load(h, kind, true)
 		}
 	})
-	if e := s.errs[kind]; e != "" {
-		ui.Text(c, e).FontSize(kit.FNote).TextColor(kit.Bad).Wrap()
+	if e := s.errs[kind]; e != "" { // 读不到：写原因、给重试（11-30 critique：原来只有一行红字）
+		kit.Callout(c, "list-err-"+kind, kit.CalloutBad, "读不到"+kindName[kind], e, false, kit.Act{Label: "重试", Do: func() {
+			delete(s.errs, kind)
+			s.load(h, kind, true)
+		}})
 	}
 	if l == nil {
+		if s.loading[kind] {
+			kit.Loading(c, "正在读"+kindName[kind]+"…")
+		}
 		return
 	}
 	if line := sliceLine(l.Slices); line != "" {
 		kit.Note(c, line)
 	}
-	if len(l.Items) == 0 {
-		kit.Note(c, or(l.Hint, "尚未扫描，请前往「扫描」标签执行。"))
+	if len(l.Items) == 0 { // 空：说为什么、给下一步的按钮（11-30 critique：原来一句灰字让人去别的标签）
+		panel, route, label := "library", "scan", "去扫描"
+		if kind == "formations" {
+			panel, route, label = "plan", "", "去编成方案页读取"
+		}
+		kit.EmptyState(c, "list-empty-"+kind, "还没有"+kindName[kind]+"的记录",
+			or(l.Hint, "助手要先读一遍游戏画面，才知道你有哪些"+kindName[kind]+"。游戏要停在首页。"),
+			kit.Act{Label: label, Do: func() { h.OpenPanel(panel, route) }})
 		return
 	}
 	if kind == "game_settings" {
@@ -568,7 +602,7 @@ func (s *state) listPanel(c *ui.Context, h plugin.Host, kind string) {
 	}
 	ui.Column(c).Gap(0).Children(func() {
 		for i, it := range l.Items {
-			ui.Column(c).Key(fmt.Sprintf("%s-%d", kind, i)).BorderColor(kit.Line).BorderWidth(0, 0, kit.Hair, 0).Padding(2, 0).Children(func() {
+			ui.Column(c).Key(fmt.Sprintf("%s-%d", kind, i)).BorderColor(kit.Line).BorderWidth(0, 0, kit.Hair, 0).Padding(kit.S0, 0).Children(func() {
 				s.row(c, h, kind, it)
 			})
 		}
@@ -586,13 +620,27 @@ func (s *state) settingsFix(c *ui.Context, h plugin.Host, items []map[string]any
 	if len(wrong) == 0 {
 		return
 	}
-	ui.Row(c).Gap(10).AlignItems(ui.Center).Padding(6, 0).Children(func() {
+	ui.Row(c).Gap(kit.S3).AlignItems(ui.Center).Padding(kit.S2, 0).Children(func() {
 		kit.Note(c, fmt.Sprintf("%d 项未开启（%s），可能影响自动跳过。游戏停在首页时可自动修正。", len(wrong), strings.Join(wrong, "、"))).Shrink(1)
 		ui.Spacer(c)
 		if kit.Primary(c, "一键修正").Key("settings-fix").Label("一键修正").Clicked() {
 			h.RunArgs("修正游戏设置", []string{"run", "start", "check-settings", "--fix"})
 		}
 	})
+}
+
+var scanVerb = map[string]string{"scan-supports": "扫支援卡", "scan-memories": "扫回忆", "scan-idols": "扫偶像卡", "scan-account": "读数值", "check-settings": "检查"}
+
+// lastScan 是扫描页每行的「上次 11-29 扫过（3 天前）」（概况读到过才有）。
+func (s *state) lastScan(job string) string {
+	kind := map[string]string{"scan-supports": "supports", "scan-memories": "memories", "scan-idols": "idols"}[job]
+	if kind == "" || s.sum == nil {
+		return ""
+	}
+	if info, ok := s.sum.Kinds[kind]; ok && info.ScannedAt != nil {
+		return "上次 " + shortDate(*info.ScannedAt) + " 扫过"
+	}
+	return "还没扫过"
 }
 
 var scans = [][3]string{
@@ -604,26 +652,36 @@ var scans = [][3]string{
 }
 
 func (s *state) scanPanel(c *ui.Context, h plugin.Host) {
-	kit.Note(c, "扫描仅读取游戏画面，不修改数据。")
+	s.loadSum(h)                             // 每行写上次哪天扫过
+	live := h.LiveJob() != "" || h.Pending() // 点了到任务真正开始之间也算（#274 复核：原来还能再点，服务器会拒）
+	kit.Note(c, "扫描只读游戏画面，不改数据。开始前让游戏停在首页。")
+	if live { // 点不了要写原因（改后 critique P1）
+		kit.Note(c, "有任务在跑或在等你确认：先处理完（确认或取消），再扫描。")
+	}
 	// 设计 5.7：一键全收集（首页数值 → 偶像卡 → 支援卡 → 编成 → 回忆 12 组全读），放在最上面
-	ui.Row(c).Gap(10).AlignItems(ui.Center).Padding(8, 0).BorderColor(kit.Line).BorderWidth(0, 0, kit.Hair, 0).Children(func() {
-		ui.Column(c).Gap(2).Shrink(1).Children(func() {
+	ui.Row(c).Gap(kit.S3).AlignItems(ui.Center).Padding(kit.S3, 0).BorderColor(kit.Line).BorderWidth(0, 0, kit.Hair, 0).Children(func() {
+		ui.Column(c).Gap(kit.S0).Shrink(1).Children(func() {
 			ui.Text(c, "一键全收集").FontSize(kit.FSmall).FontWeight(600).TextColor(kit.Ink)
 			kit.Note(c, "按顺序扫描首页数值、偶像卡、支援卡、编成与回忆（约 30 分钟，支持中途停止并保留已扫结果）。")
 		})
 		ui.Spacer(c)
-		if kit.Primary(c, "一键全收集").Key("scan-collect-all").Label("一键全收集").Clicked() {
+		if kit.PrimaryOff(c, "一键全收集", live).Key("scan-collect-all").Label("一键全收集").Clicked() && !live {
 			h.RunArgs("一键全收集", []string{"run", "start", "collect-all"})
 		}
 	})
 	for _, sc := range scans {
-		ui.Row(c).Gap(10).AlignItems(ui.Center).Padding(8, 0).BorderColor(kit.Line).BorderWidth(0, 0, kit.Hair, 0).Children(func() {
-			ui.Column(c).Gap(2).Shrink(1).Children(func() {
+		ui.Row(c).Gap(kit.S3).AlignItems(ui.Center).Padding(kit.S3, 0).BorderColor(kit.Line).BorderWidth(0, 0, kit.Hair, 0).Children(func() {
+			ui.Column(c).Gap(kit.S0).Shrink(1).Children(func() {
 				ui.Text(c, sc[1]).FontSize(kit.FSmall).FontWeight(600).TextColor(kit.Ink)
-				kit.Note(c, sc[2])
+				note := sc[2]
+				if when := s.lastScan(sc[0]); when != "" {
+					note += "。" + when
+				}
+				kit.Note(c, note)
 			})
 			ui.Spacer(c)
-			if kit.Secondary(c, "开始扫描").Key("scan-" + sc[0]).Label(sc[1]).Clicked() {
+			// 按钮写做什么（改后 critique P1：原来五个都叫「开始扫描」）
+			if kit.Secondary(c, scanVerb[sc[0]]).Key("scan-"+sc[0]).Label(sc[1]).Disabled(live).Clicked() && !live {
 				h.RunArgs(sc[1], []string{"run", "start", sc[0]})
 			}
 		})
@@ -631,32 +689,65 @@ func (s *state) scanPanel(c *ui.Context, h plugin.Host) {
 }
 
 func (s *state) searchPanel(c *ui.Context, h plugin.Host) {
-	in := ui.SearchField(c, &s.query).Placeholder("搜索卡名或效果，如 好调、尤里卡")
-	if in.Submitted() && strings.TrimSpace(s.query) != "" {
-		q := strings.TrimSpace(s.query)
-		s.searched = q
-		h.Go(func() func() {
-			var d struct {
-				Items []map[string]any `json:"items"`
-			}
-			_ = h.Call(context.Background(), []string{"catalog", "search", q, "--lang", "zh"}).Decode(&d)
-			return func() { s.results = d.Items }
-		})
+	kit.Note(c, "搜的是游戏里的全部卡（不只是你有的），按卡名或效果。")
+	submit := false
+	ui.Row(c).Gap(kit.S3).AlignItems(ui.Center).Children(func() {
+		in := ui.SearchField(c, &s.query).Placeholder("搜索卡名或效果，如 好调、尤里卡").Grow(1)
+		submit = in.Submitted()
+		if kit.Secondary(c, "搜索").Key("search-go").Label("开始搜索").Disabled(s.searching || strings.TrimSpace(s.query) == "").Clicked() {
+			submit = true
+		}
+	})
+	if submit && strings.TrimSpace(s.query) != "" {
+		if s.searching { // 搜索中又提交：记下，这次搜完接着搜（#274 审查：原来静默丢掉）
+			s.pendingQ = strings.TrimSpace(s.query)
+		} else {
+			s.search(h, strings.TrimSpace(s.query))
+		}
 	}
-	if s.searched != "" && len(s.results) == 0 {
-		kit.Note(c, "未找到「"+s.searched+"」。如资料库未同步，请先到「设置 → 运行环境」更新。")
+	switch {
+	case s.searching:
+		kit.Loading(c, "正在搜「"+s.searched+"」…")
+		if s.pendingQ != "" && s.pendingQ != s.searched {
+			kit.Note(c, "搜完接着搜「"+s.pendingQ+"」")
+		}
+		return // 搜索中不画上一次的结果（#274 审查）
+	case s.searchErr != "":
+		kit.Callout(c, "search-err", kit.CalloutBad, "搜索出错", s.searchErr, false, kit.Act{Label: "去更新资料库", Do: func() { h.OpenPanel("settings", "env") }})
+	case s.searched != "" && len(s.results) == 0:
+		kit.Note(c, "没找到「"+s.searched+"」。资料库没同步的话，先到「设置 → 运行环境」更新。")
 	}
 	for i, it := range s.results {
-		ui.Column(c).Key(fmt.Sprintf("res-%d", i)).Gap(2).Padding(6, 0).BorderColor(kit.Line).BorderWidth(0, 0, kit.Hair, 0).Children(func() {
-			ui.Row(c).Gap(6).Children(func() {
+		ui.Column(c).Key(fmt.Sprintf("res-%d", i)).Gap(kit.S0).Padding(kit.S2, 0).BorderColor(kit.Line).BorderWidth(0, 0, kit.Hair, 0).Children(func() {
+			ui.Row(c).Gap(kit.S2).Children(func() {
 				ui.Text(c, str(it, "name")).FontSize(kit.FSmall).FontWeight(600).TextColor(kit.Ink)
-				ui.Text(c, kindName[str(it, "kind")]).FontSize(11).TextColor(kit.Ink3)
+				ui.Text(c, kindName[str(it, "kind")]).FontSize(kit.FTag).TextColor(kit.Ink3)
 			})
 			if t := str(it, "text"); t != "" {
 				ui.Text(c, t).FontSize(kit.FNote).TextColor(kit.Ink2).Wrap()
 			}
 		})
 	}
+}
+
+// search 搜一个词；搜完如果搜索中又提交过新词，接着搜它。
+func (s *state) search(h plugin.Host, q string) {
+	s.searched, s.searching, s.searchErr, s.results, s.pendingQ = q, true, "", nil, ""
+	h.Go(func() func() {
+		var d struct {
+			Items []map[string]any `json:"items"`
+		}
+		err := h.Call(context.Background(), []string{"catalog", "search", q, "--lang", "zh"}).Decode(&d)
+		return func() {
+			s.searching, s.results = false, d.Items
+			if err != nil { // 出错不说成「未找到」（11-30 critique）
+				s.results, s.searchErr = nil, err.Error()
+			}
+			if next := s.pendingQ; next != "" && next != q {
+				s.search(h, next)
+			}
+		}
+	})
 }
 
 type summary struct {
@@ -672,22 +763,116 @@ type summary struct {
 	} `json:"kinds"`
 }
 
-func (s *state) overview(c *ui.Context, h plugin.Host) {
-	if s.lists["_summary"] == nil && !s.loading["_summary"] {
+// overview 是资料库概况：账号数值一行 + 三类库存各一行（点进列表）；库存全空时给扫描按钮（11-30 critique：原来两行字、没有下一步）。
+// loadSum 读概况（账号数值和三类库存扫到哪天）；读过、在读、出过错（等重试）都不再读。
+func (s *state) loadSum(h plugin.Host) {
+	if s.lists["_summary"] == nil && !s.loading["_summary"] && s.errs["_summary"] == "" {
 		s.loading["_summary"] = true
 		h.Go(func() func() {
-			text := summaryContext(context.Background(), h)
+			var d summary
+			err := h.Call(context.Background(), []string{"info", "summary"}).Decode(&d)
 			return func() {
 				delete(s.loading, "_summary")
-				s.lists["_summary"] = &listing{Hint: text}
+				if err != nil {
+					s.errs["_summary"] = err.Error()
+					return
+				}
+				delete(s.errs, "_summary")
+				s.sum, s.lists["_summary"] = &d, &listing{}
 			}
 		})
 	}
-	if l := s.lists["_summary"]; l != nil {
-		for _, line := range strings.Split(l.Hint, "\n") {
-			ui.Text(c, line).FontSize(kit.FSmall).TextColor(kit.Ink).Wrap()
+}
+
+func (s *state) overview(c *ui.Context, h plugin.Host) {
+	s.loadSum(h)
+	if e := s.errs["_summary"]; e != "" {
+		kit.Callout(c, "summary-err", kit.CalloutBad, "读不到库存", e, false, kit.Act{Label: "重试", Do: func() { delete(s.errs, "_summary") }})
+		return
+	}
+	d := s.sum
+	if d == nil { // 第一次读：转圈；扫描结束后的重读先照旧显示上一份
+		if s.loading["_summary"] {
+			kit.Loading(c, "正在读库存…")
+		}
+		return
+	}
+	if line := accountLine(d); line != "" {
+		kit.Note(c, line)
+	}
+	scanned := 0
+	for _, k := range []string{"supports", "memories", "idols"} {
+		if info, ok := d.Kinds[k]; ok && info.ScannedAt != nil {
+			scanned++
 		}
 	}
+	if scanned == 0 {
+		reason := "助手要先读一遍游戏画面，才知道你有哪些卡。游戏要停在首页；全读一遍约 30 分钟，可以中途停下。"
+		if h.LiveJob() != "" || h.Pending() { // 有任务在跑 / 在等确认：不给「一键全收集」，写原因（#274 复核、#278 CodeRabbit）
+			kit.EmptyState(c, "summary-empty", "库存还是空的", reason+"\n有任务在跑或在等你确认：先处理完（确认或取消），再全收集。",
+				kit.Act{Label: "去扫描页挑几项", Do: func() { h.OpenPanel("library", "scan") }})
+			return
+		}
+		kit.EmptyState(c, "summary-empty", "库存还是空的", reason,
+			kit.Act{Label: "一键全收集", Do: func() { h.RunArgs("一键全收集", []string{"run", "start", "collect-all"}) }},
+			kit.Act{Label: "去扫描页挑几项", Do: func() { h.OpenPanel("library", "scan") }})
+		return
+	}
+	ui.Column(c).Gap(kit.S1).Children(func() {
+		for _, k := range []string{"supports", "memories", "idols"} {
+			info, ok := d.Kinds[k]
+			value, route := "没扫描过 · 去扫描", "scan"
+			if ok && info.ScannedAt != nil {
+				value, route = fmt.Sprintf("%d 张 · %s 扫过%s", info.Count, shortDate(*info.ScannedAt), ago(h, *info.ScannedAt)), k
+			}
+			if kit.RowButton(c, "summary-"+k, kindName[k]+"："+value, false).Padding(kit.S3, kit.S3).Children(func() {
+				ui.Text(c, kindName[k]).FontSize(kit.FSmall).FontWeight(600).TextColor(kit.Ink).Width(64).Shrink(0)
+				ui.Text(c, value).FontSize(kit.FSmall).TextColor(kit.Ink2).Grow(1).Shrink(1).SingleLine().Ellipsis("…")
+				ui.Icon(c, kit.IcChevronRight).FontSize(kit.IconS).TextColor(kit.Ink3).Shrink(0)
+			}).Clicked() {
+				h.OpenPanel("library", route)
+			}
+		}
+	})
+}
+
+// ago 是「（3 天前）」；一周以上写「（12 天前，可以重扫了）」（改后 critique P1：只写日期看不出旧没旧）。读不出日期时为空。
+func ago(h plugin.Host, scanned string) string {
+	t, err := time.ParseInLocation("2006-01-02 15:04:05", scanned, h.Now().Location())
+	if err != nil {
+		return ""
+	}
+	y, m, d := h.Now().Date()
+	days := int(time.Date(y, m, d, 0, 0, 0, 0, h.Now().Location()).Sub(time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, t.Location())).Hours() / 24)
+	switch {
+	case days <= 0:
+		return "（今天）"
+	case days == 1:
+		return "（昨天）"
+	case days >= 7:
+		return fmt.Sprintf("（%d 天前，可以重扫了）", days)
+	}
+	return fmt.Sprintf("（%d 天前）", days)
+}
+
+// accountLine 是首页数值一行（「PLv 52 · AP 120/150」），没读过时说一声。
+func accountLine(d *summary) string {
+	a := d.Account
+	if a == nil {
+		return "首页数值还没读过（扫描页「读取首页数值」）。"
+	}
+	var parts []string
+	if a.PLv != nil {
+		parts = append(parts, fmt.Sprintf("PLv %d", *a.PLv))
+	}
+	if a.AP != nil {
+		ap := fmt.Sprintf("AP %d", *a.AP)
+		if a.APMax != nil {
+			ap += fmt.Sprintf("/%d", *a.APMax)
+		}
+		parts = append(parts, ap)
+	}
+	return strings.Join(parts, " · ")
 }
 
 // summaryContext 是账号数值和每类库存扫到哪天。

@@ -1,0 +1,44 @@
+{
+  "version": 1,
+  "name": "内置日程模板",
+  "description": "程序自带的日程模板（原 hiro.state.knowledge.SCHEDULE_TEMPLATE / OUTING_HP_LINE）。只有 H.I.F 有社区模板 [もりし]；初 / N.I.A 没有按天的社区模板，选行动走 hiro.brain.hajime_nia 的策略表。使用者的模板放 HIRO_HOME/schedule-templates.json，写法见 docs/schedule-templates.md。",
+  "params": {
+    "outing_hp_line": 21
+  },
+  "modes": {
+    "hif.qualify": {
+      "source": "[もりし] H.I.F 选拔日程模板",
+      "note": "差し入れ / 外出 / 相談 / 特別指導 规则直接定；课程 / 授業 交给 LLM 挑属性",
+      "steps": {
+        "1": "gift",
+        "2": "training",
+        "3": "class",
+        "4": "training",
+        "5": "outing",
+        "6": "class",
+        "8": {"if": {"stamina_lt": "$outing_hp_line"}, "then": "outing", "else": "gift", "note": "考后体力 < 21 外出回体力，否则差し入れ（SP 课程 8 + 授業 5 + 余量）"},
+        "9": "training",
+        "10": "class",
+        "11": "training",
+        "12": "shop",
+        "14": {"if": {"stamina_lt": "$outing_hp_line"}, "then": "outing", "else": "gift", "note": "考后体力 < 21 外出回体力，否则差し入れ（SP 课程 8 + 授業 5 + 余量）"},
+        "15": "training",
+        "16": "gift",
+        "17": "class",
+        "18": "training",
+        "19": "special_guidance"
+      }
+    },
+    "hif.main": {
+      "source": "[もりし] H.I.F 本战日程模板",
+      "steps": {
+        "1": "class",
+        "2": "training",
+        "3": "gift",
+        "4": "class",
+        "5": "training",
+        "6": "shop"
+      }
+    }
+  }
+}

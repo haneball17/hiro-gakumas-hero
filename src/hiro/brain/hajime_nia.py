@@ -289,6 +289,61 @@ def _nia(p: _Pick) -> tuple[int, str, list[str]]:
     return _fallback_order(p, tuple(dict.fromkeys(order)), "没有课程 / 营业")
 
 
+# ---------------------------------------------------------------- 日程模板（hiro.state.schedule_templates）
+def template_illegal(st: Status, o: dict) -> str | None:
+    """按模板选这一项之前的合法性检查（和内置规则同一套底线）；能选返回 None，不能选返回原因。
+    体力不够上课（hp_cost）、属性到上限的课程、休息被拦（体力满 / N.I.A 休息次数用完 / 初 MASTER 第 6 周前）、相談 P 点不够做成一件事。"""
+    opt = o.get("option")
+    if opt in ("training", "class") and o.get("hp_cost") is not None and st.stamina < int(o["hp_cost"]):
+        return f"体力 {st.stamina} 不够（要 {int(o['hp_cost'])}）"
+    if opt == "training" and (cap := param_cap(st.mode)) is not None and st.params.get(o.get("attr"), 0) >= cap:
+        return f"{o.get('attr')} 到上限 {cap}"
+    if opt == "rest":
+        p = _Pick(st, [o])
+        if not _rest_ok(p):
+            return "休息被拦（" + "；".join(hr.cite(r) for r in p.rules) + "）"
+    if opt == "shop" and not st.shop_ok:
+        return f"P 点 {st.produce_point} 不够相談（{st.consult_price or SHOP_POINTS}P）"
+    return None
+
+
+def choose_by_template(st: Status, opts: list[dict], res) -> tuple[int | None, str]:
+    """日程模板（exec=rule）的优先级列表 → (选第几项, 理由)；一项都不能选时 (None, 为什么)。
+    对得上的选项不止一个时：课程按内置规则挑（SP 优先、主属性、去掉到上限的），授業挑主属性，别的取第一个。"""
+    from hiro.state.schedule_templates import pick
+
+    main = st.main()
+    legal = [i for i, o in enumerate(opts) if template_illegal(st, o) is None]
+    spec, hits, _ = pick(res, opts, legal, main)
+    why_skip = []
+    for s in res.specs:
+        if spec is not None and s == spec:
+            break
+        bad = [template_illegal(st, o) for o in opts if s.matches(o, main)]
+        why_skip.append(f"{s.label(main)}{'（' + bad[0] + '）' if bad and bad[0] else '今天没有'}")
+    if spec is None:
+        return (
+            None,
+            f"日程模板（{res.source}）第 {st.step} 周要 {res.describe(main)}：{'、'.join(why_skip)}，交回内置规则",
+        )
+    if len(hits) == 1:
+        i = hits[0]
+    elif spec.option == "training":
+        i = _lesson(_Pick(st, opts), hits, "main")
+    elif spec.option == "class":
+        i = next((k for k in hits if opts[k].get("attr") == main), hits[0])
+    else:
+        i = hits[0]
+    extra = "；".join(x for x in (res.branch, res.note, f"跳过 {'、'.join(why_skip)}" if why_skip else None) if x)
+    from hiro.state.schedule_templates import OPTION_LABEL
+
+    o = opts[i]
+    label = OPTION_LABEL[spec.option] + (f" {o['attr']}" if o.get("attr") else "") + (" SP" if o.get("sp") else "")
+    return i, f"日程模板（{res.source}）：第 {st.step} 周 {label}" + (
+        f"（{extra}）" if extra else ""
+    ) + "（规则直接定）"
+
+
 # ---------------------------------------------------------------- 外出 / 授業
 # 选项是结构化的 page_fields.choices：{index, text, cost_p, cost_hp, trouble, attr?}（同 H.I.F 的识别格式）。
 

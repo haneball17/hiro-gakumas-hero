@@ -28,13 +28,15 @@ def _plain_note(note: str) -> str:
 
 def summarize(plan: dict) -> dict:
     """方案 → 界面编成卡和 agent 用的摘要。"""
+    from hiro.brain import formation_plan as fp
+    from hiro.brain.formation import RANKED_MIN_SHARE
+
     info, sup, mem = plan.get("idol") or {}, plan.get("support") or {}, plan.get("memory") or {}
     rental = sup.get("rental")
-    from hiro.state.modes import family
 
     return {
         "created": plan.get("created"),
-        "mode": family(plan.get("mode")) if plan.get("mode") else None,  # 方案是给哪个模式出的（hajime / nia / hif）
+        "mode": fp.plan_family(plan),  # 方案是给哪个模式出的（hajime / nia / hif；和 set-slots / 写入状态同一个判断）
         "idol": {
             "id": info.get("idol_card_id"),
             "name": info.get("name"),
@@ -95,12 +97,35 @@ def summarize(plan: dict) -> dict:
                     "timing": c.get("timing"),
                     "slot": c.get("slot"),
                     "role": c.get("role"),
+                    "share": c.get("share"),
+                    "share_eff": c.get("share_eff"),  # 没强化打折后按多少算（选卡用的）
+                    # 使用率够不够格（< RANKED_MIN_SHARE 的按流派表补位，界面要写明，不然像「排行里有、没人用」）
+                    "ranked": c.get("share") is not None and c["share"] >= RANKED_MIN_SHARE,
+                    "why": (c.get("why") or [])[:4],
                 }
                 for c in mem.get("chosen") or []
             ],
+            # 按使用率排时：排行出处、缺的回忆（formation.missing_memories）、库存可疑 / 没扫完（「库存没有」可能不准）
+            "method": mem.get("method") or "value",
+            "share_source": mem.get("share_source"),
+            "missing": mem.get("missing") or [],
+            "unsure": mem.get("unsure") or 0,
+            "scan_incomplete": bool(mem.get("scan_incomplete")),
         },
         "notes": [_plain_note(n) for n in plan.get("notes") or []],
+        # 写没写进游戏（编成页的状态标签）：方案自己这个模式的 written；旧格式的方案（没有 version）不记，给 None
+        "written": _written(plan),
     }
+
+
+def _written(plan: dict) -> dict | None:
+    from hiro.brain import formation_plan as fp
+
+    fam = fp.plan_family(plan)
+    if plan.get("version") != fp.PLAN_VERSION or not fam:  # 旧格式、或没标模式的方案：写入记录按模式记，说不清
+        return None
+    rec = (plan.get("written") or {}).get(fam) or {}
+    return {"what": sorted(rec.get("what") or ()), "at": rec.get("at")}
 
 
 MODES = ("hajime", "nia", "hif")
@@ -145,6 +170,8 @@ def _plan_style(fp, idol: str) -> str | None:
     ),
 )
 def _formation(a: dict) -> dict:
+    if bad := [n for n in (a["support_set"], a["memory_set"]) if n is not None and not 1 <= n <= SET_MAX]:
+        raise CliError("bad_slot", f"编成号要在 1–{SET_MAX}：{bad[0]}", "游戏编成页左下「N/20」里的 N")
     home = ensure_home()
     plan, path = make_plan(home, a["idol"], a.get("mode"), difficulty=a.get("difficulty"), support_set=a["support_set"],
                            memory_set=a["memory_set"], main_attr=a["main_attr"], fixed_main=a["fixed_main"],
@@ -228,11 +255,62 @@ def _show(a: dict) -> dict:
         plan, path = found
         return {**summarize(plan), "path": str(path)}
     path = paths.plan_path(home)
+    if not path.exists():
+        raise CliError("no_plan", "尚未生成编成方案", "请前往「编成方案」页生成方案")
     try:
         plan = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        raise CliError("no_plan", "尚未生成编成方案", "请前往「编成方案」页生成方案") from None
+        # 文件在、但读不出来：不算「没方案」（编成方案页会画成「还没有方案」引导重新生成，覆盖掉它，#270 CodeRabbit）
+        raise CliError("plan_unreadable", "编成方案文件读不出来", f"重新生成会覆盖它；要留着先备份 {path}") from None
     return {**summarize(plan), "path": str(path)}
+
+
+SET_MAX = 20  # 游戏里每种编成 20 个号
+
+
+@command(
+    "plan set-slots",
+    Risk.READ,
+    "改当前编成方案存进游戏里的第几号编成（不重新选卡）：编成页「写入游戏」前选的号。号变了的那一样记成「还没写进游戏」，"
+    "只改本机的方案文件，不碰游戏。",
+    args=(
+        Arg("--mode", "方案是哪个模式的（hajime / nia / hif）：和当前方案对不上时不改", choices=MODES, required=True),
+        Arg("--support-set", "支援卡编成号（1–20）", type="int"),
+        Arg("--memory-set", "回忆编成号（1–20）", type="int"),
+    ),
+)
+def _set_slots(a: dict) -> dict:
+    from hiro.brain import formation_plan as fp
+
+    want = {w: a[f"{w}_set"] for w in ("support", "memory") if a.get(f"{w}_set") is not None}
+    if not want:
+        raise CliError("no_slot", "没给编成号", "带上 --support-set 和 / 或 --memory-set")
+    if bad := [n for n in want.values() if not 1 <= n <= SET_MAX]:
+        raise CliError("bad_slot", f"编成号要在 1–{SET_MAX}：{bad[0]}", "游戏编成页左下「N/20」里的 N")
+    home = ensure_home()
+    path = paths.plan_path(home)
+    try:
+        plan = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        raise CliError("no_plan", "尚未生成编成方案", "请前往「编成方案」页生成方案") from None
+    except (OSError, ValueError):
+        plan = None
+    if not isinstance(plan, dict):
+        raise CliError("plan_unreadable", "编成方案文件读不出来", f"重新生成会覆盖它；要留着先备份 {path}")
+    fam = fp.plan_family(plan)
+    if fam not in (None, a["mode"]):
+        raise CliError("wrong_mode", f"当前方案是 {fam} 的，不是 {a['mode']} 的", "先给这个模式生成方案")
+    # 号变了的那一样从 written[模式] 里去掉（开局前要重写），同开局时玩家点名覆盖的号（apply_consent）
+    plan, changed = fp.apply_consent(plan, a["mode"], want)
+    if changed:
+        if (plan.get("idol") or {}).get("idol_card_id"):
+            fp.save_plan(home, plan, a["mode"])  # 按「偶像卡 × 模式」存的那份也跟着改，不然下次找方案又是旧号
+            plan = fp.load(path) or plan
+        else:  # 旧格式、没有偶像卡编号：只改当前方案
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(plan, ensure_ascii=False, indent=1), encoding="utf-8")
+            tmp.replace(path)
+    return {**summarize(plan), "path": str(path), "changed": changed}
 
 
 @command(

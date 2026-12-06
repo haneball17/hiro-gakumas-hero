@@ -1,3 +1,6 @@
+import pytest
+
+
 def items(env):
     return {i["id"]: i for i in env["data"]["items"]}
 
@@ -6,9 +9,20 @@ def test_doctor_on_fresh_home(run_cli):
     code, env = run_cli("doctor")
     assert code == 0
     it = items(env)
-    assert list(it) == ["python", "platform", "sound", "game_settings", "model", "secrets", "catalog", "scan", "ocr"]
+    assert list(it) == [
+        "python",
+        "platform",
+        "sound",
+        "game_settings",
+        "model",
+        "secrets",
+        "catalog",
+        "scan",
+        "ocr",
+        "game_images",
+    ]
     assert it["python"]["ok"] is True
-    assert it["catalog"]["ok"] is False and "hiro catalog sync" in it["catalog"]["next"]
+    assert it["catalog"]["ok"] is False and "更新资料库" in it["catalog"]["next"]
     assert it["scan"]["ok"] is False and "扫描" in it["scan"]["detail"]
     assert it["sound"]["ok"] is None  # 要用户自己确认
     assert it["secrets"]["optional"] is True
@@ -43,7 +57,7 @@ def test_doctor_reports_model_from_settings(run_cli, hiro_home):
 def test_doctor_defaults_to_deepseek_and_asks_for_the_key(run_cli, hiro_home):
     _, env = run_cli("doctor")
     m = items(env)["model"]
-    assert m["ok"] is False and "DeepSeek" in m["detail"] and "Key" in m["next"]
+    assert m["ok"] is False and "API Key" in m["detail"] and "Key" in m["next"]
 
 
 def test_doctor_reports_no_model_when_chosen(run_cli, hiro_home):
@@ -52,7 +66,7 @@ def test_doctor_reports_no_model_when_chosen(run_cli, hiro_home):
     hiro_home.mkdir(parents=True, exist_ok=True)
     (hiro_home / "settings.json").write_text(json.dumps({"provider": "none"}), encoding="utf-8")
     _, env = run_cli("doctor")
-    assert "不用模型" in items(env)["model"]["detail"]
+    assert "未启用模型" in items(env)["model"]["detail"]
 
 
 def test_doctor_ocr_item_follows_hiro_ocr_and_platform(monkeypatch, tmp_path):
@@ -72,10 +86,10 @@ def test_doctor_ocr_item_follows_hiro_ocr_and_platform(monkeypatch, tmp_path):
     monkeypatch.setattr(cmd_doctor.sys, "platform", "win32")
     it = cmd_doctor._ocr()
     assert it["ok"] is False and it["optional"] is True
-    assert it["detail"].startswith("RapidOCR（SIMD 没装好：缺少") and "重装运行环境" in it["next"]
+    assert it["detail"].startswith("RapidOCR（备用模式，SIMD 未就绪：缺少") and "重装运行环境" in it["next"]
     monkeypatch.setattr(simd_deps, "unusable_reason", lambda deps: None)
     it = cmd_doctor._ocr()
-    assert it["ok"] is True and it["detail"].startswith("SIMD PaddleOCR")
+    assert it["ok"] is True and it["detail"].startswith("SIMD OCR")
 
 
 def test_doctor_simd_missing_is_optional_and_never_blocks_ready(run_cli, monkeypatch, tmp_path):
@@ -140,10 +154,10 @@ def test_doctor_ocr_item_on_mac_follows_engine_auto_rule(monkeypatch, tmp_path):
     monkeypatch.setattr(cmd_doctor, "_vision_installed", lambda: True)
     it = cmd_doctor._ocr()
     assert it["ok"] is True and it["optional"] is True
-    assert it["detail"].startswith("Apple Vision") and "SIMD 没装好" in it["detail"]
+    assert it["detail"].startswith("Apple Vision") and "SIMD 未就绪" in it["detail"]
     monkeypatch.setattr(simd_deps, "unusable_reason", lambda deps: None)
     it = cmd_doctor._ocr()
-    assert it["ok"] is True and it["detail"].startswith("SIMD PaddleOCR")
+    assert it["ok"] is True and it["detail"].startswith("SIMD OCR")
     monkeypatch.setattr(simd_deps, "unusable_reason", lambda deps: "缺少 .NET 10 Runtime")
     monkeypatch.setattr(cmd_doctor, "_vision_installed", lambda: False)
     assert cmd_doctor._ocr()["detail"].startswith("RapidOCR")
@@ -184,3 +198,32 @@ def test_platform_says_need_accessibility_on_mac(monkeypatch, tmp_path):
     monkeypatch.setenv("HIRO_DEVICE", "mumu")
     it = cmd_doctor._platform(True)
     assert not it.get("need_accessibility")
+
+
+def _game_images(root, counts):
+    for cat, n in counts.items():
+        d = root / cat
+        d.mkdir(parents=True, exist_ok=True)
+        for i in range(n):
+            (d / f"{i}.png").write_bytes(b"x")
+
+
+# 设计 2026-12-04「查询工具」：识别用的原图包（技能卡 / 偶像卡 / 饮料）装没装全。12-03 群友：下载失败只打了一行警告，选饮料、选卡全部认不出
+@pytest.mark.synthetic  # 原图是测试里现建的空文件
+def test_doctor_game_images_missing(run_cli, tmp_path, monkeypatch):
+    monkeypatch.setenv("HIRO_KAA_GAME_DATA", str(tmp_path / "gd"))
+    _game_images(tmp_path / "gd", {"skill_cards": 1916, "idol_cards": 0})
+    _, env = run_cli("doctor")
+    g = items(env)["game_images"]
+    assert g["ok"] is False
+    assert g["counts"] == {"skill_cards": 1916, "idol_cards": 0, "drinks": 0}
+    assert "重装运行环境" in g["next"] and "偶像卡" in g["detail"] and "饮料" in g["detail"]
+
+
+@pytest.mark.synthetic
+def test_doctor_game_images_ok(run_cli, tmp_path, monkeypatch):
+    monkeypatch.setenv("HIRO_KAA_GAME_DATA", str(tmp_path / "gd"))
+    _game_images(tmp_path / "gd", {"skill_cards": 1916, "idol_cards": 504, "drinks": 29})
+    _, env = run_cli("doctor")
+    g = items(env)["game_images"]
+    assert g["ok"] is True and g["counts"]["drinks"] == 29

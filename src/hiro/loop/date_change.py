@@ -34,6 +34,7 @@ DOWNLOAD_OK = (
 TAP_TO_START = ("TAPTOSTART",)
 CLOSE = ("閉じる", "キャンセル")
 PURCHASE_HINTS = ("購入", "ジュエル", "パック", "ショップ", "円")
+LOGIN_BONUS = "ログインボーナス"  # 每日登录奖励页标题（送ジュエル，不是购买）
 MAX_RECOVER_S = 900.0  # 下载会续时间，但总共不超过 15 分钟
 BLANK_TAP = (360, 220)  # 登录奖励 / 公告：点空白推进（画面上方，避开底部按钮与横幅）
 
@@ -79,8 +80,11 @@ def _safe_step(assist, img, boxes) -> bool:
 
 def recover_to_home(shoot: Callable, click: Callable[[int, int], None], ocr: Callable, at_home: Callable[[object], bool], *,
                     clock: Callable[[], float] | None = None, sleep: Callable[[float], None] = time.sleep,
-                    timeout: float = 240.0, interval: float = 2.0) -> bool:  # fmt: skip
-    """从日期切换弹窗一路回到首页。返回是否到了首页。"""
+                    timeout: float = 240.0, interval: float = 2.0,
+                    home_button: Callable[[object], tuple[int, int] | None] | None = None) -> bool:  # fmt: skip
+    """从日期切换弹窗一路回到首页。返回是否到了首页。
+    home_button(img) → 画面上回首页按钮的位置（左下 ⌂ 等）：通信错误点「閉じる」后游戏留在开局 / 菜单页、没回标题时点它
+    （N131，12-01 Mac：开局第 2 步サポート選択，原来只点上方空白，4 分钟后停机）。"""
     if clock is None:
         from hiro.loop.pause_flag import active_clock
 
@@ -133,8 +137,15 @@ def recover_to_home(shoot: Callable, click: Callable[[int, int], None], ocr: Cal
 
                 logger.info("日期切换：活动登录奖励，点底部空白")
                 click(*LOGIN_BONUS_TAP)
+        elif any(LOGIN_BONUS in t for t, _ in texts) and not _purchase_texts([t for t, _ in texts]):
+            # 每日登录奖励（N119 11-30 Mac）：奖励里有「ジュエル」会命中下面的购买字样，这一页没有「閉じる」，点空白翻页
+            logger.info("日期切换：登录奖励，点空白")
+            click(*BLANK_TAP)
         elif any(any(k in t for k in PURCHASE_HINTS) for t, _ in texts):
             logger.info("日期切换：画面有购买相关字样，不点空白，等「閉じる」")
+        elif home_button is not None and (hb := home_button(img)) is not None:
+            logger.info("日期切换：不在标题页（开局 / 菜单页），点回首页按钮")
+            click(*hb)
         elif _safe_step(assist, img, boxes):
             pass  # 快速判页认出并点了 / LLM 兜底执行了一个受限动作
         else:

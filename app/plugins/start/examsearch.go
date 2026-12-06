@@ -147,7 +147,7 @@ func (ss *searchState) drawGroup(c *ui.Context, group string) {
 		if ss.on(group, r) {
 			i = 1
 		}
-		ui.Row(c).Key("exam-search-" + group + "-" + r.key).Gap(10).AlignItems(ui.Center).Children(func() {
+		ui.Row(c).Key("exam-search-" + group + "-" + r.key).Gap(kit.S3).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, r.name).FontSize(kit.FSmall).TextColor(kit.Ink2).Width(96)
 			ui.Segmented(c, &i, "快速", "搜索")
 		})

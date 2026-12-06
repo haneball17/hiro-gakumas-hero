@@ -376,14 +376,49 @@ FINALS_BADGE_MIN = 400  # 橙金像素：本战考试 1409–1451，选拔考试
 FINALS_NPC_W = 69  # NPC 卡宽；玩家卡约 122
 
 
+SIX_STRIP_RIGHT = (
+    495,
+    20,
+    712,
+    130,
+)  # 6 人名次条 4th–6th 那几张 NPC 卡（偶像之路 / N.I.A / 初 LEGEND）；本战 3 人条卡片止于 x≈483
+SIX_STRIP_BAR_V = 70  # NPC 卡右边的竖条是近黑色（HSV 的 V 低于这个）
+SIX_STRIP_BAR_FILL = 0.85  # 一列里这么多像素是深色，才算竖条的一列（从上到下贯通）
+SIX_STRIP_BAR_W = (4, 40)  # 一条竖条的宽度范围（实机 NPC 卡竖条约 20 列）；整片发黑（暂停 / 转场）是一整段，不算
+SIX_STRIP_BARS_MIN = 2  # 至少这么多条独立的竖条才算 6 人条
+
+
+def six_strip_right(img: MatLike) -> bool:
+    """顶部右侧有 6 人名次条的 NPC 卡：每张 NPC 卡右边一条从上到下贯通的深色竖条，三张卡就是三条独立的竖条。
+    PR #351 审查：原来按区域里黄绿色的比例判，H.I.F 本战的亮色舞台灯光（黄绿占比 0.1–0.25）也会触发，
+    把真本战条判成 6 人条（5 张实机帧场景从 HIF_EXAM 变成 TOWER_EXAM）；改看结构，舞台灯光没有贯通的深色竖条。
+    tests/fixtures + hiro-ocr-dataset 里亮橙色徽章的 68 帧：N.I.A 6 人条 2 帧各 3 条，其余 66 帧（含亮舞台本战）0 条。"""
+    x1, y1, x2, y2 = SIX_STRIP_RIGHT
+    v = cv2.cvtColor(img[y1:y2, x1:x2], cv2.COLOR_BGR2HSV)[..., 2]
+    dark = (v < SIX_STRIP_BAR_V).mean(axis=0) >= SIX_STRIP_BAR_FILL
+    bars, run = 0, 0
+    lo, hi = SIX_STRIP_BAR_W
+    for col in [*dark.tolist(), False]:
+        if col:
+            run += 1
+            continue
+        if lo <= run <= hi:
+            bars += 1
+        run = 0
+    return bars >= SIX_STRIP_BARS_MIN
+
+
 def is_finals_strip(img: MatLike) -> bool:
-    """本战（produce-008）考试顶部是 3 人名次条（1st / 2nd / 3rd 徽章），选拔赛是突破线 + 多人分数。"""
+    """本战（produce-008）考试顶部是 3 人名次条（1st / 2nd / 3rd 徽章），选拔赛是突破线 + 多人分数。
+    N198（12-03 Mac 藤田ことね N.I.A MASTER）：N.I.A 的 6 人条也有橙色 1st–3rd 徽章，原来判成本战条、按本战读法读分（34 → 43,830 卡死）；
+    右侧 4th–6th 有 NPC 卡的就不是。"""
     x1, y1, x2, y2 = FINALS_BADGE_BOX
     hsv = cv2.cvtColor(img[y1:y2, x1:x2], cv2.COLOR_BGR2HSV)
-    return (
+    badge = (
         int(((hsv[:, :, 0] >= 5) & (hsv[:, :, 0] <= 25) & (hsv[:, :, 1] >= 150) & (hsv[:, :, 2] >= 200)).sum())
         >= FINALS_BADGE_MIN
     )
+    return badge and not six_strip_right(img)
 
 
 FINALS_CARD_X0 = 223  # 名次条第一张卡左缘

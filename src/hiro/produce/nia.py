@@ -165,6 +165,20 @@ class NiaPages:
         self._tap(rt, page, (hit.fields or {}).get("tap") or (360, 1147))
         return DONE
 
+    def on_exam_result(self, rt, f, hit):
+        """试镜名次页（「合格 / 不合格」+ 1st–6th，hiro.vision.nia.read_exam_result）落在考试收尾循环之外（N221：日切换续跑后回到
+        不合格页）：交 core 按结果页处理（不合格按规则再挑戦 / 合格点「次へ」）。点过「次へ」后 ACT_WAIT_S 内同一页不再点。"""
+        page = "NIA_EXAM_RESULT"
+        if self._wait(rt, page):
+            return STAY
+        handle = getattr(self.core, "on_exam_result_page", None)
+        if handle is None:
+            return STAY
+        out = handle(rt, f, hit)
+        if out is DONE:
+            self._acted = (page, self._now(rt))
+        return out
+
     def handlers(self) -> dict:
         return {
             "NIA_SALES_PLACE": self.on_sales_place,
@@ -172,4 +186,5 @@ class NiaPages:
             "NIA_AUDITION_SELECT": self.on_audition_select,
             "NIA_AUDITION_BONUS": self.on_audition_bonus,
             "NIA_AUDITION_RESULT": self.on_audition_result,
+            "NIA_EXAM_RESULT": self.on_exam_result,
         }

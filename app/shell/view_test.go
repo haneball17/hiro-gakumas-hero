@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/matto49/hiro-gakumas-hero/app/plugin"
+	"github.com/matto49/hiro-gakumas-hero/app/plugins/plugintest"
 )
 
 func viewReg() *plugin.Registry {
@@ -161,5 +162,24 @@ func TestToolLineIsReadable(t *testing.T) {
 	tt := ui.NewTester(a.View, 1280, 800)
 	if !tt.HasText("查询偶像卡") || tt.HasText("info_idols") {
 		t.Errorf("工具行：%q", tt.Texts())
+	}
+}
+
+// 改后 critique P1：没配模型时新对话页说清楚能做什么、给「去配模型」（原来只有输入框里一句灰色占位符）。
+func TestWelcomeNoModelExplains(t *testing.T) {
+	a, _ := newTestApp(newMem(), &fakeCall{}, nil, viewReg())
+	a.d.HasModel = func() bool { return false }
+	a.SetMode(ModeChat)
+	tt := ui.NewTester(a.View, 1280, 800)
+	tt.Frame()
+	if !tt.HasText("还没配 AI 模型") {
+		t.Fatalf("没配模型要说：%q", tt.Texts())
+	}
+	if err := plugintest.ClickButton(tt, "去配模型"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.ui.panelPlugin != "settings" || a.ui.panelRoute != "model" {
+		t.Errorf("去设置的模型页：%s %s", a.ui.panelPlugin, a.ui.panelRoute)
 	}
 }

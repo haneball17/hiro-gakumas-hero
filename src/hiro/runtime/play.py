@@ -38,6 +38,10 @@ END_MARKERS = ("メモリーにするフォト", "選抜試験突破者")
 # 点过 SKIP 这么久之内不再点；点之前对新截的帧再核一次底栏还在
 COMMU_RETAP_S = 2.0
 QUICK_WAIT_TAP_POS = {"day_countdown": "safe"}  # 倒计时下面就是选行动页，(12,12) 会点进左上框：改点安全空白
+# 刚看到「選抜試験Nまで N日」倒计时的这几秒，认不出的画面不连点 (12,12)：倒计时后游戏自己切到选行动页，
+# 淡入时 HUD 还没出来、认不出，连点会落进刚出现的左上「選抜試験Nまで」框打开日程表（11-11 dmm2、12-02 千奈 H.I.F 都是这样停机）。
+# 12-02 实拍：最后一帧倒计时到右上 HUD 出现约 5–7 秒
+COUNTDOWN_QUIET_S = 10.0
 
 
 def _produce_finished(frame) -> bool:
@@ -45,8 +49,39 @@ def _produce_finished(frame) -> bool:
     return any(m in t for t in texts for m in END_MARKERS) or "完了する" in texts
 
 
+RESULT_BUBBLE_WORDS = (
+    "上昇した",
+    "を強化しました",
+    "をカスタマイズしまし",
+    "を削除しまし",
+    "を除去しまし",
+    "獲得しました",
+)
+RESULT_BUBBLE_TAP = (12, 12)
+
+
+def _result_bubble(rt, frame) -> bool:
+    """认不出的画面底部有白色消息气泡、写的是结算类的话（「Vo.が0上昇した!」）：点一下就过。快速判页认气泡要右上「審査基準」HUD，
+    初的课程结束属性面板（追い込み 之后那页、满属性白上一节）没有 HUD，落成 unknown 交 LLM（N148，Mac 12-02 第 15 张 13 秒）。
+    N.I.A 采样有同样的 _nia_bubble，这里给初 / H.I.F 的主循环也接上。"""
+    from hiro.vision.quick import bottom_bubble
+
+    if frame.img is None or frame.img.shape[:2] != (1280, 720):
+        return False
+    bubble = bottom_bubble(frame.img)
+    if bubble is None:
+        return False
+    page, fields = bubble
+    text = (fields or {}).get("text") or ""
+    if page != "TRANSITION" or not any(w in text for w in RESULT_BUBBLE_WORDS):
+        return False
+    logger.info("认不出的画面底部气泡「%s」：点一下过", text)
+    rt.device.tap(*RESULT_BUBBLE_TAP)
+    return True
+
+
 def advance(rt, frame, hit) -> bool:
-    """没有处理器的页面：先认非弹窗场景，再按旧主循环的规则安全连点。返回是否点了。"""
+    """没有处理器的页面：先认非弹窗场景，再按旧主循环的规则安全连点。返回这一拍是否处理了（点了，或日初倒计时后的静默期在等）。"""
     if hit.name == "unknown" and _produce_finished(frame):
         from hiro.runtime import finish
 
@@ -66,6 +101,10 @@ def advance(rt, frame, hit) -> bool:
         return False  # 横屏演出中：不点
     if hit.name in ADVANCE_PAGES and scenes.tap_next(rt, frame):
         return True
+    if hit.name == "unknown" and scenes.next_goal_talk(rt, frame):
+        return True
+    if hit.name == "unknown" and _result_bubble(rt, frame):
+        return True
     if scenes.commu_skip(rt, frame):
         _flag_deck_after_commu(rt)
         return True
@@ -78,6 +117,8 @@ def advance(rt, frame, hit) -> bool:
         return True
     if hit.name not in ADVANCE_PAGES:
         return False
+    if _after_countdown(rt, frame):
+        return True  # 算「在等」：不累计空闲，LLM 兜底不会在淡入时被叫起来点空白
     n = adv.burst([t.text for t in frame.texts], shoot=lambda: rt.screen.shot().img, click=rt.device.tap, sleep=rt.sleep,
                   in_live=lambda img: img is not None and img.shape[1] > img.shape[0], header=dialog_header)  # fmt: skip
     return n > 0
@@ -125,10 +166,23 @@ def _commu_tap_ok(rt) -> bool:
     return True
 
 
+def _after_countdown(rt, frame) -> bool:
+    """刚看到日初倒计时（COUNTDOWN_QUIET_S 内）：认不出的画面先不连点，等选行动页自己出来（这段算在等、不算没操作）。"""
+    at, t = getattr(rt, "_countdown_at", None), getattr(frame, "t", None)
+    if at is None or t is None or not 0 <= t - at < COUNTDOWN_QUIET_S:
+        return False
+    if getattr(rt, "_countdown_quiet_logged", None) != at:
+        rt._countdown_quiet_logged = at
+        logger.info("刚过日初倒计时 %.1f 秒：认不出的画面先不连点（左上框会打开日程表），等选行动页", t - at)
+    return True
+
+
 def _quick_tap(rt, q: dict, now: float) -> bool:
     """快速判页带 tap 的页直接点；不带 tap 的页同一种等太久点兜底位置。返回是否点了。"""
     from hiro.vision.quick import SAFE_BLANK_TAP
 
+    if (q.get("fields") or {}).get("kind") == "day_countdown":
+        rt._countdown_at = now
     if q.get("tap") is not None:
         rt._quick_wait = None
         skip = q["page"] == "commu" and not (q.get("fields") or {}).get(
@@ -229,8 +283,22 @@ def recover_date_change(rt, session) -> None:
     from hiro.vision.classify import classify
 
     session.recover("date_change", "游戏日切换「日付変更」：回标题再进首页")
+    from hiro.runtime import nav
+    from hiro.runtime.frame import Frame
+
+    def home_button(img):
+        m = nav.home_button(Frame(img, 0.0))
+        if m is None:
+            return None
+        x, y = m.center
+        return int(x), int(y)
+
     ok = recover_to_home(
-        lambda: rt.screen.shot().img, rt.device.tap, ocr_boxes, lambda img: classify(img).name == "home"
+        lambda: rt.screen.shot().img,
+        rt.device.tap,
+        ocr_boxes,
+        lambda img: classify(img).name == "home",
+        home_button=home_button,
     )
     if not ok:
         raise ResumeBlocked("日切换后没回到首页，停机")
@@ -273,7 +341,10 @@ def run(args, session) -> int:
     import os
 
     formation_env.apply_formation_plan(args.idol)
-    if args.command == "new" and (formation_env.SUPPORT_SET is None or formation_env.MEMORY_SET is None):
+    # 本战不走编成步骤（opening.prepare 本战分支只核对选拔回忆），不要编成号：原来一律要，只开本战又没方案时一启动就退出码 2，
+    # 界面上看是「点了开始没反应 / 要填编成号」（PUBじ 12-03 群反馈）
+    needs_sets = args.command == "new" and getattr(args, "mode", "qualify") != "main"
+    if needs_sets and (formation_env.SUPPORT_SET is None or formation_env.MEMORY_SET is None):
         logger.error("new 开局要编成号：设 HIRO_SUPPORT_SET / HIRO_MEMORY_SET，或先生成开局编成方案")
         return 2
     if device_name() in ("dmm", "dmm-gaku"):

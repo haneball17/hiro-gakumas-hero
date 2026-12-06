@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import logging
+import re
 
 from hiro.vision.ocr import screen_texts
 
@@ -54,6 +55,31 @@ def tap_next(rt, frame) -> bool:
     return True
 
 
+NEXT_GOAL = re.compile(r"(ボーカル|ダンス|ビジュアル|Vo|Da|Vi)\D{0,2}\d{2,4}以上")
+NEXT_GOAL_TALK_TAP = (360, 1030)  # 下方台词框（偶像名牌 + 台词）
+NEXT_GOAL_BLOCK = ("キャンセル", "購入", "ジュエル", "破棄", "決定")
+NEXT_GOAL_BUTTONS = ("はい", "いいえ")  # 单独成框才算按钮（台词里常有「……はい。」）
+
+
+def next_goal_talk(rt, frame) -> bool:
+    """初的「NEXT 目标」对话演出：中间是「NEXT / ボーカル450以上 / 全力前進」+「特定のPドリンクを選択して獲得」提示条，
+    下面是偶像台词框，没有按钮（N135 / N140，12-01 随机偶像探索：咲季、手毬、佑芽 5 次判 unknown，「選択」「獲得」挡住连点，
+    都靠 LLM 兜底点空白）。认出 NEXT + 属性目标就点台词框推进；有按钮 / 购买字样不点。"""
+    texts = [t.text.replace(" ", "") for t in frame.texts]
+    if "NEXT" not in texts or not any(NEXT_GOAL.search(t) for t in texts):
+        return False
+    if any(w in t for t in texts for w in NEXT_GOAL_BLOCK) or any(t in NEXT_GOAL_BUTTONS for t in texts):
+        return False
+    now = rt.clock() if callable(getattr(rt, "clock", None)) else None
+    last = getattr(rt, "_next_goal_at", None)
+    if now is not None and last is not None and now - last < TAP_NEXT_GAP_S:
+        return True  # 刚点过，等翻页
+    rt.device.tap(*NEXT_GOAL_TALK_TAP)
+    rt._next_goal_at = now
+    logger.info("NEXT 目标对话演出：点台词框推进")
+    return True
+
+
 def live_start_tap(img, texts) -> tuple[int, int] | None:
     """横屏曲目页：认到「TAP TO START」点它；只认到曲目信息（作詞 / 作曲 / 編曲）点下方中间；其余 None。texts 是 ocr.Text 列表。"""
     for t in texts:
@@ -63,6 +89,23 @@ def live_start_tap(img, texts) -> tuple[int, int] | None:
         h, w = img.shape[:2]
         return w // 2, int(h * 0.85)
     return None
+
+
+FULLSCREEN_TOUCH_DY = 29  # Mac 全屏横屏 LIVE 里点击比画面坐标低这么多像素（1280×720 帧，N161 实测波纹圆心）
+
+
+def _fullscreen_dy(rt) -> int:
+    """LandscapeGuard 把 PlayCover 窗口切成全屏时（LIVE 横屏），点击要往上补多少像素：N161（12-03 Mac）全屏后没了标题栏、
+    触摸坐标没跟着变，点 (1201,67) 落在 (1201,96)，跳过图标一直点不中。窗口模式 / 没有 LandscapeGuard（Windows）不补。
+    HIRO_FULLSCREEN_TOUCH_DY 可覆盖（换显示器时标题栏折算的像素不同）。"""
+    import os
+
+    if not getattr(getattr(rt, "landscape", None), "fullscreen", False):
+        return 0
+    try:
+        return int(os.environ.get("HIRO_FULLSCREEN_TOUCH_DY") or FULLSCREEN_TOUCH_DY)
+    except ValueError:
+        return FULLSCREEN_TOUCH_DY
 
 
 def live_start(rt, frame) -> bool:
@@ -80,8 +123,9 @@ def live_start(rt, frame) -> bool:
         return f.img.shape[1], f.img.shape[0], items(f)
 
     # 曲目页点开始 / HIRO_LIVE=watch 开始前停下等人 / pick·auto 点 SKIP（hiro.runtime.live_mode，用户 11-21）
+    dy = _fullscreen_dy(rt)
     done = live_mode.driver().step(
-        img.shape[1], img.shape[0], items(frame), lambda x, y: rt.device.tap(x, y), shoot, img=img
+        img.shape[1], img.shape[0], items(frame), lambda x, y: rt.device.tap(x, max(0, y - dy)), shoot, img=img
     )
     return done is not None and done != "watched"
 

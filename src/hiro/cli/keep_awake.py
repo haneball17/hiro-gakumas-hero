@@ -5,7 +5,9 @@
 
 - Windows：SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)，由一个常驻线程持有（这个状态按线程算，
   线程结束就失效）。放开后系统的空闲计时从那一刻重新算，要再空闲满「睡眠」设置的时间才睡，不会立刻睡。
-  只挡自动睡眠：合盖、按电源键、手动睡眠照常；不挡关显示器（DMM 截图不需要显示器亮着）。
+  只挡自动睡眠：合盖、按电源键、手动睡眠照常。
+  DMM 版另加 ES_DISPLAY_REQUIRED，不让显示器空闲关掉（11-29 实机：接电源 10 分钟关屏、关屏即锁屏，
+  锁屏后后台点击读不到光标，程序等满 10 分钟停下）。MuMu / 雷电走 adb，不需要，照旧只挡睡眠。
 - macOS：起一个 `caffeinate -i`（挡空闲睡眠），放开时结束它。合盖照样睡。
 - 其他系统：不做。
 
@@ -29,6 +31,7 @@ POLL_S = 5.0
 
 ES_CONTINUOUS = 0x80000000
 ES_SYSTEM_REQUIRED = 0x00000001
+ES_DISPLAY_REQUIRED = 0x00000002
 
 
 def enabled(env: dict | None = None) -> bool:
@@ -36,15 +39,26 @@ def enabled(env: dict | None = None) -> bool:
     return v not in ("0", "off", "false", "no")
 
 
+def _needs_display(env=None) -> bool:
+    """DMM 版要显示器亮着：关屏后系统锁屏，后台点击读不到光标（hiro.devices.desktop）。按 device_name 判（auto 在 Windows 上就是 DMM）。"""
+    try:
+        from hiro.devices import device_name
+
+        return device_name(env=env if env is not None else os.environ) == "dmm"
+    except Exception:  # noqa: BLE001  判断不了按 DMM 算：多亮着屏幕没有坏处，锁屏会让任务停下
+        return True
+
+
 class _Windows:
-    def __init__(self):
+    def __init__(self, display: bool = False):
         import ctypes
 
         self._set = ctypes.windll.kernel32.SetThreadExecutionState  # type: ignore[attr-defined]
         self._set.restype = ctypes.c_uint
+        self._flags = ES_CONTINUOUS | ES_SYSTEM_REQUIRED | (ES_DISPLAY_REQUIRED if display else 0)
 
     def hold(self) -> bool:
-        return bool(self._set(ES_CONTINUOUS | ES_SYSTEM_REQUIRED))
+        return bool(self._set(self._flags))
 
     def release(self) -> None:
         self._set(ES_CONTINUOUS)
@@ -73,7 +87,7 @@ class _Mac:
 def _backend():
     try:
         if sys.platform == "win32":
-            return _Windows()
+            return _Windows(display=_needs_display())
         if sys.platform == "darwin":
             return _Mac()
     except (AttributeError, OSError) as e:  # 拿不到系统接口（测试里改了 sys.platform 之类）：不防睡眠，不影响任务

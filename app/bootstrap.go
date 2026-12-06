@@ -144,11 +144,12 @@ func PlanBootstrap(e BootEnv) ([]Step, *CliError) {
 		Argv: []string{"bash", filepath.Join(src, "scripts", "setup.sh")}}
 	steps = append(steps, setup)
 	if e.GOOS == "windows" {
-		// SIMD 文字识别（Windows 缺省的识别后端）单独成一步：setup.ps1 里的同一项用 -NoSimd 跳过。可选，失败不挡安装，识别退回 RapidOCR；
-		// 脚本只用标准库，装辅助程序 + 模型（GitHub Release ocr-simd-v1）和没有就装的 .NET 10 Runtime，都在 src/.deps 下，不要管理员权限
+		// SIMD 文字识别（Windows 缺省的识别后端）单独成一步：setup.ps1 里的同一项用 -NoSimd + HIRO_RAPIDOCR_ON_DEMAND=1 跳过。
+		// 可选，SIMD 成功时不下载 RapidOCR（省 ~33 MB）；失败时由 --fallback-rapidocr 自动按需补装 RapidOCR 备用
+		steps[len(steps)-1].Env = append(append([]string(nil), env...), "HIRO_RAPIDOCR_ON_DEMAND=1")
 		steps[len(steps)-1].Argv = []string{"powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", filepath.Join(src, "scripts", "setup.ps1"), "-NoSimd"}
-		steps = append(steps, Step{ID: "simd", Title: "安装 SIMD 文字识别（可选，约 100 MB；未安装时使用 RapidOCR）", Dir: src, Env: env, Optional: true,
-			Argv: []string{venvPython(e.Home, e.GOOS), filepath.Join(src, "tools", "assets", "simd_ocr.py")}})
+		steps = append(steps, Step{ID: "simd", Title: "安装 SIMD 文字识别（约 26 MB；失败时自动安装 RapidOCR 备用）", Dir: src, Env: env, Optional: true,
+			Argv: []string{venvPython(e.Home, e.GOOS), filepath.Join(src, "tools", "assets", "simd_ocr.py"), "--fallback-rapidocr"}})
 		if strings.TrimSpace(e.DmmGameDir) != "" || e.Exists(dmmLedgerFile(e.Home)) {
 			steps = append(steps, dmmComponentStep(e, venvPython(e.Home, e.GOOS)))
 		}

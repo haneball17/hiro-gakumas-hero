@@ -335,7 +335,7 @@ func (s *stationIntegration) panel(c *ui.Context, h plugin.Host) {
 		}
 	}
 	kit.Note(c, message)
-	ui.Row(c).Gap(8).Children(func() {
+	ui.Row(c).Gap(kit.S3).Children(func() {
 		if kit.Secondary(c, "检查配对").Key("station-check").Disabled(s.cancel != nil).Clicked() {
 			s.check(h, false)
 		}

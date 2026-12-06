@@ -22,8 +22,8 @@ import (
 )
 
 // PluginTrustNote 是「插件」页上的说明：说实话，插件不是沙箱。
-const PluginTrustNote = "外部插件以你本人的权限在本地运行，可读写本地文件，请仅安装可信来源。" +
-	"声明的游戏操作指令须经授权，每次执行仍需二次确认（不支持跳过确认）。"
+const PluginTrustNote = "外部插件以你本人的权限在电脑上运行，能读写你的文件、直接运行程序。" +
+	"经初星助手发起的游戏操作，先要你同意它的权限，每次也会先问你；插件绕开助手自己做的事，助手管不住。"
 
 // Manager 管 HIRO_HOME/plugins 下装的外部插件：读清单、同意记录（approved.json）、启用 / 卸载、「管理插件」页。
 type Manager struct {
@@ -44,6 +44,7 @@ type Manager struct {
 	Now          func() time.Time
 
 	op        sync.Mutex // 装、更新、回退、卸载一次只做一个（锁顺序：op 在 mu 之前）
+	check     sync.Mutex // 检查更新一次只查一个（后台自动查和手动「检查更新」排队，锁顺序：check 在 mu 之前）
 	mu        sync.Mutex
 	installed map[string]*Manifest
 	broken    map[string]string // 目录名 → 读不了的原因
@@ -64,6 +65,9 @@ type Manager struct {
 	repo      string
 	pre       bool
 	note      string
+	noteBad   bool // note 是出错（画红色提示块）还是做完了（绿色）
+	noteSeq   int  // 每设一次结果加一：提示条按它去重（同一次结果重画不重复弹，新操作同样的文字照样弹，#275 CodeRabbit）
+	toasted   int
 	confirmRm string          // 正在问「要不要连数据一起删」的插件
 	confirmIn *installConfirm // 正在问「要不要覆盖已装的同 id 插件」
 }
@@ -120,7 +124,7 @@ func (m *Manager) Load() {
 		// 程序启动时没有在做的装 / 更新：上次没做完留下的下载临时目录删掉，换目录到一半不见了的插件放回去
 		_ = os.RemoveAll(m.stagingDir())
 		if notes := m.recoverDirsLocked(); len(notes) > 0 {
-			m.note = strings.Join(notes, "")
+			m.setNote(strings.Join(notes, ""), false)
 		}
 	}
 	eligible := map[string]bool{}
@@ -584,4 +588,10 @@ func uniqueTools(in []AgentTool) []AgentTool {
 		}
 	}
 	return out
+}
+
+// setNote 记下一次操作的结果（出错 / 做完），页首画出来、弹一次提示条。
+func (m *Manager) setNote(text string, bad bool) {
+	m.note, m.noteBad = text, bad
+	m.noteSeq++
 }

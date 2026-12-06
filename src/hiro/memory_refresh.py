@@ -35,7 +35,12 @@ class FormationMayHaveChanged(RuntimeError):
     """补扫时回忆选择页意外关了（编成可能被改）：不能接着开局。"""
 
 
+class LeftMemoryPicker(RuntimeError):
+    """补扫时滑动被当成长按、进了回忆详情页退不回（N123，#255）：编成没被改，但游戏停在详情页，不能接着开局。"""
+
+
 FORMATION_CHANGED_EXIT = 5  # 同 hiro.memory_scan.FORMATION_CHANGED_EXIT
+LEFT_PICKER_EXIT = 7  # 同 hiro.memory_scan.LEFT_PICKER_EXIT
 
 
 def enabled() -> bool:
@@ -83,10 +88,12 @@ def ensure_fresh(
     return {"scanned": keys, "pending": list(r.get("pending") or [])}
 
 
-def check_plan_memories(plan_path: Path, style: str | None, *, store) -> None:
-    """方案选的回忆（带签名的，即分片库存出的方案）都还在库存里；不在了抛 PlanMemoryMissing。旧方案没有签名，不查。"""
+def check_plan_memories(plan_path: Path | None, style: str | None, *, store) -> None:
+    """方案选的回忆（带签名的，即分片库存出的方案）都还在库存里；不在了抛 PlanMemoryMissing。旧方案没有签名或关了方案（None），不查。"""
     from hiro.produce.memory_sig import KnownSet
 
+    if plan_path is None:
+        return
     try:
         plan = json.loads(plan_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -128,6 +135,8 @@ def _scan(keys: list[str], budget_s: float | None, out_dir: Path) -> dict:
             inv = {}
     if r.returncode == FORMATION_CHANGED_EXIT:
         raise FormationMayHaveChanged("补扫回忆时选择页在扫描中关了，编成可能被改")
+    if r.returncode == LEFT_PICKER_EXIT:
+        raise LeftMemoryPicker("补扫回忆时进了回忆详情页、退不回选择页（没点过格子，编成没被改）")
     done = {x.get("key") for x in inv.get("slices") or [] if x.get("complete") and not x.get("rejected")}
     pending: list[str] = list(inv["pending"]) if inv.get("pending") is not None else [k for k in keys if k not in done]
     if r.returncode != 0:
@@ -136,7 +145,7 @@ def _scan(keys: list[str], budget_s: float | None, out_dir: Path) -> dict:
 
 
 def refresh_and_start(
-    style, cmd: list[str], *, store, scan, run, plan_path: Path, budget_s: float | None = BUDGET_S
+    style, cmd: list[str], *, store, scan, run, plan_path: Path | None, budget_s: float | None = BUDGET_S
 ) -> int:
     """补扫 → 核对方案的回忆 → 开局（run(cmd)）→ 打完补完没补完的片。补扫时编成可能被改就停、不开局（#116 审查重要 3）。"""
     try:
@@ -144,6 +153,9 @@ def refresh_and_start(
     except FormationMayHaveChanged as e:
         print(f"停下、不开局：{e}。请到游戏里核对编成", flush=True)
         return FORMATION_CHANGED_EXIT
+    except LeftMemoryPicker as e:
+        print(f"停下、不开局：{e}。请在游戏里退回首页后再开", flush=True)
+        return LEFT_PICKER_EXIT
     try:
         check_plan_memories(plan_path, style, store=store)
     except PlanMemoryMissing as e:
@@ -156,6 +168,8 @@ def refresh_and_start(
             scan(r["pending"], None)
         except FormationMayHaveChanged as e:
             print(f"打完补扫时停下：{e}。请到游戏里核对编成", flush=True)
+        except LeftMemoryPicker as e:  # 这局已经打完，退出码照旧；只说明补扫停在了详情页（CodeRabbit #255）
+            print(f"打完补扫时停下：{e}。请在游戏里退回首页", flush=True)
     return rc
 
 
@@ -182,8 +196,18 @@ def main() -> int:
         style = None
     out_dir = Path(tempfile.mkdtemp(prefix="memory-refresh-", dir=home))
     return refresh_and_start(style, cmd, store=open_store(), scan=lambda keys, budget: _scan(keys, budget, out_dir),
-                             run=lambda c: subprocess.run(c, check=False).returncode, plan_path=paths.plan_path(home),
+                             run=lambda c: subprocess.run(c, check=False).returncode, plan_path=_plan_file(home),
                              budget_s=a.budget_s)  # fmt: skip
+
+
+def _plan_file(home: Path) -> Path | None:
+    """这个任务的方案文件：任务固定下来的那份（HIRO_FORMATION_PLAN，jobs._pin_plan），off 时返回 None（不核对），没有时用当前方案。"""
+    from hiro.cli import paths
+
+    env = (os.environ.get("HIRO_FORMATION_PLAN") or "").strip()
+    if env.lower() == "off":
+        return None
+    return Path(env) if env else paths.plan_path(home)
 
 
 if __name__ == "__main__":

@@ -52,3 +52,39 @@ func TestBitmapCacheIsBounded(t *testing.T) {
 		t.Errorf("缓存了 %d 张，上限 %d", n, MaxBitmaps)
 	}
 }
+
+// #262 审查：KV 键列定宽，同一组的值左边缘对齐；更长的键省略，悬停（Tooltip）看全名。
+func TestKVAlignsValuesAndTruncatesLongKeys(t *testing.T) {
+	const long = "这是一个特别长的键名字"
+	tt := ui.NewTester(func(c *ui.Context) {
+		ui.Column(c).Children(func() {
+			KV(c, "对手", "值甲")
+			KV(c, "竞赛对手", "值乙")
+			KV(c, long, "值丙")
+		})
+	}, 400, 200)
+	var xs []float32
+	for _, v := range []string{"值甲", "值乙", "值丙"} {
+		r, ok := tt.Find(v)
+		if !ok {
+			t.Fatalf("没有 %q：%q", v, tt.Texts())
+		}
+		xs = append(xs, r.X)
+	}
+	if xs[0] != xs[1] || xs[1] != xs[2] {
+		t.Errorf("同组值左边缘不齐：%v", xs)
+	}
+	found := false
+	for _, a := range tt.AccessAll() {
+		if a.Description == long {
+			found = true
+			short, _ := tt.Find("对手")
+			if a.Bounds.W > 64.5 || a.Bounds.H > short.H+0.5 { // 定宽、单行省略（不折成两行）
+				t.Errorf("长键没截断成一行：%v（短键 %v）", a.Bounds, short)
+			}
+		}
+	}
+	if !found {
+		t.Errorf("长键悬停要有全名")
+	}
+}

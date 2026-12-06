@@ -192,6 +192,7 @@ class FakeMemory:
         self.rows = rows
         self.view, self.open_slot, self.top_row, self.selected = "step3", None, 0, None
         self.decided = []
+        self.lost_clicks: set = set()
 
     def shoot(self):
         return self.view
@@ -220,6 +221,13 @@ class FakeMemory:
 
             def select(self, cell):
                 mem.selected = (cell["row"], cell["col"])
+
+            def select_checked(self, cell):
+                if (cell["row"], cell["col"]) in mem.lost_clicks:
+                    mem.lost_clicks.discard((cell["row"], cell["col"]))
+                    return False, "picker"  # 点击丢了：详情栏还是上一格
+                self.select(cell)
+                return True, "picker"
 
             def read_selected(self):
                 r, c = mem.selected
@@ -521,6 +529,29 @@ def test_fix_memory_picker_closed_skips_filter_restore(monkeypatch):
     assert "restore" not in log
 
 
+def test_fix_memory_left_picker_is_write_error_and_skips_filter_restore(monkeypatch):
+    """#255 审查：找回忆途中进了回忆详情页、退不回（LeftPicker）：转成 FormationWriteError（说明没改这一格），不去恢复筛选。"""
+    from hiro.produce import memory_filter, memory_picker
+
+    mem = FakeMemory(["act-2_062", "men-3_012", "act-3_050", "men-1_035"])
+    log = []
+    monkeypatch.setattr(memory_filter, "read_state", lambda p: {"sort": "アイドル", "dir": "desc"})
+    monkeypatch.setattr(memory_filter, "apply_slice", lambda p, k: log.append("apply"))
+    monkeypatch.setattr(memory_filter, "restore", lambda p, st, **kw: (log.append("restore"), True)[1])
+    monkeypatch.setattr(memory_picker, "picker_open", lambda boxes: True)
+
+    def left(picker, target, **kw):
+        raise memory_picker._left_picker(picker, "进了回忆详情页")
+
+    monkeypatch.setattr(fw, "pick_memory", left)
+    plan = {"memory": {"chosen": [{"card_id": "p_card-02-act-2_062"}, {"card_id": "p_card-00-men-3_012"}, {"card_id": "p_card-02-act-3_050"},
+                                  {"card_id": "p_card-02-act-3_039", "cell": [2, 0], "key": "key20", "slice": "sense:hif"}]}}  # fmt: skip
+    dev = fw.Device(shoot=mem.shoot, click=mem.click, swipe=lambda *a: None, sleep=lambda s: None)
+    with pytest.raises(fw.FormationWriteError, match=r"回忆详情页.*没被改"):
+        fw.fix_memory(dev, plan, read_icons=mem.read_icons, make_picker=lambda: mem.picker(lambda r, c: "x"))
+    assert "restore" not in log
+
+
 def test_restore_filter_uses_open_picker_instead_of_tapping_tile(monkeypatch):
     """严重 2 另一半：选择页还开着时（apply_slice 后判断方向出错），恢复不能再点回忆格的位置（落在格子区、可能被当成「決定」）。"""
     from hiro.produce import memory_filter, memory_picker
@@ -655,3 +686,178 @@ def test_fix_memory_follows_position_shift_across_columns(monkeypatch):
     assert sorted(mem.decided) == [(8, 0), (10, 2)]
     first, second = reads[: reads.index(mem.decided[0]) + 1], reads[reads.index(mem.decided[0]) + 1 :]
     assert len(first) == 3 and len(second) == 2  # 第一格：原位 + 往后两格；第二格：原位 + 偏移位
+
+
+def test_fix_memory_skips_cell_when_click_lost(monkeypatch):
+    """11-29 审查：点格子时点击丢了，详情栏还是上一格（打开时默认选中的那份）。原来照样读详情、当成这一格点「決定」；
+    现在这一格没选中就跳过，留给后面再试，「決定」只点在真选中的那一格上。"""
+    from hiro.produce import memory_picker
+
+    mem = FakeMemory(["act-2_062", "men-3_012", "act-3_050", "men-1_035"])
+    mem.lost_clicks = {(7, 1)}
+    card_of = lambda r, c: "act-3_039" if (r, c) == (7, 1) else f"other{r}{c}"  # noqa: E731
+    mem.selected = (0, 0)  # 打开选择页时默认选中第一格
+    monkeypatch.setattr(
+        memory_picker,
+        "iter_rows",
+        lambda p: (
+            (g, [{"row": g, "col": c, "center": (0, 0), "rect": (0, 0, 1, 1)} for c in range(3)])
+            for g in range(mem.rows)
+        ),
+    )
+    monkeypatch.setattr(memory_picker, "picker_open", lambda boxes: True)
+    monkeypatch.setattr(memory_picker, "cell_selected", lambda img, cell: mem.selected == (cell["row"], cell["col"]))
+    monkeypatch.setattr(fw, "memory_key", lambda e: e["key_override"])
+    plan = {"memory": {"chosen": [{"card_id": "p_card-02-act-2_062"}, {"card_id": "p_card-00-men-3_012"}, {"card_id": "p_card-02-act-3_050"},
+                                  {"card_id": "p_card-02-act-3_039", "cell": [7, 1], "key": "key71"}]}}  # fmt: skip
+    dev = fw.Device(shoot=mem.shoot, click=mem.click, swipe=lambda *a: None, sleep=lambda s: None)
+    done = fw.fix_memory(dev, plan, read_icons=mem.read_icons, make_picker=lambda: mem.picker(card_of))
+    assert done == [{"slot": 3, "from": "men-1_035", "to": "act-3_039"}] and mem.decided == [(7, 1)]
+
+
+def _two_copies_rig(monkeypatch, ability_at, siblings=True):
+    """位置 (7,1) 是库存记的格子；ability_at(r, c) → 这一格的能力文字（卡都是 act-3_039、强化 / 时机一样）。"""
+    import json
+
+    from hiro.produce import memory_picker
+
+    mem = FakeMemory(["act-2_062", "men-3_012", "act-3_050", "men-1_035"], rows=12)
+    card_of = lambda r, c: "act-3_039"  # noqa: E731  同一张卡的好几份
+    monkeypatch.setattr(
+        memory_picker,
+        "iter_rows",
+        lambda p: ((g, [{"row": g, "col": c, "center": (0, 0)} for c in range(3)]) for g in range(mem.rows)),
+    )
+    monkeypatch.setattr(memory_picker, "picker_open", lambda boxes: True)
+
+    def key(e):
+        r, c = mem.selected
+        return json.dumps([e["card"], 1, "start", 10, 20, 0, 0, [{"text": ability_at(r, c)}]], ensure_ascii=False)
+
+    monkeypatch.setattr(fw, "memory_key", key)
+    want = json.dumps(["act-3_039", 1, "start", 10, 20, 0, 0, [{"text": "初期ダンス上昇+20 初期ビジュアル上昇+20"}]],
+                      ensure_ascii=False)  # fmt: skip
+    plan = {"memory": {"chosen": [{"card_id": "p_card-02-act-2_062"}, {"card_id": "p_card-00-men-3_012"}, {"card_id": "p_card-02-act-3_050"},
+                                  {"card_id": "p_card-02-act-3_039", "cell": [7, 1], "key": want,
+                                   "vs_same_card": "同卡另一份 p0-2-1：质量 1.0（无）" if siblings else "库存里只有这一份"}]}}  # fmt: skip
+    dev = fw.Device(shoot=mem.shoot, click=mem.click, swipe=lambda *a: None, sleep=lambda s: None)
+    fw.fix_memory(dev, plan, read_icons=mem.read_icons, make_picker=lambda: mem.picker(card_of))
+    return mem
+
+
+def test_fix_memory_tells_copies_apart_by_numbers(monkeypatch):
+    """11-29 审查：同一张卡的另一份只差数字（+10 / +20），相似度 0.95 以上，原来在库存位置上就选了它。数字要一样：选挪到后面那份。"""
+    abil = {(7, 1): "初期ダンス上昇+10 初期ビジュアル上昇+10", (8, 0): "初期ダンス上昇+20 初期ビジュアル上昇+20"}
+    mem = _two_copies_rig(monkeypatch, lambda r, c: abil.get((r, c), f"別の能力{r}{c}"))
+    assert mem.decided == [(8, 0)]
+
+
+def test_fix_memory_digit_ocr_slip_still_matches_first_cell(monkeypatch):
+    """「+20」读成「+2O」：纠回数字后就是同一份，在库存记的那一格直接选，不往后读几十格。"""
+    mem = _two_copies_rig(
+        monkeypatch, lambda r, c: "初期ダンス上昇+2O 初期ビジュアル上昇+20" if (r, c) == (7, 1) else f"別の能力{r}{c}"
+    )
+    assert mem.decided == [(7, 1)]
+
+
+def test_fix_memory_near_copy_used_after_forward_search(monkeypatch):
+    """往后找完都没有数字完全一样的（读错了一位别的数字）：选能力文字最像的那份，不报找不到。"""
+    mem = _two_copies_rig(
+        monkeypatch, lambda r, c: "初期ダンス上昇+26 初期ビジュアル上昇+20" if (r, c) == (7, 1) else f"別の能力{r}{c}"
+    )
+    assert mem.decided == [(7, 1)]
+
+
+def test_fix_memory_single_copy_accepts_digit_slip_at_once(monkeypatch):
+    """库存里这张卡只有这一份：能力数字读得不一样（+26 / +20）也只能是 OCR 读错，在库存那一格当场选，不往后读 30 格。"""
+    reads = []
+
+    def ability(r, c):
+        reads.append((r, c))
+        return "初期ダンス上昇+26 初期ビジュアル上昇+20" if (r, c) == (7, 1) else f"別の能力{r}{c}"
+
+    mem = _two_copies_rig(monkeypatch, ability, siblings=False)
+    assert mem.decided == [(7, 1)] and reads == [(7, 1)]
+
+
+def test_fix_memory_searches_shift_back_before_taking_near_copy(monkeypatch):
+    """CodeRabbit：pos 是同卡不同数字的近似副本（+10）、pos-1（(7,0)）是数字一致的真正目标（+20）：
+    必须搜完 SHIFT_BACK 与 SEARCH_ROWS 后再回退 near，不能在 forward 搜索结束时提前选了 pos。"""
+    abil = {(7, 1): "初期ダンス上昇+10 初期ビジュアル上昇+20", (7, 0): "初期ダンス上昇+20 初期ビジュアル上昇+20"}
+    mem = _two_copies_rig(monkeypatch, lambda r, c: abil.get((r, c), f"別の能力{r}{c}"), siblings=True)
+    assert mem.decided == [(7, 0)]
+
+
+def test_fix_memory_unique_core_accepts_at_inventory_cell(monkeypatch):
+    """N157（12-02 Windows，回忆第 1 格 7 分钟）：库存记的那格卡 / 强化 / 时机一致但能力文字对不上，原来往后 30、往前 6 逐格读
+    约 45 格再兜底选回这一格。方案里标了 core_unique（库存里这三项只有这一份）就直接收，只读这一格。"""
+    mem, card_of, plan, dev = _core_rig(monkeypatch, (7, 1), lambda r, c: "全然違う能力")
+    plan["memory"]["chosen"][3]["core_unique"] = True
+    reads = []
+    picker = mem.picker(card_of)
+    orig = type(picker).read_selected
+    monkeypatch.setattr(type(picker), "read_selected", lambda self: reads.append(mem.selected) or orig(self))
+    done = fw.fix_memory(dev, plan, read_icons=mem.read_icons, make_picker=lambda: picker)
+    assert mem.decided == [(7, 1)] and done and reads == [(7, 1)]
+
+
+def test_fix_memory_unique_core_beats_number_check(monkeypatch):
+    """防回退（N157 + 11-29 数字核对合并）：方案同时带 core_unique 与 vs_same_card、能力数字读得不一样（+26 / +20）：
+    按 N157 在库存那一格直接选中，不进 near、不往后读。"""
+    mem, card_of, plan, dev = _core_rig(monkeypatch, (7, 1), lambda r, c: "初期ダンス上昇+26")
+    plan["memory"]["chosen"][3].update(core_unique=True, vs_same_card="同卡另一份 p0-2-1：质量 1.0（无）")
+    reads = []
+    picker = mem.picker(card_of)
+    orig = type(picker).read_selected
+    monkeypatch.setattr(type(picker), "read_selected", lambda self: reads.append(mem.selected) or orig(self))
+    done = fw.fix_memory(dev, plan, read_icons=mem.read_icons, make_picker=lambda: picker)
+    assert mem.decided == [(7, 1)] and done and reads == [(7, 1)]
+
+
+def test_fix_memory_not_unique_still_searches(monkeypatch):
+    """不唯一（core_unique 没标 / False）：照旧逐格比，库存那格能力文字对不上时不直接收。"""
+    mem, card_of, plan, dev = _core_rig(monkeypatch, (7, 1), lambda r, c: "全然違う能力")
+    plan["memory"]["chosen"][3]["core_unique"] = False
+    reads = []
+    picker = mem.picker(card_of)
+    orig = type(picker).read_selected
+    monkeypatch.setattr(type(picker), "read_selected", lambda self: reads.append(mem.selected) or orig(self))
+    fw.fix_memory(dev, plan, read_icons=mem.read_icons, make_picker=lambda: picker)
+    assert len(reads) > 1 and mem.decided == [(7, 1)]  # 读了一圈，兜底选回这一格
+
+
+def test_fix_memory_not_unique_caps_reads_after_core_match(monkeypatch):
+    """N169（12-03 Windows 第 13 张，回忆第 2 格 7 分钟）：不唯一、库存那格卡 / 强化 / 时机一致但能力文字对不上，原来往后 30、往前 6、
+    同列上下 8 行逐格读一圈（43 格）再兜底选回这一格。读到三项一致的之后往后最多再读 CORE_EXTRA_READS 格、往前 6 格照读、同列不扫，就兜底选它。"""
+    mem, card_of, plan, dev = _core_rig(monkeypatch, (7, 1), lambda r, c: "全然違う能力")
+    reads = []
+    picker = mem.picker(card_of)
+    orig = type(picker).read_selected
+    monkeypatch.setattr(type(picker), "read_selected", lambda self: reads.append(mem.selected) or orig(self))
+    fw.fix_memory(dev, plan, read_icons=mem.read_icons, make_picker=lambda: picker)
+    assert mem.decided == [(7, 1)]
+    assert fw.CORE_EXTRA_READS == 8 and len(reads) == 16  # 原位 + 往后 8 + 往前 6 + 兜底再选回原位（原来 43 格）
+
+
+def test_fix_memory_not_unique_still_finds_shifted_copy_with_matching_abilities(monkeypatch):
+    """上限内还能找到真正那份：库存那格是另一份同卡同强化同时机的（能力不同），真正那份因新回忆往后挪了 3 格。"""
+    mem, _, plan, dev = _core_rig(
+        monkeypatch, (7, 1), lambda r, c: "初期ダンス上昇+20" if (r, c) == (8, 1) else "別の能力"
+    )
+    card_of = lambda r, c: "act-3_039" if (r, c) in ((7, 1), (8, 1)) else f"other{r}{c}"  # noqa: E731
+    fw.fix_memory(dev, plan, read_icons=mem.read_icons, make_picker=lambda: mem.picker(card_of))
+    assert mem.decided == [(8, 1)]  # (7,1)+3 格 = (8,1)
+
+
+def test_inventory_position_marks_core_unique():
+    from hiro.brain.formation import _core_counts, _inventory_position
+
+    def entry(card, cell, ab):
+        return {"cell": cell, "slot": 0, "card": {"card_id": card, "upgrade": 1}, "timing": "start", "stats": {"Vo": 1},
+                "abilities": [{"text": ab}]}  # fmt: skip
+
+    rows = [entry("act-3_039", [1, 0], "a"), entry("act-3_039", [2, 0], "b"), entry("men-3_005", [3, 0], "c")]
+    counts = _core_counts(rows)
+    assert _inventory_position(rows[0], counts)["core_unique"] is False  # 同卡同强化同时机有两份
+    assert _inventory_position(rows[2], counts)["core_unique"] is True
+    assert "core_unique" not in _inventory_position(rows[2])  # 不给计数时不标（旧调用方）

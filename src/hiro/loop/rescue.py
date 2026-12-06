@@ -4,7 +4,10 @@
 再開对话框、再挑戦确认框）。现在主循环在快速判页 / KAA / 补判链都认不出、画面持续没进展超过 RESCUE_AFTER 秒
 （有认不出的带标题条弹窗时 RESCUE_AFTER_DIALOG 秒）时：
 1. 截图（缩到 540×960）+ 整帧 OCR 文字框（编号、文字、坐标）+ 当前阶段和最近几步 → hiro.brain.llm 适配器 ask_json_image；
-2. LLM 只能选：点第 k 个 OCR 框 / 点空白（BLANK_TAP）/ 等待 N 秒 / 停机报警，并写一句理由和它认为这是什么页面；
+2. LLM 只能选：点第 k 个 OCR 框 / 点空白（BLANK_TAP）/ 点底部中间的 ✕ 关闭圆钮（tap_close，位置程序定的 CLOSE_TAP）/ 等待 N 秒 / 停机报警，
+   并写一句理由和它认为这是什么页面。tap_close（12-02 千奈 H.I.F：日程表只有 ✕ 图标、OCR 读不到字，LLM 只能 stop，181 秒停机）
+   LLM 只选动作、不给坐标；CLOSE_TAP 外扩 CLOSE_CLEAR 碰到任何文字框（那是按钮，该走 tap_box）、CLOSE_ZONE 里有危险词框、
+   或点之前新截图上那一小块不是浅色圆钮面（新截图的文字框也再过一遍这些检查），都不点；
    「停机报警」= 报警（WARNING + trace）并放手：同一画面不再问，仍由原来的 30 秒报告 / 180 秒停机兜底。
    不直接停局：离线评测里一半的卡住画面是认不出的选择页（选卡 / 饮料满），以前等 30–70 秒会自己恢复，LLM 在这类页上都会说停；
 3. 代码层安全规则（check）：画面任何一处含 SCREEN_DANGER（購入 / ジュエル / 破棄 / リタイア / 開始する / 課金 / 有償）就一律不点
@@ -51,7 +54,12 @@ SCREEN_DANGER = ("購入", "ジュエル", "破棄", "リタイア", "開始す�
 TARGET_DANGER = SCREEN_DANGER + ("タイトルへ", "本戦へ", "選抜試験へ", "除去する", "削除する")  # 删卡确认（决策 c39）
 # 选择页（选卡 / 饮料满 / P 道具 / 轮间商店 / 定制…）是决策层的事：认不出时只能等待 / 点空白 / 停机，不点框（否则就是替决策层默认选择）
 CHOICE_HINTS = ("選んでください", "選択してください", "選んで下さい")
-ACTIONS = ("tap_box", "tap_blank", "wait", "stop")
+ACTIONS = ("tap_box", "tap_blank", "tap_close", "wait", "stop")
+CLOSE_TAP = (360, 1195)  # 覆盖层底部中间的白色 ✕ 圆钮（日程表 ✕ 中心在 (360, 1190–1200)）；固定点，不让 LLM 给坐标
+CLOSE_ZONE = (280, 1080, 440, 1270)  # ✕ 周围：这里有含危险词的文字框就不点
+CLOSE_CLEAR = 30  # 文字框外扩这么多还盖住 CLOSE_TAP：那是按钮，该走 tap_box
+# 点击处 ±22 像素里亮度 ≥ 200 的占比至少 0.55（白色圆钮面；中心是 ✕ 的灰色笔画，12-02 实拍 0.71–0.73）
+CLOSE_FACE = (22, 200, 0.55)
 
 
 def _norm(t: str) -> str:
@@ -71,9 +79,9 @@ def check(reply: dict | None, boxes) -> tuple[dict, str | None]:
     act = reply["action"]
     from hiro.loop.advance import EXAM_MARKS
 
-    if act in ("tap_box", "tap_blank") and any(m in t for t in texts for m in EXAM_MARKS):
+    if act in ("tap_box", "tap_blank", "tap_close") and any(m in t for t in texts for m in EXAM_MARKS):
         return {"action": "stop"}, "考试画面不点（出牌 / SKIP 归考试决策器；(360,250) 是排名区）"
-    if act in ("tap_box", "tap_blank") and danger:
+    if act in ("tap_box", "tap_blank", "tap_close") and danger:
         return {"action": "stop"}, f"画面有危险词 {danger}，不点任何地方"
     if act == "tap_box":
         k = reply.get("box")
@@ -87,6 +95,18 @@ def check(reply: dict | None, boxes) -> tuple[dict, str | None]:
                 "action": "stop"
             }, f"选择页（{next(t for t in texts if any(h in t for h in CHOICE_HINTS))}）交给决策层，不点「{text}」"
         return {"action": "tap_box", "box": k, "xy": _center(boxes[k][2]), "text": text}, None
+    if act == "tap_close":
+        x, y = CLOSE_TAP
+        m = CLOSE_CLEAR
+        if near := [t for t, (_, _, b) in zip(texts, boxes) if b[0] - m <= x <= b[2] + m and b[1] - m <= y <= b[3] + m]:
+            return {"action": "stop"}, f"{CLOSE_TAP} 处有文字框「{near[0]}」，不是 ✕ 图标"
+        zx1, zy1, zx2, zy2 = CLOSE_ZONE
+        zone = [t for t, (_, _, b) in zip(texts, boxes) if b[0] < zx2 and b[2] > zx1 and b[1] < zy2 and b[3] > zy1]
+        if bad := [t for t in zone if contains_any(t, TARGET_DANGER)]:
+            return {"action": "stop"}, f"✕ 附近有危险词框「{bad[0]}」"
+        if any(h in t for t in texts for h in CHOICE_HINTS):
+            return {"action": "stop"}, "选择页交给决策层，不点 ✕"
+        return {"action": "tap_close", "xy": CLOSE_TAP}, None
     if act == "tap_blank":
         from hiro.loop.advance import ALT_TAP, alt_clear
 
@@ -97,6 +117,21 @@ def check(reply: dict | None, boxes) -> tuple[dict, str | None]:
         s = float(s) if isinstance(s, (int, float)) else 3.0
         return {"action": "wait", "seconds": max(1.0, min(10.0, s))}, None
     return {"action": "stop"}, None
+
+
+def close_face(img, xy) -> bool:
+    """点击处是不是浅色圆钮面（✕ 关闭钮）：±CLOSE_FACE[0] 像素里够亮的占比够高。"""
+    if img is None:
+        return False
+    import cv2
+
+    r, v_min, frac = CLOSE_FACE
+    x, y = xy
+    patch = img[max(0, y - r) : y + r, max(0, x - r) : x + r]
+    if patch.size == 0:
+        return False
+    v = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)[..., 2]
+    return float((v >= v_min).mean()) >= frac
 
 
 def build_user(boxes, context: dict) -> str:
@@ -293,6 +328,17 @@ class Rescuer:
                 rec["skipped"] = f"复核时没找到「{action['text']}」框，不点"
                 return False
             self.click(x, y)
+            self.sleep(1.0)
+        elif action["action"] == "tap_close":
+            if not close_face(now_img, action["xy"]):
+                rec["skipped"] = f"复核时 {action['xy']} 不是浅色圆钮面，不点"
+                return False
+            # LLM 看的是旧帧（文字大半相同也算同一画面）：按新帧的文字框再过一遍 check（危险词 / ✕ 处的文字按钮 / 选择页 / 考试）
+            _, why = check({"action": "tap_close"}, self.ocr(now_img))
+            if why:
+                rec["skipped"] = f"复核时新画面不能点 ✕：{why}"
+                return False
+            self.click(*action["xy"])
             self.sleep(1.0)
         elif action["action"] == "tap_blank":
             self.click(*action["xy"])

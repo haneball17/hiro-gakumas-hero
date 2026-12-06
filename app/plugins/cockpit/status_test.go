@@ -2,6 +2,8 @@ package cockpit
 
 import (
 	"context"
+	"image"
+	"image/jpeg"
 	"os"
 	"path/filepath"
 	"strings"
@@ -287,8 +289,8 @@ func TestEndedPlayJobShowsEndTime(t *testing.T) {
 	for _, it := range jobTiles(h, v) {
 		got[it[0]] = true
 	}
-	if !got["步数"] || !got["结束"] {
-		t.Errorf("要有步数和结束：%v", jobTiles(h, v))
+	if !got["决策"] || !got["结束"] {
+		t.Errorf("要有决策次数和结束：%v", jobTiles(h, v))
 	}
 }
 
@@ -321,5 +323,171 @@ func TestChatCardsSurviveNilJob(t *testing.T) {
 	}
 	if p.Context(context.Background(), h) == "" {
 		t.Error("上下文不该为空")
+	}
+}
+
+// 11-30 界面美化：运行状态页。在跑时写「第 N / M 步」；几个数写成一行（不截断）；出错时给下一步（去日常页 / 开局页，只切页）。
+func TestStatusPolish(t *testing.T) {
+	h, p := liveHost(), New()
+	v := h.Job("j7")
+	turn, turns := 9, 13
+	v.Events = append(v.Events, plugin.JobEvent{Seq: 99, Type: "step", T: 2, Page: "CONSULT", Source: "gnrpa", Text: "买「青汁」", Turn: &turn, Turns: &turns})
+	tt := ui.NewTester(func(c *ui.Context) { p.Page(c, h, "") }, 1180, 1000)
+	tt.Frame()
+	if !tt.HasText("第 9 / 13 步") {
+		t.Errorf("要写日程进度：%q", tt.Texts())
+	}
+	for _, x := range tt.Texts() {
+		if x == "决策" || x == "已用时" { // 原来的格子标题单独成一段字
+			t.Errorf("几个数要写成一行：%q", tt.Texts())
+		}
+	}
+
+	v.State, v.Job.State, v.Job.Kind, v.Job.Reason = "failed", "failed", "daily", "领礼物后 60 秒没回到首页"
+	tt.Frame()
+	if !tt.HasText("出错原因") || !tt.HasText("领礼物后 60 秒没回到首页") {
+		t.Fatalf("出错原因：%q", tt.Texts())
+	}
+	if err := tt.Click("去日常页重新开始"); err != nil {
+		t.Fatal(err)
+	}
+	if h.Panel != [2]string{"start", "daily"} || len(h.RunArgs_) != 0 {
+		t.Errorf("出错的下一步只切页，不发命令：%v %v", h.Panel, h.RunArgs_)
+	}
+}
+
+// #266 审查：日程进度只在 1 ≤ turn ≤ turns 时写（和首页同一条边界）。
+func TestStatusProgressBounds(t *testing.T) {
+	n := func(x int) *int { return &x }
+	for _, c := range []struct {
+		name        string
+		turn, turns *int
+		want        bool
+	}{
+		{"正常", n(9), n(13), true},
+		{"最后一步", n(13), n(13), true},
+		{"没有总数", n(9), nil, false},
+		{"超过总数", n(14), n(13), false},
+		{"第 0 步", n(0), n(13), false},
+		{"总数 0", n(1), n(0), false},
+		{"都没有", nil, nil, false},
+	} {
+		h, p := liveHost(), New()
+		v := h.Job("j7")
+		v.Events = append(v.Events, plugin.JobEvent{Seq: 99, Type: "step", T: 2, Page: "CONSULT", Source: "gnrpa", Text: "买「青汁」", Turn: c.turn, Turns: c.turns})
+		tt := ui.NewTester(func(c *ui.Context) { p.Page(c, h, "") }, 1180, 1000)
+		tt.Frame()
+		got := false
+		for _, x := range tt.Texts() {
+			if strings.HasPrefix(x, "第 ") && strings.HasSuffix(x, " 步") {
+				got = true
+			}
+		}
+		if got != c.want {
+			t.Errorf("%s：写了进度=%v，要 %v：%q", c.name, got, c.want, tt.Texts())
+		}
+	}
+}
+
+// #266 审查：出错后去哪重新做按任务种类分；lost 也画红框写原因；原因里夹着的程序原话去掉。
+func TestStatusFailedNextByKind(t *testing.T) {
+	for _, c := range []struct {
+		kind, state, label string
+		panel              [2]string
+	}{
+		{"daily", "failed", "去日常页重新开始", [2]string{"start", "daily"}},
+		{"hajime", "failed", "去开局页重新开始", [2]string{"start", ""}},
+		{"hif", "lost", "去开局页重新开始", [2]string{"start", ""}},
+		{"story", "lost", "", [2]string{}},       // 开局页没有主线 / 剧情
+		{"main-task", "failed", "", [2]string{}}, // 同上
+		{"scan-supports", "failed", "去资料库重新扫描", [2]string{"library", "scan"}},
+		{"check-settings", "failed", "去资料库重新扫描", [2]string{"library", "scan"}},
+		{"collect-all", "failed", "去资料库重新扫描", [2]string{"library", "scan"}},
+		{"scan-formations", "failed", "去编成方案页重新做", [2]string{"plan", ""}}, // 编成在编成方案页读写，资料库没有入口
+		{"write-formation", "failed", "去编成方案页重新做", [2]string{"plan", ""}},
+		{"selftest", "failed", "", [2]string{}},
+		{"zzz-unknown", "failed", "", [2]string{}},
+	} {
+		h, p := liveHost(), New()
+		v := h.Job("j7")
+		v.State, v.Job.State, v.Job.Kind, v.Job.Reason = c.state, c.state, c.kind, ""
+		if c.state == "failed" {
+			v.Job.Reason = "礼物出错（ResumeBlocked: 回首页：60s 没完成）"
+		}
+		tt := ui.NewTester(func(c *ui.Context) { p.Page(c, h, "") }, 1180, 1000)
+		tt.Frame()
+		switch c.state {
+		case "failed":
+			if !tt.HasText("出错原因") || !tt.HasText("礼物出错（回首页：60s 没完成）") || tt.HasText("ResumeBlocked") {
+				t.Errorf("%s：出错原因要去掉程序原话：%q", c.kind, tt.Texts())
+			}
+		case "lost":
+			if !tt.HasText("中断原因") || !tt.HasText("初星助手关掉或重启时这个任务还在跑") {
+				t.Errorf("%s：lost 也要写原因：%q", c.kind, tt.Texts())
+			}
+		}
+		for _, l := range []string{"去日常页重新开始", "去开局页重新开始", "去资料库重新扫描", "去编成方案页重新做"} {
+			if l != c.label && tt.HasText(l) {
+				t.Errorf("%s：不该有 %q", c.kind, l)
+			}
+		}
+		if c.label == "" {
+			continue
+		}
+		if err := tt.Click(c.label); err != nil {
+			t.Fatalf("%s：%v %q", c.kind, err, tt.Texts())
+		}
+		if h.Panel != c.panel || len(h.RunArgs_) != 0 {
+			t.Errorf("%s：去 %v（要 %v），不发命令 %v", c.kind, h.Panel, c.panel, h.RunArgs_)
+		}
+	}
+}
+
+// #266 审查：窄了按项换行，「结束」和时间不拆到两行。
+func TestTileLineKeepsPairs(t *testing.T) {
+	items := [][2]string{{"已用时", "12 分钟"}, {"开始", "14:29"}, {"决策", "5 次"}, {"结束", "14:41"}}
+	tt := ui.NewTester(func(c *ui.Context) { tileLine(c, items) }, 150, 200)
+	for _, x := range tt.Texts() {
+		if strings.HasSuffix(x, "·") {
+			t.Errorf("「·」不吊在行尾：%q", x)
+		}
+	}
+	one, _ := tt.Find("· 开始 14:29")
+	if first, _ := tt.Find("已用时 12 分钟"); one.Y <= first.Y { // 150 宽放不下一行：要换到下一行，不是挤窄
+		t.Errorf("窄了要按项换行：%v %v", first, one)
+	}
+	for _, s := range []string{"已用时 12 分钟", "· 开始 14:29", "· 决策 5 次", "· 结束 14:41"} {
+		r, ok := tt.Find(s)
+		if !ok {
+			t.Fatalf("%q 要是一整段：%q", s, tt.Texts())
+		}
+		if r.H > one.H+0.5 || r.X+r.W > 150.5 { // 不折成两行，也不挤出右边（要换到下一行）
+			t.Errorf("%q 折成了两行或出界：%v", s, r)
+		}
+	}
+}
+
+// 12-03 用户：游戏没连上时截到整张黑图，「最后一帧」一大块黑。黑屏不贴图，画预设图写原因
+func TestBlackFrameShowsPlaceholder(t *testing.T) {
+	dir := t.TempDir()
+	black := filepath.Join(dir, "black.jpg")
+	img := image.NewRGBA(image.Rect(0, 0, 72, 128))
+	f, err := os.Create(black)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := jpeg.Encode(f, img, nil); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	tt := ui.NewTester(func(c *ui.Context) { frameBox(c, black, 260, "暂无画面", false) }, 400, 600)
+	tt.Frame()
+	if !tt.HasText(blankFrameText) {
+		t.Errorf("黑屏要写原因：%q", tt.Texts())
+	}
+	tt2 := ui.NewTester(func(c *ui.Context) { frameBox(c, "", 260, "暂无画面", false) }, 400, 600)
+	tt2.Frame()
+	if !tt2.HasText("暂无画面") || tt2.HasText(blankFrameText) {
+		t.Errorf("没有画面照旧写「暂无画面」：%q", tt2.Texts())
 	}
 }

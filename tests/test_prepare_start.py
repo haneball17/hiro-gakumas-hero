@@ -6,6 +6,8 @@ from hiro.runtime import prepare_start as ps
 
 import pytest
 
+_REAL_ENSURE_HOME = ps._ensure_home  # calls 夹具会把它换成记录用的替身；要测真函数时放回来
+
 KOTONE = "i_card-fktn-3-000"
 
 
@@ -58,6 +60,7 @@ def calls(monkeypatch):
     monkeypatch.setattr(ps, "_exec", lambda argv: log.append(("exec", argv)) or 0)
     monkeypatch.setattr(ps, "_check_memory_freshness", lambda plan_path, home: None)
     monkeypatch.setattr(ps, "_go_home", lambda: log.append(("home", "")))
+    monkeypatch.setattr(ps, "_ensure_home", lambda: log.append(("ensure_home", "")))
     return log
 
 
@@ -66,7 +69,12 @@ def test_no_sets_surveys_picks_blank_writes_then_starts(home, calls, tmp_path):
     out = tmp_path / "prepare.json"
     rc = ps.main(["--mode", "hajime", "--out", str(out), "--", "python", "-m", "hiro.runtime.hajime", "new"])
     assert rc == 0
-    assert [c[0] for c in calls if c[0] not in ("write_what", "blank_only")] == ["survey", "write", "exec"]
+    assert [c[0] for c in calls if c[0] not in ("write_what", "blank_only")] == [
+        "ensure_home",
+        "survey",
+        "write",
+        "exec",
+    ]
     plan = json.loads((home / "formation-plan.json").read_text(encoding="utf-8"))
     assert plan["support"]["set"] == 3 and plan["memory"]["set"] == 7
     from hiro.cli.store import open_store
@@ -80,7 +88,7 @@ def test_no_sets_surveys_picks_blank_writes_then_starts(home, calls, tmp_path):
 def test_sets_known_not_written_only_writes(home, calls):
     _plan(home, sets=(4, 5))
     assert ps.main(["--mode", "hajime", "--", "x"]) == 0
-    assert [c[0] for c in calls if c[0] not in ("write_what", "blank_only")] == ["write", "exec"]
+    assert [c[0] for c in calls if c[0] not in ("write_what", "blank_only")] == ["ensure_home", "write", "exec"]
     # #134 review：4 / 5 号不是初星助手写过的，写之前要求全空（玩家扫描后自己填了就不覆盖）
     assert ("blank_only", "support,memory") in calls
 
@@ -153,7 +161,7 @@ def test_all_full_overwrites_sets_we_wrote(home, calls, monkeypatch, tmp_path):
     monkeypatch.setattr(ps, "_survey", _all_full)
     out = tmp_path / "prepare.json"
     assert ps.main(["--mode", "hajime", "--out", str(out), "--", "x"]) == 0
-    assert [c[0] for c in calls if c[0] not in ("write_what", "blank_only")] == ["write", "exec"]
+    assert [c[0] for c in calls if c[0] not in ("write_what", "blank_only")] == ["ensure_home", "write", "exec"]
     assert ("blank_only", "") in calls  # 覆盖的是自己写过的号，不加「写之前要全空」的闸
     rec = json.loads(out.read_text(encoding="utf-8"))
     assert rec["picked"] == {"support": 18, "memory": 9} and rec["reused"] == {"support": 18, "memory": 9}
@@ -285,7 +293,7 @@ def test_reserved_no_sets_skips_survey_writes_18(home, calls, tmp_path, monkeypa
     out = tmp_path / "prepare.json"
     rc = ps.main(["--mode", "hajime", "--out", str(out), "--", "python", "-m", "hiro.runtime.hajime", "new"])
     assert rc == 0
-    assert [c[0] for c in calls if c[0] not in ("write_what", "blank_only")] == ["write", "exec"]
+    assert [c[0] for c in calls if c[0] not in ("write_what", "blank_only")] == ["ensure_home", "write", "exec"]
     assert ("blank_only", "") in calls
     rec = json.loads(out.read_text(encoding="utf-8"))
     assert rec["picked"] == {"support": 18, "memory": 18} and rec["wrote"] is True
@@ -304,3 +312,110 @@ def test_reserved_still_guards_slot_outside_18_20(home, calls, monkeypatch):
     _plan(home, sets=(4, 19))
     assert ps.main(["--mode", "hajime", "--", "python", "-m", "hiro.runtime.hajime", "new"]) == 0
     assert ("blank_only", "support") in calls
+
+
+def test_goes_home_once_before_touching_the_formation_menu(home, calls):
+    """N153（12-02 Windows）：重启游戏后停在标题页，写编成直接报「游戏不在首页」。读编成位 / 写编成之前先回首页
+    （nav.goto_home 认得标题页），一次准备里只回一次。"""
+    _plan(home)
+    rc = ps.main(["--mode", "hajime", "--", "echo", "start"])
+    assert rc == 0
+    order = [c[0] for c in calls if c[0] not in ("write_what", "blank_only")]
+    assert order.count("ensure_home") == 1 and order.index("ensure_home") < order.index("survey")
+
+
+def test_ensure_home_failure_only_warns(monkeypatch, caplog):
+    import hiro.devices
+
+    def boom(*a, **k):
+        raise RuntimeError("没有设备")
+
+    monkeypatch.setattr(hiro.devices, "open_device", boom)
+    ps._ensure_home()  # 不抛
+    assert "先回首页没成功" in caplog.text
+
+
+@pytest.mark.parametrize("which", ["data_link", "danger"])
+def test_ensure_home_stop_signal_stops_before_survey_and_write(home, calls, monkeypatch, capsys, which):
+    """标题页点进去弹出データ連携框（DataLinkBlocked）/ 危险弹窗（DangerBlocked）：不是「回不去」，是该停下的信号。
+    不能当普通失败吞掉往下写编成（会点掉「閉じる」，越权）：返回非 0，不进 survey / write / exec。"""
+    import hiro.daily
+    import hiro.devices
+    import hiro.runtime.nav as nav
+    from hiro.loop.date_change import DataLinkBlocked
+    from hiro.runtime.guard import DangerBlocked
+
+    exc = DataLinkBlocked("要データ連携") if which == "data_link" else DangerBlocked("危险弹窗")
+
+    class _Dev:
+        def connect(self):
+            pass
+
+    def goto_home(rt):
+        raise exc
+
+    monkeypatch.setattr(ps, "_ensure_home", _REAL_ENSURE_HOME)
+    monkeypatch.setattr(hiro.devices, "open_device", lambda: _Dev())
+    monkeypatch.setattr(hiro.daily, "make_runtime", lambda dev, popup=None: object())
+    monkeypatch.setattr(nav, "goto_home", goto_home)
+    for plan_sets in ((None, None), (4, 5)):  # 读编成位前、写编成前各一处
+        calls.clear()
+        _plan(home, sets=plan_sets)
+        rc = ps.main(["--mode", "hajime", "--", "echo", "start"])
+        assert rc != 0
+        assert not any(c[0] in ("survey", "write", "exec") for c in calls)
+        assert "停下：" in capsys.readouterr().err
+
+
+def test_goto_home_closes_paid_pack_popup_on_real_frame():
+    """N153 第二种（12-02 Windows）：上一局结算完回首页，首页又弹付费礼包「【72時間限定】プロデュースアイドルピースパック（清夏）
+    有償 2,000」，写编成认不出首页就停。开局前先 nav.goto_home：认不出首页、用 home_button 点底部 ✕；点击拦截器只拦落在
+    「有償 / ジュエル」字上的点，✕ 不在上面。实机帧走真 OCR。"""
+    import os
+    from pathlib import Path
+
+    from hiro.runtime import guard, nav
+    from hiro.runtime.frame import Frame
+
+    import cv2
+    import pytest
+
+    p = (
+        Path(os.environ.get("HIRO_FIXTURES", Path(__file__).parent / "fixtures"))
+        / "pages"
+        / "pack-offer-popup-win-20261202.jpg"
+    )
+    if not p.exists():
+        pytest.skip(f"没有 {p.name}")
+    f = Frame(cv2.imread(str(p)), 0.0)
+    assert not nav.at_home(f)
+    m = nav.home_button(f)
+    assert m is not None
+    x, y = m.rect.center
+    assert abs(x - 360) <= 30 and abs(y - 1187) <= 30  # 底部 ✕，不是「有償 2,000」按钮（y≈1053）
+    word = guard.word_at(f, x, y) or ""
+    assert not any(w in word for w in guard.HARD_WORDS)
+
+
+def test_plan_memory_error_stops_before_writing(home, calls, capsys):
+    """N216（12-04 Mac 账号 3 第 49 张）：方案的回忆段带 error（回忆库存没扫全），原来照样花 6 分钟写支援卡，开局时才报
+    「开局没有定用哪一套编成」（原因说错）。现在写编成之前就停，原因写回忆库存。"""
+    from hiro.brain import formation_plan as fp
+
+    plan = {"version": fp.PLAN_VERSION, "created": "2026-12-04 00:19:19", "idol": {"idol_card_id": KOTONE, "name": "琴音"},
+            "support": {"set": 19}, "memory": {"set": 19, "error": "没有回忆库存（先跑 tools.memory_inventory --live）", "cards": []}}  # fmt: skip
+    fp.save_plan(home, plan, "hajime")
+    assert ps.main(["--mode", "hajime", "--", "x"]) != 0
+    assert not [c for c in calls if c[0] in ("write", "exec", "survey")]
+    err = capsys.readouterr().err
+    assert "回忆" in err and "扫" in err
+
+
+def test_plan_memory_error_ignored_when_memory_not_prepared(home, calls):
+    """只准备支援卡（--what support）时，回忆段的 error 不拦。"""
+    from hiro.brain import formation_plan as fp
+
+    plan = {"version": fp.PLAN_VERSION, "created": "2026-12-04 00:19:19", "idol": {"idol_card_id": KOTONE, "name": "琴音"},
+            "support": {"set": 4}, "memory": {"set": None, "error": "没有回忆库存", "cards": []}}  # fmt: skip
+    fp.save_plan(home, plan, "hajime")
+    assert ps.main(["--mode", "hajime", "--what", "support", "--", "x"]) == 0

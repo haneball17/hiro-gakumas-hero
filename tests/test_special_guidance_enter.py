@@ -153,3 +153,35 @@ def test_real_frame_end_button_on_grid():
     _, boxes = _real("3b-after-end-tap-selected-gamushara.jpg")
     end = find_text(boxes, ("終了",), region=(560, 940, 720, 1120))
     assert sg.on_grid(boxes) and end is not None and end[1] > 1040
+
+
+def test_leave_waits_for_end_button_to_slide_in():
+    """N178（12-03 Windows 第 16 张 N.I.A MASTER）：进特別指導后决策「不定制」马上要退，底部「カスタマイズ可能スキルカード あと2枚」已经在、
+    「カスタマイズ / 終了」两个键还没滑进来；原来只读一次、没找到「終了」就判失败停机。现在等它出来再点。"""
+    from hiro.produce import special_guidance as sg
+
+    t = [0.0]
+    taps = []
+    hint = ("カスタマイズ可能スキルカード あと2枚", 1.0, (170, 1000, 550, 1030))
+    title = ("カスタマイズするスキルカードを1つ選んでください", 1.0, (80, 370, 640, 400))
+    end = ("終了", 1.0, (620, 1070, 690, 1100))
+
+    def ocr(img):
+        if (655, 1085) in taps:
+            return []  # 点中「終了」：离开
+        return [title, hint] if t[0] < 2.0 else [title, hint, end]
+
+    r = sg.leave(shoot=lambda: np.zeros((1280, 720, 3), np.uint8), click=lambda a, b: taps.append((a, b)),
+                 clock=lambda: t[0], sleep=lambda s: t.__setitem__(0, t[0] + s), ocr=ocr, calib=False)  # fmt: skip
+    assert r.ok and taps == [(655, 1085)]
+
+
+def test_leave_gives_up_when_end_never_appears():
+    from hiro.produce import special_guidance as sg
+
+    t = [0.0]
+    taps = []
+    hint = ("カスタマイズ可能スキルカード あと2枚", 1.0, (170, 1000, 550, 1030))
+    r = sg.leave(shoot=lambda: np.zeros((1280, 720, 3), np.uint8), click=lambda a, b: taps.append((a, b)),
+                 clock=lambda: t[0], sleep=lambda s: t.__setitem__(0, t[0] + s), ocr=lambda img: [hint], calib=False)  # fmt: skip
+    assert not r.ok and taps == [] and sg.LEAVE_FIND_S <= t[0] <= sg.LEAVE_FIND_S + 1.0

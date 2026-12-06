@@ -102,3 +102,20 @@ def test_on_write_undo_only_removes_new_records(setup, monkeypatch):
     undos["memory"]()
     assert fp.recorded_slots(cur.parent, "hajime", "memory") == []
     assert fp.recorded_slots(cur.parent, "hajime", "support") == [16]
+
+
+def test_write_formation_does_not_mark_if_plan_changed_mid_run(setup, monkeypatch, capsys):
+    import hiro.produce.formation_menu as fm
+
+    cur, _per, _result = setup
+
+    def run(*a, **k):
+        new_plan = json.loads(cur.read_text(encoding="utf-8"))
+        new_plan["created"] = "2026-11-30 12:00:00"
+        cur.write_text(json.dumps(new_plan), encoding="utf-8")
+        return {"support": ["第 1 格"], "memory": []}
+
+    monkeypatch.setattr(fm, "run", run)
+    assert _run(["--mode", "hajime"], monkeypatch) == 0
+    assert "written" not in json.loads(cur.read_text(encoding="utf-8"))
+    assert "写编成期间方案已更新" in capsys.readouterr().out

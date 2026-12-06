@@ -21,11 +21,14 @@ type Job struct {
 
 // JobEvent 是 `hiro run events` 的一条事件。
 type JobEvent struct {
-	Seq    int      `json:"seq"`
-	T      float64  `json:"t"`
-	Type   string   `json:"type"`
-	Text   string   `json:"text"`
-	Step   *int     `json:"step,omitempty"`
+	Seq  int     `json:"seq"`
+	T    float64 `json:"t"`
+	Type string  `json:"type"`
+	Text string  `json:"text"`
+	Step *int    `json:"step,omitempty"`
+	// Turn / Turns 是培育日程走到第几步、一共几步（CLI 从培育状态和主数据给，#263；旧 CLI 没有，或总数未知时为 nil）。
+	Turn   *int     `json:"turn,omitempty"`
+	Turns  *int     `json:"turns,omitempty"`
 	Page   string   `json:"page,omitempty"`
 	Action string   `json:"action,omitempty"`
 	Source string   `json:"source,omitempty"`
@@ -34,6 +37,9 @@ type JobEvent struct {
 	Reason string   `json:"reason,omitempty"` // failed 事件带的出错原因
 	// Exams 是 report 事件里每场考试的分数。
 	Exams []ExamScore `json:"exams,omitempty"`
+	// UsesHidden / HiddenNote：这一局用过画面上看不到的信息（如 gakumas-engine 的种子还原），成绩要单独统计、旁边标出 HiddenNote。
+	UsesHidden bool   `json:"uses_hidden,omitempty"`
+	HiddenNote string `json:"hidden_note,omitempty"`
 }
 
 // ExamScore 是一场考试的成绩。
@@ -104,6 +110,19 @@ func (v *JobView) Report() []ExamScore {
 		}
 	}
 	return nil
+}
+
+// ReportHiddenNote 是最近一条 report 事件里的「用了隐藏信息」标注（用了种子还原时为「用了种子还原，战绩单独统计」；没用过为空）。
+func (v *JobView) ReportHiddenNote() string {
+	for i := len(v.Events) - 1; i >= 0; i-- {
+		if e := v.Events[i]; e.Type == "report" {
+			if e.HiddenNote == "" && e.UsesHidden {
+				return "用了隐藏信息，战绩单独统计"
+			}
+			return e.HiddenNote
+		}
+	}
+	return ""
 }
 
 var (

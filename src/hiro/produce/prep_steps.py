@@ -15,6 +15,7 @@ logger = logging.getLogger(__name__)
 
 READ_TIMEOUT = 5.0
 RETRIES = 3
+SETTLE_S = 0.6  # 点完翻页箭头等这么久再读编成号
 
 
 def set_number(img) -> int | None:
@@ -49,6 +50,7 @@ def select_set(index: int, *, shoot: Callable, tap: Callable[[int, int], None], 
         for _ in range(abs(index - now)):
             tap(*target)
             sleep(0.1)
+        sleep(SETTLE_S)  # 翻页动画停了再读：动画中途读到的号不准（11-29 审查）
         if current() == index:
             return True
         logger.warning("编成没翻到 %d 号（第 %d 次）", index, attempt + 1)

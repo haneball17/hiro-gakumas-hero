@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/matto49/hiro-gakumas-hero/app/hiroapi"
+	"github.com/matto49/hiro-gakumas-hero/app/kit"
 	"github.com/matto49/hiro-gakumas-hero/app/labels"
 	"github.com/matto49/hiro-gakumas-hero/app/plugin"
 	"github.com/matto49/hiro-gakumas-hero/app/plugins/plugintest"
@@ -60,7 +61,7 @@ func TestPanelHasFrameControlsButNoSteps(t *testing.T) {
 	if tt.HasText("声乐课「レッスン」：声乐离上限还差 210") {
 		t.Error("右侧面板不放步骤")
 	}
-	for _, s := range []string{"初 · 月村手毬", "运行中", "步数"} {
+	for _, s := range []string{"初 · 月村手毬", "运行中", "决策 3 次"} {
 		if !tt.HasText(s) {
 			t.Errorf("面板没有 %q：%q", s, tt.Texts())
 		}
@@ -96,6 +97,27 @@ func TestPanelShowsEndedJobScores(t *testing.T) {
 	for _, s := range []string{"初 · 月村手毬", "4,820", "看复盘"} {
 		if !tt.HasText(s) {
 			t.Errorf("结束后的面板没有 %q：%q", s, tt.Texts())
+		}
+	}
+}
+
+// 12-03：用了种子还原（或别的隐藏信息）的对局，成绩旁明确标出来、战绩单独统计；没用过就没有这行。
+func TestPanelMarksSeedRestoreRun(t *testing.T) {
+	for _, tc := range []struct{ note string }{{"用了种子还原，战绩单独统计"}, {""}} {
+		h, p := liveHost(), New()
+		score := 4820.0
+		v := h.Job("j7")
+		v.State = "done"
+		v.Job.State = "done"
+		v.Events = append(v.Events, plugin.JobEvent{Seq: 9, Type: "report", Exams: []plugin.ExamScore{{Label: "最终试验", Score: &score}},
+			UsesHidden: tc.note != "", HiddenNote: tc.note})
+		h.Live = ""
+		tt := ui.NewTester(plugintest.PanelView(func(c *ui.Context) { p.Panel(c, h, "job:j7") }), 520, 900)
+		if got := tt.HasText("用了种子还原，战绩单独统计"); got != (tc.note != "") {
+			t.Errorf("note=%q：标注显示=%v，面板文字 %q", tc.note, got, tt.Texts())
+		}
+		if !tt.HasText("4,820") {
+			t.Errorf("成绩没了：%q", tt.Texts())
 		}
 	}
 }
@@ -287,7 +309,7 @@ func TestScanJobUsesTaskWording(t *testing.T) {
 		if !tt.HasText("回忆扫描：第 70 页，已读 204 格") || !tt.HasText("进行中") {
 			t.Errorf("应写做到哪了、状态「进行中」：%q", tt.Texts())
 		}
-		for _, bad := range []string{"游玩中", "0 步", "正在连游戏、开局…", "等第一张画面", "步数", "已打"} {
+		for _, bad := range []string{"游玩中", "0 步", "正在连游戏、开局…", "等第一张画面", "步数", "决策", "已打"} {
 			for _, s := range tt.Texts() {
 				if strings.Contains(s, bad) {
 					t.Errorf("扫描任务不该出现 %q：%q", bad, s)
@@ -383,5 +405,109 @@ func TestRunCardShowsPrestartProgress(t *testing.T) {
 	tt := ui.NewTester(func(c *ui.Context) { s.runCard(c, h, "j1") }, 800, 600)
 	if !tt.HasText("编成位：回忆编成 7：4 格有东西") || tt.HasText("正在连接游戏…") {
 		t.Errorf("开局前准备要显示进度：%q", tt.Texts())
+	}
+}
+
+// 用户 12-01 定：「停止」要二次确认。点一下变成「再点一次停止」、不发命令；5 秒内再点才停；过了 5 秒作废，再点只是重新进入待确认。
+func TestStopNeedsSecondClick(t *testing.T) {
+	h, p := liveHost(), New()
+	h.At = time.Date(2026, 12, 1, 10, 0, 0, 0, time.Local)
+	tt := ui.NewTester(func(c *ui.Context) { p.Page(c, h, "") }, 1180, 1000)
+	tt.Frame()
+	stops := func() int {
+		n := 0
+		for _, c := range h.Calls {
+			if strings.HasPrefix(strings.Join(c, " "), "run stop") {
+				n++
+			}
+		}
+		return n
+	}
+	click := func(name string) {
+		t.Helper()
+		if err := plugintest.ClickButton(tt, name); err != nil {
+			t.Fatalf("%v %q", err, tt.Texts())
+		}
+		tt.Frame()
+	}
+	click("停止")
+	if stops() != 0 || !tt.HasText("再点一次停止") {
+		t.Fatalf("第一下不停：%d %q", stops(), tt.Texts())
+	}
+	if !tt.HasText("5 秒内再点一次才会停止") { // N194：待确认时写明剩几秒
+		t.Fatalf("待确认要有倒计时提示：%q", tt.Texts())
+	}
+	h.At = h.At.Add(2500 * time.Millisecond)
+	tt.Frame()
+	if !tt.HasText("3 秒内再点一次才会停止") {
+		t.Fatalf("倒计时要跟着走：%q", tt.Texts())
+	}
+	h.At = h.At.Add(3500 * time.Millisecond) // 过了时间作废（共 6 秒）
+	tt.Frame()
+	if tt.HasText("再点一次停止") || tt.HasText("秒内再点一次才会停止") {
+		t.Fatal("过了 5 秒要复原")
+	}
+	click("停止")
+	if stops() != 0 {
+		t.Fatal("过期后再点只是重新待确认")
+	}
+	h.At = h.At.Add(100 * time.Millisecond) // 双击：第二下太近不算
+	click("再点一次停止")
+	if stops() != 0 || !tt.HasText("再点一次停止") {
+		t.Fatalf("双击不该停：%d", stops())
+	}
+	h.At = h.At.Add(2 * time.Second)
+	click("再点一次停止")
+	if stops() != 1 {
+		t.Errorf("5 秒内第二下才停：%d", stops())
+	}
+}
+
+// #279 复核：点了第一下「停止」又去点暂停，就不再等第二下。
+func TestStopArmClearedByOtherControl(t *testing.T) {
+	h, p := liveHost(), New()
+	h.At = time.Date(2026, 12, 1, 10, 0, 0, 0, time.Local)
+	tt := ui.NewTester(func(c *ui.Context) { p.Page(c, h, "") }, 1180, 1000)
+	tt.Frame()
+	for _, name := range []string{"停止", "暂停"} {
+		if err := plugintest.ClickButton(tt, name); err != nil {
+			t.Fatalf("%v %q", err, tt.Texts())
+		}
+		tt.Frame()
+	}
+	if tt.HasText("再点一次停止") {
+		t.Error("点了暂停，停止要复原")
+	}
+}
+
+// #279 复核：置顶卡（只有图标）也要点两下；待确认时字短，不把任务名挤没。
+func TestPinnedStopNeedsSecondClick(t *testing.T) {
+	h, p := liveHost(), New()
+	h.At = time.Date(2026, 12, 1, 10, 0, 0, 0, time.Local)
+	tt := ui.NewTester(func(c *ui.Context) { p.Cards["run-pinned"](c, h, plugin.Card{"type": "run-pinned", "jobId": "j7"}) }, 420, 400)
+	tt.Frame()
+	stops := func() (n int) {
+		for _, c := range h.Calls {
+			if strings.HasPrefix(strings.Join(c, " "), "run stop") {
+				n++
+			}
+		}
+		return
+	}
+	// 卡片整张是按钮，里面的图标按钮不进读屏树：按位置点最右边的「停止」（28×28，离右边一个内边距）
+	card, _ := tt.AccessByRole(ui.RoleButton, "初 · 月村手毬")
+	tt.ClickAt(card.Bounds.X+card.Bounds.W-float32(kit.S4)-14, card.Bounds.Y+card.Bounds.H/2)
+	tt.Frame()
+	if stops() != 0 || !tt.HasText("确认停止") || h.Panel[0] != "" {
+		t.Fatalf("第一下不停、不开面板、写「确认停止」：%d %v %q", stops(), h.Panel, tt.Texts())
+	}
+	if r, ok := tt.Find("初 · 月村手毬"); !ok || r.W < 40 {
+		t.Errorf("任务名被挤没了：%+v %v", r, ok)
+	}
+	h.At = h.At.Add(time.Second)
+	r, _ := tt.Find("确认停止")
+	tt.ClickAt(r.X+r.W/2, r.Y+r.H/2)
+	if stops() != 1 {
+		t.Errorf("第二下才停：%d", stops())
 	}
 }

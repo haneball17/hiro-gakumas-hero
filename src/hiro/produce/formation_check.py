@@ -11,9 +11,12 @@ from __future__ import annotations
 
 import re
 
+from hiro.loop.errors import ResumeBlocked
 
-class FormationMismatch(RuntimeError):
-    """开局编成和方案对不上：停在培育准备页，不开局。"""
+
+class FormationMismatch(ResumeBlocked):
+    """开局编成和方案对不上：停在培育准备页，不开局。是 ResumeBlocked：主循环干净地停（退出码 3），不带 traceback 崩掉
+    （11-29 审查：原来是 RuntimeError，play.run 只接 ResumeBlocked / DeviceError）。"""
 
 
 def check_support_step2(read: dict | None, plan: dict) -> tuple[list[str], list[str]]:

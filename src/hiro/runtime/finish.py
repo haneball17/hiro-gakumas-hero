@@ -18,6 +18,8 @@ from hiro.vision.ui_templates import box
 logger = logging.getLogger(__name__)
 
 RESUME_TIMEOUT = 40.0
+LESSON_PARAM_UP = "上昇した"  # 课程结束属性上涨条「Vo.が0上昇した!」
+LESSON_PARAM_UP_TAP = (360, 640)  # 画面中间空白（12-01 Windows 实机：点这里翻到「PERFECT / 獲得Pポイント」）
 UNKNOWN_HOME_S = 8.0  # 续跑时画面一直认不出这么久：按回首页的按钮点一下（主页通知框之类，中断层没接的）
 FINISH_TIMEOUT = 180.0
 BLANK_TAP = (12, 12)  # 没有按钮的过场：点左上角空白（同 KAA skip() / hiro.loop.advance.ADVANCE_TAP）
@@ -81,6 +83,10 @@ def resume_produce(rt, timeout: float = RESUME_TIMEOUT) -> str:
             rt.device.tap(*btn.rect.center)
             state["tapped_resume"] = True
             return None
+        if rr.resume_title(f.texts):
+            # N117（11-30 Windows）：框正在往上滑，「再開する」还在屏幕外。判页会先认成 DIALOG（area produce），
+            # 不能当成「已在培育内」去开主循环（那边没有这个框的处理器、LLM 见リタイア不点，180 秒停机）：等按钮滑进来
+            return None
         home = nav.at_home(f)
         if state["tapped_resume"] and not home:
             return "resumed"
@@ -92,6 +98,12 @@ def resume_produce(rt, timeout: float = RESUME_TIMEOUT) -> str:
                 if comm_error.handle(f.boxes, rt.device.tap, sleep=rt.sleep) is not None:
                     state["unknown_since"] = None
                     return None
+            if any(LESSON_PARAM_UP in t for t in texts):
+                # N137（12-01 Windows 秦谷美鈴）：续跑起点停在课程结束的「Vo.が0上昇した!」（属性上涨条），判页认不出（unknown），
+                # 40 秒「续跑进培育」超时。点一下空白翻过去，下一页（PERFECT / 獲得Pポイント）判得出是培育内
+                rt.device.tap(*LESSON_PARAM_UP_TAP)
+                state["unknown_since"] = None
+                return None
             q = quick_page(f.img)
             if (
                 q
@@ -100,6 +112,13 @@ def resume_produce(rt, timeout: float = RESUME_TIMEOUT) -> str:
                 and q.get("tap")
             ):
                 rt.device.tap(*q["tap"])  # 活动登录奖励（培育外）：翻掉再说
+                return None
+            if (pos := nav._login_bonus_step(f)) is not None:
+                # N151（12-02 Mac）：日切换后续跑停在每日登录奖励页，判页认成 DIALOG（area produce）当「已在培育内」开主循环，
+                # 主循环没有首页处理器，LLM 把首页「課題」TAP 横幅当プロデュース中点进初星課題。先翻掉再判
+                logger.info("续跑：每日登录奖励，点空白翻掉")
+                rt.device.tap(*pos)
+                state["unknown_since"] = None
                 return None
             hit = classify_scene(f.img)
             if hit.area == "produce" or hit.name in ("commu", "LIVE"):
@@ -160,42 +179,22 @@ def _farm_result(rt) -> None:
 def finish_produce_end(rt, *, go_home: bool = False, timeout: float = FINISH_TIMEOUT) -> bool:
     """培育结束后的结算画面（プロデュース完了、获得道具、升级、活动积分、回忆照片…）点回首页。返回 True：回到首页，或停在了
     开始确认页（go_home=False 时到此为止，是否开下一局由上层决定）。超时抛 ResumeBlocked。"""
-    t = {"home_icon": (85, 1185)}
+    t = {"home_icon": (85, 1185), "settled": False}
     photo_state = {"confirmed": False, "noted_confirm": False}
-    memory_gen = {"clicked": False, "saved_result": False}
-
-    def _note_photo_saved() -> None:
-        if photo_state["confirmed"] and (s := getattr(rt, "session", None)) is not None:
-            s.note("结算：回忆照片已确认保存并离开结算页")
-        if memory_gen["clicked"] and (s := getattr(rt, "session", None)) is not None:
-            s.note("结算：回忆生成流程已完成并离开结算页")
-
-    def _record_memory_result(f, texts: list[str]) -> None:
-        if not memory_gen["clicked"] or memory_gen["saved_result"]:
-            return
-        if not texts or all("NOWLOADING" in t.upper() for t in texts):
-            return
-        if nav.find(f, "InProduce.End.ButtonGenerate") is not None:
-            return
-        summary = " / ".join(texts[:12])
-        logger.info("结算：观测到回忆生成结果页：%s", summary)
-        s = getattr(rt, "session", None)
-        if s is not None:
-            s.note(f"结算：观测到回忆生成结果页：{summary}")
-            trace_dir = getattr(getattr(s, "trace", None), "dir", None)
-            img = getattr(f, "img", None)
-            if trace_dir is not None and img is not None:
-                try:
-                    import cv2
-
-                    out_path = trace_dir / "frames" / "memory_generated_result.jpg"
-                    out_path.parent.mkdir(parents=True, exist_ok=True)
-                    ok_enc, buf = cv2.imencode(".jpg", img)
-                    if ok_enc:
-                        out_path.write_bytes(buf.tobytes())
-                except Exception as exc:  # noqa: BLE001
-                    logger.warning("结算：保存回忆生成结果页帧失败：%s", exc)
-        memory_gen["saved_result"] = True
+    memory_gen = {"clicked": False, "result_observed": False, "result_saved": False, "result_path": None}
+    memory_result_features = (
+        "再生成",
+        "アビリティ",
+        "メモリー",
+        "開始時に獲得",
+        "後に獲得",
+        "パラメータボーナス",
+        "初期ボーカル",
+        "初期ダンス",
+        "初期ビジュアル",
+        "初期体力",
+        "初期Pポイント",
+    )
 
     def first(f, words, *, exact=True, min_y=0):
         for b in f.texts:
@@ -205,8 +204,92 @@ def finish_produce_end(rt, *, go_home: bool = False, timeout: float = FINISH_TIM
                 return b
         return None
 
+    def _note_photo_saved() -> None:
+        s = getattr(rt, "session", None)
+        if photo_state["confirmed"] and s is not None:
+            s.note("结算：回忆照片已确认保存并离开结算页")
+        if not memory_gen["clicked"]:
+            return
+        if memory_gen["result_saved"] and memory_gen["result_path"]:
+            if s is not None:
+                s.note(f"结算：回忆生成结果已确认并存帧（{memory_gen['result_path']}），已离开结算页")
+        elif memory_gen["result_observed"]:
+            if s is not None:
+                s.note("结算：回忆生成结果页已观测但截图未落盘（证据未完整验证），已离开结算页")
+        else:
+            logger.warning("结算：已点击回忆「生成」但未观测到可信结果页（证据未验证），已离开结算页")
+            if s is not None:
+                s.note("结算：已点击回忆「生成」但未观测到可信结果页（证据未验证），已离开结算页")
+
+    def _is_credible_memory_result(f, texts: list[str]) -> bool:
+        from hiro.brain import farm
+
+        if nav.at_home(f):
+            return False
+        if not texts or all("NOWLOADING" in t.upper() for t in texts):
+            return False
+        if nav.find(f, "InProduce.End.ButtonGenerate") is not None:
+            return False
+        if photo_pick.is_photo_page(texts) or photo_pick.is_photo_confirm(texts):
+            return False
+        if rr.is_home_move_confirm(texts) or any("開始確認" in s or "本戦へ" in s for s in texts):
+            return False
+        if any("キャンセル" in s for s in texts):
+            return False
+        if farm.memory_result(f.texts) is not None:
+            return True
+        if any("獲得可能スキルカード" in s for s in texts) and any(
+            feat in s for s in texts for feat in memory_result_features
+        ):
+            return first(f, ("次へ", "完了する", "閉じる"), min_y=700) is not None
+        return False
+
+    def _record_memory_result(f, texts: list[str]) -> None:
+        if not memory_gen["clicked"] or memory_gen["result_observed"]:
+            return
+        if not _is_credible_memory_result(f, texts):
+            return
+        memory_gen["result_observed"] = True
+        summary = " / ".join(texts[:12])
+        logger.info("结算：观测到可信回忆生成结果页：%s", summary)
+        s = getattr(rt, "session", None)
+        saved_path: str | None = None
+        trace_dir = getattr(getattr(s, "trace", None), "dir", None) if s is not None else None
+        img = getattr(f, "img", None)
+        if trace_dir is not None and img is not None:
+            try:
+                from pathlib import Path
+
+                import cv2
+
+                out_path = Path(trace_dir) / "frames" / "memory_generated_result.jpg"
+                out_path.parent.mkdir(parents=True, exist_ok=True)
+                ok_enc, buf = cv2.imencode(".jpg", img)
+                if not ok_enc:
+                    raise RuntimeError("cv2.imencode returned False")
+                out_path.write_bytes(buf.tobytes())
+                if out_path.is_file() and out_path.stat().st_size > 0:
+                    saved_path = str(out_path)
+                    memory_gen["result_saved"] = True
+                    memory_gen["result_path"] = saved_path
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("结算：保存回忆生成结果页帧失败：%s", exc)
+        if saved_path is not None:
+            logger.info("结算：回忆生成结果页已存帧：%s", saved_path)
+            if s is not None:
+                s.note(f"结算：观测到可信回忆生成结果页（已存帧：{saved_path}）：{summary}")
+        else:
+            logger.warning("结算：已观测到可信回忆生成结果页，但截图未落盘（证据未完整验证）")
+            if s is not None:
+                s.note(f"结算：观测到可信回忆生成结果页，但截图未落盘（证据未完整验证）：{summary}")
+
     def step(f):
         if nav.at_home(f):
+            if not t["settled"]:
+                # 一路没点过结算画面（开局前「先确保在首页」：一上来就在首页，或从编成菜单点 ⌂ 回来）。N139：原来照样写
+                # 「结算画面已点完」，开局路上每局冒一句；刷回忆时还会把上一局的回忆当成这局结果再记一遍
+                logger.info("回到首页（没有结算画面要点）")
+                return True
             logger.info("结算画面已点完，回到首页")
             _note_photo_saved()
             _farm_result(rt)
@@ -236,10 +319,16 @@ def finish_produce_end(rt, *, go_home: bool = False, timeout: float = FINISH_TIM
             if xy == farm.WAIT:  # 在等再生成的确认框：这一帧什么都不点（也不走下面的通用按钮）
                 rt.sleep(0.5)
                 return None
+            t["settled"] = True
             rt.device.tap(*xy)  # 刷回忆：回忆不是目标就再生成一次（确认框有钻石 / 不是免费一律取消）
             rt.sleep(1.0)
             return None
+        if photo_pick.is_saving(texts):
+            rt.sleep(0.5)  # N163：照片在保存（转圈），等转完；通信エラー 盖上来由中断层点リトライ
+            return None
         if photo_pick.is_photo_confirm(texts):
+            # 先判确认框：它弹出来后上面还露着选照片页的标题，先判选照片页会一直点 (360,1157)（键间空隙，N118 11-30 Windows）
+            t["settled"] = True
             logger.info("结算：回忆照片保存确认框，点「決定」")
             photo_state["confirmed"] = True
             if not photo_state["noted_confirm"] and (s := getattr(rt, "session", None)) is not None:
@@ -254,11 +343,13 @@ def finish_produce_end(rt, *, go_home: bool = False, timeout: float = FINISH_TIM
                 rt.device.tap(500, 1157)
             return None
         if photo_pick.should_wait(texts):
+            t["settled"] = True  # 人在游戏里点过结算画面（选照片），回首页要记刷回忆结果
             photo_pick.wait(
                 texts=lambda: _texts(rt.screen.shot())
             )  # HIRO_PHOTO_PICK=stop：停下等人自己选照片（用户 11-21）
             return None
         if photo_pick.is_photo_page(texts):
+            t["settled"] = True
             logger.info("结算：选回忆照片页，用选中的那张点「次へ」")  # N50：这两个分支原来不写日志，卡住时看不出点没点
             nxt = first(f, ("次へ",), min_y=700) or first(f, ("次へ",), exact=False, min_y=700)
             rt.device.tap(*(nxt.rect.center if nxt is not None else (360, 1157)))  # 选回忆照片：默认第一张
@@ -272,6 +363,7 @@ def finish_produce_end(rt, *, go_home: bool = False, timeout: float = FINISH_TIM
             if (b := nav.tower_back(f)) is not None:
                 rt.device.tap(*b.rect.center)  # 偶像之路结果页 / 不合格名次页：回层选择页，下一拍点那里的首页
                 return None
+        t["settled"] = True  # 往下都是结算画面的点法（结算按钮、奖励、空白）；上面 go_home 那几支只是导航
         for name in ("InProduce.End.ButtonGenerate", "Produce.SaveMemoPic.ButtonConfirm", "Common.ButtonIconClose",
                      "InProduce.ButtonNextNoIcon", "Common.ButtonNext"):  # fmt: skip
             if (m := nav.find(f, name)) is not None:

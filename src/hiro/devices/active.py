@@ -107,6 +107,11 @@ def fallback_click():
     return None if fn is None else (lambda x, y: fn(int(x), int(y)))
 
 
+def clock() -> float:
+    """新主循环的活动时钟（录屏暂停期间不走，同 sleep 用的那个）；没接上 Runtime 时是 time.monotonic。"""
+    return time.monotonic() if _RT is None else _RT.clock()
+
+
 def sleep(seconds: float) -> None:
     """睡 seconds 秒；新主循环下每 0.2 秒过一次检查点（暂停 / 日切换），暂停期间不计时。没接上 Runtime 时就是 time.sleep。"""
     if _RT is None:

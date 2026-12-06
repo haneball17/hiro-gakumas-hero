@@ -119,3 +119,50 @@ def test_confirm_cancel_waits_for_dialog_to_close(monkeypatch):
     strat, clicks, stops = _confirm_strategy(monkeypatch, on_top)
     strat.on_pdrink_max_confirm(None)
     assert clicks == [(218, 1160)] and stops == [] and polls["n"] == 4  # 等到关掉才返回
+
+
+def test_reentry_after_skip_page_already_closed_without_confirm(monkeypatch):
+    """12-02 千奈 H.I.F 18:42：饮料满、决策不收新饮料，点「残す」生效了（持有全勾、新饮料没勾：不弹「報酬スキップ」确认，
+    直接关）。框滑出去那一帧又被判成 PDRINK_MAX，处理器重入等确认框没等到，重新决策、找「離れる」3 次（页面早没了）→ 停机。
+    重入时确认框没出来、溢出页也已经不在了：当作已经跳过，不重新决策、不停机。"""
+    strat, seen, confirms = _strategy(monkeypatch, ["PDRINK_MAX"])
+    stops = []
+    strat._stop = lambda page, why, **k: stops.append(why)
+    monkeypatch.setattr("hiro.produce.drink_swap.skip_incoming", lambda **k: False)
+    monkeypatch.setattr("hiro.produce.drink_swap.overflow_page", lambda img: (False, None), raising=False)
+    strat._skip_incoming_drink = True
+    strat.on_pdrink_max(None)
+    assert seen == [] and stops == [] and confirms == [] and not strat._skip_incoming_drink
+
+
+def test_reentry_after_skip_page_still_open_redecides(monkeypatch):
+    """确认框没出来、溢出页还在（「残す」多半没点到）：照旧按画面重新决策。"""
+    strat, seen, confirms = _strategy(monkeypatch, ["PDRINK_MAX"])
+    monkeypatch.setattr("hiro.produce.drink_swap.overflow_page", lambda img: (True, None), raising=False)
+    strat._skip_incoming_drink = True
+    strat.on_pdrink_max(None)
+    assert seen == ["PDRINK_MAX"] and confirms == []
+
+
+def test_skip_loop_page_gone_after_recent_tap_is_not_a_stop(monkeypatch):
+    """刚点过「残す」重入、等确认框时溢出页还在（框还在滑），重新决策后要点时页面已经没了：当作已跳过，不停机。"""
+    strat, seen, _ = _strategy(monkeypatch, ["PDRINK_MAX"])
+    stops = []
+    strat._stop = lambda page, why, **k: stops.append(why)
+    pages = iter([True])
+    monkeypatch.setattr("hiro.produce.drink_swap.overflow_page", lambda img: (next(pages, False), None), raising=False)
+    monkeypatch.setattr("hiro.produce.drink_swap.skip_incoming", lambda **k: False)
+    strat._skip_incoming_drink = True
+    strat.on_pdrink_max(None)
+    assert seen == ["PDRINK_MAX"] and stops == []
+
+
+def test_skip_loop_page_unrecognised_without_recent_tap_still_stops(monkeypatch):
+    """没点过「残す」就三次都认不出溢出页（Mac h9 11-15 标题模板 0.33）：照旧停机说清楚，不当成已跳过反复重入。"""
+    strat, seen, _ = _strategy(monkeypatch, ["PDRINK_MAX"])
+    stops = []
+    strat._stop = lambda page, why, **k: stops.append(why)
+    monkeypatch.setattr("hiro.produce.drink_swap.overflow_page", lambda img: (False, None), raising=False)
+    monkeypatch.setattr("hiro.produce.drink_swap.skip_incoming", lambda **k: False)
+    strat.on_pdrink_max(None)
+    assert seen == ["PDRINK_MAX"] and len(stops) == 1 and "離れる" in stops[0]

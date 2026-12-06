@@ -4,7 +4,9 @@
 1. 读库存：支援卡 reports/live/support-inventory.json（tools.support_inventory），回忆 reports/live/memory-inventory.json
    （tools.memory_inventory）。
 2. 按偶像卡定方案（プラン）、流派（memory_priority.profile_for_idol）和默认主属性，
-   支援卡走 support_select.choose_main（三属性各组一次，ep02 逆练门槛），回忆走 formation.select_memories（流派表 + A/B 栏）。
+   支援卡有排行榜统计时按推荐率排再保证 SP 卡（support_rank.choose_by_rate），没有时走 support_select.choose_main
+   （三属性各组一次，ep02 逆练门槛）；回忆有排行榜统计时按使用率排（formation.select_memories 的 rate，用户 12-01），
+   没有时按流派表 + A/B 栏。HIRO_PLAN_METHOD=value 两样都退回估值选法。
 3. 写方案：选了哪几张、理由、次优方案差多少，以及要存进的编成号（--support-set / --memory-set，用户在游戏里把方案存进这两个编成位）。
 4. 开局：hiro.formation_env 读到方案就用它的编成号和回忆卡；kaa_patches 在第 2 步核对支援卡、第 3 步核对回忆编成号，对不上就停（不开局）。
 
@@ -76,9 +78,32 @@ def idol_info(idol: str, main_attr: str | None = None, mode: str | None = None) 
             "profile": profile, "profile_caveat": caveat, "default_main": default, "attr_order": order, "growth": growth, "main_why": main_why}  # fmt: skip
 
 
+def _fam_diff(mode: str | None) -> tuple[str | None, str | None]:
+    from hiro.state.modes import MODES
+
+    m = MODES.get(mode or "")
+    return (m.family, m.difficulty) if m is not None else (None, None)
+
+
+def _plan_lookup(mode: str | None, idol_card: str, decision: str):
+    """出方案用的攻略查询：同 idol_know.lookup，但 H.I.F 不看 HIRO_HIF_GUIDES（那个开关管培育里按攻略做决定；
+    编成类条目是排行榜数据，出方案时直接用，同 guides.ranking_stats）。HIRO_PLAN_GUIDES=0 不读攻略包。"""
+    from hiro.brain import guides
+
+    fam, diff = _fam_diff(mode)
+    if fam is None or os.environ.get("HIRO_PLAN_GUIDES", "1") == "0":
+        return []
+    try:
+        return guides.lookup(mode=fam, difficulty=diff, idol_card=idol_card, decision=decision)
+    except Exception:  # noqa: BLE001  攻略包坏了不影响出方案
+        return []
+
+
 def guide_shares(mode: str | None, idol_card: str, decision: str) -> dict[str, float]:
     """攻略推荐 → {卡 id: 排行榜占比}（formation.support / formation.memory）。这张卡没有条目时用同流派的合并条目
-    （guides.style_average）；写死权重的条目（written）按 weight / 100 折成占比。没给模式、HIRO_PLAN_GUIDES=0 返回 {}。"""
+    （guides.style_average）；写死权重的条目（written）按 weight / 100 折成占比。没给模式、HIRO_PLAN_GUIDES=0 返回 {}。
+    只给估值选法（没有排行榜统计或 HIRO_PLAN_METHOD=value）加分用，照旧经 idol_know.lookup（H.I.F 受 HIRO_HIF_GUIDES 管），
+    保持 value 选法的结果不变；按使用率排见 guides.ranking_stats。"""
     import os
 
     if not mode or os.environ.get("HIRO_PLAN_GUIDES", "1") == "0":
@@ -90,7 +115,8 @@ def guide_shares(mode: str | None, idol_card: str, decision: str) -> dict[str, f
     for it in guides.merge(lookup(mode, idol_card, decision)):
         if it.side != "prefer":
             continue
-        share = (it.fields.get("stat") or {}).get("share")
+        st = it.fields.get("stat")
+        share = st.get("share") if isinstance(st, dict) else None  # 条目坏了（stat 不是 dict）：当没有
         if share is None and it.fields.get("weight") is not None:
             share = float(it.fields["weight"]) / 100
         if share:
@@ -208,7 +234,7 @@ def build(idol: str, *, support_inventory: dict | None, memory_inventory: dict |
                     "支援卡技能数据缺失（只算到支援事件收益）：支援卡方案只按事件、属性、等级排，不可靠，建议手动挑"
                 )
     else:
-        sup["error"] = "没有支援卡库存（先跑 tools.support_inventory --list）"
+        sup["error"] = "没有支援卡库存：先到「资料库 → 扫描」点「扫描支援卡」（或一键全收集）"
     out["support"] = sup
     out["main_attr"] = sup.get("main_attr") or info["default_main"]
 
@@ -217,17 +243,30 @@ def build(idol: str, *, support_inventory: dict | None, memory_inventory: dict |
     gains, finals = param_bases(order)
     mem: dict = {"set": memory_set}
     if memory_inventory:
-        mem_guide = guide_shares(mode, info["idol_card_id"], "formation.memory")
-        r = select_memories(
-            memory_inventory, gains=gains, finals=finals, plan=info["plan"], profile=info["profile"], guide=mem_guide
-        )
+        # 回忆也按排行榜使用率排（用户 12-01，同支援卡；千奈按借来的强气表选成 4 张メンタル、选拔①没有打分卡），
+        # 没有统计或 HIRO_PLAN_METHOD=value 时照旧按流派表 + 估值（攻略占比加分）
+        from hiro.brain import guides
+
+        fam, diff = _fam_diff(mode)
+        rate, rate_src = guides.ranking_stats(fam, diff, info["idol_card_id"], "formation.memory") if fam else ({}, "")
+        by_rate = bool(rate) and os.environ.get("HIRO_PLAN_METHOD", "rate") != "value"
+        mem_guide = {} if by_rate else guide_shares(mode, info["idol_card_id"], "formation.memory")
+        r = select_memories(memory_inventory, gains=gains, finals=finals, plan=info["plan"], profile=info["profile"],
+                            guide=mem_guide, rate=rate if by_rate else None)  # fmt: skip
         mem.update(chosen=r.get("chosen") or [], total=r.get("total"), runner_up=r.get("runner_up"), notes=r.get("notes") or [],
-                   farm=r.get("farm") or [], skipped=r.get("skipped") or [], not_chosen=r.get("not_chosen") or [])  # fmt: skip
+                   farm=r.get("farm") or [], skipped=r.get("skipped") or [], not_chosen=r.get("not_chosen") or [],
+                   missing=r.get("missing") or [], unsure=r.get("unsure") or 0,
+                   scan_incomplete=bool(r.get("scan_incomplete")))  # fmt: skip
+        if by_rate:
+            mem.update(method="rate", share_source=rate_src)
+            out["notes"].append(
+                f"回忆按{rate_src}的使用率排（前排多半带强化过的、你这份没强化时打折），排行里没有的卡按流派表补位"
+            )
         mem["cards"] = [c["card_id"] for c in mem["chosen"]]
         if not mem["chosen"]:
             mem["error"] = "回忆库存里没有能用的回忆"
     else:
-        mem["error"] = "没有回忆库存（先跑 tools.memory_inventory --live）"
+        mem["error"] = "没有回忆库存：先到「资料库 → 扫描」点「扫描回忆」（或一键全收集）"
         mem["cards"] = []
     out["memory"] = mem
     if mode:
@@ -236,37 +275,86 @@ def build(idol: str, *, support_inventory: dict | None, memory_inventory: dict |
     return out
 
 
+def _share(v) -> float:
+    """攻略包里的 share 可能是数字字符串（guides._ranking_stats 照收）：转成数，转不了按 0。"""
+    try:
+        return float(v or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _card_name(cid: str, decision: str) -> str:
+    """提醒里写卡名，不把 p_card-… / s_card-… 露给玩家；主数据里查不到时退回 id。"""
+    from hiro.state.context import catalog
+
+    try:
+        if decision == "formation.support":
+            return catalog().one("SupportCard", cid)["name"]
+        return catalog().card(cid, 0)["name"]
+    except Exception:  # noqa: BLE001
+        return cid
+
+
 def guide_check(mode: str, idol_card: str, sup: dict, mem: dict, support_inventory, memory_inventory) -> dict:
     """偶像卡攻略的 formation.support / formation.memory 推荐 和 这份方案对照（设计文档 4.9-3：具体选哪张由数字小广按库存和估值算，
     攻略只给推荐、卡池要求和依据）。列出：推荐里库存有、方案也选了的；推荐里库存有、方案没选的（写进 notes 提醒人看）；推荐里库存没有的。"""
     from hiro.brain import guides
     from hiro.brain import support_select as ss
-    from hiro.brain.idol_know import lookup
+    from hiro.brain.formation import owned_memory_cards
 
     chosen_sup = {o.get("support_card_id") for o in (sup.get("own") or []) if isinstance(o, dict)} - {None}
     owned_sup = {
         c.get("support_card_id") for c in ss.normalize_inventory(support_inventory or {}).get("cards") or []
     } - {None}
     chosen_mem = set(mem.get("cards") or [])
+    owned_mem = owned_memory_cards(memory_inventory) if memory_inventory else None  # 没给库存：不知道有没有（None）
     out = {"notes": []}
     for decision, chosen, owned in (
         ("formation.support", chosen_sup, owned_sup),
-        ("formation.memory", chosen_mem, None),
+        ("formation.memory", chosen_mem, owned_mem),
     ):
         rows = []
-        for it in guides.merge(lookup(mode, idol_card, decision)):
+        for it in guides.merge(_plan_lookup(mode, idol_card, decision)):
             if it.side != "prefer":
                 continue
             have = None if owned is None else it.id in owned
+            st = it.fields.get("stat")
+            share = st.get("share") if isinstance(st, dict) else None  # 条目坏了（stat 不是 dict）：当不知道使用率
             rows.append({"id": it.id, "chosen": it.id in chosen, "owned": have, "role": it.fields.get("role"), "entry": it.entry.id,
-                         "share": (it.fields.get("stat") or {}).get("share")})  # fmt: skip
+                         "share": share})  # fmt: skip
         out[decision] = rows
-        miss = [r["id"] for r in rows if r["owned"] and not r["chosen"]][:5]
+        miss = [r for r in rows if r["owned"] and not r["chosen"]]
+        if decision == "formation.memory" and mem.get("method") == "rate":
+            # 按使用率排时有、没选的多半只是使用率比方案里的都低（意料之中，不提醒）；
+            # 使用率更高却没选的（这份没强化 / 中间试验后才入手）才提醒（「缺的回忆」里写了差在哪）
+            low = min((_share(c.get("share")) for c in mem.get("chosen") or []), default=0.0)
+            miss = [r for r in miss if r["share"] is None or _share(r["share"]) > low]  # 不知道使用率的照旧提醒
+        miss = [_card_name(r["id"], decision) for r in miss][:5]
         if miss:
-            out["notes"].append(
-                f"{ {'formation.support': '支援卡', 'formation.memory': '回忆'}[decision] }：攻略推荐、库存里有但方案没选的：{'、'.join(miss)}（按估值没选，人看一下）"
+            what = {"formation.support": "支援卡", "formation.memory": "回忆"}[decision]
+            rate = (sup if decision == "formation.support" else mem).get("method") == "rate"
+            how = (
+                {"formation.support": "按推荐率 / SP 数量没选", "formation.memory": "按使用率没选"}[decision]
+                if rate
+                else "按估值没选"
             )
+            out["notes"].append(f"{what}：攻略推荐、库存里有但方案没选的：{'、'.join(miss)}（{how}，人看一下）")
     return out
+
+
+def _missing_dest(m: dict) -> str:
+    """缺的回忆拿到后放哪（formation.missing_memories 的 in_plan / fills_empty / instead / alone_instead）。"""
+    if m.get("in_plan"):
+        return "（这张卡已在方案里，换成更好的一份）"
+    if m.get("fills_empty"):
+        return "；拿到就放进空位"
+    if m.get("instead"):
+        return f"；现在顶替它的：{m['instead']}"
+    if m.get("alone_fills_empty"):
+        return "；只拿到它时放进空位（上面几张也拿到的话排不进）"
+    if m.get("alone_instead"):
+        return f"；只拿到它时顶替：{m['alone_instead']}（上面几张也拿到的话排不进）"
+    return "；比方案里的卡使用率都低，拿到也排不进"
 
 
 def format_report(plan: dict) -> str:
@@ -332,7 +420,10 @@ def format_report(plan: dict) -> str:
     if mem.get("error"):
         lines.append(f"没有方案：{mem['error']}")
     else:
-        target = prof["ab_target"]
+        mem_rate = mem.get("method") == "rate"
+        target = None if mem_rate else prof["ab_target"]
+        if mem_rate:
+            lines.append(f"按{mem.get('share_source') or '排行榜'}的使用率排\n")
         if target:
             lines.append(
                 f"社区配比：A 栏（一次性压缩 / 过牌）{target[0]} 张、B 栏（循环核心，要强化 / 定制）{target[1]} 张\n"
@@ -343,9 +434,12 @@ def format_report(plan: dict) -> str:
             lines.append(
                 f"{i}. **{c['name']}{'+' * (c['upgrade'] or 0)}**（回忆 {c['id']}，{col}{c.get('role') or '表外卡'}；{when}入手）"
             )
-            lines.append(
-                f"   - 社区 {'、'.join(c['sources']) or '—'}；优先度 {c['weight']}，回忆质量 {c['quality']}；{'；'.join(c['why']) or '无定制 / 能力信息'}"
-            )
+            if mem_rate:
+                lines.append(f"   - 回忆质量 {c['quality']}；{'；'.join(c['why']) or '无定制 / 能力信息'}")
+            else:
+                lines.append(
+                    f"   - 社区 {'、'.join(c['sources']) or '—'}；优先度 {c['weight']}，回忆质量 {c['quality']}；{'；'.join(c['why']) or '无定制 / 能力信息'}"
+                )
         if mem.get("runner_up"):
             ru = mem["runner_up"]
             lines.append(f"\n次优：{ru['swap']}，总分低 {ru['gap']}")
@@ -357,6 +451,20 @@ def format_report(plan: dict) -> str:
                 "值得刷的回忆：",
                 *[f"- {f['name']}（现有 {f['owned']} 份）：{'；'.join(f['want'])}" for f in mem["farm"][:6]],
             ]
+    if mem.get("missing"):  # 一张能用的回忆都没有（上面写「没有方案」）时也列：这时最需要知道缺什么、要不要重扫
+        lines += ["", "### 缺的回忆（使用率高，你没有或你的那份不够好）", ""]
+        if any(m.get("have") is None for m in mem["missing"]):  # 有「库存没有」的卡时，库存读得不全要提醒
+            doubt = (["回忆库存扫描没读完 / 有漏行（重扫回忆库存）"] if mem.get("scan_incomplete") else []) + (
+                [
+                    f"有 {mem['unsure']} 条扫描可疑 / 卡名读不出的记录（可疑的重扫可能读对；卡名读不出的要人在游戏里看一眼）"
+                ]
+                if mem.get("unsure")
+                else []
+            )
+            if doubt:
+                lines.append(f"下面「库存没有」的卡可能其实有：{'；'.join(doubt)}。\n")
+        for m in mem["missing"]:
+            lines.append(f"- {m['name']}：使用率 {m['share']:.0%}，{'；'.join(m['why'])}{_missing_dest(m)}")
     if plan.get("notes"):
         lines += ["", "## 说明", "", *[f"- {n}" for n in plan["notes"]]]
     lines += ["", "## 开局前", "",
@@ -411,6 +519,13 @@ def plan_family(plan: dict) -> str | None:
 
 def plan_key_path(root: Path, idol: str, fam: str) -> Path:
     return Path(root) / "plans" / fam / f"{idol.replace('i_card-skin-', 'i_card-')}.json"
+
+
+def home_of(plan_file: str | Path) -> Path:
+    """方案文件所在的 HIRO_HOME：当前方案 <目录>/formation-plan.json → <目录>；按偶像卡存的 <目录>/plans/<模式>/<偶像卡>.json → <目录>。
+    11-29：开局任务改读按偶像卡存的那份（jobs.child_env 固定下来），登记编成位、改名记录要回到 HIRO_HOME 根上。"""
+    p = Path(plan_file).resolve().parent
+    return p.parent.parent if p.parent.name == "plans" else p
 
 
 def _write_json(path: Path, data: dict) -> None:
@@ -602,25 +717,107 @@ def apply_consent(plan: dict, fam: str, consent: dict) -> tuple[dict, bool]:
     return out, changed
 
 
-def mark_written(current: str | Path, fam: str, what) -> None:
-    """写编成任务写完、回读核对通过后调：当前方案和 plans/<模式>/<偶像卡>.json 都记上 written[模式]。"""
+def mark_written(current: str | Path, fam: str, what, *, expected: dict | None = None) -> bool:
+    """写编成任务写完、回读核对通过后调：当前方案和 plans/<模式>/<偶像卡>.json 都记上 written[模式]。
+    传了 expected 时先校验当前文件仍是同一份方案（避免写编成耗时期间用户重生成方案，把旧写入记到新方案上）。"""
     current = Path(current)
     plan = load(current)
     if not plan:
-        return
+        return False
+    if expected is not None:
+        if expected.get("created") is not None:
+            if not _same_plan(plan, expected):
+                return False
+        elif (
+            plan.get("created") is not None
+            or (plan.get("idol") or {}).get("idol_card_id") != (expected.get("idol") or {}).get("idol_card_id")
+            or plan_family(plan) != plan_family(expected)
+        ):
+            return False
     w = dict(plan.get("written") or {})
     prev = set((w.get(fam) or {}).get("what") or ())  # 分次写（先支援卡、后回忆）：合并写过的部分
     w[fam] = {"what": sorted(prev | set(what)), "at": time.strftime("%Y-%m-%d %H:%M:%S"),
               "support_set": (plan.get("support") or {}).get("set"), "memory_set": (plan.get("memory") or {}).get("set")}  # fmt: skip
     plan["written"] = w
     _write_json(current, plan)
-    record_slots(current.parent, fam, {x: (plan.get(x) or {}).get("set") for x in what})
+    root = home_of(current)
+    record_slots(root, fam, {x: (plan.get(x) or {}).get("set") for x in what})
     cid = (plan.get("idol") or {}).get("idol_card_id")
-    release_slots(current.parent, fam, cid, {x: (plan.get(x) or {}).get("set") for x in what})
+    release_slots(root, fam, cid, {x: (plan.get(x) or {}).get("set") for x in what})
     if cid and plan.get("version") == PLAN_VERSION:
-        key = plan_key_path(current.parent, cid, plan_family(plan) or fam)
-        if key.is_file():
+        key = plan_key_path(root, cid, plan_family(plan) or fam)
+        if key.is_file() and key.resolve() != current.resolve():
             _write_json(key, plan)
+        _sync_current(root, plan, current)
+    return True
+
+
+def forget_written(current: str | Path, fam: str, what, idol: str | None = None) -> bool:
+    """开局核对发现游戏里的编成和方案对不上（玩家改过、写错了号…）：把这几样从 written[模式] 里去掉，下次开局会重写，
+    不会一直跳过写编成、在核对那一步停下（11-29 审查：written 记上就从来不清）。idol 给了且方案不是这位偶像的不动。返回改没改。"""
+    current = Path(current)
+    plan = load(current)
+    if not plan or (idol and (plan.get("idol") or {}).get("idol_card_id") != idol.replace("i_card-skin-", "i_card-")):
+        return False
+    w = dict(plan.get("written") or {})
+    rec = dict(w.get(fam) or {})
+    left = [x for x in rec.get("what") or () if x not in set(what)]
+    if left == list(rec.get("what") or ()):
+        return False
+    if left:
+        w[fam] = dict(rec, what=left)
+    else:
+        w.pop(fam, None)
+    plan["written"] = w
+    _write_json(current, plan)
+    root = home_of(current)
+    cid = (plan.get("idol") or {}).get("idol_card_id")
+    if cid and plan.get("version") == PLAN_VERSION:
+        key = plan_key_path(root, cid, plan_family(plan) or fam)
+        if key.is_file() and key.resolve() != current.resolve():
+            _write_json(key, plan)
+        _sync_current(root, plan, current)
+    return True
+
+
+def _same_plan(cur: dict | None, plan: dict) -> bool:
+    if not cur:
+        return False
+    created = plan.get("created")
+    if created is None or cur.get("created") != created:
+        return False
+    return (cur.get("idol") or {}).get("idol_card_id") == (plan.get("idol") or {}).get("idol_card_id") and plan_family(
+        cur
+    ) == plan_family(plan)
+
+
+def _sync_current(root: Path, plan: dict, written_to: Path, *, full: bool = False) -> None:
+    """当前方案（formation-plan.json）就是同一份方案（同一张偶像卡、同模式、同一个出方案时刻）时同步更新；
+    不是同一份（期间给别的偶像或同偶像新出了方案）就不动。"""
+    cur_path = Path(root) / CURRENT
+    if cur_path.resolve() == Path(written_to).resolve():
+        return
+    cur = load(cur_path)
+    if not _same_plan(cur, plan):
+        return
+    assert cur is not None
+    _write_json(cur_path, dict(plan) if full else dict(cur, written=plan.get("written")))
+
+
+def update_plan(path: str | Path, plan: dict, fam: str) -> Path:
+    """写回方案文件本身（及对应的 plans/<模式>/<偶像卡>.json），仅当当前方案 formation-plan.json 仍是同一份方案时同步更新，
+    不再无条件 activate 覆写用户在助手里切走的当前方案。"""
+    target = Path(path)
+    updated: dict = {**plan, "family": fam}
+    _write_json(target, updated)
+    root = home_of(target)
+    cid = (updated.get("idol") or {}).get("idol_card_id")
+    if cid and updated.get("version") == PLAN_VERSION:
+        key = plan_key_path(root, cid, fam)
+        if key.resolve() != target.resolve():
+            _write_json(key, updated)
+        _sync_current(root, updated, target, full=True)
+    return target
 
 
 def main(argv: list[str] | None = None) -> int:

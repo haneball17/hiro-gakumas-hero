@@ -22,6 +22,7 @@ import re
 from collections.abc import Callable
 
 from hiro.produce.formation_writer import Device, FormationWriteError, fix_memory, fix_plan, fix_support
+from hiro.state.unlocks import LOCKED, OPEN, UNKNOWN, FeatureLocked
 from hiro.vision.textnorm import contains, same  # OCR 容错匹配（用户 11-21）
 
 import cv2
@@ -32,6 +33,7 @@ MODES = ("hajime", "nia", "hif")
 MODE_NAMES = {"hajime": "初", "nia": "N.I.A", "hif": "H.I.F"}
 # 切替框里的三条横幅（720x1280，协调 11-17 实机帧 79_switch）：初 / N.I.A / H.I.F 从上到下
 MODE_BANNERS = {"hajime": (360, 410), "nia": (360, 600), "hif": (360, 796)}
+BANNER_HALF = 85  # 横幅上下各这么高（横幅约 160 像素高，12-03 账号 3 实机帧）：锁住的说明字「…で解放」在横幅里
 ARROWS = {"prev": (40, 635), "next": (680, 635)}  # 编成号左右箭头（同 support_screens.ARROWS["formation"]）
 TAB_NAMES = {"support": "サポート編成（支援卡）", "memory": "メモリー編成（回忆）"}  # 报错里给人看的页签名
 IDOL_TAB = (236, 1130)  # 主页底栏「アイドル」（OCR 找不到时用）
@@ -46,6 +48,7 @@ SET_NUMBER_LEFT = 70  # 「/20」左边裁多宽去补读编号（两位数「20
 WAIT_TRIES, WAIT_GAP = 12, 0.5
 HOME_TRIES = 6  # 开始时认主页 / 编成页：每次隔 1 秒，最多约 6 秒（过场）
 ARROW_RETRIES = 2  # 翻编号的箭头点了没反应时再点几次
+SET_REREADS = 4  # 点一下箭头读到的号不是 ±1 时再读几帧
 
 
 # ---------------------------------------------------------------- 读页面
@@ -82,8 +85,9 @@ def read_mode(texts) -> str | None:
     for t, b in texts:
         if b[1] > 90 or b[0] > 320:
             continue
-        u = t.upper()
-        if "FESTIVAL" in u or "H.I.F" in u or "HIF" in u:
+        u = t.upper().replace(" ", "")
+        # 「Hatsuboshi IDOL FESTIVAL」OCR 会拆成几段 / 读走样（N133：Windows 读成「模式 None」）：认任一段
+        if any(k in u for k in ("FESTIVAL", "FESTIV", "H.I.F", "HIF", "HATSUBOSHI")):
             return "hif"
         if "AUDITION" in u or "N.I.A" in u or "NIA" in u:
             return "nia"
@@ -160,8 +164,46 @@ def read_memory_icons(img) -> list[dict]:
             and r["score"] <= MENU_SCORE_MAX
         ):
             r["known"] = True
+        if not r["known"] and r["card"] and slot_title_matches(img, i, r["card"]):
+            # N158（12-02 Mac）：图标右上角压着「4」角标，最像的是对的卡但分数不够认出线。读格子上方印的卡名跟主数据对上就算认出
+            logger.info("回忆第 %d 格：图标认不准（最像 %s），上方卡名对上，算认出", i + 1, r["card"])
+            r = dict(r, known=True, by_title=True)
         out.append(dict(r, slot=i))
     return out
+
+
+# 回忆页每格大图标上方印的卡名（两行，y 约 300–345）：横向按图标左缘往左 20、往右 150 裁
+TITLE_Y = (290, 345)
+
+
+def slot_title_matches(img, slot: int, key: str) -> bool:
+    """回忆页第 slot 格上方印的卡名（OCR，两行拼起来、去「+」和空白）是不是卡键 key 的卡名（主数据 ProduceCard，任一强化档）。"""
+    from hiro.state.catalog import catalog
+    from hiro.vision.ocr import ocr
+
+    if img is None or getattr(img, "ndim", 0) < 2 or slot >= len(MEMORY_ICON_X):
+        return False
+    try:
+        names = {_plain(r["name"]) for r in catalog().rows("ProduceCard") if str(r.get("id", "")).endswith(key)}
+    except Exception:  # noqa: BLE001  主数据读不了：不放行
+        return False
+    x = MEMORY_ICON_X[slot]
+    crop = img[TITLE_Y[0] : TITLE_Y[1], max(0, x - 20) : x + 150]
+    try:
+        title = _plain("".join(t for t, _ in ocr(crop)))
+    except Exception as e:  # noqa: BLE001  兜底的 OCR 出错：当这一格认不出，别让整个读数抛出去（扫描库存靠它切回原编成，CodeRabbit #309）
+        logger.warning("回忆第 %d 格读卡名出错，当认不出：%s", slot + 1, e)
+        return False
+    return bool(title) and title in names
+
+
+def _plain(s: str) -> str:
+    """卡名比对用：NFKC 规整后去掉「+」和空白。SIMD 把「+」读成上标「⁺」（12-02 Mac 实机），NFKC 会把它变回「+」；
+    Windows 的 OCR 把单独一行的「+」读成汉字「十」（N168：12-03 ['アイドル宣言', '十']），末尾的「十」也当「+」去掉
+    （主数据里没有以「十」结尾的卡名；卡名中间的「十」不动）。"""
+    import unicodedata
+
+    return re.sub(r"十+$", "", re.sub(r"[+\s]", "", unicodedata.normalize("NFKC", s)))
 
 
 def header_name(texts) -> str | None:
@@ -179,6 +221,9 @@ NAME_Y = (95, 160)  # 编成名那一行（720x1280：y≈125）
 NAME_PENCIL = (590, 125)  # 编成名右边的铅笔（支援卡 / 回忆页同一处，11-28 DMM 截图）
 NAME_FIELD = (360, 972)  # 改名框的输入框（读不到「N/14」计数时用）
 FIELD_ABOVE_COUNTER = 47  # 输入框在「N/14」计数上方这么多
+# 输入框里的字从 x≈196 起，14 个字也到不了 x≈470；框右端的铅笔图标在 x≈505–535，OCR 会把它读成「CI」之类
+# （11-29 DMM：打进去的「Mao HIF Vo」读成「MaoHIFVo CI」，判成打错没保存）。左边起点在这之后的框不算打进去的字
+FIELD_TEXT_RIGHT = 495
 NAME_MAX = 14
 
 
@@ -223,7 +268,7 @@ def _close_rename_dialog(dev: Device) -> None:
 
 
 def _rename(dev: Device, name: str, ours: tuple[str, ...] = ()) -> str:
-    from hiro.brain.formation_names import check_name, overwritable, same_name
+    from hiro.brain.formation_names import check_name, overwritable, same_name, typed_matches
 
     if (why := check_name(name)) is not None:
         return why
@@ -264,9 +309,9 @@ def _rename(dev: Device, name: str, ours: tuple[str, ...] = ()) -> str:
     c = _counter(texts)
     fy = int((c[1][1] + c[1][3]) / 2) - FIELD_ABOVE_COUNTER if c else NAME_FIELD[1]
     typed = " ".join(t for t, b in sorted(texts, key=lambda tb: tb[1][0])
-                     if abs((b[1] + b[3]) / 2 - fy) < 25 and 150 <= (b[0] + b[2]) / 2 <= 485)  # fmt: skip
+                     if abs((b[1] + b[3]) / 2 - fy) < 25 and (b[0] + b[2]) / 2 >= 150 and b[0] < FIELD_TEXT_RIGHT)  # fmt: skip
     count_ok = c is not None and c[0] == f"{len(name)}/14"
-    if not (count_ok and same_name(typed, name)):
+    if not (count_ok and typed_matches(typed, name)):
         dev.snap(img, "rename-typed-wrong")
         _close_rename_dialog(dev)
         return f"打进去读到「{typed or '?'}」（{c[0] if c else '没读到字数'}），没保存"
@@ -296,6 +341,22 @@ def _back_button(texts):
         if b is not None:
             return b
     return _find(texts, "ホーム", y_min=1050)
+
+
+class ModeLocked(FeatureLocked, FormationWriteError):
+    """要切的模式这个账号还没解锁（切替框横幅上有「…で解放」）。是 FormationWriteError：原来接这类错的地方照旧接得住。"""
+
+
+def read_switch_dialog(texts) -> dict | None:
+    """切替框里每个模式开没开放：横幅范围内有「解放」字样 = locked（hint 是那行原文），没有 = open；不是切替框返回 None。
+    只在还没点横幅时读：点了锁住的横幅会弹同样文字的提示，正好落在上一条横幅上（12-03 实机帧 35-tap-hif）。"""
+    if _find(texts, "決定", y_min=1100) is None or _find(texts, "キャンセル", y_min=1100) is None:
+        return None
+    out = {}
+    for mode, (_, y) in MODE_BANNERS.items():
+        lines = [t.replace(" ", "") for t, b in texts if "解放" in t and abs((b[1] + b[3]) // 2 - y) <= BANNER_HALF]
+        out[mode] = {"state": LOCKED, "hint": lines[0]} if lines else {"state": OPEN, "hint": None}
+    return out
 
 
 class Menu:
@@ -408,22 +469,76 @@ class Menu:
         if m["buttons"]["switch"] is None:
             raise FormationWriteError("没找到「プロデュース切替」")
         logger.info("编成菜单：模式 %s → %s", MODE_NAMES.get(m["mode"], m["mode"]), MODE_NAMES[mode])
-        self.dev.click(*m["buttons"]["switch"])
-        decide = None
-        for _ in range(WAIT_TRIES):
-            self.dev.sleep(WAIT_GAP)
-            img = self.dev.shoot()
-            texts = _texts(img, self.dev.ocr)
-            decide = _find(texts, "決定", y_min=1100)
-            if decide is not None and _find(texts, "キャンセル", y_min=1100) is not None:
-                break
-            decide = None
-        if decide is None:
-            raise FormationWriteError("点了プロデュース切替，没看到切替框")
+        texts = self._open_switch(m)
+        state = (read_switch_dialog(texts) or {}).get(mode) or {}
+        if state.get("state") == LOCKED:  # 低等级账号（12-03 账号 3）：横幅带锁，点了也选不上，切不过去只会等超时
+            self._cancel_switch(texts)
+            logger.info("编成菜单：%s 还没解锁（%s），不切", MODE_NAMES[mode], state.get("hint"))
+            raise ModeLocked(f"modes.{mode}", state.get("hint"))
+        decide = _find(texts, "決定", y_min=1100)
         self.dev.click(*MODE_BANNERS[mode])
         self.dev.sleep(0.8)
         self.dev.click(*_center(decide))
-        return self.wait_menu(lambda x: x["mode"] == mode, why=f"模式切到{MODE_NAMES[mode]}")[1]
+        got = self.wait_menu(lambda x: x["mode"] == mode, why=f"模式切到{MODE_NAMES[mode]}")[1]
+        from hiro.state import unlocks
+
+        unlocks.record(f"modes.{mode}", OPEN)  # 切成功就是开放的：档案误记 locked 时在这里改回来
+        return got
+
+    def _open_switch(self, m: dict) -> list:
+        """点「プロデュース切替」，等切替框（「決定」「キャンセル」）出来，返回框里的字；出不来存帧报错。"""
+        self.dev.click(*m["buttons"]["switch"])
+        img, tapped, waited = None, 1, 0
+        for _ in range(WAIT_TRIES * 2):
+            self.dev.sleep(WAIT_GAP)
+            img = self.dev.shoot()
+            texts = _texts(img, self.dev.ocr)
+            if _find(texts, "決定", y_min=1100) is not None and _find(texts, "キャンセル", y_min=1100) is not None:
+                return texts
+            # N133（12-01 Windows 十王星南）：点了「プロデュース切替」框没出来、页面还是编成菜单——第一下没生效（DMM 负载高时常见，
+            # 同 open() 的补点）。还在菜单页就补点，最多 RETAP_MAX 次；原来等 6 秒就报错，重试一次就好了
+            waited += 1
+            again = read_menu(img, texts)
+            if (
+                again is not None
+                and again["buttons"]["switch"] is not None
+                and waited >= RETAP_AFTER
+                and tapped < RETAP_MAX
+            ):
+                logger.info("编成菜单：点了プロデュース切替 %d 次切替框没出来，补点", tapped)
+                self.dev.click(*again["buttons"]["switch"])
+                tapped, waited = tapped + 1, 0
+        self.dev.snap(img, "switch-dialog-missing")  # 原来不存帧：报错说的 calib 目录是空的
+        raise FormationWriteError(f"点了プロデュース切替 {tapped} 次，没看到切替框")
+
+    def close_leftover_dialog(self) -> None:
+        """切模式出错后切替框可能还开着（认不出 / 等超时，#371 CodeRabbit）：底部看得到「決定」就点「キャンセル」关掉（只点キャンセル）。"""
+        texts = _texts(self.dev.shoot(), self.dev.ocr)
+        if _find(texts, "決定", y_min=1100) is not None:
+            self._cancel_switch(texts)
+
+    def _cancel_switch(self, texts) -> None:
+        """切替框点「キャンセル」退回菜单（不点決定）。"""
+        cancel = _find(texts, "キャンセル", y_min=1100)
+        self.dev.click(*(_center(cancel) if cancel is not None else (218, 1161)))
+        self.wait_menu(why="关掉切替框回到编成菜单")
+
+    def read_unlocks(self) -> dict:
+        """打开切替框看三个模式开没开放，看完点「キャンセル」（不点決定）。设计 4.1 / 8.1-6：
+        没有切替按钮 = 只有当前模式开放；框出不来 = 全记 unknown（不算出错）。"""
+        _, m = self.wait_menu(why="プロデュース編成页")
+        unknown = {k: {"state": UNKNOWN, "hint": None} for k in MODES}
+        if m["buttons"]["switch"] is None:
+            return {**unknown, **({m["mode"]: {"state": OPEN, "hint": None}} if m.get("mode") in MODES else {})}
+        try:
+            texts = self._open_switch(m)
+        except FormationWriteError as e:
+            logger.info("开放情况：%s，先全当不知道", e)
+            return unknown
+        got = read_switch_dialog(texts) or unknown
+        self._cancel_switch(texts)
+        logger.info("开放情况：%s", "、".join(f"{MODE_NAMES[k]} {v['state']}" for k, v in got.items()))
+        return got
 
     def ensure_tab(self, tab: str) -> dict:
         _, m = self.wait_menu(why="プロデュース編成页")
@@ -453,42 +568,81 @@ class Menu:
         raise AssertionError("unreachable")
 
     def ensure_set(self, number: int) -> dict:
-        """左右箭头翻到编成号 number（每点一下都核对编号变了，不靠首尾循环）。"""
+        """左右箭头翻到编成号 number（每点一下都核对编号变了，不靠首尾循环）。
+        编号按两次一样的读数算（_stable_number）；未读稳或点一下编号不是 ±1 时不停下，按读数接着翻，
+        但这样到的号要「往旁边翻一下再翻回来」核对一次才算（11-29 审查：只凭一帧 OCR，17 读成 18 会写进玩家的 17 号）。"""
         if not 1 <= number <= 20:
             raise ValueError("编成号要在 1–20")
-        _, m = self.wait_menu(why="プロデュース編成页")
+        m, stable = self._stable_number()
+        jumped = not stable
         for _ in range(SET_MAX_TAPS):
             cur = m["number"]
             if cur == number:
-                return m
+                if not jumped or self._bounce_ok(number):
+                    return m
+                raise FormationWriteError(
+                    f"编成号读数不可信：翻到 {number} 号后往旁边翻一下再翻回来，读数对不上，停下不写"
+                )
+            step = 1 if number > cur else -1
             for attempt in range(ARROW_RETRIES + 1):
                 # DMM 后台点击偶尔丢一下（11-21：12→18 都翻了，18 这一下没反应）：编号没变就再点，最多 ARROW_RETRIES 次
-                self.dev.click(*ARROWS["next" if number > cur else "prev"])
+                self.dev.click(*ARROWS["next" if step > 0 else "prev"])
                 try:
-                    _, m = self.wait_menu(lambda x, cur=cur: x["number"] != cur, why=f"编成号从 {cur} 变")
+                    self.wait_menu(lambda x, cur=cur: x["number"] != cur, why=f"编成号从 {cur} 变")
                     break
                 except FormationWriteError:
                     if attempt == ARROW_RETRIES:
                         raise
-                    _, m = self.wait_menu(why="プロデュース編成页")
-                    if m["number"] != cur:
+                    if self._stable_number()[0]["number"] != cur:
                         break
+            m, stable = self._stable_number()
+            if not stable or m["number"] != cur + step:
+                logger.warning(
+                    "点了一下箭头，编成号应该是 %d，读到 %s（%s）：按读数接着翻，到了再核对",
+                    cur + step,
+                    m["number"],
+                    "稳态" if stable else "未读稳",
+                )
+                jumped = True
         raise FormationWriteError(f"点了 {SET_MAX_TAPS} 次箭头还没到编成 {number}")
+
+    def _stable_number(self) -> tuple[dict, bool]:
+        """编成号连续两次读到一样才算稳（隔 WAIT_GAP）；SET_REREADS 次内读不稳时返回 (最后一帧, False)。"""
+        _, m = self.wait_menu(why="プロデュース編成页")
+        for _ in range(SET_REREADS):
+            self.dev.sleep(WAIT_GAP)
+            _, again = self.wait_menu(why="プロデュース編成页")
+            if again["number"] == m["number"]:
+                return again, True
+            m = again
+        return m, False
+
+    def _bounce_ok(self, number: int) -> bool:
+        """往旁边翻一下（稳态读到的应是 number ∓ 1），再翻回来（稳态读到的应是 number）：两次都稳态且对上才信 number。"""
+        away, back = ("prev", "next") if number > 1 else ("next", "prev")
+        side = number - 1 if away == "prev" else number + 1
+        self.dev.click(*ARROWS[away])
+        with contextlib.suppress(FormationWriteError):
+            self.wait_menu(lambda x: x["number"] != number, why=f"编成号从 {number} 变")
+        m_side, ok1 = self._stable_number()
+        if not ok1 or m_side["number"] != side:
+            return False
+        self.dev.click(*ARROWS[back])
+        with contextlib.suppress(FormationWriteError):
+            self.wait_menu(lambda x: x["number"] != side, why=f"编成号从 {side} 变")
+        m_back, ok2 = self._stable_number()
+        return ok2 and m_back["number"] == number
 
 
 # ---------------------------------------------------------------- 写入 + 回读
-def _settle_icons(dev: Device, tries: int = 6):
-    """回忆大图标读两次一样才算（翻编号 / 決定 后有动画）。"""
-    prev = None
-    reads = []
-    for _ in range(tries):
-        reads = read_memory_icons(dev.shoot())
-        cur = [r.get("card") if r.get("known") else None for r in reads]
-        if cur == prev:
-            return reads
-        prev = cur
-        dev.sleep(WAIT_GAP)
-    return reads
+def _settle_icons(dev: Device, tries: int = 12):
+    """回忆大图标读数稳定才算（翻编号 / 決定 后有动画）：认出了卡的连续两次一样；一份都没认出的要多读几次
+    （formation_writer.settle_reads，11-29 审查：两帧都认不出也算稳定，4 份回忆全部重写）。"""
+    from hiro.produce.formation_writer import settle_reads
+
+    return settle_reads(lambda: read_memory_icons(dev.shoot()),
+                        lambda reads: [r.get("card") if r.get("known") else None for r in reads],
+                        tries=tries, gap=WAIT_GAP, sleep=dev.sleep) or []  # fmt: skip
 
 
 def memory_diff(plan: dict, reads: list[dict]) -> list[tuple[int, str]]:
@@ -686,11 +840,28 @@ def open_picker(
     target = use_set(where["mode"]) if use_set else None
     if target is not None and tuple(target) != (where["mode"], where["set"]):
         t_mode, t_set = target
-        if t_mode != where["mode"]:  # 当前模式没有空编成：切到有空编成的模式（扫完 back_to 切回）
-            menu.ensure_mode(t_mode)
-            menu.ensure_tab(kind)
-        menu.ensure_set(t_set)
-        where.update(used=t_set, used_mode=t_mode)
+        try:
+            if t_mode != where["mode"]:  # 当前模式没有空编成：切到有空编成的模式（扫完 back_to 切回）
+                menu.ensure_mode(t_mode)
+                menu.ensure_tab(kind)
+            menu.ensure_set(t_set)
+            where.update(used=t_set, used_mode=t_mode)
+        except FormationWriteError as e:
+            # 低等级账号设计 5.1：挑的空编成切不过去（模式没解锁 / 原因认不出）：不切了，从现在这个编成进（属性带偏移，ctx 会标出来）
+            if isinstance(e, ModeLocked):
+                from hiro.state import unlocks
+
+                unlocks.record(e.feature, unlocks.LOCKED, e.hint)
+            logger.info(
+                "编成菜单：空编成 %s %s 号切不过去（%s），从当前编成进", MODE_NAMES.get(t_mode, t_mode), t_set, e
+            )
+            menu.close_leftover_dialog()
+            now = menu.ensure_tab(kind)
+            if (now.get("mode"), now.get("number")) != (
+                where["mode"],
+                where["set"],
+            ):  # 切了一半：记下来，扫完 back_to 切回
+                where.update(used=now.get("number"), used_mode=now.get("mode"))
     if kind == "memory":
         # 现场看 4 格是不是都空（终审 I4：快照可能过期）：都空时顶栏读到的才是回忆本身的属性
         # 只在调用方要进空编成（给了 use_set）时看：别的调用方用不上，也不该多截一张图

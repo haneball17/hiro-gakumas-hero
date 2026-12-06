@@ -15,7 +15,21 @@ def resume_button(boxes):
     texts = [b.text.replace(" ", "") for b in boxes]
     if not any("プロデュース再開" in t for t in texts) or any(contains(t, k) for t in texts for k in RESUME_FORBIDDEN):
         return None
-    return next((b for b in boxes if b.text.replace(" ", "").strip() == "再開する"), None)
+    return next((b for b in boxes if _is_resume_label(b.text)), None)
+
+
+def _is_resume_label(text: str) -> bool:
+    """按钮字「再開する」；前面的 ✓ 图标常被读成一个字（Apple Vision 读成「く再開する」，N117 11-30），最多容一个前缀字。"""
+    t = text.replace(" ", "").strip()
+    return t.endswith("再開する") and len(t) <= len("再開する") + 1
+
+
+def resume_title(boxes) -> bool:
+    """画面上有「プロデュース再開」框的标题（按钮可能还没滑进来，N117 11-30 Windows）。有破棄 / 開始する 就不算。"""
+    texts = [b.text.replace(" ", "") for b in boxes]
+    return any("プロデュース再開" in t for t in texts) and not any(
+        contains(t, k) for t in texts for k in RESUME_FORBIDDEN
+    )
 
 
 END_BUTTON_TEXTS = ("次へ", "閉じる", "OK", "スキップ", "決定", "完了する")  # 完了する：选拔赛通过证书页

@@ -131,6 +131,7 @@ class Job:
         if not trace or trace in (".", "..") or any(x in trace for x in ("/", "\\", "..", ":")):
             trace = self.id
         self.trace = home / "work" / "traces" / trace
+        self.agent_frames = home / "work" / "agent-frames"  # hiro job frame 给模型看的画面副本，文件名以任务编号开头
         self.started = self.rec.get("started_at") or _job_time(self.id) or 0.0
         self.ended = self.rec.get("ended_at")
         self.daily_dirs: list[Path] = []
@@ -155,6 +156,8 @@ class Job:
         )
         if (self.trace / "frames").is_dir():
             out.append(self.trace / "frames")
+        if self.agent_frames.is_dir():
+            out += sorted(self.agent_frames.glob(f"{self.id}-*.jpg"))
         return out + self.daily_dirs
 
     def record_paths(self) -> list[Path]:

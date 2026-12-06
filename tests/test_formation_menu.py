@@ -1,5 +1,6 @@
 """编成菜单写入（hiro.produce.formation_menu）：菜单页读取（实机帧在私有 fixtures）、导航（假设备）、写入后回读核对。"""
 
+import dataclasses
 from pathlib import Path
 from types import SimpleNamespace as NS
 
@@ -72,6 +73,7 @@ class FakeGame:
     def __init__(self, mode="hajime", tab="support", number=1, where="menu"):
         self.mode, self.tab, self.number, self.where = mode, tab, number, where
         self.pick = None
+        self.locked: set[str] = set()  # 没解锁的模式：横幅带「…で解放」，点了选不上
         self.clicks = []
 
     def shoot(self):
@@ -94,8 +96,12 @@ class FakeGame:
                 raise AssertionError(f"点了不该点的地方 {(x, y)}（{self.where}）")
         elif self.where == "dialog":
             banner = next((k for k, v in fm.MODE_BANNERS.items() if v == (x, y)), None)
-            if banner:
+            if banner and banner not in self.locked:
                 self.pick = banner
+            elif banner:
+                pass  # 锁住的横幅：游戏只弹提示，选不上
+            elif (x, y) == (232, 1161):
+                self.where = "menu"  # キャンセル（框的中心）
             elif (x, y) == (522, 1161):
                 self.mode, self.where = self.pick or self.mode, "menu"
         elif (x, y) == (569, 58):
@@ -123,7 +129,9 @@ def _menu_texts(img):
         return [("編成", (100, 520, 156, 542)), ("プロデュース編成", (140, 567, 256, 591)), ("スキルカード", (130, 630, 220, 654)),
                 ("プロデュース編成・スキルカード", (110, 818, 376, 846))]  # fmt: skip
     if img["where"] == "dialog":
-        return [("キャンセル", (154, 1144, 311, 1178)), ("決定", (493, 1146, 551, 1176))]
+        locks = [("いずれかのアイドルの親愛度Lv27で解放", (100, fm.MODE_BANNERS[m][1] + 5, 620, fm.MODE_BANNERS[m][1] + 35))
+                 for m in sorted(img["locked"])]  # fmt: skip
+        return [("キャンセル", (154, 1144, 311, 1178)), ("決定", (493, 1146, 551, 1176)), *locks]
     return [("menu", (0, 0, 1, 1))]
 
 
@@ -455,7 +463,7 @@ def test_write_memory_blank_only_stops_when_slot_has_cards(monkeypatch):
 
 def test_write_memory_blank_only_writes_into_empty_slot(monkeypatch):
     empty = [{"slot": i, "card": None, "known": False, "empty": True} for i in range(4)]
-    it = iter([empty] * 2 + [_reads(["men-2_001", "men-2_002", "men-2_003", "men-2_004"])] * 2)
+    it = iter([empty] * 4 + [_reads(["men-2_001", "men-2_002", "men-2_003", "men-2_004"])] * 2)
     monkeypatch.setattr(fm, "read_memory_icons", lambda img: next(it))
     monkeypatch.setattr(fm, "fix_memory", lambda dev, plan, **kw: [{"slot": i} for i in range(4)])
     dev = Device(shoot=lambda: None, click=None, swipe=None, sleep=lambda s: None)
@@ -478,7 +486,7 @@ def test_write_support_blank_only_writes_into_empty_slot(monkeypatch):
     """支援卡格没有 empty 字段：全空（认不出卡、也读不到等级）时照常写（#134 review）。"""
     empty = {"view": "formation", "slots": [{"support_card_id": None, "level": None}] * 5}
     full = {"view": "formation", "slots": [{"support_card_id": f"s_card-{i}", "level": 40} for i in range(5)]}
-    pages = iter([empty] * 2 + [full] * 2)
+    pages = iter([empty] * 4 + [full] * 2)
     monkeypatch.setattr(fm, "fix_support", lambda dev, plan, **kw: [{"slot": i} for i in range(5)])
     dev = Device(shoot=lambda: None, click=None, swipe=None, sleep=lambda s: None)
     done = fm.write_support(dev, PLAN, read_formation=lambda img: next(pages), read_list=None, blank_only=True)
@@ -488,7 +496,7 @@ def test_write_support_blank_only_writes_into_empty_slot(monkeypatch):
 # ---------------------------------------------------------------- N63：动手写之前就记编成号（写到一半停下，重试别把自己写的当成玩家的）
 def test_write_memory_calls_on_write_before_fixing(monkeypatch):
     empty = [{"slot": i, "card": None, "known": False, "empty": True} for i in range(4)]
-    it = iter([empty] * 2 + [_reads(["men-2_001", "men-2_002", "men-2_003", "men-2_004"])] * 2)
+    it = iter([empty] * 4 + [_reads(["men-2_001", "men-2_002", "men-2_003", "men-2_004"])] * 2)
     monkeypatch.setattr(fm, "read_memory_icons", lambda img: next(it))
     order = []
     monkeypatch.setattr(
@@ -516,7 +524,7 @@ def test_write_memory_on_write_not_called_when_refused_or_nothing_to_do(monkeypa
 def test_write_support_calls_on_write_only_when_changing(monkeypatch):
     empty = {"view": "formation", "slots": [{"support_card_id": None, "level": None}] * 5}
     full = {"view": "formation", "slots": [{"support_card_id": f"s_card-{i}", "level": 40} for i in range(5)]}
-    pages = iter([empty] * 2 + [full] * 2)
+    pages = iter([empty] * 4 + [full] * 2)
     order = []
     monkeypatch.setattr(fm, "fix_support", lambda dev, plan, **kw: order.append("fix") or [{"slot": 0}])
     dev = Device(shoot=lambda: None, click=None, swipe=None, sleep=lambda s: None)
@@ -559,7 +567,7 @@ def _fail_fix_memory(monkeypatch, after_reads):
     from hiro.produce.memory_filter import MemoryFilterError
 
     empty = [{"slot": i, "card": None, "known": False, "empty": True} for i in range(4)]
-    it = iter([empty] * 2 + [after_reads] * 4)
+    it = iter([empty] * 4 + [after_reads] * 4)
     monkeypatch.setattr(fm, "read_memory_icons", lambda img: next(it))
 
     def boom(*a, **k):
@@ -586,3 +594,268 @@ def test_record_kept_when_write_failed_after_partial_change(monkeypatch):
     with pytest.raises(RuntimeError):
         fm.write_memory(dev, PLAN, make_picker=None, blank_only=True, on_write=lambda: lambda: undone.append(1))
     assert undone == []
+
+
+def test_ensure_set_stops_on_misread_number(game, monkeypatch):
+    """11-29 审查：翻号只凭一帧 OCR。17 读成 18 时原来就当到了，写进玩家的 17 号。点一下编号只会变 1：读到的不是 ±1 就停下。"""
+    g, dev = game
+    g.number = 16
+    real = _fake_read_menu
+
+    def misread(img, texts):
+        m = real(img, texts)
+        if m is not None and m["number"] == 17:
+            m = dict(m, number=18)  # 17 一直读成 18
+        return m
+
+    monkeypatch.setattr(fm, "read_menu", misread)
+    with pytest.raises(FormationWriteError, match="读数不可信"):
+        fm.Menu(dev).ensure_set(18)
+    assert g.number != 18  # 没有停在 17 当成 18 往下写
+
+
+def test_ensure_set_confirms_target_twice(game, monkeypatch):
+    """到了目标号要再读一次：第二次读到别的号（一帧读歪）就接着翻，不按读歪的那一帧返回。"""
+    g, dev = game
+    g.number = 18
+    reads = iter([18, 17])  # 第一帧把真正的 17 读成 18，第二帧读对了
+
+    def flaky(img, texts):
+        m = _fake_read_menu(img, texts)
+        if m is not None:
+            n = next(reads, None)
+            m = dict(m, number=n if n is not None else m["number"])
+        return m
+
+    g.number = 17
+    monkeypatch.setattr(fm, "read_menu", flaky)
+    assert fm.Menu(dev).ensure_set(18)["number"] == 18
+    assert g.number == 18 and g.clicks.count(fm.ARROWS["next"]) == 1
+
+
+def test_settle_reads_blank_needs_more_frames():
+    """全没认出的读数要连续 4 次一样才算稳；认出卡的连续 2 次一样就算。"""
+    from hiro.produce.formation_writer import settle_reads
+
+    seq = iter([[None] * 3, [None] * 3, [None] * 3, ["a", None, "b"], ["a", None, "b"]])
+    calls = []
+    got = settle_reads(lambda: calls.append(1) or next(seq), lambda r: r, tries=10, gap=0, sleep=lambda s: None)
+    assert got == ["a", None, "b"] and len(calls) == 5
+    blank = settle_reads(lambda: [None] * 3, lambda r: r, tries=10, gap=0, sleep=lambda s: None)
+    assert blank == [None] * 3
+    seq2 = iter([None, ["x"], ["x"]])  # 页面没认出（None）不算
+    assert settle_reads(lambda: next(seq2), lambda r: r, tries=5, gap=0, sleep=lambda s: None) == ["x"]
+
+
+def test_ensure_set_one_misread_frame_does_not_stop(game, monkeypatch):
+    """11-29 复查：一帧读歪不能直接停下。游戏在 17，第一帧读成 18，要去 17：按两次一样的读数算，照样到 17、不点箭头。"""
+    g, dev = game
+    g.number = 17
+    frames = iter([18])
+
+    def flaky(img, texts):
+        m = _fake_read_menu(img, texts)
+        n = next(frames, None)
+        return dict(m, number=n) if m is not None and n is not None else m
+
+    monkeypatch.setattr(fm, "read_menu", flaky)
+    assert fm.Menu(dev).ensure_set(17)["number"] == 17 and g.clicks == []
+
+
+def test_ensure_set_double_tap_is_verified_by_bounce(game, monkeypatch):
+    """点一下箭头游戏翻了两号（16 → 18）：不停下，按读数到 18；因为跳过号，往旁边翻一下再翻回来核对，读数对得上就用。"""
+    g, dev = game
+    g.number = 16
+    real_click = g.click
+    first = {"done": False}
+
+    def click(x, y):
+        real_click(x, y)
+        if (x, y) == fm.ARROWS["next"] and not first["done"]:
+            first["done"] = True
+            real_click(x, y)  # 第一下被游戏算了两次
+
+    dev = dataclasses.replace(dev, click=click)
+    assert fm.Menu(dev).ensure_set(18)["number"] == 18
+    assert g.number == 18 and fm.ARROWS["prev"] in g.clicks  # 往回翻了一下核对
+
+
+def test_ensure_set_unstable_initial_read_triggers_bounce(game, monkeypatch):
+    """_stable_number 在 SET_REREADS 次内一直没读稳、最后一帧恰好落到目标号时，不能直接返回：必须走 _bounce_ok 核对。"""
+    g, dev = game
+    g.number = 16
+    seq = iter([1, 2, 3, 4, 18])  # 4 次重读全不一致，最后一帧恰好误读成目标 18
+
+    def flaky(img, texts):
+        m = _fake_read_menu(img, texts)
+        if m is not None and g.number == 16:
+            n = next(seq, None)
+            if n is not None:
+                return dict(m, number=n)
+        return m
+
+    monkeypatch.setattr(fm, "read_menu", flaky)
+    with pytest.raises(FormationWriteError, match="读数不可信"):
+        fm.Menu(dev).ensure_set(18)
+    assert g.clicks  # 走了 _bounce_ok 核对而非直接信任未读稳的 18
+
+    # 若真在 18 号、只是刚开始读数抖动，往旁边翻再翻回来读稳后照样通过
+    g2, dev2 = game
+    g2.number = 18
+    seq2 = iter([1, 2, 3, 4, 18])
+
+    def flaky2(img, texts):
+        m = _fake_read_menu(img, texts)
+        if m is not None and g2.number == 18:
+            n = next(seq2, None)
+            if n is not None:
+                return dict(m, number=n)
+        return m
+
+    monkeypatch.setattr(fm, "read_menu", flaky2)
+    assert fm.Menu(dev2).ensure_set(18)["number"] == 18
+    assert fm.ARROWS["prev"] in g2.clicks and fm.ARROWS["next"] in g2.clicks
+
+
+def test_read_mode_hif_split_or_partial():
+    """N133：「Hatsuboshi IDOL FESTIVAL」被 OCR 拆开读也认得出 H.I.F。"""
+    assert fm.read_mode([("Hatsuboshi", (63, 45, 160, 70)), ("IDOL", (165, 45, 205, 70))]) == "hif"
+    assert fm.read_mode([("IDOL FESTIV", (120, 45, 300, 70))]) == "hif"
+
+
+def test_switch_dialog_retap_when_first_tap_ignored(game, monkeypatch):
+    """N133（12-01 Windows）：点「プロデュース切替」第一下没生效、页面还是菜单：补点一次就出框，不报错。"""
+    g, dev = game
+    real = g.click
+    ignored = {"n": 0}
+
+    def flaky(x, y):
+        if (x, y) == (569, 58) and ignored["n"] == 0:
+            ignored["n"] += 1
+            g.clicks.append((x, y))  # 点了但游戏没反应
+            return
+        real(x, y)
+
+    dev.click = flaky
+    assert fm.Menu(dev).ensure_mode("hif")["mode"] == "hif"
+    assert g.clicks.count((569, 58)) == 2
+
+
+def test_switch_dialog_never_opens_saves_frame_and_stops(game, monkeypatch):
+    g, dev = game
+    snaps = []
+    dev.click = lambda x, y: g.clicks.append((x, y))  # 怎么点都没反应
+    dev.calib = lambda img, tag: snaps.append(tag)
+    with pytest.raises(FormationWriteError, match="切替框"):
+        fm.Menu(dev).ensure_mode("hif")
+    assert g.clicks.count((569, 58)) == fm.RETAP_MAX and snaps == ["switch-dialog-missing"]
+
+
+# ---- 低等级账号（设计 2026-12-03 low-level-account-fallback 4.1 / 4.2）
+
+
+def test_read_switch_dialog_on_locked_hif_frame():
+    """12-03 账号 3（PLv 38）实机：H.I.F 横幅带锁「いずれかのアイドルの親愛度Lv27で解放」，初 / N.I.A 开放。"""
+    img = _frame("switch-hif-locked")
+    got = fm.read_switch_dialog(fm._texts(img, _ocr))
+    assert got["hif"]["state"] == "locked" and "親愛度" in got["hif"]["hint"]
+    assert got["hajime"]["state"] == "open" and got["nia"]["state"] == "open"
+
+
+def test_read_switch_dialog_all_open_frame():
+    """H.I.F 已开放的账号（11-17 实机帧）：三个都是 open，没有误判。"""
+    got = fm.read_switch_dialog(fm._texts(_frame("switch-dialog"), _ocr))
+    assert {m: v["state"] for m, v in got.items()} == {"hajime": "open", "nia": "open", "hif": "open"}
+
+
+def test_read_switch_dialog_not_a_dialog_is_none():
+    assert fm.read_switch_dialog([("menu", (0, 0, 1, 1))]) is None
+
+
+def test_ensure_mode_locked_cancels_and_raises(game):
+    """切到没解锁的模式：读出锁就点キャンセル、抛 ModeLocked（带原文），不点横幅、不点決定。"""
+    from hiro.state.unlocks import FeatureLocked
+
+    g, dev = game
+    g.locked = {"hif"}
+    with pytest.raises(fm.ModeLocked) as ei:
+        fm.Menu(dev).ensure_mode("hif")
+    assert isinstance(ei.value, FeatureLocked) and isinstance(ei.value, FormationWriteError)
+    assert ei.value.feature == "modes.hif" and "親愛度Lv27" in ei.value.hint
+    assert (522, 1161) not in g.clicks and fm.MODE_BANNERS["hif"] not in g.clicks
+    assert g.where == "menu" and g.mode == "hajime"
+
+
+def test_ensure_mode_success_records_open(game, monkeypatch):
+    """档案误记 locked、实际切成功：把档案改回 open（成功路径也能纠正，不只靠读首页数值）。"""
+    from hiro.state import unlocks
+
+    rec = []
+    monkeypatch.setattr(unlocks, "record", lambda f, s, h=None: rec.append((f, s, h)))
+    _g, dev = game
+    assert fm.Menu(dev).ensure_mode("nia")["mode"] == "nia"
+    assert rec == [("modes.nia", "open", None)]
+
+
+def test_ensure_mode_locked_does_not_record_open(game, monkeypatch):
+    from hiro.state import unlocks
+
+    rec = []
+    monkeypatch.setattr(unlocks, "record", lambda f, s, h=None: rec.append((f, s, h)))
+    g, dev = game
+    g.locked = {"hif"}
+    with pytest.raises(fm.ModeLocked):
+        fm.Menu(dev).ensure_mode("hif")
+    assert rec == []
+
+
+def test_ensure_mode_open_target_still_switches_when_other_locked(game):
+    g, dev = game
+    g.locked = {"hif"}
+    assert fm.Menu(dev).ensure_mode("nia")["mode"] == "nia"
+
+
+def test_read_unlocks_opens_dialog_reads_and_cancels(game):
+    g, dev = game
+    g.locked = {"hif"}
+    got = fm.Menu(dev).read_unlocks()
+    assert got["hif"]["state"] == "locked" and got["hajime"]["state"] == "open"
+    assert g.where == "menu" and (522, 1161) not in g.clicks
+
+
+def test_read_unlocks_dialog_never_opens_is_all_unknown(game):
+    g, dev = game
+    dev.click = lambda x, y: g.clicks.append((x, y))
+    got = fm.Menu(dev).read_unlocks()
+    assert {v["state"] for v in got.values()} == {"unknown"}
+
+
+def test_open_picker_locked_empty_set_mode_falls_back_to_current(game, monkeypatch):
+    """低等级账号设计 5.1：挑的空编成在没解锁的模式里（切过去撞锁）：回写档案，不切模式，从当前编成进选择页。"""
+    from hiro.state import unlocks
+
+    rec = []
+    monkeypatch.setattr(unlocks, "record", lambda f, s, h=None: rec.append((f, s)))
+    g, dev = game
+    g.mode, g.tab, g.number = "hajime", "memory", 10
+    g.locked = {"hif"}
+    monkeypatch.setattr(fm, "read_memory_icons", lambda img: [{"empty": False}] * 4)
+    got = fm.open_picker(dev, "memory", ready=lambda img: img["where"] == "picker", use_set=lambda mode: ("hif", 19))
+    assert (g.mode, g.number, g.where) == ("hajime", 10, "picker")
+    assert got["used"] is None and got["used_mode"] is None and got["empty"] is False
+    assert rec == [("modes.hif", "locked")]
+
+
+def test_open_picker_closes_leftover_switch_dialog_before_falling_back(game, monkeypatch):
+    """#371 CodeRabbit：切空编成时切替框开着却等不到（_open_switch 超时）：先点キャンセル关掉，再从当前编成进。"""
+    g, dev = game
+    g.mode, g.tab, g.number = "hajime", "memory", 10
+    monkeypatch.setattr(fm, "read_memory_icons", lambda img: [{"empty": False}] * 4)
+
+    def stuck(self, m):
+        self.dev.click(*m["buttons"]["switch"])  # 框其实出来了，但没认出来
+        raise FormationWriteError("点了プロデュース切替 3 次，没看到切替框")
+
+    monkeypatch.setattr(fm.Menu, "_open_switch", stuck)
+    got = fm.open_picker(dev, "memory", ready=lambda img: img["where"] == "picker", use_set=lambda mode: ("nia", 3))
+    assert (g.mode, g.number, g.where) == ("hajime", 10, "picker") and got["used"] is None

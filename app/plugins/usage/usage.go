@@ -414,7 +414,7 @@ func tableCard(c *ui.Context, h plugin.Host, card plugin.Card) {
 }
 
 func row(c *ui.Context, key, label, value string) {
-	ui.Row(c).Key(key).Gap(10).AlignItems(ui.Center).Children(func() {
+	ui.Row(c).Key(key).Gap(kit.S3).AlignItems(ui.Center).Children(func() {
 		ui.Text(c, label).FontSize(kit.FNote).TextColor(kit.Ink2).MaxLines(1).Ellipsis("…").Width(120).Shrink(0)
 		ui.Text(c, value).FontSize(kit.FSmall).TextColor(kit.Ink).Wrap().Shrink(1)
 	})
@@ -485,7 +485,7 @@ func (s *state) footer(c *ui.Context, h plugin.Host) {
 	s.refreshFoot(h)
 	text := ""
 	switch {
-	case h.LiveJob() != "" && s.live != nil && s.liveID == h.LiveJob():
+	case h.LiveJob() != "" && s.live != nil && s.liveID == h.LiveJob() && s.live.Calls > 0: // 本局还没调用过：不写「本局 0 次」（11-30 critique P1-1）
 		text = "本局 " + short(*s.live)
 		if s.live.Calls > 0 && Cost(*s.live) != "" {
 			text += fmt.Sprintf(" · %d 次", s.live.Calls)
@@ -495,8 +495,8 @@ func (s *state) footer(c *ui.Context, h plugin.Host) {
 	default:
 		return // 今天还没调用过模型：不占位置
 	}
-	if kit.RowButton(c, "usage", text, false).Padding(3, 0).Children(func() {
-		ui.Icon(c, kit.IcCoins).FontSize(12).TextColor(kit.Ink3)
+	if kit.RowButton(c, "usage", text, false).Padding(kit.S0, 0).Children(func() {
+		ui.Icon(c, kit.IcCoins).FontSize(kit.IconS).TextColor(kit.Ink3)
 		ui.Text(c, text).FontSize(kit.FNote).TextColor(kit.Ink2).MaxLines(1).Ellipsis("…")
 	}).Clicked() {
 		h.OpenPanel("usage", "")
@@ -532,14 +532,22 @@ func (s *state) loadHome(h plugin.Host) {
 
 func (s *state) homePanel(c *ui.Context, h plugin.Host) {
 	s.loadHome(h)
-	ui.Text(c, "模型用量").FontSize(17).FontWeight(650).TextColor(kit.Ink)
+	ui.Text(c, "模型用量").FontSize(kit.FHead).FontWeight(650).TextColor(kit.Ink)
 	x := s.home
 	if x == nil {
-		kit.Note(c, "加载用量中…")
+		kit.Loading(c, "正在读用量…")
 		return
 	}
-	if x.err != "" {
-		ui.Text(c, x.err).FontSize(kit.FNote).TextColor(kit.Bad).Wrap()
+	if x.err != "" { // 读不到：只画出错块（11-30 critique：原来红字下面还画「没有调用模型」，两句互相矛盾）
+		kit.Callout(c, "usage-err", kit.CalloutBad, "读不到用量记录", x.err, false, kit.Act{Label: "再读一次", Do: func() { s.home = nil }})
+		return
+	}
+	if len(x.today.Totals.Cost) == 0 && x.today.Totals.Calls == 0 && x.month.Totals.Calls == 0 && len(x.recent.Jobs) == 0 {
+		// 还没调用过：说为什么空、下一步（11-30 critique：原来三个小节各写一遍「没有」）
+		kit.EmptyState(c, "usage-empty", "还没调用过模型", "打完一局，或者在 AI 助手里问一句话，这里就会记下用了多少、花了多少钱。",
+			kit.Act{Label: "去开局", Do: func() { h.OpenPanel("start", "") }})
+		pricesNote(c, x.month.Checked)
+		return
 	}
 	row(c, "today", "今天", Line(x.today.Totals))
 	row(c, "month", "本月", Line(x.month.Totals))
@@ -559,8 +567,8 @@ func (s *state) homePanel(c *ui.Context, h plugin.Host) {
 	for i, j := range x.recent.Jobs {
 		label := jobTime(j.Job) + " " + labels.Title(j.Summary)
 		id := j.Job
-		if kit.RowButton(c, fmt.Sprintf("job-%d", i), label, false).Padding(4, 0).Children(func() {
-			ui.Column(c).Gap(2).Shrink(1).Children(func() {
+		if kit.RowButton(c, fmt.Sprintf("job-%d", i), label, false).Padding(kit.S1, 0).Children(func() {
+			ui.Column(c).Gap(kit.S0).Shrink(1).Children(func() {
 				ui.Text(c, label).FontSize(kit.FNote).TextColor(kit.Ink2).MaxLines(1).Ellipsis("…")
 				ui.Text(c, Line(j.Group)).FontSize(kit.FSmall).TextColor(kit.Ink).Wrap()
 			})
@@ -649,14 +657,14 @@ func (s *state) jobPanel(c *ui.Context, h plugin.Host, id string) {
 		h.OpenPanel("usage", "")
 	}
 	title := s.jobTitle(h, id)
-	ui.Text(c, title).FontSize(17).FontWeight(650).TextColor(kit.Ink).Wrap()
+	ui.Text(c, title).FontSize(kit.FHead).FontWeight(650).TextColor(kit.Ink).Wrap()
 	p := s.jobs[id]
 	if p == nil {
-		kit.Note(c, "正在读这局的用量…")
+		kit.Loading(c, "正在读这局的用量…")
 		return
 	}
-	if p.err != "" {
-		ui.Text(c, p.err).FontSize(kit.FNote).TextColor(kit.Bad).Wrap()
+	if p.err != "" { // 和用量首页、存储页一样：原因 + 再读一次
+		kit.Callout(c, "job-usage-err", kit.CalloutBad, "读不到这局的用量", p.err, false, kit.Act{Label: "再读一次", Do: func() { delete(s.jobs, id) }})
 		return
 	}
 	u := p.u

@@ -133,3 +133,75 @@ def test_begin_called_once():
 def test_allowed_kinds_cover_all_pages():
     assert set(plugin_gate.ALLOWED_KINDS) == set(strategy.PRODUCE_PAGES)
     assert all(ActionKind.RECOVER not in v for v in plugin_gate.ALLOWED_KINDS.values())
+
+
+def test_produce_plugin_mode_idol_and_options_delivery(tmp_path, monkeypatch):
+    """培育插件按模式 / 偶像分流，并在 begin(context) 收到合并后的 options。"""
+    from hiro.brain.state import CAMPUS_HIRO
+
+    seen: list[tuple[str, dict]] = []
+
+    class HifHiroPlugin:
+        id = "hif_hiro"
+        version = "0.1"
+        contracts = "1"
+        pages = frozenset({"STUDY"})
+
+        def begin(self, ctx):
+            seen.append((self.id, ctx))
+
+        def decide(self, page, state, *, n_options, kw):
+            return _d(0)
+
+        def end(self, result):
+            pass
+
+    class HajimePlugin:
+        id = "hajime_only"
+        version = "0.1"
+        contracts = "1"
+        pages = frozenset({"STUDY"})
+
+        def begin(self, ctx):
+            seen.append((self.id, ctx))
+
+        def decide(self, page, state, *, n_options, kw):
+            return _d(1)
+
+        def end(self, result):
+            pass
+
+    plugins.register("produce_advisor", HifHiroPlugin, id="hif_hiro")
+    plugins.register("produce_advisor", HajimePlugin, id="hajime_only")
+    p = tmp_path / "strategy_mode_idol.json"
+    p.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "produce.hajime": {"STUDY": "hajime_only"},
+                "options": {"hif_hiro": {"k": 1, "style": "base"}},
+                "idols": {
+                    "shro": {
+                        "produce.hif": {"STUDY": "hif_hiro"},
+                        "options.hif": {"hif_hiro": {"k": 2, "prefer": "review"}},
+                    }
+                },
+            }
+        )
+    )
+    monkeypatch.setenv("HIRO_STRATEGY_FILE", str(p))
+    strategy.reset()
+    plugin_gate.reset()
+
+    dec = ProduceDeciders(CAMPUS_HIRO, llm=None)
+    st_hif = GameState(page="STUDY", produce={"mode": "produce-007"})  # hif
+    d_hif = dec.decide("STUDY", st_hif, n_options=2)
+    assert d_hif.plugin == "hif_hiro@0.1" and d_hif.action == Action(ActionKind.EVENT_SELECT, {"select": 0})
+
+    st_haj = GameState(page="STUDY", produce={"mode": "produce-001"})  # hajime
+    d_haj = dec.decide("STUDY", st_haj, n_options=2)
+    assert d_haj.plugin == "hajime_only@0.1" and d_haj.action == Action(ActionKind.EVENT_SELECT, {"select": 1})
+
+    by_id = dict(seen)
+    assert by_id["hif_hiro"]["options"] == {"k": 2, "style": "base", "prefer": "review"}
+    assert by_id["hajime_only"]["options"] == {}

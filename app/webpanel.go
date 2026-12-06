@@ -126,7 +126,7 @@ func (wp *webPanels) showFor(c *ui.Context, url, owner string) {
 		// hiroplug 协议认不出是哪个插件的页面就回 404，插件网页面板一片空白（11-28 rc.12 真窗口 B4 实测）
 		nv, err := win.NewWebView(mygo.WebViewOptions{Page: mygo.PageOptions{Untrusted: true}, BackgroundColor: "#FFFBF6"})
 		if err != nil {
-			ui.Text(c, "网页打不开："+err.Error()).FontSize(kit.FNote).TextColor(kit.Bad)
+			ui.Text(c, "网页打不开："+err.Error()).FontSize(kit.FNote).TextColor(kit.BadInk)
 			return
 		}
 		origin := originOf(url)
@@ -145,7 +145,7 @@ func (wp *webPanels) showFor(c *ui.Context, url, owner string) {
 		}
 		wp.mu.Unlock()
 		if err := nv.Page().LoadURL(url); err != nil {
-			ui.Text(c, "网页打不开："+err.Error()).FontSize(kit.FNote).TextColor(kit.Bad)
+			ui.Text(c, "网页打不开："+err.Error()).FontSize(kit.FNote).TextColor(kit.BadInk)
 			return
 		}
 		v = nv

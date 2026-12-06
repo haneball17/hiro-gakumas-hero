@@ -20,11 +20,12 @@ func TestDailyOptionsRemembered(t *testing.T) {
 	h := plugintest.New(map[string]string{})
 	h.HomeDir = home
 	s := &state{}
-	tt := ui.NewTester(func(c *ui.Context) { s.dailyOptions(c, h) }, 700, 900)
+	tt := ui.NewTester(func(c *ui.Context) { s.dailyChecklist(c, h) }, 700, 900)
 	tt.Frame()
 	if _, err := os.Stat(filepath.Join(home, "daily-prefs.json")); err == nil {
 		t.Fatal("没改选项就不该写文件")
 	}
+	s.setTask("shop", true) // 商店缺省不勾（没东西买），勾上它的选项才算数（#248 复审）
 	s.contestPick, s.shopMode, s.shopItems, s.shopRefresh = 2, 1, "再挑战券", true
 	s.shopAP[2], s.gachaMode, s.gachaN[0] = true, 2, "3"
 	tt.Frame()
@@ -63,7 +64,7 @@ func TestDailyPrefsSaveErrorShown(t *testing.T) {
 	h := plugintest.New(map[string]string{})
 	h.HomeDir = home
 	s := &state{}
-	tt := ui.NewTester(func(c *ui.Context) { s.dailyOptions(c, h) }, 700, 900)
+	tt := ui.NewTester(func(c *ui.Context) { s.dailyChecklist(c, h) }, 700, 900)
 	tt.Frame()
 	s.contestPick = 2
 	tt.Frame()

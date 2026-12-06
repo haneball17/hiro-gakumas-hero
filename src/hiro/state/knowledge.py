@@ -301,21 +301,26 @@ def idol_trend(idol_card_id: str) -> tuple[str, tuple[str, str, str]]:
 
 
 # ---- 日程模板 [もりし]（选拔 / 本战）：位置 → 首选行动；None 表示看局面 ----
+# 2026-12-03 起数据在 hiro/defaults/schedule_templates.json，使用者可按模式 / 偶像覆盖（hiro.state.schedule_templates，
+# docs/schedule-templates.md）。下面两个名字只为旧代码 / 插件保留，是内置文件的只读快照（不含使用者覆盖）。
 # 选拔第 8、14 天：考试后体力 < OUTING_HP_LINE 选外出回体力，否则差し入れ。
-SCHEDULE_TEMPLATE = {
-    "produce-007": {1: "gift", 2: "training", 3: "class", 4: "training", 5: "outing", 6: "class", 8: None, 9: "training",
-                    10: "class", 11: "training", 12: "shop", 14: None, 15: "training", 16: "gift", 17: "class",
-                    18: "training", 19: "special_guidance"},
-    "produce-008": {1: "class", 2: "training", 3: "gift", 4: "class", 5: "training", 6: "shop"},
-}  # fmt: skip
-OUTING_HP_LINE = 21  # SP 课程 8 + 授業 5 + 余量：考试后体力至少 21 [もりし]
+def _builtin_schedule() -> tuple[dict, int]:
+    from hiro.state.schedule_templates import builtin_table
+
+    table, line = builtin_table()
+    return table, int(line)
 
 
-def template_option(mode: str, step: int, stamina: int) -> str | None:
-    opt = SCHEDULE_TEMPLATE.get(mode, {}).get(step)
-    if opt is None and step in SCHEDULE_TEMPLATE.get(mode, {}):
-        return "outing" if stamina < OUTING_HP_LINE else "gift"
-    return opt
+# OUTING_HP_LINE：SP 课程 8 + 授業 5 + 余量，考试后体力至少 21 [もりし]
+SCHEDULE_TEMPLATE, OUTING_HP_LINE = _builtin_schedule()
+
+
+def template_option(mode: str, step: int, stamina: int, idol: str | None = None) -> str | None:
+    """这一天模板的首选动作（含使用者覆盖）；没有模板 None。新代码用 hiro.state.schedule_templates.resolve 拿完整结果。"""
+    from hiro.state.schedule_templates import resolve
+
+    res = resolve(mode, step, idol=idol, stamina=stamina)
+    return res.primary if res else None
 
 
 # ---- 授業 / 外出的选项排列（实机核实，2026-10-31 授業 #100/#145、外出 #125）----

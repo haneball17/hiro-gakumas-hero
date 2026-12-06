@@ -10,9 +10,26 @@ def test_write_formation_argv_and_flags(hiro_home, tmp_path):
     argv = k.argv({"scenario": "hajime", "dry_run": True, "what": "memory"}, tmp_path)
     assert argv[1].endswith("tools/write_formation.py")
     assert argv[2:] == ["--mode", "hajime", "--what", "memory", "--dry-run"]
-    assert k.argv({}, tmp_path)[2:] == ["--mode", "hif"]
+    assert k.argv({}, tmp_path)[2:] == [
+        "--mode",
+        "hajime",
+    ]  # 不给模式按「初」：所有账号都开放（12-03 低等级账号 H.I.F 没解锁）
     assert k.pausable is False
     assert "对比" in k.summary({"dry_run": True}) and "写入" in k.summary({})
+
+
+def test_scan_formations_defaults_to_hajime(tmp_path):
+    """一键全收集的「编成」这步不传模式：缺省读「初」的编成位，不再写死 H.I.F（12-03 低等级账号 H.I.F 没解锁，切不过去整个任务停下）。"""
+    k = KINDS["scan-formations"]
+    argv = k.argv({}, tmp_path)
+    assert argv[argv.index("--mode") + 1] == "hajime"
+    assert k.summary({}) == "读取 初 编成位"
+    argv = k.argv({"scenario": "hif"}, tmp_path)
+    assert argv[argv.index("--mode") + 1] == "hif" and k.summary({"scenario": "hif"}) == "读取 H.I.F 编成位"
+
+
+def test_write_formation_summary_defaults_to_hajime():
+    assert "初" in KINDS["write-formation"].summary({}) and "H.I.F" not in KINDS["write-formation"].summary({})
 
 
 def test_run_start_write_formation_is_pending(run_cli, hiro_home):
@@ -72,3 +89,47 @@ def test_scan_account_job_and_ingest(run_cli, tmp_path):
         "name": None,
     }
     assert env["data"]["kinds"]["account"]["scanned_at"] == "2026-11-17 18:00:00"
+
+
+def _job(home, name, kind, params, started_at):
+    import json
+
+    from hiro.cli.jobs import jobs_dir
+
+    d = jobs_dir(home) / name
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "job.json").write_text(
+        json.dumps({"kind": kind, "params": params, "started_at": started_at}), encoding="utf-8"
+    )
+
+
+def test_wrote_formation_since_legacy_record_counts_for_every_mode(hiro_home):
+    """#360 CodeRabbit：缺省改「初」前的写编成任务 job.json 里没有 scenario，实际写的是 H.I.F；
+    认不出写的是哪个模式，就保守地让每个模式的空位快照都失效，不按新缺省值当成「初」。"""
+    import time
+
+    from hiro.cli import cmd_run
+
+    _job(hiro_home, "old", "write-formation", {}, time.time())
+    assert cmd_run._wrote_formation_since("2020-01-01 00:00:00", "hif")
+    assert cmd_run._wrote_formation_since("2020-01-01 00:00:00", "hajime")
+
+
+def test_wrote_formation_since_explicit_mode_only_its_own(hiro_home):
+    import time
+
+    from hiro.cli import cmd_run
+
+    _job(hiro_home, "new", "write-formation", {"scenario": "hif"}, time.time())
+    assert cmd_run._wrote_formation_since("2020-01-01 00:00:00", "hif")
+    assert not cmd_run._wrote_formation_since("2020-01-01 00:00:00", "hajime")
+
+
+def test_params_record_actual_scenario_for_formation_jobs():
+    """新任务把实际用的模式写进 job.json（缺省时写 hajime），以后判断写过哪个模式不靠猜。"""
+    from hiro.cli import cmd_run
+
+    assert cmd_run._params({"kind": "write-formation"})["scenario"] == "hajime"
+    assert cmd_run._params({"kind": "scan-formations"})["scenario"] == "hajime"
+    assert cmd_run._params({"kind": "write-formation", "scenario": "nia"})["scenario"] == "nia"
+    assert "scenario" not in cmd_run._params({"kind": "daily"})

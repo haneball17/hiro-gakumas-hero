@@ -8,6 +8,7 @@ KAA 自己的 extract_idols 轮廓检测会漏掉部分卡位（2026-10-31 实�
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Callable
 
 from hiro.devices.active import sleep as _sleep
@@ -69,13 +70,22 @@ def card_names(skin_id: str) -> tuple[str, str] | None:
     return _title_key(_bare(card["name"])), fold(f"{ch['lastName']}{ch['firstName']}")
 
 
+_BRACKETED = re.compile(r"^\s*[\[【［「](.+?)[\]】］」]")
+
+
+def _title_part(t: str) -> str:
+    """卡名那一行去掉外面的括号；带换装皮肤时括号后面还跟着皮肤名（「[Fluorite] '25アニメイト」，N134 12-01 Mac），只取括号里的。"""
+    m = _BRACKETED.match(t)
+    return m.group(1).strip() if m else _bare(t)
+
+
 def names_match(texts, names: tuple[str, str]) -> bool:
-    """一组文字里同时有这张卡的卡名和角色名（卡名可带 [] / 【】）。"""
+    """一组文字里同时有这张卡的卡名和角色名（卡名可带 [] / 【】，后面可跟皮肤名）。"""
     from hiro.produce.idol_scan import _title_key
     from hiro.vision.textnorm import fold
 
     title, chara = names
-    return any(_title_key(_bare(t)) == title for t in texts) and any(fold(t) == chara for t in texts)
+    return any(_title_key(_title_part(t)) == title for t in texts) and any(fold(t) == chara for t in texts)
 
 
 def selected_by_name(texts, skin_id: str) -> bool:
@@ -99,14 +109,18 @@ def _tap_points():
 
 
 def tap_and_read(img, names: tuple[str, str], *, tap: Callable, ocr: Callable, sleep: Callable,
-                 tried: list) -> Box | None:  # fmt: skip
+                 tried: list, want: str | None = None) -> Box | None:  # fmt: skip
     """图库认不出的卡挨个点开，读顶部卡名 / 角色名（同 idol_scan 扫描）；是目标就返回卡位。
-    认得出的卡（图库里有，肯定不是目标）不点；点过的卡（描述子和 tried 里的很近）也不再点。"""
+    认得出的卡（图库里有，肯定不是目标）不点；点过的卡（描述子和 tried 里的很近）也不再点。
+    want：目标的 card_key（目标本身在图库里有图时给，按名字找 / 按图没找到的兜底）——认出来是目标的格照样点开读名字核对。"""
     from hiro.produce.idol_scan import read_header
 
     for x, y in _tap_points():
         crop = img[max(0, y - CARD_H // 2) : y + CARD_H // 2, x - CARD_W // 2 : x + CARD_W // 2]
-        if crop.shape[0] < MIN_H or idols.query(crop, threshold=KNOWN_SURE) is not None:
+        if crop.shape[0] < MIN_H:
+            continue
+        known = idols.query(crop, threshold=KNOWN_SURE)
+        if known is not None and card_key(known[0]) != want:
             continue
         desc = idols.descriptor(crop)
         if any(0.5 * float(((d - desc) ** 2 / (d + desc + 1e-10)).sum()) < TRIED_SAME for d in tried):
@@ -147,7 +161,7 @@ def find_on_page(img, skin_id: str) -> Box | None:
 
 def locate(skin_id: str, *, shoot: Callable, swipe: Callable, sleep: Callable[[float], None] = _sleep,
            progress: Callable[[str], None] = lambda why: None, tap: Callable | None = None,
-           ocr: Callable | None = None) -> Box | None:  # fmt: skip
+           ocr: Callable | None = None, by_name: bool = False) -> Box | None:  # fmt: skip
     """从当前画面开始逐页上滑找 skin_id；找到返回卡位（整帧坐标）。偶像一览打开时就在最上面（11-27 用户：原来每次先往下拉
     TOP_SWIPES 下回顶部，毫无必要），所以先不回顶；翻到底还没有，才回顶部再从头找一遍（万一打开时不在顶上）。
     翻到底 / 翻满 MAX_PAGES 页仍没有返回 None。swipe(x1, y1, x2, y2, duration)。
@@ -155,13 +169,22 @@ def locate(skin_id: str, *, shoot: Callable, swipe: Callable, sleep: Callable[[f
     x0, y0, w, h = box("Produce.BoxIdolOverviewIdols").xywh
     cx, bottom = x0 + w // 2, y0 + h
     names = None
-    if not has_image(skin_id):
+    if by_name and tap is not None and ocr is not None and (names := card_names(skin_id)) is not None:
+        # 上一次按图选到的不是它（N141）：这次直接点开读名字
+        logger.info("偶像 %s 按名字找（上一次按图选错了）：%s", skin_id, " / ".join(names))
+    elif not has_image(skin_id):
         names = card_names(skin_id) if tap is not None and ocr is not None else None
         if names is None:
             logger.warning("偶像卡图库里没有 %s 的图，又没法按名字认（主数据没这张卡或没给点击 / OCR）", skin_id)
             return None
         logger.info("偶像卡图库里没有 %s 的图：图库认不出的卡挨个点开读名字（%s）", skin_id, " / ".join(names))
     tried: list = []
+
+    def go_top() -> None:
+        for _ in range(TOP_SWIPES):
+            swipe(cx, y0 + 60, cx, bottom - 40, 0.4)
+            sleep(0.5)
+        sleep(0.8)
 
     def scan(first_page: int) -> tuple[Box | None, bool, int]:
         """往下翻着找：(卡位, 第一屏是不是就已经在底, 翻了几页)。"""
@@ -172,7 +195,7 @@ def locate(skin_id: str, *, shoot: Callable, swipe: Callable, sleep: Callable[[f
                 return hit, False, page
             if names is not None and tap is not None and ocr is not None:
                 n0 = len(tried)
-                if hit := tap_and_read(img, names, tap=tap, ocr=ocr, sleep=sleep, tried=tried):
+                if hit := tap_and_read(img, names, tap=tap, ocr=ocr, sleep=sleep, tried=tried, want=card_key(skin_id)):
                     return hit, False, page
                 if len(tried) > n0:  # 点过卡：选中框变了，按点完的画面判到没到底（11-28 review）
                     img = shoot()
@@ -190,14 +213,20 @@ def locate(skin_id: str, *, shoot: Callable, swipe: Callable, sleep: Callable[[f
         return hit
     if pages >= MAX_PAGES:
         logger.info("翻了 %d 页仍未找到 %s", MAX_PAGES, skin_id)
-        return None
-    # 第一次上滑画面就没变：可能只有一屏，也可能打开时就停在底部、上面还有卡（CodeRabbit #211），一样回顶再找一遍
-    logger.info("翻到底没找到 %s：回到顶部再找一遍（打开时可能不在顶上）", skin_id)
-    for _ in range(TOP_SWIPES):  # 回到顶部
-        swipe(cx, y0 + 60, cx, bottom - 40, 0.4)
-        sleep(0.5)
-    sleep(0.8)
-    hit, _, _ = scan(pages)
+    else:
+        # 第一次上滑画面就没变：可能只有一屏，也可能打开时就停在底部、上面还有卡（CodeRabbit #211），一样回顶再找一遍
+        logger.info("翻到底没找到 %s：回到顶部再找一遍（打开时可能不在顶上）", skin_id)
+        go_top()
+        hit, _, pages2 = scan(pages)
+        if hit is not None:
+            return hit
+        pages += pages2
+    if names is None and tap is not None and ocr is not None and (names := card_names(skin_id)) is not None:
+        # N134（12-01 Windows 账号 1）：一览里的卡面和图库对不上（换了衣装 / 特训后的卡面等），按图从头到尾都找不到；
+        # 库存里明明有这张卡。再从头点开读名字找一遍
+        logger.info("偶像 %s 按图没找到：回顶部，点开读名字再找一遍（%s）", skin_id, " / ".join(names))
+        go_top()
+        hit, _, _ = scan(pages)
     if hit is None:
         logger.info("偶像列表从头翻到底仍未找到 %s", skin_id)
     return hit

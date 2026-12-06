@@ -42,11 +42,52 @@ def test_runs_five_steps_in_order_and_imports_each(tmp_path, monkeypatch):
     assert "--slices" in mem and "all" in mem and "--incremental" not in mem  # 回忆 12 片全读
 
 
-def test_failed_step_stops_and_keeps_earlier_imports(tmp_path, capsys):
+def test_failed_step_does_not_block_later_steps(tmp_path, capsys):
+    """低等级账号设计（按步隔离）：一步失败不挡后面，全部跑完再汇总；有失败时任务以非 0 结束。"""
     calls, imported, runner, importer = _fake(fail_at=3)
     assert collect_all.run(tmp_path, None, runner=runner, importer=importer) != 0
-    assert imported == ["account", "idols"] and len(calls) == 3
-    assert "第 3 步（支援卡）" in capsys.readouterr().out
+    assert imported == ["account", "idols", "formations", "memories"] and len(calls) == 5
+    out = capsys.readouterr().out
+    assert "第 3 步（支援卡）" in out and "完成 4 步" in out and "失败 1 步（支援卡）" in out
+
+
+def test_keep_scene_exit_stops_everything(tmp_path):
+    """退出码 5（选择页中途关了、编成可能被改）要保留现场：后面的步骤一步都不做。"""
+    calls, _imported, _runner, importer = _fake()
+
+    def runner(argv, env=None):
+        calls.append(argv)
+        return R(5) if len(calls) == 2 else R(0)
+
+    assert collect_all.run(tmp_path, None, runner=runner, importer=importer) == 5
+    assert len(calls) == 2
+
+
+def test_skipped_items_are_summarised_and_job_succeeds(tmp_path, capsys):
+    """编成这步跳过了没解锁的 H.I.F、回忆跳过 hif 三片：任务算成功，汇总写明跳过了什么。"""
+    imported = []
+
+    def runner(argv, env=None):
+        out = argv[argv.index("--out") + 1]
+        inv = {}
+        if "hiro.produce.formation_survey" in argv:
+            inv = {"sets": [], "skipped": [{"mode": "hif", "reason": "locked", "hint": "親愛度Lv27で解放"}]}
+        elif "hiro.memory_scan" in argv:
+            inv = {
+                "slices": [],
+                "skipped": [
+                    {"key": k, "reason": "locked", "hint": "x"} for k in ("sense:hif", "logic:hif", "anomaly:hif")
+                ],
+            }
+        with open(out, "w", encoding="utf-8") as f:
+            json.dump(inv, f)
+        return R(0)
+
+    assert collect_all.run(tmp_path, ["formations", "memories"], runner=runner,
+                           importer=lambda kind, inv, source: imported.append(kind) or {"count": 1}) == 0  # fmt: skip
+    out = capsys.readouterr().out
+    assert "完成 2 步" in out and "跳过 2 项" in out
+    assert "H.I.F 编成：未解锁（親愛度Lv27で解放）" in out and "回忆 H.I.F 3 片：未解锁" in out
 
 
 def test_only_runs_listed_steps(tmp_path):
@@ -104,7 +145,7 @@ def test_import_failure_fails_the_job(tmp_path, capsys):
 
     assert collect_all.run(tmp_path, ["idols"], runner=runner, importer=bad_importer) != 0
     out = capsys.readouterr().out
-    assert "没能入库" in out and "完成" not in out.split("没能入库")[-1]
+    assert "没能入库" in out and "失败 1 步（偶像卡）" in out and "一键全收集：完成\n" not in out
 
 
 def test_partial_whole_list_scan_not_imported(tmp_path):
@@ -198,3 +239,92 @@ def test_whole_list_fallback_failure_still_stops(tmp_path, monkeypatch):
     calls, imported, runner, importer = _fake_slices(6, whole_rc=3)
     assert collect_all.run(tmp_path, ["memories"], runner=runner, importer=importer) == 3
     assert len(calls) == 2 and [s for _, s in imported if s.endswith(":whole")] == []
+
+
+def test_formation_step_reads_all_open_modes(tmp_path):
+    """低等级账号设计：一键全收集的「编成」这步读所有已开放模式（没开放的跳过），不再只读缺省的那一个。"""
+    calls, _imported, runner, importer = _fake()
+    collect_all.run(tmp_path, ["formations"], runner=runner, importer=importer)
+    assert calls[0][calls[0].index("--mode") + 1] == "open"
+
+
+def test_formation_step_with_nothing_read_does_not_overwrite_snapshot(tmp_path, capsys):
+    """终审 Important 5：编成一个模式都没读成时不入库（不拿空快照盖掉原来读好的编成位），汇总写明跳过。"""
+    imported = []
+
+    def runner(argv, env=None):
+        out = argv[argv.index("--out") + 1]
+        with open(out, "w", encoding="utf-8") as f:
+            json.dump(
+                {"modes": [], "sets": [], "skipped": [{"mode": "all", "reason": "menu", "hint": "游戏不在首页"}]}, f
+            )
+        return R(0)
+
+    assert collect_all.run(tmp_path, ["formations"], runner=runner,
+                           importer=lambda kind, inv, source: imported.append(kind) or {"count": 0}) == 0  # fmt: skip
+    assert imported == []
+    assert "编成：跳过（编成菜单进不去）" in capsys.readouterr().out
+
+
+def test_account_step_failure_skips_later_steps(tmp_path, capsys):
+    """#371 CodeRabbit：首页数值（认账号）失败，后面的库存不能写进上一个账号：后面各步跳过、不入库。"""
+    calls, imported, runner, importer = _fake(fail_at=1)
+    assert collect_all.run(tmp_path, None, runner=runner, importer=importer) != 0
+    assert len(calls) == 1 and imported == []
+    assert "没认出账号" in capsys.readouterr().out
+
+
+def test_danger_flag_stops_batch_like_keep_scene(tmp_path, capsys):
+    """#371 CodeRabbit：子任务被危险拦截（留了 HIRO_DANGER_FLAG 记号），不管退出码是几，都整体停下、保留现场。"""
+    from pathlib import Path
+
+    calls = []
+
+    def runner(argv, env=None):
+        calls.append(argv)
+        if len(calls) == 2:
+            Path(env["HIRO_DANGER_FLAG"]).write_text("拦下「購入」", encoding="utf-8")
+            return R(1)
+        out = argv[argv.index("--out") + 1]
+        with open(out, "w", encoding="utf-8") as f:
+            json.dump({}, f)
+        return R(0)
+
+    assert collect_all.run(tmp_path, None, runner=runner, importer=lambda k, inv, source: {"count": 1}) == 5
+    assert len(calls) == 2 and "保留现场" in capsys.readouterr().out
+
+
+def test_menu_unreachable_skips_memories_too(tmp_path, capsys):
+    """设计 8.1-6 / #371 CodeRabbit：编成菜单进不去，编成和回忆都跳过，任务仍算成功。"""
+    calls = []
+
+    def runner(argv, env=None):
+        calls.append(argv)
+        out = argv[argv.index("--out") + 1]
+        with open(out, "w", encoding="utf-8") as f:
+            json.dump({"modes": [], "sets": [], "skipped": [{"mode": "all", "reason": "menu", "hint": "x"}]}, f)
+        return R(0)
+
+    assert (
+        collect_all.run(
+            tmp_path, ["formations", "memories"], runner=runner, importer=lambda k, inv, source: {"count": 0}
+        )
+        == 0
+    )
+    assert len(calls) == 1  # 回忆没跑
+    out = capsys.readouterr().out
+    assert "编成：跳过（编成菜单进不去）" in out and "回忆：跳过（编成菜单进不去）" in out
+
+
+def test_memory_step_with_pending_slices_is_not_complete(tmp_path, capsys):
+    """#380 CodeRabbit：回忆这步退出码 0 但还有片没扫完（选择页中途被关、重开后接着扫）：不算完成，写明哪几片，重试会补。"""
+
+    def runner(argv, env=None):
+        out = argv[argv.index("--out") + 1]
+        with open(out, "w", encoding="utf-8") as f:
+            json.dump({"slices": [{"key": "logic:hajime"}], "pending": ["logic:hajime"]}, f)
+        return R(0)
+
+    rc = collect_all.run(tmp_path, ["memories"], runner=runner, importer=lambda k, inv, source: {"count": 1})
+    out = capsys.readouterr().out
+    assert rc != 0 and "logic:hajime" in out and "运行出错" in out and "失败 1 步（回忆）" in out

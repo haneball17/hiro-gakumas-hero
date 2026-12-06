@@ -113,12 +113,15 @@ def produce_decide(
     *,
     context: Callable[[], dict[str, Any]],
     invalid: Callable[[str, Decision, int | None, dict], str | None],
+    mode: str | None = None,
+    idol: str | None = None,
 ) -> tuple[Decision | None, str | None]:
     """这一页配了插件时让插件先定。返回 (插件的决定, None) 或 (None, 交回内置的原因；插件只是不管时为 None)。"""
     from hiro import plugins, strategy
     from hiro.plugin_record import RECORD
 
-    pid = strategy.current().produce_for(page)
+    cfg = strategy.current()
+    pid = cfg.produce_for(page, mode=mode, idol=idol)
     if pid is None:
         return None, None
     point = f"produce.{page}"
@@ -134,7 +137,11 @@ def produce_decide(
         return None, None  # begin 出错那一次已经记了错、写了原因；之后安静地用内置
     if pid not in _begun:
         try:
-            plugin.begin(context())
+            ctx = dict(context())
+            eff_mode = mode or ctx.get("family")
+            eff_idol = idol or ctx.get("idol")
+            ctx["options"] = cfg.options_for(pid, mode=eff_mode, idol=eff_idol)
+            plugin.begin(ctx)
         except Exception as e:  # noqa: BLE001
             _failed.add(pid)
             why = f"插件 {lab} begin 出错：{type(e).__name__}: {e}，之后这个插件的页面都用内置决策器"
@@ -142,13 +149,12 @@ def produce_decide(
             return None, why
         _begun.add(pid)
         RECORD.on_exit(lambda: plugin.end(RECORD.end_result()))
-    from hiro import strategy as st
 
     view = copy.deepcopy(state)  # 插件拿副本：超时后它的线程还在跑，也碰不到主循环的状态
     try:
         d = call_with_timeout(
             lambda: plugin.decide(page, view, n_options=n_options, kw=copy.deepcopy(dict(kw))),
-            st.current().timeout_for(pid),
+            cfg.timeout_for(pid, idol=idol),
             key=f"produce:{pid}",
         )
     except PluginTimeout as e:

@@ -133,3 +133,36 @@ def test_start_failure_releases_keep_awake(hiro_home, monkeypatch):
     with pytest.raises(OSError):
         job.start()
     assert k._n == 0 and killed == [True]  # 子进程先结束（不留孤儿），再放开防睡眠
+
+
+def test_dmm_keeps_display_on(monkeypatch):
+    """11-29 实机：DMM 跑着时接电源 10 分钟关屏、关屏即锁屏，后台点击读不到光标，任务停下。DMM 要显示器亮着，adb 的不用。"""
+    monkeypatch.setattr(keep_awake.sys, "platform", "win32")
+    assert keep_awake._needs_display({"HIRO_DEVICE": "dmm"})
+    assert keep_awake._needs_display({})  # auto：Windows 上就是 DMM
+    assert not keep_awake._needs_display({"HIRO_DEVICE": "mumu"})
+    assert not keep_awake._needs_display({"HIRO_DEVICE": "adb"})
+
+
+def test_windows_flags(monkeypatch):
+    """DMM：ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED；其他：不带 ES_DISPLAY_REQUIRED。放开只留 ES_CONTINUOUS。"""
+    import ctypes
+    import types
+
+    calls = []
+
+    def fake(flags):
+        calls.append(flags)
+        return 1
+
+    monkeypatch.setattr(
+        ctypes,
+        "windll",
+        types.SimpleNamespace(kernel32=types.SimpleNamespace(SetThreadExecutionState=fake)),
+        raising=False,
+    )
+    assert keep_awake._Windows(display=True).hold()
+    assert keep_awake._Windows(display=False).hold()
+    keep_awake._Windows().release()
+    es = keep_awake.ES_CONTINUOUS | keep_awake.ES_SYSTEM_REQUIRED
+    assert calls == [es | keep_awake.ES_DISPLAY_REQUIRED, es, keep_awake.ES_CONTINUOUS]

@@ -71,20 +71,25 @@ func (a *App) panel(c *ui.Context) {
 		return
 	}
 	ui.Column(c).Fill().Background(kit.Side).BorderColor(kit.Line).BorderWidth(0, 0, 0, kit.Hair).Children(func() {
-		ui.Row(c).Height(48).Shrink(0).AlignItems(ui.Center).Padding(0, 12, 0, 16).Gap(8).BorderColor(kit.Line).BorderWidth(0, 0, kit.Hair, 0).Children(func() {
+		ui.Row(c).Height(48).Shrink(0).AlignItems(ui.Center).Padding(0, kit.S4, 0, kit.S5).Gap(kit.S3).BorderColor(kit.Line).BorderWidth(0, 0, kit.Hair, 0).Children(func() {
 			if p.Icon != nil {
-				ui.Icon(c, p.Icon).FontSize(15).TextColor(kit.Ink2)
+				ui.Icon(c, p.Icon).FontSize(kit.IconM).TextColor(kit.Ink2)
 			}
-			ui.Text(c, p.Name).FontSize(13.5).FontWeight(600).TextColor(kit.Ink)
+			ui.Text(c, p.Name).FontSize(kit.FSmall).FontWeight(600).TextColor(kit.Ink)
 			ui.Spacer(c)
-			if kit.IconButton(c, kit.IcX, "关闭面板").Border(0, kit.Line).Background(ui.RGBA(0, 0, 0, 0)).Clicked() {
+			if kit.IconButton(c, kit.IcX, "关闭面板").Border(0, kit.Line).Background(ui.Transparent).Clicked() {
 				a.ClosePanel()
 			}
 		})
 		a.panelLiveStrip(c)
-		ui.Scroll(c).Grow(1).Padding(14, 16).Gap(12).Children(func() {
+		ui.Scroll(c).Grow(1).Padding(kit.S4, kit.S5).Gap(kit.S4).Children(func() {
 			p.Panel(c, a, a.ui.panelRoute)
 		})
+		if p.ActionBar != nil { // 钉在面板底部
+			ui.Column(c).Shrink(0).Padding(kit.S3, kit.S5).BorderColor(kit.Line).BorderWidth(kit.Hair, 0, 0, 0).Children(func() {
+				p.ActionBar(c, a, a.ui.panelRoute)
+			})
+		}
 	})
 }
 
@@ -94,7 +99,7 @@ func (a *App) panelLiveStrip(c *ui.Context) {
 	if a.live == "" || a.ui.panelPlugin == "cockpit" {
 		return
 	}
-	ui.Column(c).Shrink(0).Padding(10, 12, 10, 12).BorderColor(kit.Line).BorderWidth(0, 0, kit.Hair, 0).Children(func() {
+	ui.Column(c).Shrink(0).Padding(kit.S3, kit.S4, kit.S3, kit.S4).BorderColor(kit.Line).BorderWidth(0, 0, kit.Hair, 0).Children(func() {
 		if _, v := a.reg.CardView("run-pinned"); v != nil {
 			v(c, a, plugin.Card{"type": "run-pinned", "jobId": a.live})
 			return
@@ -104,7 +109,7 @@ func (a *App) panelLiveStrip(c *ui.Context) {
 		if v.Job != nil && v.Job.Summary != "" {
 			title = v.Job.Summary
 		}
-		if kit.RowButton(c, "panel-live-"+a.live, title, false).Padding(8, 10).Radius(kit.R16-2).Background(kit.CardBg).Border(kit.Hair, kit.LineStr).Children(func() {
+		if kit.RowButton(c, "panel-live-"+a.live, title, false).Padding(kit.S3, kit.S3).Radius(kit.R16-2).Background(kit.CardBg).Border(kit.Hair, kit.LineStr).Children(func() {
 			ui.Box(c).Size(7, 7).Radius(4).Background(kit.Brand)
 			ui.Text(c, title).FontSize(kit.FSmall).FontWeight(600).TextColor(kit.Ink).MaxLines(1).Ellipsis("…")
 			ui.Spacer(c)

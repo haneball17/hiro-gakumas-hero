@@ -73,3 +73,17 @@ func truncate(s string, n int) string {
 	}
 	return string(r[:n])
 }
+
+type diagnosisKey struct{}
+
+// WithDiagnosisOnly 标记这一轮是没人在场时的出错自动分析（设计 2026-12-04）：模型只拿查询类工具，
+// 不能直接停 / 暂停 / 接管任务、取密码、改编成（终审 2 M3）。要动游戏的照样出确认卡。
+func WithDiagnosisOnly(ctx context.Context) context.Context {
+	return context.WithValue(ctx, diagnosisKey{}, true)
+}
+
+// DiagnosisOnly 是 ctx 带不带 WithDiagnosisOnly 的标记。
+func DiagnosisOnly(ctx context.Context) bool {
+	v, _ := ctx.Value(diagnosisKey{}).(bool)
+	return v
+}

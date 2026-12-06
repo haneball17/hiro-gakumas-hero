@@ -22,7 +22,7 @@ func relaunchAdmin() error {
 		return fmt.Errorf("找不到初星助手程序的位置：%w", err)
 	}
 	verb, _ := syscall.UTF16PtrFromString("runas")
-	args, _ := syscall.UTF16PtrFromString(restartServiceFlag)
+	args, _ := syscall.UTF16PtrFromString(elevateParams()) // 带上 --hiro-home（N129）
 	file, err := syscall.UTF16PtrFromString(exe)
 	if err != nil {
 		return err

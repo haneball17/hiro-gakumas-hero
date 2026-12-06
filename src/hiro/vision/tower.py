@@ -23,13 +23,22 @@ ME_CYAN_MIN = 0.15  # 自己那列青色底比例：对的位置 0.18–0.20，�
 ROWS = 6
 
 
-def layout(me: int) -> list[tuple[int, int, int]]:
-    """自己排第 me 名时 6 列的 [(名次, 左, 右)]，从 1st 到 6th。"""
+CUTS = (
+    3,
+    1,
+    2,
+    4,
+    5,
+)  # 分隔线在第几名后面：偶像之路在 3rd 后（先试）；N.I.A 试镜随合格名次变（N180：要第 1 的试镜在 1st 后）
+
+
+def layout(me: int, cut: int = 3) -> list[tuple[int, int, int]]:
+    """自己排第 me 名、分隔线在第 cut 名后面时 6 列的 [(名次, 左, 右)]，从 1st 到 6th。"""
     cols, right = [], RIGHT
     for rank in range(ROWS, 0, -1):
         w = ME_W if rank == me else NPC_W
         cols.append((rank, right - w, right))
-        right -= w + GAP + (DIVIDER if rank == 4 else 0)
+        right -= w + GAP + (DIVIDER if rank == cut + 1 else 0)
     return sorted(cols)
 
 
@@ -54,42 +63,93 @@ def _white_frame(hsv: np.ndarray, left: int, right: int) -> float:
     return min(edge(left + ME_FRAME_INSET - 3, left + ME_FRAME_INSET + 4), edge(right - 3, right + 3))
 
 
+def _frame_rank(hsv: np.ndarray, cut: int) -> tuple[int | None, float]:
+    """分隔线在第 cut 名后面时，按白框认自己那列：要明显比别的列像，不猜。"""
+    frames = sorted(((_white_frame(hsv, *layout(r, cut)[r - 1][1:]), r) for r in range(1, ROWS + 1)), reverse=True)
+    if frames[0][0] >= ME_FRAME_MIN and frames[0][0] - frames[1][0] >= 0.2:
+        return frames[0][1], frames[0][0]
+    return None, frames[0][0]
+
+
 def my_rank(img: np.ndarray, white_frame: bool = False) -> tuple[int | None, float]:
-    """自己的名次（1–6）和那一列的判据分。先看青色底（偶像之路：自己那列是青色）；white_frame 时不够青再看白框
-    （11-28 初 LEGEND：自己那列的底色随偶像变——麻央是粉色，只有白框；原来认不出名次、分数读成 4.96 亿，考试搜索一步没跑）。"""
+    """自己的名次（1–6）和那一列的判据分。判页（white_frame=False）只看青色底（偶像之路：自己那列是青色）；
+    读分（white_frame=True）先看白框、白框不明显再看青色（11-28 初 LEGEND：自己那列的底色随偶像变——麻央是粉色，只有白框；
+    原来认不出名次、分数读成 4.96 亿，考试搜索一步没跑）。"""
     hsv = cv2.cvtColor(img[:170], cv2.COLOR_BGR2HSV)
     best = max((_cyan(hsv, *layout(r)[r - 1][1:]), r) for r in range(1, ROWS + 1))
-    if best[0] >= ME_CYAN_MIN:
-        return best[1], best[0]
     if not white_frame:  # 判页（is_tower_exam）只认青色：初 LEGEND 的考试页不能被判成偶像之路考试
-        return None, best[0]
-    frames = sorted(((_white_frame(hsv, *layout(r)[r - 1][1:]), r) for r in range(1, ROWS + 1)), reverse=True)
-    if frames[0][0] >= ME_FRAME_MIN and frames[0][0] - frames[1][0] >= 0.2:  # 要明显比别的列像，不猜
-        return frames[0][1], frames[0][0]
-    return None, best[0]
+        return (best[1], best[0]) if best[0] >= ME_CYAN_MIN else (None, best[0])
+    # 读分：先认白框（N183：自己那列每种底色都有白框，对的位置 0.92–0.94、别的列 ≤ 0.49；青色只有 0.18–0.20，
+    # 舞台蓝光能让别的列也到 0.15–0.18，青色先判会认错列、把两个 NPC 的分数拼成 9 位数），白框不明显时才看青色
+    for cut in CUTS:
+        me, score = _frame_rank(hsv, cut)
+        if me is not None:
+            return me, score
+    return (best[1], best[0]) if best[0] >= ME_CYAN_MIN else (None, best[0])
 
 
-def read_tower_ranking(img: np.ndarray) -> dict | None:
-    """名次条 → {my_rank, my_score, scores[6]（1st→6th，读不出 / 不可信为 None）, top_score}；不是偶像之路名次条返回 None。"""
-    me, _ = my_rank(img, white_frame=True)
-    if me is None:
-        return None
+DIVIDER_WHITE = (
+    0.9  # 分隔线：缝里某一像素列在名次条高度上几乎全白（实机 N.I.A / 偶像之路帧 0.9 以上；无分隔的 2 像素缝没有）
+)
+
+
+def _divider_line(hsv: np.ndarray, left: int, right: int) -> bool:
+    """第 left–right 像素之间（两列之间的缝）有没有分隔线：缝内（两边各让 2 像素，避开卡片 / 白框边）有一列几乎全白。"""
+    x0, x1 = left + 2, right - 2
+    if x1 <= x0:
+        return False
+    band = hsv[15:160, x0:x1]
+    white = ((band[..., 1] < 60) & (band[..., 2] > 200)).mean(axis=0)
+    return bool(white.size) and float(white.max()) >= DIVIDER_WHITE
+
+
+def _read_scores(img: np.ndarray, me: int, cut: int) -> list[int | None]:
     y1, y2 = SCORE_Y
     scores: list[int | None] = []
-    for rank, left, right in layout(me):
+    for rank, left, right in layout(me, cut):
         box = (left + 2, y1, min(720, right + 8), y2) if rank == me else (left + 6, y1, min(720, left + 80), y2)
         scores.append(read_number(img, box))
     for i in range(ROWS - 1):  # 名次条按分数排：比右边一格（名次更低）还小的读数不可信
         if scores[i] is not None and scores[i + 1] is not None and scores[i] < scores[i + 1]:
             scores[i] = None
+    return scores
+
+
+def read_tower_ranking(img: np.ndarray) -> dict | None:
+    """名次条 → {my_rank, my_score, scores[6]（1st→6th，读不出 / 不可信为 None）, top_score}；不是偶像之路名次条返回 None。"""
+    hsv = cv2.cvtColor(img[:170], cv2.COLOR_BGR2HSV)
+    # 分隔线位置随合格名次变（N180：N.I.A 要第 1 的试镜在 1st 后，偶像之路固定在 3rd 后）：按各种位置认自己那列（青色底，
+    # 不够青再看白框），取那条缝里真有白色竖线的位置；都没有时照旧按偶像之路的位置读
+    pick: tuple[int, int] | None = None
+    fallback: tuple[int, int] | None = None
+    for cut in CUTS:
+        me = _frame_rank(hsv, cut)[0]  # 白框先（N183，见 my_rank）
+        if me is None:
+            cyan = max((_cyan(hsv, *layout(r, cut)[r - 1][1:]), r) for r in range(1, ROWS + 1))
+            me = cyan[1] if cyan[0] >= ME_CYAN_MIN else None
+        if me is None:
+            continue
+        if fallback is None:
+            fallback = (me, cut)
+        cols = layout(me, cut)
+        if _divider_line(hsv, cols[cut - 1][2], cols[cut][1]):
+            pick = (me, cut)
+            break
+    if pick is None:
+        pick = fallback
+    if pick is None:
+        return None
+    me = pick[0]
+    scores = _read_scores(img, *pick)
     return {"my_rank": me, "my_score": scores[me - 1], "scores": scores, "top_score": scores[0]}
 
 
 TURNS_MIN = 0.45  # 「残りターン」模板：偶像之路考试帧 0.58–0.9（Mac 实机 65 帧），非考试画面最高 0.21
 
 
-def is_tower_exam(img: np.ndarray) -> bool:
-    """偶像之路考试页：左上「残りターン」+ 没有突破线、不是本战 3 人名次条 + 6 人名次条里认得出自己那一列。"""
+def is_tower_exam(img: np.ndarray, white_frame: bool = False) -> bool:
+    """偶像之路考试页：左上「残りターン」+ 没有突破线、不是本战 3 人名次条 + 6 人名次条里认得出自己那一列。
+    全局判页只认青色底（初 LEGEND 考试页也有 6 人名次条和白框，不能判成偶像之路）；white_frame 见 is_tower_exam_in_run。"""
     from hiro.vision import hif
 
     if hif._match(img, "hif_exam_remaining_turns", (0, 0, 160, 45))[0] < TURNS_MIN:
@@ -99,7 +159,13 @@ def is_tower_exam(img: np.ndarray) -> bool:
         or hif._match_white(img, "hif_exam_breakthrough", hif.TOP_STRIP)[0] >= hif.BREAKTHROUGH_MIN
     ):
         return False
-    return my_rank(img)[0] is not None
+    return my_rank(img, white_frame=white_frame)[0] is not None
+
+
+def is_tower_exam_in_run(img: np.ndarray) -> bool:
+    """已经在偶像之路流程里（不会是初 LEGEND）时的考试页判据：自己那列青色底或白框都算。
+    N184（12-03 Mac 花海咲季 25 层）：自己那列是红底，只认青色时整场认不出、62 秒没操作停机。"""
+    return is_tower_exam(img, white_frame=True)
 
 
 # ---------------------------------------------------------------- 偶像之路的非考试页面（Mac 实机采样 11-14，（作者本机，未发布）
@@ -437,7 +503,10 @@ def tower_dialog(dialog: dict, boxes) -> tuple[str, dict] | None:
 
 def tower_page(img: np.ndarray, boxes) -> tuple[str, dict] | None:
     """偶像之路的非弹窗页面（考试页由 is_tower_exam 判）。"""
-    if _find(boxes, "アイドルへの道", (0, 120)) and _find(boxes, "STAGE", (600, 1100)):
+    # N170（12-03 Mac）：SIMD 把「へ」读成片假名「ヘ」（「アイドルヘの道」），两种都认
+    if (_find(boxes, "アイドルへの道", (0, 120)) or _find(boxes, "アイドルヘの道", (0, 120))) and _find(
+        boxes, "STAGE", (600, 1100)
+    ):
         return "TOWER_LIST", _list_fields(boxes)
     if _find(boxes, "ステージ別ランキング") and (
         _find(boxes, "挑戦する", (900, 1100)) or _find(boxes, "STAGE", (660, 720))

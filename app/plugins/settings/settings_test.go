@@ -365,6 +365,10 @@ func TestReinstallRefreshesTheOcrLine(t *testing.T) {
 		t.Fatalf("%v %q", err, tt.Texts())
 	}
 	tt.Frame()
+	if err := plugintest.ClickButton(tt, "确认重装"); err != nil { // 用户 11-30 定：重装要先确认
+		t.Fatalf("%v %q", err, tt.Texts())
+	}
+	tt.Frame()
 	tt.Frame()
 	tt.Frame()
 	if !tt.HasText("文字识别：SIMD PaddleOCR") || tt.HasText("SIMD 没装好") {
@@ -1011,5 +1015,260 @@ func TestDmmGameDirAndComponentControls(t *testing.T) {
 	}
 	if len(actions) != 3 || actions[0] != `status:D:\games\gakumas` || actions[1] != `verify:D:\games\gakumas` || actions[2] != `rollback:D:\games\gakumas` {
 		t.Fatalf("组件动作回调不符合预期：%v", actions)
+	}
+}
+
+// 11-30 首页：游戏连接的准备状态。刚打开还没结果时不给下一步（首页不闪「第一次用」）；没连上后再检测写「检测中」。
+func TestChecksGameStates(t *testing.T) {
+	h := plugintest.New(map[string]string{})
+	s := New(Deps{Settings: func() Settings { return Settings{Provider: "deepseek", HasKey: true} }})
+	g := s.checks(h)[0]
+	if g.OK || g.Fix != "" {
+		t.Errorf("还没结果：%+v", g)
+	}
+	no := false
+	s.deviceOK = &no
+	s.probedAt = h.Now()
+	g = s.checks(h)[0]
+	if g.OK || g.Fix != "检测连接" || g.Busy || !strings.HasPrefix(g.Value, "刚检测过，还是没连上") {
+		t.Errorf("没连上：%+v", g)
+	}
+	s.probing = true
+	g = s.checks(h)[0]
+	if g.OK || g.Fix != "检测连接" || !g.Busy {
+		t.Errorf("再检测中：%+v", g)
+	}
+	h.Live = "j1"
+	if g = s.checks(h)[0]; !g.OK {
+		t.Errorf("任务在跑不检测：%+v", g)
+	}
+}
+
+// 11-30 界面美化：向导「连接游戏」没连上时主按钮是检测连接、下一步降成「先跳过」（照样能往下走）；
+// 「配置模型」这一步只有一个橙色按钮（不再有「保存」），没填 Key 时写为什么点不了。
+func TestWizardPolish(t *testing.T) {
+	f := &fake{secrets: map[string]string{}, ready: true}
+	h := plugintest.New(map[string]string{"doctor": `{"items":[{"id":"platform","ok":false,"detail":"没找到游戏窗口"}]}`})
+	s := New(f.deps())
+	tt := ui.NewTester(func(c *ui.Context) { s.Gate(c, h) }, 1280, 900)
+	tt.Frame()
+	s.step = 1
+	for i := 0; i < 3; i++ {
+		tt.Frame()
+	}
+	if !tt.HasText("检测连接") || !tt.HasText("先跳过") || tt.HasText("下一步") {
+		t.Fatalf("没连上：%q", tt.Texts())
+	}
+	if err := plugintest.ClickButton(tt, "先跳过"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if s.step != 2 {
+		t.Errorf("先跳过要往下走：第 %d 步", s.step)
+	}
+	s.step, s.key = 3, ""
+	tt.Frame()
+	exact := false
+	for _, x := range tt.Texts() {
+		exact = exact || x == "保存"
+	}
+	if exact || !tt.HasText("先粘贴 API Key，或点「跳过」") {
+		t.Errorf("配置模型：%q", tt.Texts())
+	}
+}
+
+// 用户 11-30 定：「重装运行环境」点了先问一次，写清后果；取消什么都不做，确认才重跑安装。
+func TestReinstallAsksFirst(t *testing.T) {
+	f := &fake{secrets: map[string]string{}, ready: true}
+	f.s = Settings{Provider: "deepseek", WizardDone: true}
+	h := plugintest.New(map[string]string{"doctor": `{"items":[]}`})
+	resets, runs := 0, 0
+	d := f.deps()
+	d.BootReset = func() error { resets++; return nil }
+	d.BootRun = func(context.Context, func(string)) error { runs++; f.ready = true; return nil }
+	s := New(d)
+	p := s.Plugin()
+	tt := ui.NewTester(plugintest.PanelView(func(c *ui.Context) { p.Panel(c, h, "env") }), 560, 2400)
+	tt.Frame()
+	tt.Frame()
+	if err := plugintest.ClickButton(tt, "重装运行环境"); err != nil {
+		t.Fatalf("%v %q", err, tt.Texts())
+	}
+	tt.Frame()
+	if resets != 0 || runs != 0 || !tt.HasText("确认重装运行环境？") || !tt.HasText("游戏数据顺带检查更新") || !tt.HasText("中途失败要联网重试") {
+		t.Fatalf("点了先问、写清后果，不直接重装：reset %d run %d %q", resets, runs, tt.Texts())
+	}
+	if err := plugintest.ClickButton(tt, "取消"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if resets != 0 || runs != 0 || tt.HasText("确认重装运行环境？") {
+		t.Errorf("取消什么都不做：reset %d run %d", resets, runs)
+	}
+	if err := plugintest.ClickButton(tt, "重装运行环境"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := plugintest.ClickButton(tt, "确认重装"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	tt.Frame()
+	if resets != 1 || runs != 1 {
+		t.Errorf("确认后才重装：reset %d run %d", resets, runs)
+	}
+}
+
+// #272 复审：等确认的重装提示在安装中 / 游戏数据更新中自动收起；切走「运行环境」分页也收起。
+func TestReinstallAskCollapses(t *testing.T) {
+	f := &fake{secrets: map[string]string{}, ready: true}
+	f.s = Settings{Provider: "deepseek", WizardDone: true}
+	h := plugintest.New(map[string]string{"doctor": `{"items":[]}`})
+	s := New(f.deps())
+	p := s.Plugin()
+	route := "env"
+	tt := ui.NewTester(plugintest.PanelView(func(c *ui.Context) { p.Panel(c, h, route) }), 560, 2400)
+	tt.Frame()
+	tt.Frame()
+	ask := func() {
+		t.Helper()
+		if err := plugintest.ClickButton(tt, "重装运行环境"); err != nil {
+			t.Fatalf("%v %q", err, tt.Texts())
+		}
+		tt.Frame()
+		if !tt.HasText("确认重装") {
+			t.Fatalf("要先出确认：%q", tt.Texts())
+		}
+	}
+	for _, c := range []struct {
+		name string
+		set  func(bool)
+	}{
+		{"游戏数据更新中", func(v bool) { s.data.updating = v }},
+		{"安装中", func(v bool) { s.booting = v }},
+	} {
+		ask()
+		c.set(true)
+		tt.Frame()
+		if tt.HasText("确认重装") {
+			t.Errorf("%s：提示要收起", c.name)
+		}
+		c.set(false)
+		tt.Frame()
+		if tt.HasText("确认重装") {
+			t.Errorf("%s 结束后不该自己又冒出来", c.name)
+		}
+	}
+	ask()
+	route = "general"
+	tt.Frame()
+	route = "env"
+	tt.Frame()
+	tt.Frame()
+	if tt.HasText("确认重装") {
+		t.Error("切走分页再回来，提示要收起")
+	}
+}
+
+// 本分支禁用种子还原：独立考试引擎默认关、可勾选；种子还原始终置灰且不可保存为真。
+func TestExamEngineToggles(t *testing.T) {
+	f := &fake{s: Settings{Provider: "deepseek", WizardDone: true}, secrets: map[string]string{}, ready: true}
+	p := New(f.deps()).Plugin()
+	h := plugintest.New(map[string]string{})
+	tt := ui.NewTester(func(c *ui.Context) { p.Panel(c, h, "") }, 760, 4200)
+	tt.Frame()
+	if f.s.ExamEngineGakumas || f.s.ExamEngineSeedlock {
+		t.Fatalf("缺省应都关：%+v", f.s)
+	}
+	for _, s := range []string{examEngineLabel, examEngineSeedlockLabel} {
+		if !tt.HasText(s) {
+			t.Fatalf("设置里没有 %q：%q", s, tt.Texts())
+		}
+	}
+	texts := strings.Join(tt.Texts(), "\n")
+	for _, want := range []string{"实验功能", "默认关闭", "已禁用种子还原"} {
+		if !strings.Contains(texts, want) {
+			t.Errorf("文案里没写 %q", want)
+		}
+	}
+	_ = tt.Click(examEngineSeedlockLabel)
+	tt.Frame()
+	if f.s.ExamEngineSeedlock || f.s.ExamEngineGakumas {
+		t.Fatalf("禁用状态下子开关点不动、不保存：%+v", f.s)
+	}
+	if err := tt.Click(examEngineLabel); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !f.s.ExamEngineGakumas {
+		t.Fatalf("勾上应保存：%+v", f.s)
+	}
+	_ = tt.Click(examEngineSeedlockLabel)
+	tt.Frame()
+	if f.s.ExamEngineSeedlock {
+		t.Fatalf("引擎开着时种子还原也必须保持禁用：%+v", f.s)
+	}
+	if err := tt.Click(examEngineLabel); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if f.s.ExamEngineGakumas || f.s.ExamEngineSeedlock {
+		t.Fatalf("取消勾选应保存：%+v", f.s)
+	}
+}
+
+// 审查日程探测照旧用 exam_schedule_probe（缺省关），不被引擎开关带动。
+func TestExamEngineDoesNotTouchScheduleProbe(t *testing.T) {
+	f := &fake{s: Settings{Provider: "deepseek", WizardDone: true}, secrets: map[string]string{}, ready: true}
+	p := New(f.deps()).Plugin()
+	h := plugintest.New(map[string]string{})
+	tt := ui.NewTester(func(c *ui.Context) { p.Panel(c, h, "") }, 760, 4200)
+	tt.Frame()
+	if err := tt.Click(examEngineLabel); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if f.s.ExamScheduleProbe {
+		t.Fatalf("勾引擎不应带开日程探测：%+v", f.s)
+	}
+}
+
+// 设计 2026-12-04「两种模式」：AI 模型页两个开关，缺省都开，取消勾选才记成关
+func TestAIModeToggles(t *testing.T) {
+	f := &fake{s: Settings{Provider: "deepseek", WizardDone: true}, secrets: map[string]string{}, ready: true}
+	p := New(f.deps()).Plugin()
+	h := plugintest.New(map[string]string{})
+	tt := ui.NewTester(func(c *ui.Context) { p.Panel(c, h, "model") }, 760, 2800)
+	tt.Frame()
+	if err := tt.Click("AI 模型"); err != nil {
+		t.Fatalf("没有 AI 模型标签：%v", err)
+	}
+	tt.Frame()
+	for _, l := range []string{produceAILabel, assistantLabel} {
+		if err := tt.Click(l); err != nil {
+			t.Fatalf("AI 模型页没有「%s」：%v %q", l, err, tt.Texts())
+		}
+		tt.Frame()
+	}
+	if !f.s.ProduceAIOff || !f.s.AssistantOff {
+		t.Fatalf("取消勾选后应记成关：%+v", f.s)
+	}
+}
+
+// 设计 2026-12-04「看截图」：「出错分析附截图」缺省开，取消勾选记 error_shots_to_model_off
+func TestAIShotsToggle(t *testing.T) {
+	f := &fake{s: Settings{Provider: "deepseek", WizardDone: true}, secrets: map[string]string{}, ready: true}
+	p := New(f.deps()).Plugin()
+	h := plugintest.New(map[string]string{})
+	tt := ui.NewTester(func(c *ui.Context) { p.Panel(c, h, "model") }, 760, 2800)
+	tt.Frame()
+	_ = tt.Click("AI 模型")
+	tt.Frame()
+	if err := tt.Click(aiShotsLabel); err != nil {
+		t.Fatalf("AI 模型页没有「%s」：%v", aiShotsLabel, err)
+	}
+	tt.Frame()
+	if !f.s.ErrorShotsToModelOff {
+		t.Fatalf("取消勾选后应记成关：%+v", f.s)
 	}
 }

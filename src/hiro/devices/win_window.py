@@ -112,6 +112,72 @@ def center(title: str = WINDOW_TITLE) -> tuple[int, int] | None:
     return x, y
 
 
+Rect = tuple[int, int, int, int]  # (left, top, right, bottom)，物理像素
+TITLE_GRIP = (100, 30)  # 标题栏至少要露出这么宽 / 高在工作区里，才算「在屏幕上、拖得动」
+
+
+def on_screen(rect: Rect, work: Rect) -> bool:
+    """窗口标题栏是不是在主显示器工作区里（露出 TITLE_GRIP 那么大一块），手能拖到。
+    已知限制：work 只是主显示器工作区，窗口摆在副屏会被判成「不在屏幕上」，结束时拉回主屏（和以前一律居中一样，不是回退）。"""
+    left, top, right, _ = rect
+    wl, wt, wr, wb = work
+    gx, gy = TITLE_GRIP
+    return top >= wt and top + gy <= wb and left + gx <= wr and right - gx >= wl
+
+
+def restore_pos(start: Rect | None, now: Rect, work: Rect, *, iconic: bool) -> tuple[int, int] | None:
+    """任务结束时游戏窗口该挪到哪（左上角），不用挪返回 None（N211）。
+    - 开局前的位置在（主显示器）屏幕上：挪回那里（和别的程序分好屏时，不挪进别人的区域）；
+    - 没记到 / 那时就不在屏幕上：现在出屏或最小化了才挪到工作区正中，其余不动（原来一律居中，压进了 MuMu 的区域）。
+    「在屏幕上就不动」只指主显示器：窗口在副屏时按出屏处理，会被拉回主屏。
+    iconic 时 now 是最小化外框（尺寸不是真实窗口尺寸），要居中的调用方得先还原再用还原后的外框重算（见 restore）。"""
+    if start is not None and on_screen(start, work):
+        return None if (start[0], start[1]) == (now[0], now[1]) and not iconic else (start[0], start[1])
+    if iconic or not on_screen(now, work):
+        return center_pos(now[2] - now[0], now[3] - now[1], work)
+    return None
+
+
+def _rect(hwnd: int) -> Rect:
+    import ctypes
+    from ctypes import wintypes
+
+    r = wintypes.RECT()
+    _user32().GetWindowRect(hwnd, ctypes.byref(r))
+    return r.left, r.top, r.right, r.bottom
+
+
+def rect(title: str = WINDOW_TITLE) -> Rect | None:
+    """游戏窗口外框 (left, top, right, bottom)；找不到窗口返回 None。"""
+    hwnd = find(title)
+    return None if hwnd is None else _rect(hwnd)
+
+
+def restore(start: Rect | None, title: str = WINDOW_TITLE) -> tuple[int, int] | None:
+    """按 restore_pos 把游戏窗口挪回开局前的位置（或出屏 / 最小化时挪到正中）；不改尺寸、不改 Z 序、不抢前台。
+    最小化了先还原（不激活）；要居中时用还原后的外框尺寸算（最小化的外框只有标题栏大小）。
+    只查一次窗口，hwnd 贯穿到底，避免两次查找之间窗口被换。返回挪到的左上角，没挪 / 找不到窗口返回 None。
+    要管理员（游戏以管理员运行）。"""
+    hwnd = find(title)
+    if hwnd is None:
+        return None
+    u = _user32()
+    work = work_area()
+    now = _rect(hwnd)
+    iconic = bool(u.IsIconic(hwnd))
+    pos = restore_pos(start, now, work, iconic=iconic)
+    if pos is None:
+        return None
+    if iconic:
+        u.ShowWindow(hwnd, 4)  # SW_SHOWNOACTIVATE
+        if start is None or not on_screen(start, work):  # 要居中：按还原后的外框尺寸重算
+            now = _rect(hwnd)
+            pos = center_pos(now[2] - now[0], now[3] - now[1], work)
+    swp_nosize, swp_nozorder, swp_noactivate = 0x0001, 0x0004, 0x0010
+    u.SetWindowPos(hwnd, None, pos[0], pos[1], 0, 0, swp_nosize | swp_nozorder | swp_noactivate)
+    return pos
+
+
 def ensure(size: tuple[int, int] | None = None, title: str = WINDOW_TITLE) -> tuple[tuple[int, int], tuple[int, int]]:
     """客户区不是 size（缺省按显示器算的目标）就改；返回（改前, 改后）。找不到窗口 / 目标比下限小抛 RuntimeError。"""
     hwnd = find(title)

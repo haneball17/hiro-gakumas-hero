@@ -155,6 +155,21 @@ def dialog_header(img: MatLike) -> tuple[int, int] | None:
     return next(((y1, y2) for y1, y2 in reversed(_header_bands(img)) if _title_white(img, y1, y2)), None)
 
 
+def reward_skip_on_top(img: MatLike | None) -> bool:
+    """「報酬スキップ」确认框在最上层：先看标题模板；模板没命中再按弹窗标题 OCR（read_dialog 的 kind）。
+    11-29 DMM 客户区 540x960、截图放大到 720x1280 时标题模板常常对不上（同一局「Pドリンク所持上限」标题白字 0.53 / 阈值 0.8）。"""
+    if img is None:
+        return False
+    from hiro.vision.ui_templates import tpl
+
+    if tpl("InProduce.TextPDrinkMaxConfirmTitle").exists(img):
+        return True
+    if not isinstance(img, np.ndarray):
+        return False  # 不是截图（测试替身）：只按模板判
+    d = read_dialog(img)
+    return d is not None and d.get("kind") == "reward_skip" and not d.get("danger")
+
+
 def read_dialog(img: MatLike) -> dict | None:
     """橙黄标题条的弹窗 → {kind, title, body, danger, y}（body：标题条下面的正文 OCR）。danger：リタイア / 培育数据破棄 这类绝不能确认的弹窗（标题或正文含关键字）。有多个（详情框上叠确认框）时取最下面那个（后弹出的在上层、位置靠下）。
     标题认不出关键字时 kind="other"、title 为 OCR 原文；没有标题条返回 None。"""
@@ -303,6 +318,11 @@ def _classify_page(img: MatLike) -> tuple[str, dict] | None:
         boxes, "獲得", (1100, 1220)
     ):
         return "LEGEND_CARD_PICK", {}
+    # N.I.A P 道具（ポーチ）「スキルカードを選択してコピー」：左上标题「コピー」、底部「コピー」键（N171，12-03 Windows）
+    if any(t.strip() == "コピー" and b[3] <= 90 and b[0] < 200 for t, b in boxes) and any(
+        t.strip().endswith("コピー") and 1100 <= (b[1] + b[3]) // 2 <= 1220 for t, b in boxes
+    ):
+        return "SKILL_CARD_COPY", {}
     if (_has(boxes, "突破ライン") and _has(boxes, "合格条件")) or _has(boxes, "優勝条件"):
         return "HIF_EXAM_BRIEFING", read_exam_briefing(img, boxes)
     if _has(boxes, "カスタマイズ完了"):

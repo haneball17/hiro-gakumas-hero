@@ -71,6 +71,8 @@ type Starter struct {
 	Run   func(h Host)
 	// Page 是页面模式首页上点了做什么（不经对话模型）；nil 时用 Run，Run 也没有就不在首页出现。
 	Page func(h Host)
+	// Action 是首页大卡右下角那句「点了会怎样」（「选择并开始」）；空时不写。
+	Action string
 }
 
 // NavItem 是侧栏插件列表里的一项（打开面板的 Route）。
@@ -122,8 +124,11 @@ type Plugin struct {
 	// Panel 画侧边面板的一页；route 是插件自己的子页（"" 为首页）。
 	Panel func(c *ui.Context, h Host, route string)
 	// Page 是页面模式（整页、更宽）下的画法，可选；没有就用 Panel。
-	Page     func(c *ui.Context, h Host, route string)
-	Settings func(c *ui.Context, h Host)
+	Page func(c *ui.Context, h Host, route string)
+	// ActionBar 是钉在这一页底部、不随内容滚动的一行（开局、日常的「开始」），可选：
+	// 页面模式和对话右侧面板都画在滚动区下面，内容再长主按钮也在眼前（11-30 改后 critique）。
+	ActionBar func(c *ui.Context, h Host, route string)
+	Settings  func(c *ui.Context, h Host)
 	// Starters 是新对话页的引导卡（按最近几局等生成；view 里每帧调用，要快，慢的东西自己缓存）。
 	Starters func(h Host) []Starter
 	// Greeting 是新对话页问候语下面那行小字里的一段（「PLv 52 · AP 120/150」），没有返回 ""。
@@ -138,6 +143,22 @@ type Plugin struct {
 	// OnJobEnd 在宿主看到某局从活着变成结束（不在 LiveStates）时调一次（界面线程；慢的事用 h.Go）。
 	// h.Post 发到有这局对局卡的对话里。启动前就已结束的局不调。
 	OnJobEnd func(h Host, id string, v *JobView)
+	// Overlay 每帧画在窗口最上层（页面、对话两种界面都画，在宿主的确认框之前），插件用它画自己的弹窗
+	// （首页「开始培育」「领日常奖励」先选再开，11-30）。插件仍然不能自己确认任务：发起照常走 h.RunArgs。
+	Overlay func(c *ui.Context, h Host)
+	// Checks 是插件报给首页的准备状态（游戏连上没有、模型配了没有，11-30 界面美化），首页按它判断「第一次用」并给下一步。
+	Checks func(h Host) []Check
+}
+
+// Check 是首页上的一项准备状态。
+type Check struct {
+	Name   string // 游戏 / AI 模型
+	Value  string // 学マス（PlayCover）已连接 / 没找到游戏窗口
+	OK     bool
+	Option bool   // 可以先不弄（不影响开始）
+	Busy   bool   // 正在检测：下一步按钮灰掉、写「检测中…」
+	Fix    string // 没好时能点的下一步
+	Run    func(h Host)
 }
 
 // Navs 是插件在侧栏里的入口。

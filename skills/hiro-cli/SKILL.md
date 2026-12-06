@@ -71,6 +71,7 @@ description: 用 hiro 命令行查学マス账号信息和游戏资料库、开�
 | `hiro plan formation --idol <偶像卡编号> [--mode hajime\|nia\|hif] [--support-set N] [--memory-set N] [--main-attr Vo\|Da\|Vi] [--fixed-main] [--sp-main N] [--sp-sub N]` | 按社区规则，用最新的支援卡 / 回忆库存出编成方案：支援卡 5 张 + 租借 1 张、回忆 4 份，每张带理由。给了 `--mode` 且这个模式有排行榜统计时，支援卡按推荐率排、再保证 SP 卡数量（主属性至少 `--sp-main` 张，缺省 2；副属性 `--sp-sub`，缺省 1；全属性 SP 两边都算），并列出「缺的卡」。返回 `report`（给人看的全文）。报 `no_inventory` 时先扫描 |
 | `hiro plan show` | 看现在的方案 |
 | `hiro plan slots --mode hif` | 编成登记：这个模式每个登记过的编成号放的是谁的什么卡、游戏里叫什么、是不是程序写的 |
+| `hiro plan set-slots --mode hif [--support-set N] [--memory-set N]` | 只改当前方案写进第几号编成（1–20），不重新选卡；改了的那样记成「还没写进游戏」。方案不是这个模式的报 `wrong_mode`，没有方案报 `no_plan`。初星助手编成页「写入游戏」前用它 |
 
 方案只存在本机；要写进游戏用下面的 `write-formation` 任务（先 `--dry-run` 看差在哪几格）。开局时程序按方案核对编成，对不上就停。
 
@@ -104,7 +105,7 @@ description: 用 hiro 命令行查学マス账号信息和游戏资料库、开�
 | `scan-idols` | — | 扫描偶像卡（只读：偶像一览里逐张点开读卡名，最后点「<<」退出，不点決定），结果进 `hiro info idols` |
 | `scan-memories` | — | 扫描回忆（只读，不改编成） |
 | `scan-formations` | `--scenario hif\|hajime\|nia` | 读编成位现状（只读：翻 1–20 号、读图，不点格子），结果进 `hiro info formations` |
-| `write-formation` | `--scenario hif\|hajime\|nia`、`--what support,memory`、`--dry-run` | 把编成方案写进游戏的编成位，写完回读核对。**先用 `--dry-run`** 看差在哪几格（不改），再正式写；没有方案时直接报 `no_plan` |
+| `write-formation` | `--scenario hif\|hajime\|nia`、`--what support,memory`、`--dry-run` | 把编成方案写进游戏的编成位，写完回读核对。**先用 `--dry-run`** 看差在哪几格（不改），再正式写；没有方案时直接报 `no_plan`；方案文件在但读不出来报 `plan_unreadable`（别当成没方案去重新生成，那会覆盖它，先让玩家看错误里的路径） |
 | `check-settings` | — | 检查游戏设置的快进 / 跳过演出（只读：打开菜单看完回首页，不点开关），结果进 `hiro info game-settings` |
 | `fit-window` | — | 只在 Windows DMM 版：把游戏窗口调成适合识别的大小 |
 | `selftest` | `--seconds N` | 自检，只打印几行，不碰游戏 |
@@ -125,6 +126,16 @@ description: 用 hiro 命令行查学マス账号信息和游戏资料库、开�
 
 开局前先确认：游戏停在首页；没有别的设备上进行中的培育（那种情况开局确认页绝不按「開始する」，程序会停下来）。
 
+## 日程模板（只读文件，直接执行）
+
+| 命令 | 返回 |
+|---|---|
+| `hiro schedule show --mode <hif.qualify / hajime.pro / nia.master …> [--idol …] [--stamina N --p N]` | 这个模式（和这位偶像）每一天 / 每一周用哪个文件哪一层的哪条模板，规则直接执行还是交给 LLM 参考 |
+| `hiro schedule check [--file …]` | 核对日程模板写得对不对；有问题返回失败并列出每一条 |
+| `hiro schedule init` | 在 `HIRO_HOME` 建一份空的 `schedule-templates.json`（什么都不改）；已有就不动 |
+
+日程模板只在选行动页的合法选项里挑，不合法交回内置规则，不能绕过安全拦截。写法见 `docs/schedule-templates.md`；用户想改日程时帮他写进 `HIRO_HOME/schedule-templates.json`，写完跑 `hiro schedule check`。
+
 ## 看进度、暂停、接手（直接执行）
 
 | 命令 | 用途 |
@@ -132,6 +143,13 @@ description: 用 hiro 命令行查学マス账号信息和游戏资料库、开�
 | `hiro run status` | 当前任务（`running` / `paused` / `takeover` / `stopping`）和最近 10 个任务 |
 | `hiro run events [--job 编号] [--since N] [--follow]` | 任务事件：每一步的日志和结果。轮询时把上次最后一条的 `seq + 1` 作为 `--since`；`--follow` 一直跟到结束（每条事件一行） |
 | `hiro run pause` | 暂停：主循环停在下一个检查点，不再点击 |
+| `hiro job list [--limit N]` | 最近的任务（新的在前）：编号、种类、状态、出错原因。直接读 `HIRO_HOME/jobs`，服务没开也能用 |
+| `hiro job show <编号> [--events N]` | 一个任务的详情：参数、状态、出错原因、最后 N 条事件、存了几张画面。排查出错先看它 |
+| `hiro job frame <编号> [--which last\|文件名]` | 取一张画面（缺省最后一帧，没有就用实时画面），压成 ≤720 宽的 JPEG 存到 `HIRO_HOME/work/agent-frames/`，返回 `path`，直接打开看图 |
+| `hiro job advise <编号>` / `hiro job fixes` | 常见失败对照表：按一个任务的出错原因和最后的事件查修复建议；`fixes` 列出整张表（`src/hiro/agent_fixes.py`） |
+| `hiro report bundle <编号>` | 整理出错任务的材料给开发者：zip（密钥打码）写到 `HIRO_HOME/reports/`，返回固定格式的 issue 正文、群消息和预填的新建 issue 链接；不上传 |
+| `hiro settings show` | 初星助手现在的设置（`settings.json`），密钥一律打码；`model_keys` 只说每家服务商有没有存 Key |
+| `hiro skill list` / `hiro skill read <名字>` | 初星助手内置 agent 的 skill（`HIRO_HOME/agent/skills/`）：列名字和说明、读全文 |
 | `hiro run takeover` | 使用者要自己点几下：自动操作停下 |
 | `hiro run resume` | 继续：从当前画面重新判断在哪一页，接着打 |
 | `hiro run report --job <编号>` | 一局的成绩摘要：每场考试分数、决策来源（规则 / 算法 / LLM）、LLM 次数、故障恢复次数。对局结束时事件流里也有一条 `report` |

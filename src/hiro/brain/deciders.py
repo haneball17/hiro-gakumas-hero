@@ -34,7 +34,6 @@ from hiro.state.knowledge import (
     YARUKI_CARDS,
     is_conflict,  # fmt: skip
     is_once,
-    template_option,
 )
 from hiro.state.produce import ATTRS, ProduceState
 
@@ -186,11 +185,23 @@ class ProduceDeciders:
         t0 = time.monotonic()
         # 2026-11-25 插件架构：strategy.json 给这一页配了育成插件时先问它；它不管 / 不合格就走下面的内置逻辑
         from hiro.brain import plugin_gate
+        from hiro.state import modes as _modes
 
+        _produce = state.produce or {}
+        _fam = _modes.family(_produce.get("mode")) or ("tower" if page.startswith("TOWER_") else None)
+        _idol = getattr(self.profile, "idol_id", None) or _produce.get("idol")
         pd, plugin_why = plugin_gate.produce_decide(
-            page, state, n_options, kw, context=lambda: self._plugin_context(state), invalid=_invalid_decision
+            page,
+            state,
+            n_options,
+            kw,
+            context=lambda: self._plugin_context(state),
+            invalid=_invalid_decision,
+            mode=_fam,
+            idol=_idol,
         )
         if pd is not None:
+            self._note_drink_skip(page, pd)
             pd.seconds = round(time.monotonic() - t0, 3)
             self._prewarm(state)
             return pd
@@ -204,9 +215,16 @@ class ProduceDeciders:
             d = self._page_fallback(page, state, n_options, why, prior=d, **kw)
         if plugin_why is not None and d is not None:
             d.warnings.append(plugin_why)
+        self._note_drink_skip(page, d)
         d.seconds = round(time.monotonic() - t0, 3)
         self._prewarm(state)
         return d
+
+    def _note_drink_skip(self, page: str, d: Decision | None) -> None:
+        """「報酬スキップ」确认框跟着最近一次饮料决策走。N192（12-03 Mac 十王星南 初 MASTER）：活動支給的三选一决定不拿，
+        确认框却读到 40 秒前另一次 PDRINK_MAX 留下的「丢旧收新」，点了キャンセル。SELECT_DRINK 不拿 → 确认，拿 → 不确认。"""
+        if page == "SELECT_DRINK" and d is not None:
+            self.overflow_skip = d.action.kind is ActionKind.EXCLUDE_CARD
 
     def _plugin_context(self, state: GameState) -> dict:
         """育成插件 begin 拿到的本局上下文（spec 4.5）：培育 id / 家族 / 难度、偶像、主属性、开局编成方案（副本）、攻略包概况、trace 目录。"""
@@ -419,7 +437,8 @@ class ProduceDeciders:
             for o in (state.page_fields.get("options") or [])
             if o.get("option") and o.get("option") not in self.unavailable_options
         ]
-        opts = [o for o in all_opts if o["option"] not in declined] or all_opts
+        fresh = [o for o in all_opts if o["option"] not in declined]
+        opts = fresh or all_opts
         cands = [Candidate(Action.produce_next(o["option"], attr=o.get("attr"), sp=o.get("sp"))) for o in opts]
         if not opts:
             return Decision(
@@ -455,9 +474,38 @@ class ProduceDeciders:
             logger.warning(
                 "刷回忆 BAD：第 %s 周日程没有对应的选项（%s），按原来的规则选", st.step, [o.get("option") for o in opts]
             )
+        # 日程模板（hiro.state.schedule_templates，使用者按模式 / 偶像写的；内置没有初 / N.I.A 的条目）：刷回忆时不用
+        tpl_note = None
+        res = (None if farm.mode() == "bad" else
+               _schedule_safe(prod.get("mode"), st.step or None, idol=st.idol, produce_point=prod.get("produce_point"),
+                              stamina=prod.get("stamina"),
+                              max_stamina=None if missing else st.max_stamina))  # fmt: skip
+        if res is not None and res.specs:
+            from hiro.brain.hajime_nia import choose_by_template
+
+            if res.exec == "rule":
+                try:
+                    # 只在没取消过的选项里选；都取消过时（opts 退回了全部可选）模板不参与，走原来的路径，免得又选到取消项
+                    k, why = choose_by_template(st, fresh, res) if fresh else (None, "可选项都取消过，日程模板不参与")
+                except Exception:  # noqa: BLE001  模板出问题不影响决策
+                    logger.exception("初 / N.I.A 日程模板选择出错，按内置规则")
+                    k, why = None, "日程模板选择出错，交回内置规则"
+                if k is not None:
+                    o = fresh[k]
+                    warn = [f"状态缺 {missing}，按默认值选"] if missing else []
+                    return Decision(Action.produce_next(o["option"], attr=o.get("attr"), sp=o.get("sp")), why,
+                                    "fallback" if missing else "rule", 0.5 if missing else 0.85, cands, warnings=warn,
+                                    decider="action_select")  # fmt: skip
+                tpl_note = why
+            else:
+                tpl_note = (
+                    f"日程模板（{res.source}）建议 {res.describe(st.main())}；初 / N.I.A 选行动不调 LLM，按内置规则"
+                )
         i, reason, _rules = choose_action(st, opts)
         o = opts[i]
         warn = [f"状态缺 {missing}，按默认值选"] if missing else []
+        if tpl_note:
+            warn.append(tpl_note)
         return Decision(Action.produce_next(o["option"], attr=o.get("attr"), sp=o.get("sp")), reason, "fallback" if missing else "rule",
                         0.5 if missing else 0.8, cands, warnings=warn, decider="action_select")  # fmt: skip
 
@@ -643,26 +691,38 @@ class ProduceDeciders:
             blocked = [_rest_blocked(ps, rows, i) for i in range(len(rows)) if _rest_blocked(ps, rows, i)]
             why = f"只剩一个可选行动（休息被拦：{blocked[0]}）" if blocked else "只有一个体力够的行动"
             return Decision(previews[legal[0]].action, why, "rule", 1.0, cands, decider="action_select")
-        template = template_option(ps.mode, ps.step, ps.stamina)
-        if (hit := self._action_select_rule(ps, rows, legal, template)) is not None:
-            return Decision(previews[hit[0]].action, hit[1], "rule", 0.9, cands, decider="action_select")
-        fb = self._action_select_fallback(ps, rows, legal, template)
+        res = user_res = _schedule(ps)
+        warn: list[str] = []
+        if (miss := _template_miss(ps, rows, legal, res)) is not None:
+            # 玩家要直接执行的模板，今天的动作都不可选 / 不合法：记 warning，内置模板照常参与规则选择和兜底评分
+            # （显式 null 不走这里：它是「这一步不用模板」，照旧挡住内置条目）
+            warn.append(miss)
+            res = _schedule(ps, builtin_only=True)
+        template = res.primary if res else None
+        if (hit := self._action_select_rule(ps, rows, legal, res)) is not None:
+            return Decision(previews[hit[0]].action, hit[1], "rule", 0.9, cands, warnings=warn, decider="action_select")
+        fb = self._action_select_fallback(ps, rows, legal, template, res)
         if self.llm is None:
-            return self._fallback(previews[fb[0]].action, fb[1], cands, "action_select", [])
+            d = self._fallback(previews[fb[0]].action, fb[1], cands, "action_select", [])
+            return replace(d, warnings=[*d.warnings, *warn]) if warn else d
         user = payload(ps, "action_select", available=available, unknown=unknown)
+        community = res if res is None or res.builtin else _schedule(ps, builtin_only=True)
         user["社区模板"] = {
-            "今天": template,
+            "今天": community.primary if community else None,
             "说明": "もりし的选拔/本战日程模板；第 8、14 天按考后体力是否 ≥21 在差し入れ和外出之间选",
         }
+        if user_res is not None and not user_res.builtin:
+            user["玩家日程模板"] = _template_hint(ps, user_res)
         data, calls = self._ask(["action_select.md", "hif_produce.md", *self.playbook], user)
         choice = _int(data, "choice")
         if choice not in legal:
             blocked = choice is not None and 0 <= choice < len(rows) and _rest_blocked(ps, rows, choice)
             why = (f"LLM 选了休息但被规则拦下（{_rest_blocked(ps, rows, choice)}），{fb[1]}" if blocked
                    else f"LLM 输出无效（{data or calls[-1].get('error')}），{fb[1]}")  # fmt: skip
-            return self._fallback(previews[fb[0]].action, why, cands, "action_select", calls)
+            d = self._fallback(previews[fb[0]].action, why, cands, "action_select", calls)
+            return replace(d, warnings=[*d.warnings, *warn]) if warn else d
         return Decision(previews[choice].action, str(data.get("reason", "")), "llm", None, cands, line=str(data.get("line", "")),
-                        llm=[llm_trace_from_call(c) for c in calls], decider="action_select")  # fmt: skip
+                        llm=[llm_trace_from_call(c) for c in calls], warnings=warn, decider="action_select")  # fmt: skip
 
     RULE_TEMPLATE_OPTIONS = (
         "gift",
@@ -673,7 +733,7 @@ class ProduceDeciders:
     LESSON_MIN_STAMINA = 8  # 只剩课程可选时，体力不低于它才按规则上主属性课程；更低时交给 LLM 权衡休息
 
     def _action_select_rule(
-        self, ps: ProduceState, rows: list[dict], legal: list[int], template: str | None
+        self, ps: ProduceState, rows: list[dict], legal: list[int], res=None
     ) -> tuple[int, str] | None:
         """规则能明确决定的选行动，不调 LLM（协调 2026-11-03 选拔提速：第二十一局选拔 LLM 4.9 分钟 / 29 次，选行动 14 次里多数是这两类）：
         1. 当天有社区模板、模板动作可选，且是 差し入れ / 外出 / 相談 / 特別指導（第 8、14 天的 差し入れ / 外出 已按考后体力 ≥ 21 分好）；
@@ -684,10 +744,10 @@ class ProduceDeciders:
         from hiro.state.context import main_attr_basis
         from hiro.state.produce import FINALS
 
-        if template in self.RULE_TEMPLATE_OPTIONS:
-            hit = [i for i in legal if rows[i]["option"] == template]
-            if len(hit) == 1:
-                return hit[0], f"社区模板：第 {ps.step} 天 {rows[hit[0]]['选项']}（规则直接定，不调 LLM）"
+        if res is not None and (hit := self._template_rule(ps, rows, legal, res)) is not None:
+            return hit
+        if res is not None and not res.builtin and res.specs and res.exec == "hint":
+            return None  # 玩家写了「交给 LLM 参考」的模板：不用下面的主属性课程规则抢先定
         opts = {rows[i]["option"] for i in legal}
         if (
             ps.mode != FINALS
@@ -705,8 +765,33 @@ class ProduceDeciders:
                 )
         return None
 
+    def _template_rule(self, ps: ProduceState, rows: list[dict], legal: list[int], res) -> tuple[int, str] | None:
+        """日程模板（hiro.state.schedule_templates）里 exec=rule 的条目：优先级列表里第一个今天可选、合法（legal：体力够、休息没被拦）的动作。
+        内置模板（もりし）的写法和原来一样：差し入れ / 外出 / 相談 / 特別指導 只有一个对得上的选项才直接定。
+        对得上的选项不止一个：内置模板交回下面的规则 / LLM（和原来一样）；玩家的模板（rule，含 auto 下写明属性的课程）按兜底规则
+        在这几项里挑（如写了 training:Da、页面上普通 Da 课和 SP Da 课都合法：在这两项里挑，不改选别的属性，CodeRabbit #353）。
+        都不合法时不选，交回内置规则 / LLM（玩家的模板的 warning 和改用内置模板在 _action_select_decide 里做，见 _template_miss）。"""
+        from hiro.state.context import main_attr
+        from hiro.state.schedule_templates import pick
+
+        if res.exec != "rule" or not res.specs:
+            return None
+        main = main_attr(ps)
+        spec, hits, skipped = pick(res, rows, legal, main)
+        if spec is None:
+            return None
+        if len(hits) > 1 and res.auto and res.builtin:
+            return None
+        i = hits[0] if len(hits) == 1 else self._action_select_fallback(ps, rows, hits, spec.option, None)[0]
+        if res.builtin:
+            return i, f"社区模板：第 {ps.step} 天 {rows[i]['选项']}（规则直接定，不调 LLM）"
+        extra = "；".join(x for x in (res.branch, res.note, f"跳过 {'、'.join(skipped)}" if skipped else None) if x)
+        return i, f"日程模板（{res.source}）：第 {ps.step} 天 {rows[i]['选项']}" + (
+            f"（{extra}）" if extra else ""
+        ) + "（规则直接定，不调 LLM）"
+
     def _action_select_fallback(
-        self, ps: ProduceState, rows: list[dict], legal: list[int], template: str | None
+        self, ps: ProduceState, rows: list[dict], legal: list[int], template: str | None, res=None
     ) -> tuple[int, str]:
         """社区规则兜底：按模板的行动类型；课程上成长率最高的属性并优先 SP；授業补离本战 R1 基准最远的非主属性。"""
         from hiro.state.context import main_attr
@@ -720,13 +805,27 @@ class ProduceDeciders:
             weakest = min((a for a in ATTRS if a != main), key=lambda a: ps.params[a] / r1[a])
         except ExamRequirementsUnavailable:  # 没有考试要求数据：补数值最低的非主属性
             weakest = min((a for a in ATTRS if a != main), key=lambda a: ps.params.get(a) or 0)
+        specs = res.specs if res is not None and not res.builtin else ()  # 玩家的模板（内置的照原来按 template 比）
+        # 玩家的模板：先按模板顺序找第一个合法动作（同 _template_rule），只在它的命中项里评分，后面的模板动作不能凭高分胜过它
+        if specs and res is not None:
+            from hiro.state.schedule_templates import pick
+
+            first, hits, _ = pick(res, rows, legal, main)
+            if first is not None:
+                legal = hits
         # 本战：课程 / 授業按 R1 倍率增量选（手册「主属性达到安全线后再补缺口属性」，协调 2026-11-04 与审计共用 context.r1_bonus_gain）
         gain = {i: rows[i]["R1倍率增量"] for i in legal if ps.mode == FINALS and rows[i].get("R1倍率增量") is not None}
         top = max(gain.values(), default=0) or 1
 
+        tpl = (
+            f"日程模板（{res.source}）：{res.describe(main)}"
+            if res is not None and specs
+            else f"社区模板：{template or '无'}"
+        )
+
         def score(i: int) -> float:
             r = rows[i]
-            s = 10.0 if r["option"] == template else 0.0
+            s = 10.0 if not specs and r["option"] == template else 0.0  # 玩家的模板已经在上面缩小了候选
             if i in gain:
                 s += 3 * gain[i] / top
             elif r["option"] == "training":
@@ -744,7 +843,7 @@ class ProduceDeciders:
         best = max(legal, key=score)
         r = rows[best]
         how = f"本战按 R1 倍率增量 {r.get('R1倍率增量')}" if best in gain else f"主属性 {main}，授業补 {weakest}"
-        return best, f"兜底（社区模板：{template or '无'}；{how}）→ {r['选项']}"
+        return best, f"兜底（{tpl}；{how}）→ {r['选项']}"
 
     def _action_select_without_state(self, available: list[dict] | None, produce: dict | None = None) -> Decision:
         """状态不全（识别没读到体力 / 成长率等）时：mode / step 已知就按日程模板选（第七局续跑后第 1 天按固定顺序选了 相談，模板是 差し入れ）；
@@ -763,7 +862,26 @@ class ProduceDeciders:
             )
         produce = produce or {}
         if produce.get("mode") and produce.get("step"):
-            want = template_option(produce["mode"], produce["step"], produce.get("stamina") or 33)
+            stamina = produce.get("stamina")
+            # 偶像：原始局面有 idol_card_id 用它，没有用本局配置指定的偶像（卡级 / 角色级模板才匹配得上）
+            kw = {"idol": produce.get("idol_card_id") or (self.profile.idol_id if self.profile else None),
+                  "max_stamina": produce.get("max_stamina"), "produce_point": produce.get("produce_point")}  # fmt: skip
+            # 玩家的模板按原始体力（没读到是 None，条件判断不了）；缺省 33 只给内置模板用
+            res = _schedule_safe(produce["mode"], produce["step"], stamina=stamina, **kw)
+            if res is None or res.builtin or (res.exec == "hint" and not res.auto):
+                # 内置模板；玩家显式写的 hint 是「交给 LLM 参考」，这里没有预演也没有 LLM，不能因为动作名对得上就直接执行：照内置模板
+                res = _schedule_safe(produce["mode"], produce["step"], builtin_only=True,
+                                     stamina=33 if stamina is None else stamina, **kw)  # fmt: skip
+            # 优先级列表：第一个在页面上的动作；是课程 / 授業（要看属性、体力）就不按模板
+            first = next((s for s in (res.specs if res else ()) if any(o["option"] == s.option for o in opts)), None)
+            if first is None and res is not None and not res.builtin and res.specs:
+                # 玩家的模板写了动作、页面上一个都没有：改用内置模板（同完整状态路径的 _template_miss；显式 null 没有动作，不走这里）
+                res = _schedule_safe(produce["mode"], produce["step"], builtin_only=True,
+                                     stamina=33 if stamina is None else stamina, **kw)  # fmt: skip
+                first = next(
+                    (s for s in (res.specs if res else ()) if any(o["option"] == s.option for o in opts)), None
+                )
+            want = first.option if first else None
             hit = next((o for o in opts if o["option"] == want and want not in ("training", "class")), None)
             if hit is not None:
                 return Decision(Action.produce_next(hit["option"]), f"状态不全，按日程模板第 {produce['step']} 天选 {want}", "fallback", 0.5, cands,
@@ -3939,6 +4057,8 @@ class ProduceDeciders:
             target = _iv.value_hp_target(max_hp, target)
         if _iv.INTERVAL_RECOVER_FIRST and hp < _iv.recover_target(max_hp):
             target = max(target, _iv.recover_target(max_hp))  # ② 回到约 29（协调 11-18，缺省关）
+        # 执行侧（回体力一次按够格数、离开前的体力检查）用同一个目标，同模拟路径（12-02 千奈本战：决策 40、执行 21，同一动作 3 次停机）
+        self.interval_target_hp = target
         shelf = [dict(it, kind=kind) for kind in ("card", "drink") for it in items.get(kind + "s") or []]
         recover = items.get("recover") or {}
         upgrade = items.get("upgrade") or {}
@@ -4096,7 +4216,8 @@ class ProduceDeciders:
         return ps, unknown
 
     def _interval_without_shelf(self, state: GameState) -> Decision:
-        """货架没识别（识别-06：页头只读到 stamina / max_stamina / produce_point）：体力没满、P 点够就先回体力，回满或 P 点用完再结束。
+        """货架没识别（识别-06：页头只读到 stamina / max_stamina / produce_point）：体力没满、P 点够就先回体力，回满或 P 点用完再结束；
+        之前的决策已定过体力目标（刷新货架后这一帧货架还没出来）时只回到那个目标，到了就给 Wait 重新观测（不回满，免得吃掉方案留给饮料的 P）。
         社区 [もなみ][game8][seesaa]：R1 消耗的体力只能在轮间回复（第 4 局 380P 一分没花就结束，R2 只得 +62,069）。
         只用本页读到的体力与 P 点：ProduceState 里的是 R1 之前的旧值。最大体力读不到时用 ProduceState / 角色常量。"""
         from hiro.brain import hif_rules as cr
@@ -4108,11 +4229,19 @@ class ProduceDeciders:
         if hp is None or p is None or not max_hp:
             return Decision(Action(ActionKind.INTERVAL_END), f"轮间货架未识别，体力 / P 点也没读到（体力 {hp}，P {p}），直接结束", "rule", 0.2,
                             warnings=[skipped, "没有回复体力（社区：R1 消耗的体力只能在轮间回复）"], decider="interval")  # fmt: skip
-        if hp < max_hp and p >= cr.interval_recover_price(1):
-            need = cr.interval_recover_price(max_hp - hp)
-            self.interval_target_hp = int(max_hp)
-            return Decision(Action(ActionKind.INTERVAL_BUY, {"service": "recover", "target_hp": int(max_hp)}),
-                            f"货架未识别，先回体力：{hp}/{max_hp}，回满要 {need}P、现有 {p}P（R1 消耗的体力只能在轮间回复，R2 开局不会自动回）",
+        # 之前的决策已定了体力目标（多半是刷新货架后这一帧货架还没出来）：只回到那个目标，到了就重新观测——回满会吃掉方案留给饮料的 P
+        known = getattr(self, "interval_target_hp", None)
+        goal = min(max_hp, known) if known else max_hp
+        if known and hp >= goal:
+            return Decision(Action.ui(ActionKind.WAIT, why="货架未识别"), f"货架未识别；体力 {hp}/{max_hp} 已到决策定的目标 {goal}，重新观测",
+                            "rule", 0.5, warnings=[skipped], decider="interval")  # fmt: skip
+        if hp < goal and p >= cr.interval_recover_price(1):
+            need = cr.interval_recover_price(goal - hp)
+            self.interval_target_hp = (
+                goal  # 执行侧同一目标，不然执行按刚过半血判「已到目标」→ 重复无效动作（12-02 千奈本战同类）
+            )
+            return Decision(Action(ActionKind.INTERVAL_BUY, {"service": "recover", "target_hp": int(goal)}),
+                            f"货架未识别，先回体力：{hp}/{max_hp}，回到 {goal} 要 {need}P、现有 {p}P（R1 消耗的体力只能在轮间回复，R2 开局不会自动回）",
                             "rule", 0.7, warnings=[skipped], decider="interval")  # fmt: skip
         why = "体力已满" if hp >= max_hp else f"P 点 {p} 不够回复（每 2 体力 10P）"
         return Decision(Action(ActionKind.INTERVAL_END), f"货架未识别；{why}（体力 {hp}/{max_hp}，P {p}），结束轮间", "rule", 0.6,
@@ -5109,7 +5238,6 @@ def _rest_blocked(ps: ProduceState, rows: list[dict], i: int) -> str | None:
     1. 明天就开考、考前自动回复 50% 会把休息多回的体力封顶吃掉（零收益）；
     2. 社区模板今天去相談 / 特別指導（选拔第 12、19 天），P 点够用、能去，且不休息开考体力也 ≥ 21 [もりし]。"""
     from hiro.state.context import rest_real_gain
-    from hiro.state.knowledge import OUTING_HP_LINE
 
     if i is None or not 0 <= i < len(rows) or rows[i]["option"] != "rest":
         return None
@@ -5119,16 +5247,69 @@ def _rest_blocked(ps: ProduceState, rows: list[dict], i: int) -> str | None:
         return None
     if rest == no_rest and any(o != "rest" for o in others):
         return f"零收益：明天开考自动回复后不休息也是 {no_rest} 体力"
-    template = template_option(ps.mode, ps.step, ps.stamina)
+    res = _schedule(ps)
+    template = res.primary if res else None
+    line = (res.params if res else {}).get("outing_hp_line", _builtin_outing_line())
     spend = [o for o in others if o in ("shop", "special_guidance")]
-    if (
-        template in ("shop", "special_guidance")
-        and spend
-        and ps.produce_point >= SPEND_MIN_P
-        and no_rest >= OUTING_HP_LINE
-    ):
+    if template in ("shop", "special_guidance") and spend and ps.produce_point >= SPEND_MIN_P and no_rest >= line:
         return f"社区模板今天去{'相談' if 'shop' in spend else '特別指導'}，P {ps.produce_point} 不带进本战，不休息开考体力也有 {no_rest}"
     return None
+
+
+def _builtin_outing_line() -> int:
+    from hiro.state.knowledge import OUTING_HP_LINE
+
+    return OUTING_HP_LINE
+
+
+def _template_miss(ps: ProduceState, rows: list[dict], legal: list[int], res) -> str | None:
+    """玩家的日程模板（exec=rule）今天没有一个合法的动作：返回给人看的 warning；别的情况（内置模板、hint、写了 null、有合法动作）返回 None。"""
+    from hiro.state.context import main_attr
+    from hiro.state.schedule_templates import pick
+
+    if res is None or res.builtin or res.exec != "rule" or not res.specs:
+        return None
+    main = main_attr(ps)
+    spec, _hits, skipped = pick(res, rows, legal, main)
+    if spec is not None:
+        return None
+    return f"日程模板（{res.source}）第 {ps.step} 天要 {res.describe(main)}：{'、'.join(skipped)}，交回内置规则"
+
+
+def _schedule_safe(mode, step, *, builtin_only: bool = False, **kw):
+    """日程模板（hiro.state.schedule_templates.resolve）；模板出任何问题都不影响决策：记日志，使用者那层出错就改用只有内置的模板
+    （再出错才当没有模板，交回内置规则）。"""
+    from hiro.state import schedule_templates as st
+
+    try:
+        return st.resolve(mode, step, templates=st.builtin() if builtin_only else None, **kw)
+    except Exception:  # noqa: BLE001
+        logger.exception(
+            "日程模板解析出错，这一步按没有模板走" if builtin_only else "日程模板解析出错，这一步改用内置模板"
+        )
+    if builtin_only:
+        return None
+    try:
+        return st.resolve(mode, step, templates=st.builtin(), **kw)
+    except Exception:  # noqa: BLE001
+        logger.exception("内置日程模板解析也出错，这一步按没有模板走")
+        return None
+
+
+def _schedule(ps: ProduceState, *, builtin_only: bool = False):
+    return _schedule_safe(ps.mode, ps.step, builtin_only=builtin_only, idol=ps.idol_card_id, stamina=ps.stamina,
+                          max_stamina=ps.max_stamina, produce_point=ps.produce_point)  # fmt: skip
+
+
+def _template_hint(ps: ProduceState, res) -> dict:
+    """玩家日程模板交给 LLM 的那一段（只在玩家文件写到这一天时给；内置模板照旧只给「社区模板」）。"""
+    from hiro.state.context import main_attr
+
+    out = {"今天": [s.text for s in res.specs] or None, "怎么用": res.describe(main_attr(ps)), "来源": res.source,
+           "说明": "使用者自定义的日程模板（优先级从前往后），按它的意图选；只能在合法候选里选，局面明显不合适时可以不跟"}  # fmt: skip
+    if res.exec == "rule":
+        out["说明"] = "使用者要求按这份模板直接执行，但今天模板里的动作都不可选或不合法，请在合法候选里选最接近的"
+    return out
 
 
 def _int(data: dict | None, key: str) -> int | None:

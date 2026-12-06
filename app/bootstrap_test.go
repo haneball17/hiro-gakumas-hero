@@ -183,12 +183,15 @@ func TestPlanWindowsInstallsSimdOcrAsAnOptionalStepAfterSetup(t *testing.T) {
 	if !strings.HasSuffix(steps[0].Argv[len(steps[0].Argv)-1], "-NoSimd") {
 		t.Fatalf("setup.ps1 里的 SIMD 项要跳过（单独一步装）：%v", steps[0].Argv)
 	}
+	if !hasEnvPrefix(steps[0].Env, "HIRO_RAPIDOCR_ON_DEMAND=1") {
+		t.Fatalf("Windows 桌面安装应让 setup.ps1 跳过 RapidOCR 预装，交给 simd 步骤失败时按需补装：%v", steps[0].Env)
+	}
 	simd := steps[1]
 	if !simd.Optional || filepath.ToSlash(simd.Dir) != "/h/src" {
 		t.Fatalf("SIMD 是可选步骤：%+v", simd)
 	}
-	if got := filepath.ToSlash(simd.Argv[0]); got != "/h/src/.venv/Scripts/python.exe" || filepath.ToSlash(simd.Argv[1]) != "/h/src/tools/assets/simd_ocr.py" {
-		t.Fatalf("用 venv 里的 python 跑安装脚本：%v", simd.Argv)
+	if got := filepath.ToSlash(simd.Argv[0]); got != "/h/src/.venv/Scripts/python.exe" || filepath.ToSlash(simd.Argv[1]) != "/h/src/tools/assets/simd_ocr.py" || len(simd.Argv) < 3 || simd.Argv[2] != "--fallback-rapidocr" {
+		t.Fatalf("用 venv 里的 python 跑 SIMD 安装并在失败时按需补装 RapidOCR：%v", simd.Argv)
 	}
 }
 

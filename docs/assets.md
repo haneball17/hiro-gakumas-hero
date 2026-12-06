@@ -34,7 +34,11 @@
 
 - **安装版**（桌面程序装出来的 `HIRO_HOME/src`）：数据在 `HIRO_HOME/master/<提交>/`（`catalog.sqlite` + `game.db`，`current.json` 指当前版，保留上一版）。
   初星助手「设置 → 运行环境 → 游戏数据」检查和更新（`hiro data check` / `hiro data update`）：只下载变了的表（d31baf6 → edc305a 约 5.4 MB），
-  组装、逐表校验、生成 `game.db` 都成了才切换；打局中、新数据要新版程序时拒绝。setup 第 4 步也先走这条，失败再退回 `fetch_master.py`。
+  组装、逐表校验、生成 `game.db` 都成了才切换；打局中、新数据要新版程序时拒绝。本机旧库里没变的表坏了时自动改下整库；
+  当前版本本身坏了（或加 `--full` 重装同一版）时在 `<提交>.repair/` 里组装，校验完再切过去，正在用的目录不动。
+  setup 第 4 步也先走这条，失败再退回 `fetch_master.py`（下到源码目录），并把 `HIRO_HOME/master/current.json` 挪成 `current.json.stale`，
+  程序改读刚下载的那份；下次在设置页更新时重新启用 `HIRO_HOME/master`。`HIRO_HOME/master` 那份打得开、日程依赖的表对得上、
+  又不是同一版也不确定更旧时不挪（不把设置页里更新过的数据降回钉的版本）；设置页正在更新时也不挪（同一把 `update.lock`）。
   还没更新过的旧安装照旧读 `HIRO_HOME/src` 里的数据，第一次更新时拿它算差异。
 - **开发环境**（仓库和各个 worktree）：数据跟着代码钉的版本，放在仓库的 `vendor/gakumas-player/data/master`，换版本后自己再跑一次
   `python vendor/gakumas-player/scripts/fetch_master.py`。默认 `HIRO_HOME` 下有 `master/` 也不读。`GAKUMAS_MASTER_DIR` 可以指到别的目录。
@@ -123,11 +127,11 @@ schedule_hif.json 日程（有则优先于仓库自带）
 - `test_capture_icons.py` 只用合成图（标 `@pytest.mark.synthetic`，不按「读样例截图」跳过），CI 上也跑。
 - 跑带截图样例的测试：设 `HIRO_FIXTURES`（样例目录）、`HIRO_KAA_GAME_DATA`（公开游戏图）、`HIRO_MASTER_DB`（主数据库，可不设：缺省用 `cache/master/game.db`）。
 
-## 文字识别后端：Apple Vision 与 RapidOCR（`HIRO_OCR`）
+## 文字识别后端：SIMD PaddleOCR、Apple Vision 与 RapidOCR（`HIRO_OCR`）
 
-macOS 缺省用 Apple Vision；Windows 装好了 [SIMD PaddleOCR](#windows-缺省simd-paddleocr) 就用它，没装时和其他系统一样用 RapidOCR（`rapidocr_onnxruntime`，日文 / 英文 PaddleOCR PP-OCRv3 模型；
+Windows 与 macOS 缺省都优先用 [SIMD PaddleOCR](#windows-缺省simd-paddleocr)（PP-OCRv6 `small`，约 25.5 MB）；SIMD 装不上或启动失败时，macOS 退回 Apple Vision / RapidOCR，Windows 与其他系统退回 RapidOCR（`rapidocr_onnxruntime`，日文 / 英文 PaddleOCR PP-OCRv3 模型；
 2026-11-13 起直接调用，不再经过 kotonebot，同一帧的结果与原来逐字节一致）。
-识别模型放在 `cache/rapidocr/`：原来随 KAA 带，2026-11-25 起托管在本仓库 GitHub Release `ocr-models-v1`，安装脚本调 `python tools/assets/rapid_models.py` 下载并校验 SHA256（模型来自 PaddleOCR，Apache-2.0，见 Release 里的 NOTICE.txt）。
+RapidOCR 属于按需安装的备用后端（`pyproject.toml` 的可选组 `rapidocr`，模型放在 `cache/rapidocr/`、托管在本仓库 GitHub Release `ocr-models-v1`）：Windows / macOS 安装 SIMD 成功时不再预先下载 RapidOCR（省约 33 MB）；仅在 SIMD 安装失败、运行时回退到 RapidOCR 或 Linux 环境下由 `python tools/assets/rapid_models.py --with-pkg` 按需安装并校验 SHA256（模型来自 PaddleOCR，Apache-2.0，见 Release 里的 NOTICE.txt）。
 2026-11-06 在作者的实机截图回归集上对比（同一份代码、完整主数据和缓存，只换 OCR 后端；Mac M4）：
 
 | | Apple Vision | RapidOCR |

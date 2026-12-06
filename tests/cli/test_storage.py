@@ -312,3 +312,16 @@ def test_cap_keeps_latest_failed_job_frames(home, monkeypatch):
     (home / "settings.json").write_text(json.dumps({"storage_cap": "1", "error_shots_off": True}), encoding="utf-8")
     storage.prune(home)
     assert not (home / "jobs/20261122-100000-c/frames").exists()
+
+
+def test_delete_shots_also_drops_agent_frame_copies(home):
+    # CodeRabbit #373 第三轮：hiro job frame 给模型看的画面副本也算这局的截图，删截图 / 自动清理时一起删
+    _job(home, "20261127-100000-aaaa", ended=time.time())
+    af = home / "work" / "agent-frames"
+    af.mkdir(parents=True)
+    (af / "20261127-100000-aaaa-00002.jpg").write_bytes(b"z" * 700)
+    (af / "20261127-100000-bbbb-00001.jpg").write_bytes(b"z" * 700)
+    r = storage.delete(home, ["20261127-100000-aaaa"], "shots")
+    assert r["freed"] == 5700
+    assert not (af / "20261127-100000-aaaa-00002.jpg").exists()
+    assert (af / "20261127-100000-bbbb-00001.jpg").exists()  # 别的任务的不动

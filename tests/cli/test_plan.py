@@ -125,3 +125,10 @@ def test_plan_uses_latest_inventories_and_writes_the_plan_file(run_cli, hiro_hom
 def test_show_without_plan(run_cli):
     _code, env = run_cli("plan", "show")
     assert env["ok"] is False and env["error"]["code"] == "no_plan"
+
+
+def test_show_unreadable_plan_is_not_no_plan(run_cli, hiro_home):
+    hiro_home.mkdir(parents=True, exist_ok=True)
+    (hiro_home / "formation-plan.json").write_text("{坏的", encoding="utf-8")
+    _code, env = run_cli("plan", "show")
+    assert env["ok"] is False and env["error"]["code"] == "plan_unreadable"

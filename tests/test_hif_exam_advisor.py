@@ -33,3 +33,15 @@ def test_env_bench_advisor_gets_profile(monkeypatch):
 
 def test_other_plugin_left_to_run_exam(monkeypatch):
     assert _adv(monkeypatch, "hiro.defaults.exam_state:ScreenExamStateSource") is None
+
+
+def test_engine_env_switches_default_to_gakumas_engine(monkeypatch):
+    """HIRO_GAKUMAS_ENGINE=1（设置页「使用独立考试引擎」）才用独立插件：继承 SearchAdvisor，也带 profile。"""
+    from hiro.search.advisor import SearchAdvisor
+    from hiro.search.gakumas_engine import GakumasEngineAdvisor
+
+    monkeypatch.setenv("HIRO_GAKUMAS_ENGINE", "1")
+    adv = _adv(monkeypatch)
+    assert type(adv) is GakumasEngineAdvisor and isinstance(adv, SearchAdvisor) and adv.profile is CAMPUS_HIRO
+    monkeypatch.setenv("HIRO_GAKUMAS_ENGINE", "0")
+    assert type(_adv(monkeypatch)) is SearchAdvisor

@@ -37,10 +37,10 @@ func (a *App) transcript(c *ui.Context) {
 			return
 		}
 		a.thinking(c)
-	}).Grow(1).Padding(20, a.chatPad()).Gap(14).Children(func() {
+	}).Grow(1).Padding(kit.S6, a.chatPad()).Gap(kit.S4).Children(func() {
 		if rows == 0 {
-			ui.Column(c).Margin(ui.Auto).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "需要处理哪项任务？").FontSize(18).FontWeight(600).TextColor(kit.Ink)
+			ui.Column(c).Margin(ui.Auto).Gap(kit.S3).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, "需要处理哪项任务？").FontSize(kit.FHead).FontWeight(600).TextColor(kit.Ink)
 				ui.Text(c, "输入指令（如「用月村手毬打一把初」），或键入 / 调用命令。").FontSize(kit.FSmall).TextColor(kit.Ink3)
 			})
 		}
@@ -55,7 +55,7 @@ func (a *App) chatPad() float32 {
 }
 
 func (a *App) thinking(c *ui.Context) {
-	ui.Column(c).Gap(6).Children(func() {
+	ui.Column(c).Gap(kit.S2).Children(func() {
 		for _, l := range a.tools {
 			toolLine(c, l)
 		}
@@ -64,8 +64,8 @@ func (a *App) thinking(c *ui.Context) {
 }
 
 func toolLine(c *ui.Context, line string) {
-	ui.Row(c).AlignItems(ui.Center).Gap(7).Children(func() {
-		ui.Icon(c, kit.IcCheck).FontSize(13).TextColor(kit.Ink3)
+	ui.Row(c).AlignItems(ui.Center).Gap(kit.S2).Children(func() {
+		ui.Icon(c, kit.IcCheck).FontSize(kit.IconS).TextColor(kit.Ink3)
 		name, rest, _ := strings.Cut(line, " · ")
 		ui.Text(c, labels.Tool(name)).FontSize(kit.FNote).TextColor(kit.Ink3)
 		if rest != "" {
@@ -78,11 +78,11 @@ func (a *App) message(c *ui.Context, m *Message) {
 	if m.Role == "user" {
 		ui.Row(c).Children(func() {
 			ui.Spacer(c)
-			ui.Text(c, m.Text).Selectable().FontSize(kit.FBody).TextColor(kit.Ink).Padding(9, 14).Radius(kit.R16 - 2).Background(kit.BrandT).MaxWidth(520).Wrap()
+			ui.Text(c, m.Text).Selectable().FontSize(kit.FBody).TextColor(kit.Ink).Padding(kit.S3, kit.S4).Radius(kit.R16 - 2).Background(kit.BrandT).MaxWidth(520).Wrap()
 		})
 		return
 	}
-	ui.Column(c).Gap(10).MaxWidth(760).Children(func() {
+	ui.Column(c).Gap(kit.S3).MaxWidth(760).Children(func() {
 		for _, l := range m.Tools {
 			toolLine(c, l)
 		}
@@ -153,9 +153,9 @@ func (a *App) confirmLine(c *ui.Context, card plugin.Card) {
 	default:
 		text = summary
 	}
-	ui.Row(c).AlignItems(ui.Center).Gap(7).Children(func() {
-		ui.Icon(c, kit.IcShield).FontSize(13).TextColor(col)
-		ui.Text(c, text).FontSize(kit.FNote).TextColor(col).Wrap()
+	ui.Row(c).AlignItems(ui.Center).Gap(kit.S2).Children(func() {
+		ui.Icon(c, kit.IcShield).FontSize(kit.IconS).TextColor(kit.InkOf(col))
+		ui.Text(c, text).FontSize(kit.FNote).TextColor(kit.InkOf(col)).Wrap()
 	})
 }
 
@@ -244,9 +244,9 @@ func (a *App) errorCard(c *ui.Context, m *Message, card plugin.Card) {
 	actions := cardStrings(card["actions"])
 	text, _ := card["retry_text"].(string)
 	used, _ := card["used"].(bool)
-	ui.Row(c).Gap(10).Padding(10, 12).Radius(kit.R12).Background(kit.BadT).MaxWidth(560).Children(func() {
-		ui.Icon(c, kit.IcAlert).FontSize(15).TextColor(kit.Bad)
-		ui.Column(c).Gap(6).Shrink(1).Children(func() {
+	ui.Row(c).Gap(kit.S3).Padding(kit.S3, kit.S4).Radius(kit.R12).Background(kit.BadT).MaxWidth(560).Children(func() {
+		ui.Icon(c, kit.IcAlert).FontSize(kit.IconM).TextColor(kit.BadInk)
+		ui.Column(c).Gap(kit.S2).Shrink(1).Children(func() {
 			ui.Text(c, msg).FontSize(kit.FSmall).TextColor(kit.Ink).Wrap().Selectable()
 			if hint != "" {
 				ui.Text(c, hint).FontSize(kit.FNote).TextColor(kit.Ink2).Wrap()
@@ -254,7 +254,7 @@ func (a *App) errorCard(c *ui.Context, m *Message, card plugin.Card) {
 			if len(actions) == 0 {
 				return
 			}
-			ui.Row(c).Gap(8).Children(func() {
+			ui.Row(c).Gap(kit.S3).Children(func() {
 				for _, act := range actions {
 					switch act {
 					case plugin.ActionSettings:

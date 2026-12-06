@@ -13,17 +13,21 @@
 
 from __future__ import annotations
 
+import logging
+
 from hiro.state.memory_slices import PLAN_LABELS, PRODUCE_LABELS
-from hiro.vision.textnorm import contains, fold
+from hiro.vision.textnorm import contains, distance, fold
 
 import numpy as np
+
+logger = logging.getLogger(__name__)
 
 SORTS = ("プロデュースクリアランク", "入手", "アイドル", "タグ")
 PILL = (485, 1051)
 # 弹窗底部两个页签（720x1280）。选中的页签是橙字白底，RapidOCR 认不出（G2 11-26 Mac rc.7：Vision 坏了换 RapidOCR 后
 # 只读出「-」和「フィルタ」，一直找不到「ソート」）：认不出就按位置点
 TABS = {"ソート": (205, 1029), "フィルタ": (514, 1029)}
-TAB_MARK = {"ソート": "表示順"}  # 已经在这一页的标志：看得到就不用点页签
+TAB_MARK = {"ソート": "表示順", "フィルタ": "リセット"}  # 已经在这一页的标志：看得到就不用点页签
 SORT_ZONE = (240, 400)
 DIR_BTN = (653, 1051)  # 选择页右下的升降序按钮
 DIR_ICON = (
@@ -36,7 +40,10 @@ OPEN_TRIES = 3
 CONFIRM_LOOKS, CONFIRM_GAP = 3, 0.6  # 点「決定」后看几帧、每帧间隔（N53）
 EMPTY_WORDS = ("条件に当てはまる", "メモリーがありません")
 SCROLL_TRIES = 10
-TOP_SWIPES = 6
+TOP_SWIPES = 12  # 从最底向上回顶的最多滑动次数（看到顶部「アイドル」或画面不动就提前停）
+TOP_CHECK_EVERY = 2
+# 筛选复选框 OCR 常见形近字（Windows RapidOCR 常把「ロジック」读成「口ジック / ロジツク」、「アノマリー」读成「アノマリ一」）
+_LABEL_NORM = str.maketrans({"口": "ロ", "ツ": "ッ", "一": "ー"})
 
 
 class MemoryFilterError(RuntimeError):
@@ -88,20 +95,21 @@ def _popup_open(boxes) -> bool:
     return _find(boxes, "ソート・フィルタ", y_max=200) is not None
 
 
-def _open(p) -> None:
+def _open(p) -> bool:
+    """打开「ソート・フィルタ」弹窗；返回进来时弹窗是不是本来就开着（例如上一片是空片）。"""
     seen_text = False
-    for _ in range(OPEN_TRIES):
+    for attempt in range(OPEN_TRIES):
         boxes = _boxes(p)
         seen_text |= bool(boxes)
         if _popup_open(boxes):
-            return
+            return attempt == 0
         pill = next((b for t, b in boxes if 1030 <= _center(b)[1] <= 1075 and _sort_of(t)), None)
         p.click(*(_center(pill) if pill else PILL))
         p.sleep(1.5)
         after = _boxes(p)
         seen_text |= bool(after)
         if _popup_open(after):
-            return
+            return False
     if not seen_text:  # N60：每一帧都读不到字（锁屏 / 窗口被挡），别报成弹窗没出来（#189 review）
         raise MemoryFilterError(BLANK_SCREEN)
     raise MemoryFilterError("点了排序按钮，「ソート・フィルタ」弹窗没出来")
@@ -115,41 +123,139 @@ def _tap(p, word: str, *, exact: bool = False, y_min: int = 0, y_max: int = 1280
     p.sleep(0.6)
 
 
+def _on_sort(boxes) -> bool:
+    return _find(boxes, TAB_MARK["ソート"], y_max=300) is not None
+
+
+def _on_tab(boxes, name: str) -> bool:
+    if name == "ソート":
+        return _on_sort(boxes)
+    if name == "フィルタ":
+        return _find(boxes, TAB_MARK["フィルタ"], y_min=900, y_max=1000) is not None and not _on_sort(boxes)
+    return False
+
+
 def _tab(p, name: str) -> None:
-    """切到弹窗的某个页签：OCR 认得出就点字；认不出（选中态橙字）时，已经在这一页就不点，否则按位置点。"""
+    """切到弹窗的某个页签：已经在目标页直接返回；OCR 认不出（选中态橙字）时按位置点，切过去后按页签标志核对，没切过去最多补点 1 次。"""
     boxes = _boxes(p)
-    b = _find(boxes, name, exact=True, y_min=1000)
-    if b is None and (mark := TAB_MARK.get(name)) and _find(boxes, mark, y_max=1000) is not None:
+    if _on_tab(boxes, name):
         return
+    b = _find(boxes, name, exact=True, y_min=1000)
     p.click(*(_center(b) if b is not None else TABS[name]))
     p.sleep(0.6)
+    after = _boxes(p)
+    if (name == "フィルタ" and _on_sort(after)) or (name == "ソート" and not _on_sort(after)):
+        b2 = _find(after, name, exact=True, y_min=1000)
+        p.click(*(_center(b2) if b2 is not None else TABS[name]))
+        p.sleep(0.6)
+
+
+def _list_sig(boxes) -> tuple[tuple[str, int], ...]:
+    """筛选列表区内的文字与大致纵坐标，用来判断列表已经滑到顶 / 滑到底不再移动。"""
+    return tuple((t, ((b[1] + b[3]) // 2) // 20) for t, b in boxes if 150 <= (b[1] + b[3]) // 2 <= 920)
 
 
 def _scroll_top(p) -> None:
-    for _ in range(TOP_SWIPES):
-        p.swipe(360, 450, 360, 850)
+    """滑回「フィルタ」列表顶部：加大单次滑动距离（260→880），看到顶部「アイドル」或列表不动就提前停。"""
+    prev_sig = None
+    for i in range(1, TOP_SWIPES + 1):
+        p.swipe(360, 260, 360, 880)
+        if i % TOP_CHECK_EVERY == 0:
+            boxes = _boxes(p)
+            if _on_sort(boxes) or _header(boxes, "アイドル", y_min=140, y_max=360) is not None:
+                break
+            sig = _list_sig(boxes)
+            if sig and sig == prev_sig:
+                break
+            prev_sig = sig
     p.sleep(0.6)
 
 
+def _find_label(boxes, word: str, *, y_min: int = 0, y_max: int = 1280):
+    """找组内选项复选框：先精确子串匹配；再做形近字折叠（口→ロ / ツ→ッ / 一→ー）；3 字及以上允许错 1 个字。
+    只在 header..stop 之间找，同组选项字形差异大（共通 / センス / ロジック / アノマリー），不会点错。"""
+    if (b := _find(boxes, word, y_min=y_min, y_max=y_max)) is not None:
+        return b
+    wn = fold(word).translate(_LABEL_NORM)
+    for t, b in boxes:
+        cy = (b[1] + b[3]) // 2
+        if y_min <= cy <= y_max and wn in t.translate(_LABEL_NORM):
+            return b
+    if len(wn) >= 3:
+        for t, b in boxes:
+            cy = (b[1] + b[3]) // 2
+            if y_min <= cy <= y_max and contains(t.translate(_LABEL_NORM), wn, max_err=1):
+                return b
+    return None
+
+
+def _header(boxes, word: str, *, y_min: int = 0, y_max: int = 1280):
+    """组标题：整个框就是 word，允许读错一个字（「プラン」只有 3 个字，textnorm 不给容错；11-29 千奈写编成在这里停下）。"""
+    w = fold(word)
+    for t, b in boxes:
+        cy = (b[1] + b[3]) // 2
+        if y_min <= cy <= y_max and (t == w or (len(t) == len(w) and distance(t, w) <= 1)):
+            return b
+    return None
+
+
+SECTION_ROUNDS = 2  # 第 1 轮从当前位置往下找；没找到时第 2 轮先回顶再从头找
+TAB_RECOVER_MAX = 2  # 每轮最多从「ソート」切回「フィルタ」这么多次，防止无限循环
+
+
 def _section(p, header: str, labels: tuple[str, ...], stop: str | None):
-    """往下滑到 header 标题和它下面的 labels 都在画面里（只认 header 和 stop 标题之间的），返回 (标题框, {label: 框})。"""
-    _scroll_top(p)
-    blank = 0
-    for _ in range(SCROLL_TRIES):
-        boxes = _boxes(p)
-        blank += not boxes
-        h = _find(boxes, header, exact=True, y_min=140, y_max=930)
-        if h is not None:
-            end = _find(boxes, stop, exact=True, y_min=h[3]) if stop else None
-            y_end = end[1] if end else 930
-            got = {w: _find(boxes, w, y_min=h[3], y_max=y_end) for w in labels}
-            if all(got.values()):
-                return h, got
-        p.swipe(360, 850, 360, 550)
-        p.sleep(0.6)
-    if blank == SCROLL_TRIES:
+    """往下滑到 header 标题和它下面的 labels 都在画面里（只认 header 和 stop 标题之间的），返回 (标题框, {label: 框})。
+    labels 只给要点的那几项（11-29：原来要求一组 4 个选项同时在画面里，读歪一个就找不到）。
+    第 1 轮直接从当前位置往下找（重置后已在顶、下一组在下方，省去盲目回顶），第 2 轮再 _scroll_top 兜底；
+    扫描中若误切回「ソート」页（看到「表示順」），立即切回「フィルタ」重读而不空滑。找不到时存一帧截图（有 snap 时）。"""
+    blank, tries, img = 0, 0, None
+    seen_missing: list[str] | None = None
+    seen_texts: list[str] = []
+    for round_idx in range(SECTION_ROUNDS):
+        if round_idx > 0:
+            _scroll_top(p)
+        tab_recovers = 0
+        prev_sig, still = None, 0
+        for _ in range(SCROLL_TRIES):
+            boxes = []
+            for _ in range(TAB_RECOVER_MAX + 1):
+                img = p.shoot()
+                boxes = [(fold(t), (int(b[0]), int(b[1]), int(b[2]), int(b[3]))) for t, _, b in p.ocr(img)]
+                tries += 1
+                blank += not boxes
+                if not _on_sort(boxes) or tab_recovers >= TAB_RECOVER_MAX:
+                    break
+                tab_recovers += 1
+                logger.warning("「%s」查找时弹窗切到了「ソート」页，第 %d 次切回「フィルタ」", header, tab_recovers)
+                _tab(p, "フィルタ")
+            if _on_sort(boxes):
+                continue
+            h = _header(boxes, header, y_min=140, y_max=930)
+            if h is not None:
+                end = _header(boxes, stop, y_min=h[3]) if stop else None
+                y_end = end[1] if end else 930
+                got = {w: _find_label(boxes, w, y_min=h[3], y_max=y_end) for w in labels}
+                if all(got.values()):
+                    return h, got
+                seen_missing = [w for w, b in got.items() if b is None]
+                seen_texts = [t for t, b in boxes if h[3] <= (b[1] + b[3]) // 2 <= y_end]
+            sig = _list_sig(boxes)
+            still = still + 1 if sig and sig == prev_sig else 0
+            prev_sig = sig
+            if still >= 2:
+                break  # 连续两次下滑画面文本都没动：已经到底，直接进下一轮回顶或结束
+            p.swipe(360, 850, 360, 550)
+            p.sleep(0.6)
+    if blank == tries:
         # N60（G1 第 5 轮 11-26）：本机锁屏时 MaaTools 只给空帧（拿黑帧顶上），一个字都读不到，原来报成「没找到那一组」像是筛选的问题
         raise MemoryFilterError(BLANK_SCREEN)
+    if img is not None and hasattr(p, "snap"):
+        p.snap(img, f"filter-no-{header}")
+    if seen_missing:
+        logger.warning("筛选没找到「%s」组的目标选项 %s，该组读到文字=%s", header, seen_missing, seen_texts)
+        raise MemoryFilterError(
+            f"滑了 {SCROLL_TRIES} 次没找到「{header}」那一组（看到了标题但没认出选项：{'、'.join(seen_missing)}）"
+        )
     raise MemoryFilterError(f"滑了 {SCROLL_TRIES} 次没找到「{header}」那一组")
 
 
@@ -300,15 +406,17 @@ def apply_slice(p, slice_key: str) -> None:
     """排序改成「入手」（新的在前），筛选只选这一片的プラン和プロデュース。先点「フィルタをリセット」：重置后全是灰勾 = 都没选、
     不筛选（11-26 实机：灰勾不是「全勾」，点一下变橙才是选中）；再在两组里各点目标那一个。"""
     plan, produce = slice_key.split(":")
-    _open(p)
+    was_open = _open(p)
     _tab(p, "ソート")
     _tap(p, "入手", y_min=SORT_ZONE[0], y_max=SORT_ZONE[1], why="（排序）")
     _tab(p, "フィルタ")
     _tap(p, "リセット", y_min=900, y_max=1000, why="（フィルタをリセット）")
-    _, got = _section(p, "プラン", tuple(PLAN_LABELS.values()), "スキルカードタイプ")
+    if was_open:
+        _scroll_top(p)  # 上一片空片没关弹窗时列表停在「プロデュース」附近：先回顶再找「プラン」
+    _, got = _section(p, "プラン", (PLAN_LABELS[plan],), "スキルカードタイプ")
     p.click(*_center(got[PLAN_LABELS[plan]]))
     p.sleep(0.4)
-    _, got = _section(p, "プロデュース", tuple(PRODUCE_LABELS.values()), "保護済みメモリー")
+    _, got = _section(p, "プロデュース", (PRODUCE_LABELS[produce],), "保護済みメモリー")
     p.click(*_center(got[PRODUCE_LABELS[produce]]))
     p.sleep(0.4)
     _confirm(p)

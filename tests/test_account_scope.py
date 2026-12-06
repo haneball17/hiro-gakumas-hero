@@ -24,14 +24,14 @@ def test_no_account_keeps_old_behavior(tmp_path):
 def test_snapshots_are_scoped_to_current_account(tmp_path):
     st = Store(tmp_path / "hiro.db")
     st.save_snapshot("supports", _sup(1), source="legacy")  # 识别账号之前的数据：不知道是谁的
-    st.switch_account("VRRL6GVW")
+    st.switch_account("QWER5678")
     assert st.latest("supports") == (None, [])  # 切到账号后旧数据不再采用（要重扫）
     st.save_snapshot("supports", _sup(3), source="t")
     st.switch_account("LHLB56ZP")
     assert st.latest("supports") == (None, [])
     st.save_snapshot("supports", _sup(5), source="t")
     assert st.latest("supports")[0]["count"] == 5
-    st.switch_account("VRRL6GVW")  # 切回来：还是它自己的那份
+    st.switch_account("QWER5678")  # 切回来：还是它自己的那份
     assert st.latest("supports")[0]["count"] == 3
     assert [h["count"] for h in st.history("supports")] == [3]
     assert st.latest_raw("supports") is None
@@ -48,8 +48,8 @@ def test_raw_is_scoped(tmp_path):
 
 
 def test_current_account_persists(tmp_path):
-    Store(tmp_path / "hiro.db").switch_account("VRRL6GVW")
-    assert Store(tmp_path / "hiro.db").current_account() == "VRRL6GVW"
+    Store(tmp_path / "hiro.db").switch_account("QWER5678")
+    assert Store(tmp_path / "hiro.db").current_account() == "QWER5678"
 
 
 def test_old_database_is_migrated(tmp_path):

@@ -24,6 +24,7 @@ from hiro.brain.llm import from_spec
 from hiro.brain.state import profile_for
 from hiro.contracts import Action, ActionKind, Candidate, Decision, ExecutionResult  # noqa: F401
 from hiro.devices.active import Loop, device, sleep
+from hiro.devices.active import clock as active_clock
 from hiro.exec.exam import run_exam
 from hiro.loop.errors import ResumeBlocked
 from hiro.loop.session import Session
@@ -38,6 +39,16 @@ from hiro.vision.ui_templates import box, tap, tpl
 logger = logging.getLogger(__name__)
 
 ACTION_REQUIRED = ("stamina", "produce_point", "params", "options")
+# 选行动页的关键读数：没有行动按钮、这几项又有缺的，多半不是真的选行动页（考试后演出 / 弹出，N201）
+ACTION_KEY_FIELDS = ("stamina", "produce_point", "params")
+
+
+def _missing_key_fields(obs) -> list[str]:
+    """选行动页这帧缺了哪些关键读数（N201）。"""
+    fields = (getattr(obs, "fields", None) or {}) if obs is not None else {}
+    return [k for k in ACTION_KEY_FIELDS if fields.get(k) is None]
+
+
 TAP_RETRIES = 2
 EXAM_END_LOOP_TIMEOUT = 90.0  # 考试结束后点「次へ」/ 结果页的总时长上限
 
@@ -70,8 +81,52 @@ def _pending_only(state, name: str) -> bool:
 
 
 def _confirm_on_top(img) -> bool:
-    """「報酬スキップ」确认框盖在饮料溢出页上（标题模板）。"""
-    return img is not None and tpl("InProduce.TextPDrinkMaxConfirmTitle").exists(img)
+    """「報酬スキップ」确认框盖在饮料溢出页上（标题模板，没命中再按弹窗标题 OCR）。"""
+    from hiro.vision.pages import reward_skip_on_top
+
+    return reward_skip_on_top(img)
+
+
+def _forced_title(texts) -> str | None:
+    """整帧文字里有游戏强制回标题的框（「日付変更」/「データ更新」+「タイトルへ」，同 hiro.loop.date_change 的判据）：返回「日切换」/
+    「数据更新」，没有 None。只看文字（_retry_took_effect 的测试替身给的文字框没有坐标）。"""
+    from hiro.loop import date_change as dc
+    from hiro.vision.textnorm import contains_any
+
+    words = [str(t.text).replace(" ", "").replace("　", "") for t in texts]
+    # 容错比较：整帧 OCR 常把「タイトルへ」读成「タイトルヘ」（N221 实机帧）
+    if not any(contains_any(s, dc.TO_TITLE) for s in words):
+        return None
+    if any(contains_any(s, dc.DATE_TITLES) for s in words):
+        return "日切换"
+    if any(contains_any(s, dc.DATA_UPDATE_TITLES) for s in words):
+        return "数据更新"
+    return None
+
+
+def _dialog_on(img) -> bool:
+    """画面上有橙黄标题条的弹窗盖着（像素判据 hiro.vision.pages.dialog_header）。不是截图（测试替身给 None）当没有。"""
+    import numpy as np
+
+    if not isinstance(img, np.ndarray) or img.ndim != 3:
+        return False
+    from hiro.vision.pages import dialog_header
+
+    try:
+        return dialog_header(img) is not None
+    except Exception:  # noqa: BLE001  判不了就当没有（不挡原来的「按钮消失」判据）
+        return False
+
+
+def _tap_reward_skip_confirm(img) -> bool:
+    """点「報酬スキップ」的「決定」：按钮模板，没命中再按 OCR 找按钮下半屏的「決定」字（小窗口下模板分数会掉）。返回是否点了。"""
+    if tap("Common.ButtonConfirm", img, device.click):
+        return True
+    btn = find_text(img, lambda t: button_text(t, "決定"), rect=REWARD_SKIP_CONFIRM_AREA)
+    if btn is None:
+        return False
+    device.click(*btn.rect.center)
+    return True
 
 
 EXAM_END_SETTLE = 2.0  # 考试结束后点「次へ」等按钮区变化的上限（原来固定睡 2s）
@@ -84,6 +139,7 @@ def _card_summary(card) -> dict | None:
 
 
 REWARD_SKIP_CANCEL = (218, 1160)  # 「報酬スキップ」左下「キャンセル」（qualify6 帧 00412）
+REWARD_SKIP_CONFIRM_AREA = (360, 1000, 360, 280)  # 「決定」在右下（x, y, w, h），和「キャンセル」左右对称
 
 
 class UnhandledPage(ResumeBlocked):
@@ -164,6 +220,27 @@ def _acquire_overlay(img) -> dict | None:
     if not isinstance(img, np.ndarray):
         return None
     return read_acquire_popup(normalize(img), art=False)
+
+
+def interval_hp_goal(deciders, max_hp: int) -> int:
+    """轮间回体力一次按够的格数、离开前的体力检查用的目标。用户 2026-11-01：不用回满（広 有回血、エウレカ 在 HP ≤ 50% 才触发）→ 兜底刚过半血；
+    决策（模拟、规则兜底、货架未识别）定了更高的目标（ProduceDeciders.interval_target_hp）时用它，两边同一口径
+    （第十二局：决策 24、收尾 17；12-02 千奈本战：决策 40、执行 21 → 同一动作 3 次「重复无效动作」停机）。"""
+    return max(max_hp // 2 + 1, min(max_hp, getattr(deciders, "interval_target_hp", None) or 0))
+
+
+def handoff_screen(img, outcome: bool = False) -> str:
+    """再挑戦交给人时看画面（retry_handoff.wait 的 look）：exam（考试中）/ passed、failed（带再挑戦的结算页，outcome=True 时读玩家行
+    突破 / 敗退）/ result（结算页但没读或没读出突破 / 敗退，或本战排名页）/ other。过线的结算页也有「再挑戦」按钮，只看按钮会把过线
+    当成没过（12-02 千奈 qualify-2）。读突破 / 敗退要整页 OCR（SIMD 约 1.3 s，RapidOCR 10–20 s），只在你打过之后读。"""
+    from hiro.vision.hif import is_hif_exam, is_hif_result, read_hif_result
+
+    if is_hif_exam(img):
+        return "exam"
+    if not any(button_text(t.text, "再挑戦") and t.rect.center.y > 900 for t in screen_texts(img)):
+        return "other"
+    passed = read_hif_result(img).get("passed") if outcome and is_hif_result(img) else None
+    return "result" if passed is None else ("passed" if passed else "failed")
 
 
 class HifCore:
@@ -259,6 +336,40 @@ class HifCore:
         return None
 
     ACTION_WAIT_RETRIES = 3
+    # 判成选行动页、画面上却一个行动按钮都没有时，最多回主循环重判这么久（秒）才停机
+    NO_ACTION_PAGE_MAX_S = 60.0
+    # 两次进入之间隔了这么久（秒）说明中间走过别的页（演出已结束），计时重新开始
+    NO_ACTION_GAP_S = 30.0  # 两次进入隔这么久才算中间走了别的页、重新计时。一轮要先 Wait 重读 3 次（各跑一次 OCR，Windows 整屏约 2 s），5 s 太短会让同一段演出每轮都重置、60 s 上限失效
+    _no_action_since: float | None = None
+    _no_action_last: float | None = None
+
+    def _no_action_page_wait(self) -> bool:
+        """N201：判成选行动页，但画面上一个行动按钮都没有、关键读数也缺（12-03 Windows 第 23 张：中间考试后「試験クリア」演出、支援效果弹出，
+        審査基準 + 右下 P手帳 都在，被判成选行动页；重读 3 次仍 Wait 就停机了，游戏过一会儿自己走到了 Pアイテム 选择框）。
+        这不是真的选行动页：记 page_misjudged、回主循环重判，返回 True。从第一次遇到算起超过 NO_ACTION_PAGE_MAX_S 返回 False（照旧停机）。
+        计时在读到真的决策、或主循环处理了别的页面时清零（reset_no_action_wait，hiro.produce.handlers），一段演出一段算。
+        有按钮却决策 Wait 的（第十九局读数被拦那种）、没按钮但读数齐全的（按钮没认出来，要补逻辑）不走这里，照旧停。"""
+        now = active_clock()  # 录屏暂停期间不走：暂停再恢复不会把暂停的时长算进 60 秒（#352 review）
+        if self._no_action_since is None or (
+            self._no_action_last is not None and now - self._no_action_last > self.NO_ACTION_GAP_S
+        ):
+            self._no_action_since = now
+        self._no_action_last = now
+        waited = now - self._no_action_since
+        if waited > self.NO_ACTION_PAGE_MAX_S:
+            return False
+        if self.s is not None:
+            self.s.recover(
+                "page_misjudged",
+                f"判成选行动页但画面上没有行动按钮（已等 {waited:.0f} 秒），多半是演出 / 弹出，回主循环重判",
+            )
+        sleep(1.0)
+        return True
+
+    def reset_no_action_wait(self) -> None:
+        """离开「没有行动按钮的选行动页」：计时清零（主循环处理别的页面时调）。"""
+        self._no_action_since = None
+        self._no_action_last = None
 
     def _with_page_buttons(self, buttons: list) -> list:
         """模板认出的行动按钮 + 选行动页读数里有位置、但模板没认出的选项（N.I.A「自主レッスン」等，11-17 N.I.A 采样：
@@ -309,12 +420,17 @@ class HifCore:
                 # 重读不会好（同一进程每次都读空），重开进程续跑可恢复：报成单独的原因，不当「没有可选的行动」
                 self._stop("ACTION_SELECT", f"文字识别失效（{bad}），选项读不出；重开进程续跑", obs=obs, decision=d,
                            exc=OcrUnavailable)  # fmt: skip
+            if not buttons and _missing_key_fields(obs) and self._no_action_page_wait():
+                from hiro.runtime.loop import STAY
+
+                return STAY  # 没做事：不算「有操作」，主循环的空闲看门狗照常计时（#352 review）
             self._stop(
                 "ACTION_SELECT",
                 f"选行动重读 {self.ACTION_WAIT_RETRIES} 次决策仍是 Wait（{d.reason}），不交给 KAA 盲选",
                 obs=obs,
                 decision=d,
             )
+        self._no_action_since = None  # 读到了真的决策：「没有行动按钮」的计时清零
         if d.action.kind is ActionKind.PRODUCE_NEXT and d.action.args.get("option") == "special_guidance":
             # 特別指導：KAA 没有这个行动，由我们的执行器进出（hiro.produce.special_guidance）
             self.s.record(obs, decision=d, timings_ms={"total": (time.monotonic() - t0) * 1000})
@@ -859,6 +975,99 @@ class HifCore:
                      source=d.source, reason=d.reason)  # fmt: skip
         s.record(obs, decision=d, execution=res, timings_ms={"total": (time.monotonic() - t0) * 1000})
 
+    COPY_WAIT = 5.0  # 点「コピー」后等页面换掉的上限（秒）
+
+    @staticmethod
+    def _no_dup(card_id: str) -> bool:
+        """主数据 ProduceCard.noDeckDuplication（卡面「重複不可」）：这种卡选中后「コピー」键是灰的，不能复制（N171 实机）。读不了按可复制。"""
+        try:
+            from hiro.state.catalog import catalog
+
+            return any(
+                bool(r.get("noDeckDuplication")) for r in catalog().rows("ProduceCard") if r.get("id") == card_id
+            )
+        except Exception:  # noqa: BLE001  主数据读不了：不排除
+            return False
+
+    def on_skill_card_copy(self, ctx=None):
+        """N.I.A P 道具（ポーチ）试镜结束时「スキルカードを選択してコピー」（N171，12-03 Windows 第 13 张）：从牌组里选一张复制一份。
+        卡格 / 选中核对同删卡弹窗（read_card_dialog，删卡版式）；「重複不可」的卡复制不了，先排除；剩下的交给选卡决策器（同三选一，
+        复制 = 再拿一张这张卡）。点「コピー」后直接 toast「○○を1枚コピーしました」，没有确认框。
+        没有能复制的卡、决策没给出、选中的不是那张、「コピー」键没找到：停下交给人，不乱点。"""
+        from hiro.vision.deck import read_card_dialog
+        from hiro.vision.ocr import screen_texts
+
+        s = self.s
+        assert s is not None
+        t0 = time.monotonic()
+        img = device.screenshot()
+        dlg = read_card_dialog(img)
+        for _ in range(self.LEGEND_PICK_READS):
+            if dlg["cards"] and all(c.get("card_id") for c in dlg["cards"]):
+                break
+            sleep(1.0)
+            img = device.screenshot()
+            dlg = read_card_dialog(img)
+        cards = [c for c in dlg["cards"] if c.get("card_id") and not self._no_dup(str(c["card_id"]))]
+        if not cards:
+            self._stop(
+                "SKILL_CARD_COPY", f"「コピー」页没有能复制的卡（读到 {len(dlg['cards'])} 格，重複不可的都排除了）"
+            )
+        raw = {"options": [{"slot": i, "card_id": c.get("card_id"), "upgrade": c.get("upgrade") or 0} for i, c in enumerate(cards)],
+               "recommended": None, "rerolls_left": 0, "excludes_left": 0}  # fmt: skip
+        obs = s.observe(scene="SELECT_CARD", img=img, fields=raw)
+        for _ in range(4):  # 同 on_select_card：等候选进 state（页面防抖）
+            if s.state.page_fields.get("candidates"):
+                break
+            obs = s.observe(scene="SELECT_CARD", img=img, fields=raw)
+        d = self.deciders.decide("SELECT_CARD", s.state, n_options=len(cards))
+        self._note_fallback("SELECT_CARD", d)
+        i = self._pick_index(d, len(cards), -1)
+        if not 0 <= i < len(cards):
+            self._stop(
+                "SKILL_CARD_COPY", f"「コピー」决策没给出要复制的卡（{d.action}，来源 {d.source}）", obs=obs, decision=d
+            )
+        want = cards[i]
+        x, y, w, h = want["rect"]
+        logger.info("「コピー」复制 %s ← %s：%s（可复制 %s）", want.get("name"), d.source, d.reason,
+                    "、".join(str(c.get("name")) for c in cards))  # fmt: skip
+        ok, got = False, {}
+        for _ in range(2):  # 点卡 → 核对选中的就是这张（详情栏 / 角框）
+            device.click(x + w // 2, y + h // 2)
+            sleep(1.0)
+            img = device.screenshot()
+            got = read_card_dialog(img).get("selected_card") or {}
+            if got.get("card_id") == want["card_id"]:
+                ok = True
+                break
+        if not ok:
+            self._stop(
+                "SKILL_CARD_COPY",
+                f"「コピー」点了 {want.get('name')}，选中的读成 {got.get('name')}，不复制",
+                obs=obs,
+                decision=d,
+            )
+        btn = next((t for t in screen_texts(img) if t.text.strip().endswith("コピー") and t.rect.center.y > 1100), None)
+        if btn is None:
+            self._stop("SKILL_CARD_COPY", "「コピー」页底部没找到「コピー」键", obs=obs, decision=d)
+        bx, by = int(btn.rect.center.x), int(btn.rect.center.y)
+        device.click(bx, by)
+        end, left = time.monotonic() + self.COPY_WAIT, False
+        while time.monotonic() < end:  # 等页面换掉（复制演出 / toast 交给主循环）
+            sleep(0.5)
+            after = device.screenshot()
+            if read_card_dialog(after).get("selected_card") is None and not any(
+                t.text.strip().endswith("コピー") and t.rect.center.y > 1100 for t in screen_texts(after)
+            ):
+                left = True
+                break
+        res = ExecutionResult(Action.activate_effect(i), ok=left, taps=[[x + w // 2, y + h // 2], [bx, by]],
+                              waited_s=round(time.monotonic() - t0, 2), page_before="SKILL_CARD_COPY")  # fmt: skip
+        assert self.rec is not None
+        self.rec.log("skill_card_copy", image=img, options=[c.get("name") for c in cards], choice=want.get("name"),
+                     source=d.source, reason=d.reason)  # fmt: skip
+        s.record(obs, decision=d, execution=res, timings_ms={"total": (time.monotonic() - t0) * 1000})
+
     def _stage(self) -> str:
         mode = "qualify" if self.scenario == "qualify" else "main"
         return f"{mode}，已完成 {self.exam_count} 场考试"
@@ -886,8 +1095,14 @@ class HifCore:
     PITEM_READS = 3  # 决策给 Wait / 不合法时重读的上限
     PITEM_CUSTOM_WAIT = 6.0  # 定制页进场动画：等三个候选出来的上限（秒）
 
-    def _pitem_frame(self):
-        """P 道具三选一的观测帧 → (img, texts, custom)。定制页（「カスタム後を選択」）先等三个候选格都出来：刚进场时格里只有蓝色背景，
+    @staticmethod
+    def _is_custom_pitem_title(text: str) -> bool:
+        """与 pages.py 的 PITEM_CUSTOMIZE 判定对齐（去空格，容忍「後」丢失或插空格，排除「カスタムPアイテム」过场）。"""
+        s = text.replace(" ", "").replace("　", "")
+        return "カスタム" in s and ("選択して" in s or "カスタム後を選択" in s)
+
+    def _pitem_frame(self, force_custom: bool = False):
+        """P 道具三选一的观测帧 → (img, texts, custom)。定制页先等三个候选格都出来：刚进场时格里只有蓝色背景，
         会被认成三个「ロボ」（DMM 11-14 own2 seq 170，决策只好兜底）。等不到就用最后一帧，交给识别给 None、决策给 Wait。"""
         from hiro.vision.pitem_custom import candidates_present
 
@@ -895,25 +1110,23 @@ class HifCore:
         while True:
             img = device.screenshot()
             texts = [t.text for t in screen_texts(img)]
-            custom = any(
-                "カスタム後を選択" in t for t in texts
-            )  # 选拔②③后的定制（「カスタムPアイテム」过场也带カスタム，不算）
+            custom = force_custom or any(self._is_custom_pitem_title(t) for t in texts)
             if not custom or all(candidates_present(img)) or time.monotonic() >= deadline:
                 return img, texts, custom
             sleep(0.5)
 
-    def on_select_pitem(self, ctx):
+    def on_select_pitem(self, ctx, *, custom: bool = False):
         """H.I.F P 道具三选一：识别 pitems（颜色）→ 决策器（社区：黄 > 緑 > 赤）→ card_ops.pitem_commit 点包 + 受け取る。
         决策给 Wait（候选没认出 / 还没出来）或不合法时重读，最多 PITEM_READS 次，还不行停下（不选第一个，用户规则 3c）。"""
         from hiro.vision.extract import extract
 
         t0 = time.monotonic()
         for read in range(1, self.PITEM_READS + 1):
-            img, _texts, custom = self._pitem_frame()
+            img, _texts, is_custom = self._pitem_frame(force_custom=custom)
             raw, _ = extract("SELECT_PITEM", img)
             raw = dict(raw or {})
             # 识别给颜色、决策器按名称解析：选拔①后的背包按颜色补名称，选拔②③后的定制由 hiro.vision.pitem_custom 认候选
-            if custom:
+            if is_custom:
                 raw["options"] = self._custom_options(img, raw.get("options") or [])
             else:
                 raw["options"] = [
@@ -1226,7 +1439,8 @@ class HifCore:
         if _confirm_on_top(device.screenshot()):
             logger.info("饮料溢出：「報酬スキップ」确认已经盖在上面，交给确认处理")
             return self.on_pdrink_max_confirm(ctx)
-        if getattr(self, "_skip_incoming_drink", False):
+        just_skipped = getattr(self, "_skip_incoming_drink", False)
+        if just_skipped:
             # 刚决定不要新饮料、点过「残す」：等确认框，不重新决策（决策已经执行了）
             cur_img = None
             for _ in range(self.PDRINK_CONFIRM_WAIT_TRIES):
@@ -1236,9 +1450,12 @@ class HifCore:
                     logger.info("饮料溢出：刚点过「残す」，「報酬スキップ」确认弹出，交给确认处理")
                     return self.on_pdrink_max_confirm(ctx)
             self._skip_incoming_drink = False
-            if cur_img is not None and not drink_swap.on_overflow_page(cur_img):
-                logger.info("饮料溢出：已离开 PDRINK_MAX 页面，跳过已生效，交回主循环")
+            if not drink_swap.overflow_page(device.screenshot())[0]:
+                # 12-02 千奈 H.I.F 18:42：持有全勾、新饮料没勾时点「残す」不弹确认、直接关；框滑出去那一帧又判成 PDRINK_MAX 重入。
+                # 页面已经不在了 = 跳过生效了，不重新决策（以前接着找「離れる」3 次没找到就停机）
+                logger.info("饮料溢出：刚点过「残す」，没弹「報酬スキップ」确认、溢出页已经关了，当作已跳过")
                 return None
+            # 确认框一直没出来、溢出页还在：「残す」多半没点到，按画面重新决策
         obs = self.s.observe(scene="PDRINK_MAX")
         # 溢出页刚出现、还没在状态里稳定时（state.page 仍是上一页，page_fields 是上一页的），决策器读不到持有 / 新饮料，
         # 会兜底「不换」点「残す」放弃新饮料（qualifyverify4：上一页是主动查看牌组的 DECK_LIST）。先等它稳定
@@ -1321,6 +1538,12 @@ class HifCore:
                 logger.info("饮料溢出：已离开 PDRINK_MAX 页面，点「離れる」/「残す」已生效，交回主循环")
                 return
             sleep(self.SELECT_RETRY_WAIT)
+        if just_skipped and not drink_swap.overflow_page(device.screenshot())[0]:
+            # 进来前刚点过「残す」，现在找不到按钮是因为溢出页已经不在了（框滑出去那帧又判成 PDRINK_MAX）：交回主循环重新判页。
+            # 没点过时找不到页面照旧停机（Mac h9 11-15：页面认不出，不能当成已跳过反复重入）
+            logger.info("饮料溢出：刚点过「残す」，要再点时溢出页已经不在了，当作已跳过，交回主循环重新判页")
+            self._skip_incoming_drink = False
+            return
         self._stop(
             "PDRINK_MAX", f"决策不要新饮料，但 {self.PDRINK_SKIP_TRIES} 次都没点到「離れる」", obs=obs, decision=d
         )
@@ -1347,6 +1570,11 @@ class HifCore:
 
         if self._drink_full_skip():
             return
+        if getattr(self, "_skip_incoming_drink", False) and _confirm_on_top(device.screenshot()):
+            # N192（12-03 Mac 十王星南 初 MASTER）：刚决定不拿、点过「受け取らない」，「報酬スキップ」确认框盖上来，背景又判成选饮料页：
+            # 交给确认处理，不重新决策（原来重新提交找不到「受け取らない」抛异常）。同 on_pdrink_max 的处理
+            logger.info("选饮料：刚决定不拿，「報酬スキップ」确认已经盖在上面，交给确认处理")
+            return self.on_pdrink_max_confirm(ctx)
         t0 = time.monotonic()
         can_skip = drink_select_can_skip(device.screenshot())
         obs = self.s.observe(scene="SELECT_DRINK")
@@ -1363,16 +1591,21 @@ class HifCore:
                 "missing_fields", f"SELECT_DRINK 重读 {self.SELECT_RETRIES} 次候选仍为空（或页面防抖未结束）"
             )
         n = len(DRINK_SELECT_BOXES)
+        overflow_before = getattr(self.deciders, "overflow_skip", None)
         d = self.deciders.decide("SELECT_DRINK", self.s.state, can_skip=can_skip, n_options=n)
         self._note_fallback("SELECT_DRINK", d)
+        skip_before = getattr(self, "_skip_incoming_drink", False)
         if d.action.kind is ActionKind.ACTIVATE_EFFECT:
             i = min(int(d.action.args["pick_indexes"][0]), n - 1)
             drink, act = i, Action.activate_effect(i)
+            self._skip_incoming_drink = False  # 决定拿：之前留下的「不拿」放行作废，随后的确认框不自动确认
         elif can_skip:
             drink, act = None, d.action
             self._skip_incoming_drink = True  # 决策不拿：随后的「報酬スキップ」确认是这一步的结果（main8 实机误停）
         else:  # 不能跳过、决策也没选：不默认拿第 1 瓶（用户规则 3c），停下
             self._stop("SELECT_DRINK", f"不能跳过，但决策没选饮料（{d.action}，来源 {d.source}）", obs=obs, decision=d)
+
+        skip_missed = [False]  # 不拿但没找到「受け取らない」、什么都没点（N192 复审）
 
         def commit():
             if drink is not None:
@@ -1381,11 +1614,21 @@ class HifCore:
                 if ops.fast_acquire(((x1 + x2) // 2, (y1 + y2) // 2)):
                     self._confirm_acquire()  # 万一按钮还在（没关掉）再补点
                     return
-            drink_select_commit(drink)
+            done = drink_select_commit(drink)
+            if drink is None and done is False:
+                skip_missed[0] = True
+                return
             if drink is not None:
                 self._confirm_acquire()
 
         result = self._act(commit, act, page_before="SELECT_DRINK", taps=[])
+        if skip_missed[0]:
+            # 没点到：记成没生效（trust_commit 会把「页面没变」当成已生效），交回主循环按画面重新判；不在这里重点勾选框。
+            # 这次没提交「不拿」，不给之后的確認框放行：恢复成决策前的值（CodeRabbit #338）
+            self._skip_incoming_drink = skip_before
+            if hasattr(self.deciders, "overflow_skip"):
+                self.deciders.overflow_skip = overflow_before  # 决策器那边这次写的「确认跳过」也撤回
+            result = replace(result, ok=False, error="不拿，但画面上没找到「受け取らない」，没点；交回主循环重新识别")
         self.s.record(obs, decision=d, execution=result, timings_ms={"total": (time.monotonic() - t0) * 1000})
 
     # ---------------------------------------------------------------- 授業 / 外出 / 相談 / 轮间
@@ -1715,6 +1958,19 @@ class HifCore:
         r = review_deck(shoot=device.screenshot, click=device.click,
                         swipe=lambda x1, y1, x2, y2, d: device.swipe(x1, y1, x2, y2, d), ocr_texts=ocr_texts)  # fmt: skip
         self._reviewed_at_exam = self.exam_count
+        guessed: list[int] = []
+        if r["deck"] is None and r.get("page"):
+            from hiro.vision.deck import fill_vague_upgrades
+
+            # N156：只差强化标记看不清时按上次牌组 / 未强化补全，不整副放弃（整场没牌组时 GNRPA 开局失败、退回 uinet）
+            filled = fill_vague_upgrades(r["page"], prod.get("deck"))
+            if filled is not None:
+                r["deck"], r["deck_size"] = filled["deck"], filled["deck_size"]
+                guessed = filled["guessed"]
+                r["page"] = {"deck": filled["deck"], "deck_size": filled["deck_size"]}
+                r["problems"].append(
+                    f"第 {[i + 1 for i in guessed]} 张强化标记看不清，按上一次牌组（没有就按未强化）记（guessed 下标 {guessed}），牌组照写"
+                )
         if r["deck"] is None and empty and due:
             ex, n = (
                 self._empty_review_fails
@@ -1734,7 +1990,7 @@ class HifCore:
             )
         seq = self.s.trace.next_seq()
         if r["deck"] is not None:
-            self.s.emit(Event(seq=seq, kind="DECK_REVIEW", origin="review", args={"deck": r["deck"], "deck_size": r["deck_size"]},
+            self.s.emit(Event(seq=seq, kind="DECK_REVIEW", origin="review", args={"deck": r["deck"], "deck_size": r["deck_size"], **({"guessed": guessed} if guessed else {})},
                               basis="observe_only", confirmed=True))  # fmt: skip
             # 观测 DECK_LIST：reduce 把 deck 整体写进 produce.deck（识屏 0146646 约定）
             self.s.observe(
@@ -1744,6 +2000,8 @@ class HifCore:
                 fields=dict(r.get("page") or {"deck": r["deck"], "deck_size": r["deck_size"]}),
             )
             logger.info("主动查看牌组：%d 张（%.1fs）", len(r["deck"]), time.monotonic() - t0)
+            if r["problems"] and self.s is not None:
+                self.s.note(f"主动查看牌组：{'；'.join(r['problems'])}")
         else:
             self.s.note(f"主动查看牌组没读全：{'；'.join(r['problems'])}")
             logger.warning("主动查看牌组没读全：%s", "；".join(r["problems"]))
@@ -1807,6 +2065,14 @@ class HifCore:
                     obs=obs,
                     decision=d,
                 )
+            if not _confirm_on_top(device.screenshot()):
+                # 点固定坐标的キャンセル之前再看一眼：「報酬スキップ」框已经不在（判错了页 / 画面变了）就不点，免得点到别的按钮
+                # （#256 CodeRabbit：OCR 认出的「報酬スキップ」也会走到这里）
+                assert self.s is not None
+                self.s.recover("dialog", "「報酬スキップ」确认框已经不在了，没点キャンセル")
+                self.s.record(obs, decision=d, timings_ms={"total": (time.monotonic() - t0) * 1000})
+                self._confirm_unknown = 0  # 这次是判错了页，不算「连续出现」
+                return
             device.click(*REWARD_SKIP_CANCEL)
             # 等确认框关掉再返回：DMM 有时 4 秒后才响应，同一个确认框还开着就返回，主循环再看到它会算成「连续出现」停机
             # （qualifyverify4 续跑 14:58）。关掉之后真的又弹出来才算第二次
@@ -1821,11 +2087,16 @@ class HifCore:
             return
         self._confirm_unknown = 0
         act = d.action
+        if not act.args.get("confirm"):
+            # 决策器没记到但选饮料 / 饮料替换这一步决定了不拿（_skip_incoming_drink）：实际点的是「決定」，记录也写成确认
+            # （N192：trace 里写着「取消返回」，画面其实确认了）
+            act = Action(ActionKind.DIALOG, {"kind": "reward_skip", "confirm": True})
+            d = replace(
+                d, action=act, reason=f"这一步决定不拿新饮料（_skip_incoming_drink）：确认跳过；决策器原话：{d.reason}"
+            )
         img = device.screenshot()  # 确认框标题连判两帧再点「確定」（同 KAA ProduceInterrupt._check_pdrink_max_confirm）
-        if tpl("InProduce.TextPDrinkMaxConfirmTitle").exists(img) and tpl("InProduce.TextPDrinkMaxConfirmTitle").exists(
-            img := device.screenshot()
-        ):
-            tap("Common.ButtonConfirm", img, device.click)
+        if _confirm_on_top(img) and _confirm_on_top(img := device.screenshot()) and not _tap_reward_skip_confirm(img):
+            logger.warning("「報酬スキップ」确认：没找到「決定」按钮（模板和 OCR 都没认出），这次没点")
         self._skip_incoming_drink = False
         result = self.s.verify(act, page_before="PDRINK_MAX_CONFIRM", taps=[])
         self.s.record(obs, decision=d, execution=result, timings_ms={"total": (time.monotonic() - t0) * 1000})
@@ -2429,11 +2700,7 @@ class HifCore:
             if not result.ok:
                 self.s.recover("tap_no_effect", f"轮间 {result.action} 未成功：{result.error}")
 
-        # 离开前的体力目标：用户 2026-11-01，不用回满；広 有回血、エウレカ 在 HP ≤ 50% 才触发 → 兜底刚过半血。
-        # 之后由决策按模拟给目标（profile.interval_hp_target）；没有就用刚过半血
-        base = getattr(self.profile, "interval_hp_target", None) or (lambda m: m // 2 + 1)
-        # 决策按模拟定了更高的目标（ProduceDeciders.interval_target_hp）时用它，前后口径一致（第十二局：决策 24、收尾 17）
-        target = lambda m: max(base(m), min(m, getattr(self.deciders, "interval_target_hp", None) or 0))  # noqa: E731
+        target = lambda m: interval_hp_goal(self.deciders, m)  # noqa: E731
         from hiro.produce.interval import screen_status
 
         def status():  # 画面读不到时用观测状态补（q10 轮间收尾：OCR 把「21/33」读成「21/3ろ」，目标检查没生效）
@@ -2481,6 +2748,19 @@ class HifCore:
             # 选拔也要等：11-24 mao4 选拔第 2 场进考试那一刻还在过场，判成 lesson-1（不探圆盘、场次错），
             # 再挑戦后计数往回减又成了 qualify-1。公開レッスン 等满 EXAM_SCENE_SETTLE_S 还不是 HIF_EXAM 才算课程
             scene = self._settle_exam_scene(scene)
+        if scene == "HIF_EXAM" and self.scenario == "qualify":
+            # 界面续跑 H.I.F 一律带 --mode qualify（不知道停在哪一段）：只开本战续跑时本战考试被标成 qualify-N、
+            # 按选拔出牌（Bjan 12-03 群反馈）。考试顶部是本战 3 人名次条（没有突破线）就切到本战
+            # 只看名次条（is_finals_strip 不走 OCR / 主数据）：OCR 测试集 23 张选拔考试帧、25 张本战帧全判对
+            try:
+                from hiro.vision.hif import is_finals_strip
+
+                finals = is_finals_strip(device.screenshot())
+            except Exception:
+                finals = False
+            if finals:
+                logger.warning("选拔模式下读到本战名次条：按本战处理（续跑时界面带的 --mode qualify 不对）")
+                self.scenario = "main"
         if scene == "HIF_EXAM" and self.scenario != "qualify":
             try:
                 from hiro.vision.hif import read_hif_exam
@@ -2545,7 +2825,7 @@ class HifCore:
     def _retry_if_failed(self, label: str, *, timeout: float = 10.0) -> bool:
         """结算页玩家「敗退」时点「再挑戦」：免费 / 再挑戦券都用；确认框里出现ジュエル就取消（用户 2026-11-01 授权）。
         返回是否已发起再挑戦。"""
-        from hiro.vision.hif import is_hif_result, read_hif_result
+        from hiro.vision.hif import is_hif_exam, is_hif_result, read_hif_result
 
         deadline = time.monotonic() + timeout
         img = device.screenshot()
@@ -2579,6 +2859,47 @@ class HifCore:
         if self._handoff_retry(label):
             # 人处理过了（亲手再挑戦打完 / 不打）：从当前画面接着收尾；交回时还在考试里（亲手打超时）= 考试重开了，主循环重新进考试
             return self._handoff_in_exam
+        if self._handoff_ran:
+            # 交回程序：按钮 / 次数用新画面的（「あと N回」可能少了一次）。还在不在结算页看「再挑戦」按钮（OCR，同 handoff_screen），
+            # 不看标题模板（DMM 小窗口 0.61 贴着阈值，一帧抖掉就会放弃再挑戦点次へ = 选拔没过结束培育）
+            self._handoff_ran = False
+            left = in_exam = False  # 有没有一帧能正面确认已经离开结算页 / 已经进了考试
+            for i in range(3):  # 一帧没认出（过渡帧 / 系统通知盖着）不算，隔 1 秒再看
+                if i:
+                    sleep(1.0)
+                shot = device.screenshot()
+                texts = screen_texts(shot)
+                btn = next((t for t in texts if button_text(t.text, "再挑戦") and t.rect.center.y > 900), None)
+                if btn is not None:
+                    break
+                # 离页要正面证据：进了考试（你点了再挑戦），或整屏读到了字（≥3 框，过渡 / 黑帧不算）却没有结算名单的「突破 / 敗退」。
+                # 不看标题模板（DMM 小窗口 0.61 贴阈值，一帧抖掉就会当成离页）
+                in_exam = in_exam or is_hif_exam(shot)
+                left = (
+                    left
+                    or in_exam
+                    or (len(texts) >= 3 and not any(w in t.text for t in texts for w in self.RESULT_WORDS))
+                )
+            if btn is None and not left:
+                # 读不到按钮、又不能确认离开了结算页（通知盖着 / OCR 漏读）：返回 False 收尾会点次へ = 选拔没过结束培育，不可逆
+                self._stop(
+                    "HIF_EXAM_RESULT",
+                    f"{label}：交回程序时连看 3 帧都读不到「再挑戦」按钮，又不能确认已经离开结算页：不点再挑戦也不点次へ，停下交给人。"
+                    "请在游戏里自己点「再挑戦」或「次へ」、离开结算页后再续跑",
+                )
+                return False
+            if btn is None and in_exam:
+                # 交回那一刻你刚点了再挑戦、考试已经重开：同 _handoff_retry 的「交回时还在考试里」，主循环重新进考试接着打
+                logger.info("%s 交回程序时已经在考试里（你点了再挑戦），接着打这一场", label)
+                self.exam_restarted = True
+                self.exam_count -= 1
+                type(self).exams_done = self.exam_count
+                return True
+            if btn is None:
+                logger.info("%s 交回程序时已经离开结算页（没有「再挑戦」按钮和结算名单），不再挑戦", label)
+                return False
+            if self._handoff_tried and not self._still_failed_after_play(label):
+                return False
         kind = self._click_retry(label, btn, texts)
         if kind is None:
             return False
@@ -2598,21 +2919,19 @@ class HifCore:
         False = 开关没开 / 交回程序按规则决定。"""
         from hiro.runtime import retry_handoff
 
+        self._handoff_ran = self._handoff_tried = False
+        self._handoff_outcome = None
         if not retry_handoff.enabled():
             return False
 
-        from hiro.vision.hif import is_hif_exam
-
-        def look() -> str:
-            img = device.screenshot()
-            if is_hif_exam(img):
-                return "exam"
-            if any(button_text(t.text, "再挑戦") and t.rect.center.y > 900 for t in screen_texts(img)):
-                return "result"
-            return "other"
+        def look(outcome: bool = False) -> str:
+            return handoff_screen(device.screenshot(), outcome)
 
         self._handoff_in_exam = False
-        got = retry_handoff.wait(label, look=look)
+        self._handoff_ran = True
+        info: dict = {}
+        got = retry_handoff.wait(label, look=look, info=info)
+        self._handoff_tried, self._handoff_outcome = bool(info.get("tried")), info.get("outcome")
         if self.s is not None:
             self.s.note(f"{label} 没过线，再挑戦交给人：{'人处理过了' if got == 'user' else '交回程序'}")
         if got == "user":
@@ -2632,33 +2951,114 @@ class HifCore:
     RETRY_EFFECT_WAIT = 15.0  # 点了再挑戦之后最多等这么久看考试有没有重开
 
     def _retry_took_effect(self, label: str, *, wait: float | None = None) -> bool:
-        """点了再挑戦、确认框也点了之后，看考试是不是真的重开了：「再挑戦」按钮消失（进了读取 / 考试画面）就算；
-        RETRY_EFFECT_WAIT 秒后结算页的「再挑戦」还在 = 没生效。
+        """点了再挑戦、确认框也点了之后，看考试是不是真的重开了：「再挑戦」按钮消失（进了读取 / 考试画面）、也没有弹窗盖着，连续两帧就算；
+        RETRY_EFFECT_WAIT 秒后结算页的「再挑戦」还在 = 没生效。生效了才记账（_retry_used：用了免费 / 券）。
         11-20 麻央：第 3 次「免费再挑戦」没生效，结算页一直在，主循环当成认不出的页面，LLM 兜底点了「次へ」，培育结束回到首页，
-        程序却不知道，在首页一直点。"""
-        deadline = time.monotonic() + (self.RETRY_EFFECT_WAIT if wait is None else wait)
-        gone = 0
+        程序却不知道，在首页一直点。
+        N221（12-04 04:00 Mac）：点了「決定」紧接着弹「日付変更」框，盖住了结果页底部的「再挑戦」，按「按钮消失」算成生效、记了
+        「使用再挑戦」，回来时其实还在同一张不合格页（次数没扣）。日切换 / 数据更新框 → 直接返回没生效（_retry_interrupted，
+        主循环的中断层回首页续跑，回到结果页再按画面判断）；别的弹窗盖着 → 这一帧不算「消失」。"""
+        self._retry_interrupted = False
+        span = self.RETRY_EFFECT_WAIT if wait is None else wait
+        deadline = time.monotonic() + span
+        gone, covered, texts = 0, False, []
         while time.monotonic() < deadline:
             sleep(1.0)
-            on_result = any(
-                button_text(t.text, "再挑戦") and t.rect.center.y > 900 for t in screen_texts(device.screenshot())
-            )
-            gone = 0 if on_result else gone + 1
+            img = device.screenshot()
+            texts = screen_texts(img)
+            if (why := _forced_title(texts)) is not None:
+                self._retry_interrupted = True
+                self._retry_pending = None
+                if self.s is not None:
+                    self.s.note(f"{label} {why}打断，再挑戦没生效（不记次数，回到结果页按画面重新判断）")
+                logger.warning("%s %s打断，再挑戦没生效", label, why)
+                return False
+            on_result = any(button_text(t.text, "再挑戦") and t.rect.center.y > 900 for t in texts)
+            covered = not on_result and _dialog_on(img)
+            gone = 0 if on_result or covered else gone + 1
             if gone >= 2:
+                self._retry_used(label)
                 return True
+        if covered:
+            # 弹窗一直盖着（不是日切换框）：不当成「决定不再挑戦」去点旧坐标上的「次へ」，交回主循环（同被打断，CodeRabbit #382）。
+            # 盖着的是再挑戦確認框本身（「決定」没点上）→ 没用、不记；别的弹窗 → 看不出游戏扣没扣，保守按用了记（不超过玩家设的上限）
+            self._retry_interrupted = True
+            if any("再挑戦確認" in str(t.text) for t in texts):
+                self._retry_pending = None
+                why = "再挑戦確認框还开着（決定没点上），这次不算"
+            else:
+                self._retry_used(label)
+                if (
+                    self.s is not None
+                ):  # _retries_so_far 数「使用再挑戦」：看不出扣没扣时算进本场上限（CodeRabbit #382）
+                    self.s.note(f"{label} 使用再挑戦（未确认重开，按用了计入本场上限）")
+                why = "弹窗一直盖着，看不出考试有没有重开，这次按用了记"
+            if self.s is not None:
+                self.s.note(f"{label} 点了再挑戦后{why}：交回主循环")
+            logger.warning("%s 点了再挑戦后%s：交回主循环", label, why)
+            return False
+        self._retry_pending = None
+        what = "结算页还在"
         if self.s is not None:
-            self.s.note(f"{label} 点了再挑戦但考试没重开（结算页还在），按没过线收尾")
-        logger.warning(
-            "%s 点了再挑戦但 %.0f 秒后结算页还在：再挑戦没生效，按没过线收尾",
-            label,
-            self.RETRY_EFFECT_WAIT if wait is None else wait,
+            self.s.note(f"{label} 点了再挑戦但考试没重开（{what}），按没过线收尾")
+        logger.warning("%s 点了再挑戦但 %.0f 秒后%s：再挑戦没生效，按没过线收尾", label, span, what)
+        return False
+
+    def _retry_used(self, label: str) -> None:
+        """再挑戦确认生效后记账（_click_retry 点了「決定」时只记「点了決定」）：retries_used、日志、trace note「用了免费 / 券」。"""
+        pending = self._retry_pending
+        self._retry_pending = None
+        if pending is None:
+            return
+        _lab, kind, desc = pending
+        type(self).retries_used[kind] = type(self).retries_used.get(kind, 0) + 1
+        logger.info("%s 再挑戦用了%s", label, desc)
+        if self.s is not None:
+            self.s.note(f"{label} 再挑戦：用了{desc}")
+
+    _handoff_in_exam = False  # 再挑戦交给人、交回时画面还在考试里（_handoff_retry 设）
+    _handoff_ran = False  # 这一场走过再挑戦交接（_handoff_retry 设）：交回程序后按新画面取按钮
+    _handoff_tried = False  # 交接里你亲手打过（结算页可能已经是你那次的结果）
+    _handoff_outcome: str | None = None  # 等你时最后读到的结果（"passed" / "failed"）
+    HANDOFF_REREAD = 4  # 你打过、交回程序时读结算结果最多几拍（1 秒一拍）
+
+    def _still_failed_after_play(self, label: str) -> bool:
+        """你亲手打过、又交回程序时，结算页是不是你那次也没过：读到敗退 → 再挑戦；连着两拍突破 → 不再挑戦。
+        重读不出：以等待时最后读到的结果为准（_handoff_outcome）；那时也没读到就停机交给人——再挑戦可能对过线的考试多用一次次数 / 券，
+        点次へ可能让没过线的选拔结束培育，两边都不可逆。"""
+        from hiro.vision.hif import is_hif_result, read_hif_result
+
+        passes = 0
+        for i in range(self.HANDOFF_REREAD):
+            if i:
+                sleep(1.0)
+            img = device.screenshot()
+            passed = read_hif_result(img).get("passed") if is_hif_result(img) else None
+            if passed is False:
+                return True
+            passes = passes + 1 if passed else 0
+            if passes >= 2:
+                logger.info("%s 交回程序时读到你打的那次过线了，不再挑戦", label)
+                return False
+        last = self._handoff_outcome
+        if last is not None:
+            logger.info(
+                "%s 交回程序时读不出结算结果，按等你时最后读到的「%s」", label, "过线" if last == "passed" else "没过"
+            )
+            return last == "failed"
+        self._stop(
+            "HIF_EXAM_RESULT",
+            f"{label}：你亲手打过、交回程序时读不出结算结果（等你时也没读到），不知道过没过线：不点再挑戦也不点次へ，停下交给人。请在游戏里自己点「再挑戦」或「次へ」、离开结算页后再续跑",
         )
         return False
 
-    _handoff_in_exam = False  # 再挑戦交给人、交回时画面还在考试里（_handoff_retry 设）
     exam_restarted = False  # 刚点了再挑戦、同一场考试要重新进入（见 HiroController._rearm_exam）
+    _retry_interrupted = False  # 上一次再挑戦被日切换 / 数据更新框打断（_retry_took_effect 设）：考试收尾直接交回主循环
+    # (label, kind, 说明)：点了「決定」、还没确认生效的那次再挑戦（生效后 _retry_used 记账）
+    _retry_pending: tuple | None = None
     _retry_comm_error = False  # 上一次点再挑戦遇到通信エラー（不算决定不再挑戦）
     _retry_declined: tuple | None = None  # 已决定不再挑戦的本战结算页（label, 总分, 本轮分）：同一页不再点开确认框
+    RESULT_WORDS = ("突破", "敗退")  # 结算名单每行 / 突破线横幅上的字：整屏没有这些 = 不在结算页
     RETRY_JEWEL = ("ジュエル",)
     RETRY_CONFIRM_WAIT = 15.0
     RETRY_CONFIRM_TAPS = 3
@@ -2666,6 +3066,34 @@ class HifCore:
 
     MAX_RETRIES_PER_EXAM = 3  # 游戏规则：同一场考试最多再挑戦 3 次（画面「あと N回」按这个算已用次数）
     # 我们自己的上限另由 HIRO_RETRY_MAX 定（retry_cap，缺省同游戏 3 次）：打法 / 引擎没改时重复挑戦只花时间
+
+    def retry_allowed(self) -> bool:
+        """这个模式允许自动再挑戦（N.I.A 由 HIRO_NIA_RETRY 关）。H.I.F / 初：用户 11-01 授权免费 / 券随便用。"""
+        return True
+
+    def _end_produce_blocked(self, label: str, img) -> str | None:
+        """N200（12-03 Mac 藤田ことね N.I.A MASTER）：考试收尾循环看到「再挑戦確認」框就点「プロデュース終了」（KAA 留下的），
+        当时画面还有「あと1回」、用户也刚授权用券，这局就失败结束了。点之前确认：画面还能再挑戦、没到我们的上限、这个模式允许自动
+        再挑戦 —— 那就是再挑戦没点上，不替用户结束培育，返回停下的原因；真没得挑（あと0回 / 到上限 / 关了）才放行。"""
+        from hiro.vision.ocr import screen_texts
+
+        if not self.retry_allowed() or self._retries_so_far(label) >= self.retry_cap():
+            return None
+        left = screen_retries_left(screen_texts(img))
+        if left is None:  # 读不出剩余次数：再截一张读一次（框淡入 / 转场中间帧）
+            left = screen_retries_left(screen_texts(device.screenshot()))
+        if left == 0:
+            return None
+        if left is None:
+            # 读不出次数就不替用户结束（CodeRabbit #351：原来 left=None 会放行，局直接失败）
+            return (
+                f"{label} 不合格，读不出画面上还剩几次再挑戦；「プロデュース終了」会让这局失败，不替你选。"
+                "要再挑戦就点「再挑戦」后让我继续，确定要结束就自己点「プロデュース終了」"
+            )
+        return (
+            f"{label} 不合格，画面还能再挑戦（あと {left} 回），但程序没有点上再挑戦；"
+            "「プロデュース終了」会让这局失败，不替你选。要再挑戦就点「再挑戦」后让我继续"
+        )
 
     def retry_cap(self) -> int:
         """同一场考试最多再挑戦几次：HIRO_RETRY_MAX（0–3，缺省 3）。用户 11-20：失败后最多重试 1 次，别把次数用光。"""
@@ -2704,9 +3132,15 @@ class HifCore:
                         pass
         return n
 
-    def _click_retry(self, label: str, btn, texts) -> str | None:
+    def _click_retry(
+        self, label: str, btn, texts, *, free_only: bool = False, require_cost: bool = False
+    ) -> str | None:
         """点「再挑戦」并处理确认框（用户 2026-11-01 授权：免费 / 再挑戦券随便用，消耗ジュエル的绝不点）。
-        返回 "free" / "ticket"，没有确认或要花ジュエル（已点キャンセル）时返回 None。"""
+        返回 "free" / "ticket"，没有确认或要花ジュエル（已点キャンセル）时返回 None。
+        free_only：只许免费——确认框读出要用再挑戦チケット就点キャンセル、返回 None。
+        require_cost：确认框上必须读到免费 / 券（花什么）才点确认；一直读不出就点キャンセル、返回 None（N.I.A，CodeRabbit #351：
+        读不出花费时照点确认，ジュエル字样也没读出来的话就可能花钻）。"""
+        self._retry_pending = None
         left = screen_retries_left(texts)
         # 画面上「あと N回」是游戏自己的剩余次数，比数 trace 记录可靠：Windows 第七局通信エラー（ERR_AM_IDTOKEN_FAIL）期间
         # 记了 3 条没真正开始的「免费再挑戦」，按记录数会以为 3 次用完
@@ -2736,6 +3170,7 @@ class HifCore:
         # 确认框可能晚弹（第二十局 04:06 日期切换后：6 秒窗口过了才弹，没点「決定」就当成已再挑戦，主循环 UNKNOWN 60 秒）
         end = time.monotonic() + self.RETRY_CONFIRM_WAIT
         kind = "free" if free_hint else None
+        dialog_kind = None  # 确认框上读到的花费（require_cost 只认它；结果页的「無料」不算，CodeRabbit #351）
         clicks, last, tickets = 0, -1e9, None
         while time.monotonic() < end:
             sleep(0.8)
@@ -2759,8 +3194,19 @@ class HifCore:
                 kind, tickets = cost, retry_tickets(boxes)
             elif "無料" in words:
                 kind = "free"
-            elif "券" in words:
+            elif "券" in words or re.search(r"チ[ケヶ]ット", words):
+                # 所持张数没读到、只读到「再挑戦チケット」：是用券（免费那次框里也有这句，但有「無料」，上一支先认）
                 kind = "ticket"
+            if cost is not None or "無料" in words or kind == "ticket":
+                dialog_kind = kind
+            if free_only and kind == "ticket":
+                cancel = next((t for t in boxes if "キャンセル" in t.text), None)
+                if cancel is not None:
+                    device.click(*cancel.rect.center)
+                if self.s is not None:
+                    self.s.note(f"{label} 再挑戦要用再挑戦チケット：已取消（只用免费次数）")
+                logger.warning("%s 再挑戦要用再挑戦チケット，只用免费次数，已取消", label)
+                return None
             hit = next(
                 (t for t in boxes if any(button_text(t.text, w) for w in self.RETRY_CONFIRM) and t.rect.center.y > 600),
                 None,
@@ -2769,6 +3215,8 @@ class HifCore:
                 if clicks:
                     break  # 点过确认、确认框已经关了
                 continue
+            if require_cost and dialog_kind is None:
+                continue  # 还没读出花什么：不点确认，接着读（到时限还读不出就取消）
             # 第二十五局 R2：确认框淡入时点了「決定」没响应，以前点一下就当完成，确认框挂 46s。还在就隔一会儿再点（最多 3 次）
             if clicks >= self.RETRY_CONFIRM_TAPS or time.monotonic() - last < 1.5:
                 continue
@@ -2776,13 +3224,26 @@ class HifCore:
             clicks, last = clicks + 1, time.monotonic()
             if clicks > 1:
                 logger.info("%s 再挑戦确认框点了「%s」还在，再点一次（第 %d 次）", label, hit.text.strip(), clicks)
+        if require_cost and not clicks:
+            # 一次「決定」都没点到（读不出花费，或读到了但没找到确认键）：不算再挑戦，取消（CodeRabbit #351：原来读到花费就返回
+            # 成功，调用方只看结果页「再挑戦」按钮消失就记成已再挑戦）
+            cancel = next((t for t in screen_texts(device.screenshot()) if "キャンセル" in t.text), None)
+            if cancel is not None:
+                device.click(*cancel.rect.center)
+            why = "读不出要用免费还是券" if dialog_kind is None else "没找到确认键"
+            if self.s is not None:
+                self.s.note(f"{label} 再挑戦确认框{why}：已取消、没再挑戦（不确定时不点，防花ジュエル）")
+            logger.warning("%s 再挑戦确认框%s，已取消", label, why)
+            return None
         kind = kind or "free"
-        type(self).retries_used[kind] = type(self).retries_used.get(kind, 0) + 1
-        # 记账（协调 2026-11-04）：这一次用的是免费还是券、券还剩几张，写进日志和 trace（复盘报告读 note）
+        # 记账（协调 2026-11-04）：这一次用的是免费还是券、券还剩几张，写进日志和 trace（复盘报告读 note）。
+        # N221：这里只记「点了決定」，考试真的重开后（_retry_took_effect → _retry_used）才记「用了」：点完紧接着日切换，次数其实没扣
         what = {"free": "免费", "ticket": "再挑戦チケット"}[kind]
         left = f"，再挑戦チケット {tickets[0]} → {tickets[1]} 张" if tickets else "（所持张数没读到）"
-        logger.info("%s 再挑戦用了%s%s", label, what, left)
-        self.s.note(f"{label} 再挑戦：用了{what}{left}")
+        self._retry_pending = (label, kind, f"{what}{left}")
+        logger.info("%s 再挑戦确认框点了「決定」（%s%s），等考试重开再记账", label, what, left)
+        if self.s is not None:
+            self.s.note(f"{label} 再挑戦：点了決定（{what}{left}），等考试重开再记账")
         return kind
 
     RANKING_REPEAT_MAX = 20  # 同一张本战名次页点了这么多次还在：不再点，交给看门狗（存帧报警）
@@ -2812,11 +3273,14 @@ class HifCore:
                         f.get("score") or f.get("my_score"), f.get("round_score"),
                         [(e.get("rank"), e.get("name"), e.get("score"), e.get("round_score")) for e in f.get("entries") or []])  # fmt: skip
         if f.get("kind") == "final":
+            self._retry_interrupted = False
             try:
                 if self._finals_retry(img, "r2"):
                     return  # 用了再挑戦：exam_restarted，主循环重进考试
             except Exception as e:  # noqa: BLE001  再挑戦判断失败也不能卡住：照常点「次へ」
                 logger.warning("本战最终页再挑戦判断失败：%s", e)
+            if self._retry_interrupted:
+                return  # N221：再挑戦被日切换打断，弹窗还在：不在它下面点「次へ」，交中断层
         texts = screen_texts(img)
         btn = next(
             (t for t in texts if button_text(t.text, "次へ") and t.rect.center.y > 900), None
@@ -2866,7 +3330,8 @@ class HifCore:
         self._retry_comm_error = False
         kind = self._click_retry(label, btn, texts)
         if kind is not None and not self._retry_took_effect(label):
-            self._retry_declined = page_key
+            if not self._retry_interrupted:  # 日切换打断（N221）不算决定不再挑戦：回来后同一页还要再判断
+                self._retry_declined = page_key
             return False
         if kind is None:
             # 取消了再挑戦（要花ジュエル / 到上限）后，收尾循环不要每轮又点开确认框再取消（Windows 第七局空转 187s 停机，一直没点「次へ」）
@@ -2949,8 +3414,12 @@ class HifCore:
             label = fixed
         self.rec.log("exam_end", image=device.screenshot(), exam=label)
 
+        self._retry_interrupted = False
         if self._retry_if_failed(label):
             return  # 已点「再挑戦」：考试重开，主循环会再次进入 on_exam_entered
+        if self._retry_interrupted:
+            # N221：再挑戦被日切换 / 数据更新框打断：不进收尾循环在弹窗下点「次へ」，交回主循环（中断层回首页续跑，回到结果页再判断）
+            return
 
         recorded_ranking = set()
         deadline = time.monotonic() + EXAM_END_LOOP_TIMEOUT
@@ -2972,9 +3441,13 @@ class HifCore:
             )  # 本战每轮结果弹窗：点「次へ」前存帧、记分（用户指示）
             if self._finals_retry(before, label):
                 return  # 本战已点再挑戦：考试重开，主循环会再次进入 on_exam_entered
+            if self._retry_interrupted:
+                return  # N221：再挑戦被日切换打断：交回主循环（中断层回首页续跑）
             if btn := tpl("Common.ButtonNext").find(before):
                 device.click(*btn.center)
             elif btn := tpl("InProduce.TextRechallengeEndProduce").find(before):
+                if why := self._end_produce_blocked(label, before):
+                    self._stop("HIF_EXAM_RESULT", why)
                 device.click(*btn.center)
                 self.rec.log("exam_failed", exam=label)
                 self.s.note(f"{label} 未过线，游戏提示重挑战 / 结束培育")

@@ -1,14 +1,12 @@
 package shell
 
 import (
-	"fmt"
 	"strings"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 
 	"github.com/matto49/hiro-gakumas-hero/app/kit"
-	"github.com/matto49/hiro-gakumas-hero/app/labels"
 	"github.com/matto49/hiro-gakumas-hero/app/plugin"
 )
 
@@ -148,17 +146,18 @@ func (a *App) pagesView(c *ui.Context) {
 			a.pageBody(c)
 		})
 	})
+	a.reg.Overlays(c, a) // 插件自己的弹窗（首页「开始培育」「领日常奖励」），在确认框下面
 	a.pageConfirm(c)
 	a.PanelSession() // 每帧记下现在显示的是哪一页：离开再回来（插件页 → 首页 → 同一页）时编号会变
 }
 
 func (a *App) pagesSidebar(c *ui.Context) {
-	ui.Column(c).Width(SidebarWidth).Shrink(0).FillHeight().Background(kit.Side).BorderColor(kit.Line).BorderWidth(0, kit.Hair, 0, 0).Padding(14, 12).Gap(2).Children(func() {
-		ui.Row(c).AlignItems(ui.Center).Gap(8).Padding(4, 6, 12, 6).Children(func() {
+	ui.Column(c).Width(SidebarWidth).Shrink(0).FillHeight().Background(kit.Side).BorderColor(kit.Line).BorderWidth(0, kit.Hair, 0, 0).Padding(kit.S4, kit.S4).Gap(kit.S0).Children(func() {
+		ui.Row(c).AlignItems(ui.Center).Gap(kit.S3).Padding(kit.S1, kit.S2, kit.S4, kit.S2).Children(func() {
 			kit.Logo(c, 24)
-			ui.Text(c, "初星助手").FontSize(14.5).FontWeight(650).TextColor(kit.Ink)
+			ui.Text(c, "初星助手").FontSize(kit.FBody).FontWeight(650).TextColor(kit.Ink)
 		})
-		ui.Scroll(c).Grow(1).Shrink(1).Gap(2).Children(func() {
+		ui.Scroll(c).Grow(1).Shrink(1).Gap(kit.S0).Children(func() {
 			a.pageNav(c, "page-home", kit.IcHome, "首页", a.ui.pagePlugin == "", false, func() { a.ui.pagePlugin, a.ui.pageRoute = "", "" })
 			for _, p := range a.reg.All() {
 				for _, n := range p.Navs() {
@@ -168,18 +167,18 @@ func (a *App) pagesSidebar(c *ui.Context) {
 					})
 				}
 			}
-			ui.Box(c).Height(kit.Hair).Background(kit.Line).Margin(8, 6)
+			ui.Box(c).Height(kit.Hair).Background(kit.Line).Margin(kit.S3, kit.S2)
 			a.pageNav(c, "page-ai", kit.IcChat, "AI 助手", false, false, func() { a.SetMode(ModeChat) })
 		})
-		ui.Column(c).Shrink(0).Gap(6).Padding(10, 8, 2, 8).BorderColor(kit.Line).BorderWidth(kit.Hair, 0, 0, 0).Children(func() {
+		ui.Column(c).Shrink(0).Gap(kit.S2).Padding(kit.S3, kit.S3, kit.S0, kit.S3).BorderColor(kit.Line).BorderWidth(kit.Hair, 0, 0, 0).Children(func() {
 			for _, p := range a.reg.All() {
 				if p.Footer != nil {
 					p.Footer(c, a)
 				}
 			}
 			// 操作权限：对话界面里在输入框左下角，页面模式没有输入框，放这里
-			ui.Row(c).Key("page-perm").Gap(4).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, kit.IcShield).FontSize(12).TextColor(kit.Ink3)
+			ui.Row(c).Key("page-perm").Gap(kit.S1).AlignItems(ui.Center).Children(func() {
+				ui.Icon(c, kit.IcShield).FontSize(kit.IconS).TextColor(kit.Ink3)
 				a.permMenu(c)
 			})
 		})
@@ -208,13 +207,13 @@ func (a *App) pageOn(p *plugin.Plugin, n plugin.NavItem) bool {
 func (a *App) pageNav(c *ui.Context, key string, icon *ui.SVG, label string, on, live bool, click func()) {
 	b := kit.RowButton(c, key, label, on).TextColor(kit.Ink2).Children(func() {
 		if icon != nil {
-			ui.Icon(c, icon).FontSize(15)
+			ui.Icon(c, icon).FontSize(kit.IconM)
 		}
 		ui.Text(c, label).FontSize(kit.FSmall).SingleLine()
 		ui.Spacer(c)
 		if live {
 			ui.Box(c).Size(6, 6).Radius(3).Background(kit.Brand)
-			ui.Text(c, "运行中").FontSize(11).TextColor(kit.Brand)
+			ui.Text(c, "运行中").FontSize(kit.FTag).TextColor(kit.BrandInk)
 		}
 	})
 	if b.Clicked() {
@@ -224,10 +223,10 @@ func (a *App) pageNav(c *ui.Context, key string, icon *ui.SVG, label string, on,
 
 // pageLiveBar 是有任务在跑时主区顶上那条（不在游戏运行现状页时）：点它去看这一局。
 func (a *App) pageLiveBar(c *ui.Context) {
-	if a.live == "" || a.ui.pagePlugin == "cockpit" {
+	if a.live == "" || a.ui.pagePlugin == "cockpit" || a.ui.pagePlugin == "" { // 首页自己画在跑的那局（11-30），不再画第二遍
 		return
 	}
-	ui.Column(c).Shrink(0).Padding(10, 24).BorderColor(kit.Line).BorderWidth(0, 0, kit.Hair, 0).Children(func() {
+	ui.Column(c).Shrink(0).Padding(kit.S3, kit.S7).BorderColor(kit.Line).BorderWidth(0, 0, kit.Hair, 0).Children(func() {
 		ui.Column(c).MaxWidth(PageWideMaxWidth).Children(func() {
 			if _, v := a.reg.CardView("run-pinned"); v != nil {
 				v(c, a, plugin.Card{"type": "run-pinned", "jobId": a.live})
@@ -263,13 +262,13 @@ func (a *App) pageBody(c *ui.Context) {
 		}
 	}
 	ui.Scroll(c).Grow(1).Children(func() {
-		ui.Column(c).FillWidth().AlignItems(ui.Center).Padding(20, 28, 32, 28).Children(func() {
-			ui.Column(c).FillWidth().MaxWidth(width).Gap(12).Children(func() {
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Padding(0, 0, 6, 0).Children(func() {
+		ui.Column(c).FillWidth().AlignItems(ui.Center).Padding(kit.S6, kit.S7, kit.S8, kit.S7).Children(func() {
+			ui.Column(c).FillWidth().MaxWidth(width).Gap(kit.S4).Children(func() {
+				ui.Row(c).Gap(kit.S3).AlignItems(ui.Center).Padding(0, 0, kit.S2, 0).Children(func() {
 					if icon != nil {
-						ui.Icon(c, icon).FontSize(17).TextColor(kit.Ink2)
+						ui.Icon(c, icon).FontSize(kit.IconM).TextColor(kit.Ink2)
 					}
-					ui.Text(c, title).FontSize(18).FontWeight(700).TextColor(kit.Ink)
+					ui.Text(c, title).FontSize(kit.FHead).FontWeight(700).TextColor(kit.Ink)
 				})
 				switch {
 				case p == nil:
@@ -282,6 +281,12 @@ func (a *App) pageBody(c *ui.Context) {
 			})
 		})
 	})
+	if p != nil && p.ActionBar != nil {
+		ui.Column(c).Shrink(0).FillWidth().AlignItems(ui.Center).Padding(kit.S3, kit.S7).Background(kit.Bg).
+			BorderColor(kit.Line).BorderWidth(kit.Hair, 0, 0, 0).Children(func() {
+			ui.Column(c).FillWidth().MaxWidth(width).Children(func() { p.ActionBar(c, a, a.ui.pageRoute) })
+		})
+	}
 }
 
 // HomeAction 是首页「常用」里的一个按钮。
@@ -290,6 +295,7 @@ type HomeAction struct {
 	Art        string
 	Icon       *ui.SVG
 	Attr       string
+	Action     string // 卡右下角「点了会怎样」（选择并开始 ›）
 	Run        func(h plugin.Host)
 }
 
@@ -306,7 +312,7 @@ func (a *App) HomeActions() []HomeAction {
 			continue
 		}
 		seen[s.Label] = true
-		out = append(out, HomeAction{Label: s.Label, Sub: s.Sub, Art: s.Art, Icon: s.Icon, Attr: s.Attr, Run: run})
+		out = append(out, HomeAction{Label: s.Label, Sub: s.Sub, Art: s.Art, Icon: s.Icon, Attr: s.Attr, Action: s.Action, Run: run})
 	}
 	for _, ch := range a.reg.Chips() {
 		if ch.Run == nil || seen[ch.Label] {
@@ -318,73 +324,19 @@ func (a *App) HomeActions() []HomeAction {
 	return out
 }
 
-// pageHome 是首页：问候 + 账号数值、正在跑的那局、常用按钮、各页入口。
+// pageHome 是首页（11-30 界面美化，方案 A，见 home.go）。
 func (a *App) pageHome(c *ui.Context) {
-	greet := a.reg.Greeting(a)
-	ui.Column(c).Gap(4).Children(func() {
-		ui.Text(c, WelcomeTitle).FontSize(15).FontWeight(650).TextColor(kit.Ink)
-		if greet != "" {
-			ui.Text(c, greet).FontSize(kit.FSmall).TextColor(kit.Ink3)
-		}
-	})
 	if a.d.Notice != nil {
 		if t := a.d.Notice(); t != "" {
-			ui.Column(c).Gap(8).Padding(12, 14).Radius(kit.R16).Background(kit.WarnT).Border(kit.Hair, kit.LineStr).Children(func() {
+			ui.Column(c).Gap(kit.S3).Padding(kit.S4, kit.S5).Radius(kit.R16).Background(kit.WarnT).Border(kit.Hair, kit.LineStr).Children(func() {
 				ui.Text(c, t).FontSize(kit.FSmall).TextColor(kit.Ink).Wrap()
-				if kit.Primary(c, "去设置更新").Key("home-notice-go").Clicked() {
+				if kit.Secondary(c, "去设置更新").Key("home-notice-go").Clicked() { // 首页每屏只一个橙色主按钮
 					a.ui.pagePlugin, a.ui.pageRoute = "settings", "env"
 				}
 			})
 		}
 	}
-	if a.live != "" {
-		kit.Section(c, "进行中")
-		if _, v := a.reg.CardView("run-pinned"); v != nil {
-			v(c, a, plugin.Card{"type": "run-pinned", "jobId": a.live})
-		}
-	}
-	acts := a.HomeActions()
-	if len(acts) > 0 {
-		kit.Section(c, "快捷开始")
-		ui.Row(c).Gap(10).Wrap().Children(func() {
-			for i, x := range acts {
-				a.homeAction(c, i, x)
-			}
-		})
-	}
-}
-
-func (a *App) homeAction(c *ui.Context, i int, x HomeAction) {
-	b := ui.ButtonBase(c).Key(fmt.Sprintf("home-act-%d", i)).Label(x.Label).Justify(ui.Start).AlignItems(ui.Center).Gap(10).
-		Width(270).Padding(10, 12).Radius(kit.R16).Background(kit.CardBg).Border(kit.Hair, kit.LineStr)
-	if b.Hovered() {
-		b = b.Border(1, kit.Brand).Background(ui.Hex("#FFF8F1"))
-	}
-	if b.Children(func() {
-		switch {
-		case x.Art != "":
-			kit.Thumb(c, x.Art, 40, 40, 10)
-		case x.Icon != nil:
-			ui.Column(c).Size(40, 40).Radius(10).Background(kit.BrandT).Center().Shrink(0).Children(func() {
-				ui.Icon(c, x.Icon).FontSize(18).TextColor(kit.Brand)
-			})
-		}
-		ui.Column(c).Gap(3).Shrink(1).Children(func() {
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				if x.Attr != "" {
-					// 颜色不作唯一区分：色点旁边写属性（CodeRabbit #138）
-					ui.Box(c).Size(7, 7).Radius(4).Background(kit.AttrColor(x.Attr))
-					ui.Text(c, labels.Attr(x.Attr)).FontSize(11).TextColor(kit.Ink3)
-				}
-				ui.Text(c, x.Label).FontSize(kit.FSmall).FontWeight(600).TextColor(kit.Ink).MaxLines(1).Ellipsis("…")
-			})
-			if x.Sub != "" {
-				ui.Text(c, x.Sub).FontSize(kit.FNote).TextColor(kit.Ink3).MaxLines(1).Ellipsis("…")
-			}
-		})
-	}).Clicked() {
-		x.Run(a)
-	}
+	drawHome(c, a.homeModel())
 }
 
 // pageWaiting 是页面记录里最新一张在等确认的卡（自动开始了、正在发的不算）。
@@ -419,7 +371,7 @@ func (a *App) pageConfirm(c *ui.Context) {
 	p, _ := pendingOf(card)
 	open := true
 	ui.Modal(c, &open, func() {
-		ui.Column(c).Width(600).MaxHeight(720).Children(func() {
+		ui.Column(c).Width(560).MaxHeight(720).Children(func() { // 和确认卡同宽（卡最大 560），不留偏左的空
 			a.ui.inModal = true
 			ui.Scroll(c).Children(func() { a.confirmCard(c, m, card) })
 			a.ui.inModal = false
@@ -456,8 +408,8 @@ func (a *App) cancelStalePages(keep plugin.Card) {
 
 // backToPages 是对话界面侧栏顶上回页面的那一项。
 func (a *App) backToPages(c *ui.Context) {
-	if kit.RowButton(c, "back-pages", "返回面板", false).Padding(7, 10).TextColor(kit.Ink2).Children(func() {
-		ui.Icon(c, kit.IcBack).FontSize(15)
+	if kit.RowButton(c, "back-pages", "返回面板", false).Padding(kit.S2, kit.S3).TextColor(kit.Ink2).Children(func() {
+		ui.Icon(c, kit.IcBack).FontSize(kit.IconM)
 		ui.Text(c, "返回面板").FontSize(kit.FSmall).SingleLine()
 	}).Clicked() {
 		a.SetMode(ModePages)

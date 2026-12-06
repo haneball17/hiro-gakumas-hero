@@ -345,11 +345,37 @@ def run(
     return problems
 
 
+def _install_rapidocr_fallback() -> bool:
+    """SIMD 装不上时按需安装 RapidOCR 备用包与模型。返回是否装好。"""
+    script = ROOT / "tools" / "assets" / "rapid_models.py"
+    if not script.is_file():
+        return False
+    print("正在按需安装备用文字识别 RapidOCR（约 33 MB）…", flush=True)
+    try:
+        r = subprocess.run(
+            [sys.executable, str(script), "--with-pkg"],
+            cwd=str(ROOT),
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except OSError as e:
+        print(f"  ⚠ 启动 RapidOCR 备用安装失败：{e}", flush=True)
+        return False
+    if r.returncode == 0:
+        print("备用文字识别 RapidOCR 已就绪", flush=True)
+        return True
+    print(
+        "  ⚠ RapidOCR 备用安装也没成功（可网络恢复后重跑安装，或手动运行 python tools/assets/rapid_models.py --with-pkg）",
+        flush=True,
+    )
+    return False
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--deps", default=None, help="依赖目录（缺省 HIRO_SIMD_DEPS，再缺省仓库根的 .deps）")
     ap.add_argument("--no-dotnet", action="store_true", help="不装 .NET 10 Runtime（只装辅助程序和模型）")
     ap.add_argument("--force", action="store_true", help="已经装好也重新下载")
+    ap.add_argument("--fallback-rapidocr", action="store_true", help="SIMD 安装失败时自动按需安装 RapidOCR 备用")
     args = ap.parse_args(argv)
     if sys.platform not in ("win32", "darwin"):
         print("SIMD OCR 只在 Windows / macOS 上装（其他系统用 RapidOCR）：跳过")
@@ -360,9 +386,11 @@ def main(argv: list[str] | None = None) -> int:
         problems.append(f"SIMD 现在用不了：{why}")
     if problems:
         # 都打到标准输出：安装脚本把 stderr 当错误记录，这里不算安装错误
-        print("SIMD OCR 没装成，文字识别用 RapidOCR（不影响使用；网络好了重跑本脚本即可）：")
+        print("SIMD OCR 没装成，文字识别将改用 RapidOCR 备用（不影响使用；网络好了重跑本脚本即可）：")
         for p in dict.fromkeys(problems):
             print("  - " + p)
+        if args.fallback_rapidocr:
+            _install_rapidocr_fallback()
         return 1
     print(f"SIMD OCR 可用（{deps}）：文字识别缺省用 SIMD")
     return 0

@@ -18,6 +18,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 import os
 from dataclasses import dataclass, field
 from functools import cache, lru_cache  # noqa: F401
@@ -375,6 +376,54 @@ def style_average(pool_entries: list[Entry], *, mode: str, difficulty: str | Non
                     "why": f"这张卡在这个模式没有攻略条目，按同流派（{style}）{len(per_card)} 张偶像卡的排行榜占比取平均"},
         "evidence": [{"kind": "ranking", "mode": mode, "n": n_total}],
     })  # fmt: skip
+
+
+def ranking_stats(
+    mode: str | None, difficulty: str | None, idol_card: str, decision: str
+) -> tuple[dict[str, dict], str]:
+    """攻略包里这张偶像卡在这个模式的排行榜统计（kind=stat，formation.support / formation.memory）→ ({卡 id: stat}, 来源说明)。
+    stat 是条目里的数字项（share 必有；支援卡还有 share_full / limit_mean…，回忆有 upgraded）。
+    这是排行榜数据，出编成方案时直接用：不看 HIRO_HIF_GUIDES / HIRO_GUIDES_HIRO（那两个开关管的是培育里按攻略做决定）。
+    这张卡没有统计时用同流派偶像卡的平均（只有 share）；都没有、HIRO_PLAN_GUIDES=0、或攻略包没下好 / 条目坏了返回 ({}, "")
+    （调用方退回估值选法，不让出方案因攻略包报错）。"""
+    if not mode or os.environ.get("HIRO_PLAN_GUIDES", "1") == "0" or not enabled():
+        return {}, ""
+    try:
+        return _ranking_stats(mode, difficulty, idol_card, decision)
+    except Exception:  # noqa: BLE001
+        logger.warning("读排行榜统计失败（%s / %s / %s），按估值选", mode, idol_card, decision, exc_info=True)
+        return {}, ""
+
+
+def _ranking_stats(mode: str, difficulty: str | None, idol_card: str, decision: str) -> tuple[dict[str, dict], str]:
+    pool = list(entries(mode))
+    hits = [
+        h
+        for h in select(pool, mode=mode, difficulty=difficulty, idol_card=idol_card, decision=decision)
+        if h.entry.raw.get("kind") == "stat"
+    ]
+    source = "排行榜前 100（这张偶像卡）"
+    if not hits:
+        agg = style_average(pool, mode=mode, difficulty=difficulty, idol_card=idol_card, decision=decision)
+        if agg is None:
+            return {}, ""
+        hits, source = [Hit(agg)], "排行榜前 100（同流派偶像卡的平均）"
+    out: dict[str, dict] = {}
+    for it in merge(hits):
+        stat = it.fields.get("stat") or {}
+        share = stat.get("share")
+        if isinstance(share, str):  # 旧 support_rank 用 float(share)，数字字符串照收
+            try:
+                stat = {**stat, "share": float(share)}  # "inf" / "nan" 会读成 float，下面 _num 挡掉
+            except ValueError:
+                continue
+        if it.side == "prefer" and _num(stat.get("share")) and stat["share"] > 0:
+            out[it.id] = {k: round(float(v), 4) for k, v in stat.items() if _num(v)}
+    return out, source
+
+
+def _num(v) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
 
 
 def fetch(base: str = BASE_URL, modes=("hajime", "nia", "hif"), timeout: float = 30.0) -> dict:
