@@ -225,7 +225,7 @@ def fallback_weight(card_id: str | None, profile: str | None = None) -> int:
         return 20 if ("-00-" in card_id or PROFILES[profile]["plan_tag"] in card_id) else 0
     if not card_id or card_id in CONFLICT_CARDS or card_id in OFF_PLAN_CARDS or card_id in MEMORY_EXCLUDE:
         return 0
-    tier = (YARUKI_CARDS.get(card_id) or {}).get("tier")
+    tier = str((YARUKI_CARDS.get(card_id) or {}).get("tier") or "")
     return {"S": 45, "A": 40, "B": 30}.get(tier, 20 if "-02-" in card_id or "-00-" in card_id else 0)
 
 

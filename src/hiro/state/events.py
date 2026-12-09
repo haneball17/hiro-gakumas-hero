@@ -15,6 +15,7 @@ produce.deck_size / produce.drinks / produce.items / produce.wappen_left / produ
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 import hiro.sim  # noqa: F401  开源版：把 vendor/gakumas-player 加进 sys.path（预测里用 gakumas_produce 的社区规则 / 支援卡表）
@@ -98,7 +99,11 @@ def make_event(
 ) -> Event:
     assert kind in EVENT_KINDS, kind
     return Event(
-        seq=seq, kind=kind, origin=origin, args=dict(args or {}), basis=BASIS_OF.get(basis, basis) or "observe_only"
+        seq=seq,
+        kind=kind,
+        origin=origin,
+        args=dict(args or {}),
+        basis=BASIS_OF.get(basis or "", basis) or "observe_only",
     )
 
 
@@ -123,12 +128,18 @@ def _get(obj, key, default=None):
 
 
 def _event_parts(event) -> tuple[str, dict, int]:
-    return _get(event, "kind"), dict(_get(event, "args") or {}), _get(event, "seq", 0) or 0
+    return str(_get(event, "kind") or ""), dict(_get(event, "args") or {}), int(_get(event, "seq", 0) or 0)
 
 
 def _produce(state) -> dict:
     p = _get(state, "produce") or {}
-    return p if isinstance(p, dict) else p.to_dict()
+    if isinstance(p, dict):
+        return p
+    to_dict = getattr(p, "to_dict", None)
+    if callable(to_dict):
+        res = to_dict()
+        return res if isinstance(res, dict) else {}
+    return {}
 
 
 def _ps(state) -> ProduceState | None:
@@ -137,7 +148,8 @@ def _ps(state) -> ProduceState | None:
         return state
     fn = getattr(state, "produce_state", None)
     if callable(fn):
-        return fn()
+        res = fn()
+        return res if isinstance(res, ProduceState) else None
     try:
         return ProduceState.from_dict(_produce(state))
     except Exception:
@@ -159,7 +171,7 @@ def _key(card_id: str, upgrade: int = 0) -> str:
 
 
 def deck_keys(deck) -> list[str]:
-    return sorted(_key(_get(c, "card_id"), _get(c, "upgrade", 0)) for c in deck or [])
+    return sorted(_key(str(_get(c, "card_id") or ""), int(_get(c, "upgrade", 0) or 0)) for c in deck or [])
 
 
 def _deck_known(prod: dict) -> bool:
@@ -173,7 +185,7 @@ def _cap_add(value: int | None, delta: int, cap: int | None) -> int | None:
     return min(cap, v) if cap is not None else v
 
 
-def _param_expect(before: int | None, gain: int, cap: int | None, slack: int, note: str) -> dict | None:
+def _param_expect(before: int | None, gain: int, cap: int | None, slack: int, note: str) -> Expect | None:
     """属性：基础收益精确，支援卡加成在 [0, slack] 内。"""
     if before is None:
         return None
@@ -202,7 +214,7 @@ STAR_PERMIL_RANGE = (
 )  # star_permil 未识别时的范围：亲爱度加成 1.0–1.5×，加 H.I.F 加成 / 支援卡最多到 2.0×（第 2 局 SP 课程实测 2.0×）
 
 
-def _star_expect(prod: dict, base: int, note: str) -> dict | None:
+def _star_expect(prod: dict, base: int, note: str) -> Expect | None:
     """星星 + base × star_permil（截断）。倍率读到时精确；没读到时给 STAR_PERMIL_RANGE 区间。"""
     star = prod.get("star")
     if star is None:
@@ -249,13 +261,21 @@ UNIQUE_CARD_PLUS_RANK = 3  # 固有卡在特訓段階 3 起为 + [wiki 固有ス
 
 def initial_deck(
     idol_card_id: str, produce_id: str = "produce-007", *, limit_rank: int = 6, memories: list[dict] | None = None
-) -> list[Prediction]:
+) -> list[dict]:
     """开局牌组：ProduceInitialDeck（按偶像おすすめ効果）→ ExamInitialDeck 的基础卡 + 偶像固有卡（特訓≥3 为 +）
     + 偶像能力的开局换卡（IDOL_START_CHANGE）+ 记忆带入的卡（{card_id, upgrade, customizations?}）。返回 [{card_id, upgrade, customized}]。"""
     c = catalog()
     idol = c.one("IdolCard", idol_card_id.replace("i_card-skin-", "i_card-"))
-    deck_id = next((r["examInitialDeckId"] for r in c.rows("ProduceInitialDeck")
-                    if r["produceId"] == produce_id and r["examEffectType"] == idol["examEffectType"]), idol.get("examInitialDeckId"))  # fmt: skip
+    deck_id = next(
+        (
+            r["examInitialDeckId"]
+            for r in c.rows("ProduceInitialDeck")
+            if r["produceId"] == produce_id and r["examEffectType"] == idol["examEffectType"]
+        ),
+        idol.get("examInitialDeckId"),
+    )
+    if not isinstance(deck_id, str) or not deck_id:
+        raise ValueError(f"偶像 {idol_card_id} 缺少 examInitialDeckId")
     row = c.by_id("ExamInitialDeck", deck_id)[0]
     ups = row.get("produceCardUpgradeCounts") or []
     deck = [
@@ -348,8 +368,20 @@ def _lesson(prod: dict, args: dict, seq: int) -> list[Prediction]:
     for a in ATTRS:
         if params.get(a) is None:
             continue
-        lo = min(_cap_add(params[a], g.get(a, 0) + (support or {}).get(a, 0), cap) for g, _ in options)
-        hi = max(_cap_add(params[a], g.get(a, 0) + (support or {}).get(a, 0) + slack, cap) for g, _ in options)
+        lo_vals = [
+            v
+            for g, _ in options
+            if (v := _cap_add(params[a], g.get(a, 0) + (support or {}).get(a, 0), cap)) is not None
+        ]
+        hi_vals = [
+            v
+            for g, _ in options
+            if (v := _cap_add(params[a], g.get(a, 0) + (support or {}).get(a, 0) + slack, cap)) is not None
+        ]
+        if not lo_vals or not hi_vals:
+            continue
+        lo = min(lo_vals)
+        hi = max(hi_vals)
         note = f"{attr} {'SP' if sp else '普通'}课程（{GAIN_BASIS['lesson.main_sub'][1][:40]}…）" + (
             "" if sub else "；副属性未读到，两种都算"
         )
@@ -448,7 +480,7 @@ def _rest(prod: dict, args: dict, seq: int) -> list[Prediction]:
 
 
 def _deck_change(
-    prod: dict, add: list[tuple[str, int]] = (), remove: list[tuple[str, int]] = (), note: str = ""
+    prod: dict, add: Sequence[tuple[str, int]] = (), remove: Sequence[tuple[str, int]] = (), note: str = ""
 ) -> dict:
     """牌组已知时给精确多重集；未知时只给张数变化（相对值不能核对，不给）。"""
     if not _deck_known(prod):
@@ -557,7 +589,7 @@ def _card_auto_process(prod: dict, args: dict, seq: int) -> list[Prediction]:
     n = rules.SELECTION_BASIC_REMOVALS.get(args.get("exam"), 0)
     if not n or not _deck_known(prod):
         return []
-    basics = [c for c in prod["deck"] if "基本" in catalog().card(_get(c, "card_id"), 0)["name"]]
+    basics = [c for c in prod["deck"] if (cid := _get(c, "card_id")) and "基本" in catalog().card(str(cid), 0)["name"]]
     fields = {"produce.deck_size": expect(len(prod["deck"]) - min(n, len(basics)), note=GAIN_BASIS["auto_process"][1])}
     return _pred(seq, fields, due="DECK_LIST", basis="community", expires_after=None)
 

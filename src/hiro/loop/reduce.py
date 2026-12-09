@@ -172,16 +172,18 @@ def _sync_exam_drinks(s: GameState, seq: int) -> None:
     if not isinstance(drinks, list) or s.produce is None:
         return
     ids = [d.get("drink_id") if isinstance(d, dict) else d for d in drinks]
-    if any(not isinstance(i, str) or not i for i in ids):
+    clean_ids = [i for i in ids if isinstance(i, str) and i]
+    if len(clean_ids) != len(ids):
         _note(s, f"seq {seq}: 离开考试时饮料栏有认不出的饮料，produce.drinks 保持原值")
         return
     old = s.produce.get("drinks")
-    s.produce["drinks"] = sorted(ids)
+    new_ids = sorted(clean_ids)
+    s.produce["drinks"] = new_ids
     src = s.sources.get("exam.drinks")
     s.sources["produce.drinks"] = Source(src.origin if src is not None else "screen", seq)
     s.field_status["produce.drinks"] = "observed"
-    if old is not None and sorted(old) != sorted(ids):
-        _note(s, f"seq {seq}: 离开考试，produce.drinks 按考试饮料栏更新 {sorted(old)} → {sorted(ids)}")
+    if old is not None and sorted(old) != new_ids:
+        _note(s, f"seq {seq}: 离开考试，produce.drinks 按考试饮料栏更新 {sorted(old)} → {new_ids}")
 
 
 def _reduce_fields(s: GameState, obs: Observation) -> None:
@@ -221,8 +223,8 @@ def _reduce_fields(s: GameState, obs: Observation) -> None:
         s.sources[full] = Source(origin, obs.seq, by)
     if obs.page.name == "ACTION_SELECT":
         _hajime_nia_step(s, obs, origin)
-        if (s.produce or {}).get("schedule"):
-            s.page_fields["schedule"] = s.produce[
+        if (prod := s.produce) is not None and prod.get("schedule"):
+            s.page_fields["schedule"] = prod[
                 "schedule"
             ]  # 整局日程（选行动页左上点开的日程列表，hiro.produce.schedule_probe）
         _declined(s)

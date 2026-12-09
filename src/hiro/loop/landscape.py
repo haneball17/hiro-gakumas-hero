@@ -125,16 +125,23 @@ class LandscapeGuard:
             # 横向且有画面：已经在全屏 LIVE 里（例如人工点了「进入全屏幕」），之后照常负责退出
             self.fullscreen, self.entered_at = True, now
         if not self.fullscreen:
-            if black and now - self.black_since >= self.BLACK_S:
+            if black and self.black_since is not None and now - self.black_since >= self.BLACK_S:
                 return self._enter()
             return False
         # 全屏中：LIVE 结束后游戏回竖屏 → 横向全屏窗口又是黑的
-        if black and now - self.black_since >= self.EXIT_BLACK_S and now - self.entered_at > 30:
+        if (
+            black
+            and self.black_since is not None
+            and self.entered_at is not None
+            and now - self.black_since >= self.EXIT_BLACK_S
+            and now - self.entered_at > 30
+        ):
             return self._exit()
         if self._frozen(img, black, now):
+            elapsed = now - self.frozen_since if self.frozen_since is not None else 0.0
             logger.warning(
                 "全屏 LIVE 画面 %.0fs 没变（游戏暂停了，全屏里看不到「画面タップで再開」）：退出全屏",
-                now - self.frozen_since,
+                elapsed,
             )
             self.frozen_since = None
             return self._exit()

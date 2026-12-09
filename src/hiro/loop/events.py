@@ -112,7 +112,7 @@ def _apply_deck(s: GameState, e: Event) -> None:
     deck: list = prod["deck"]
     a = e.args
 
-    def add(card_id, upgrade=0):
+    def add(card_id: str, upgrade: int | None = 0):
         if card_id:
             deck.append({"card_id": card_id, "upgrade": int(upgrade or 0)})
 
@@ -129,7 +129,8 @@ def _apply_deck(s: GameState, e: Event) -> None:
         remove(a.get("card_id"))
     elif e.kind == "CARD_CHANGE":
         remove(a.get("remove_card_id"))
-        add(a.get("card_id"), a.get("upgrade"))
+        if cid := a.get("card_id"):
+            add(str(cid), a.get("upgrade"))
     elif e.kind == "CARD_CUSTOMIZE" and a.get("customize_id"):
         i = a.get("deck_index")
         c = deck[i] if isinstance(i, int) and 0 <= i < len(deck) and deck[i].get("card_id") == a.get("card_id") else \
@@ -316,8 +317,7 @@ def check(state: GameState, obs: Observation, predictions: list[Prediction]) -> 
     try:
         from hiro.state.invariants import check_invariants  # 数据确认交付
 
-        inv = [c if isinstance(c, Check) else Check(**{k: v for k, v in c.items() if k in Check.__dataclass_fields__})
-               for c in check_invariants(state, obs)]  # fmt: skip
+        inv = list(check_invariants(state, obs))
     except ImportError:
         inv = builtin_invariants(state, obs)
     bad = {c.field for c in inv if c.verdict == "read_error"}
@@ -332,9 +332,19 @@ def check(state: GameState, obs: Observation, predictions: list[Prediction]) -> 
                 continue
             seen.add(path)
             ok = exp.admits(flat[path])
-            out.append(Check(seq=obs.seq, field=path, predicted=exp.to_dict() if hasattr(exp, "to_dict") else exp.__dict__,
-                             observed=flat[path], verdict="consistent" if ok else "model_gap", rule="prediction",
-                             action="accept" if ok else "mark_pending"))  # fmt: skip
+            to_dict_fn = getattr(exp, "to_dict", None)
+            pred = to_dict_fn() if callable(to_dict_fn) else exp.__dict__
+            out.append(
+                Check(
+                    seq=obs.seq,
+                    field=path,
+                    predicted=pred,
+                    observed=flat[path],
+                    verdict="consistent" if ok else "model_gap",
+                    rule="prediction",
+                    action="accept" if ok else "mark_pending",
+                )
+            )
     for path, v in flat.items():
         if v is not None and path not in bad and path not in seen:
             out.append(
