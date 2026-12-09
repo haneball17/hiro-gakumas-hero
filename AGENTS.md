@@ -270,3 +270,7 @@ PYTHONPATH=src python -m hiro.run_hif resume --mode qualify|main   # 续跑进�
 ### Domain docs
 
 领域文档采用单一上下文。见 [Domain docs](docs/agents/domain.md)。
+
+### pstack workflows
+
+工程门禁、diff 路由验证与上游收益分诊见 [pstack-mode](skills/pstack-mode/SKILL.md)、[pstack-verify](skills/pstack-verify/SKILL.md) 与 [pstack-upstream](skills/pstack-upstream/SKILL.md)。

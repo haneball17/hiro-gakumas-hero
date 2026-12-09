@@ -25,6 +25,7 @@ REQUIRED_TESTS: tuple[str, ...] = (
     "tests/test_pstack_guards.py::test_safety_ap_refill_rejects_jewel_dialog",
     "tests/test_pstack_guards.py::test_safety_opening_other_device_discard_never_taps_start",
     "tests/test_pstack_guards.py::test_safety_comm_error_never_taps_to_title",
+    "tests/test_pstack_guards.py::test_pstack_skills_and_agents_pointer",
     "tests/test_pstack_replay.py::test_demo_replays_and_builds_view",
     "tests/test_pstack_replay.py::test_regressed_score_is_reported_and_filtered",
     "tests/test_pstack_replay.py::test_replay_rejects_missing_or_empty_run[missing]",

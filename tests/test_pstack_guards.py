@@ -425,3 +425,18 @@ def test_safety_comm_error_never_taps_to_title() -> None:
     )
     assert interrupts.comm(f, rt) == "通信エラー：retry"
     assert rt_taps == [(490, 1160)]
+
+
+def test_pstack_skills_and_agents_pointer() -> None:
+    """确认精简 pstack 技能、AGENTS.md 末尾指针及原有 5 个技能完整无损。"""
+    for name in ("pstack-mode", "pstack-verify", "pstack-upstream"):
+        skill = ROOT / "skills" / name / "SKILL.md"
+        assert skill.is_file(), f"缺少技能：{skill}"
+        text = skill.read_text(encoding="utf-8")
+        assert text.startswith("---\n") and f"name: {name}" in text and "description:" in text
+
+    for orig in ("capture-assets", "hiro-cli", "play-hif", "review", "setup"):
+        assert (ROOT / "skills" / orig / "SKILL.md").is_file(), f"原有技能缺失：{orig}"
+
+    agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
+    assert "pstack-mode" in agents and "pstack-verify" in agents and "pstack-upstream" in agents
