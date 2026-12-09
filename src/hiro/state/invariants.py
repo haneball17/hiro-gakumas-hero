@@ -90,9 +90,19 @@ _HAS_NOTE = "note" in Check.__dataclass_fields__
 
 def _check(seq, field, predicted, observed, verdict, rule, note=None) -> Check:
     action = {"read_error": "discard_reread", "model_gap": "mark_pending", "consistent": "accept"}[verdict]
-    extra = {"note": note} if _HAS_NOTE else {}
+    if _HAS_NOTE:
+        return Check(
+            seq=seq,
+            field=field,
+            predicted=predicted,
+            observed=observed,
+            verdict=verdict,
+            rule=rule,
+            action=action,
+            note=note,
+        )
     return Check(
-        seq=seq, field=field, predicted=predicted, observed=observed, verdict=verdict, rule=rule, action=action, **extra
+        seq=seq, field=field, predicted=predicted, observed=observed, verdict=verdict, rule=rule, action=action
     )
 
 

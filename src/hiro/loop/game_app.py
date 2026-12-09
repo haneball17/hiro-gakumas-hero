@@ -83,7 +83,10 @@ def dmm_window_alive(find=None) -> bool | None:
         try:
             import ctypes
 
-            find = lambda title: ctypes.windll.user32.FindWindowW(None, title)  # noqa: E731
+            windll = getattr(ctypes, "windll", None)
+            if windll is None:
+                return None
+            find = lambda title: windll.user32.FindWindowW(None, title)  # noqa: E731
         except (AttributeError, OSError):
             return None
     try:

@@ -8,6 +8,7 @@
 
 import math
 import threading
+from typing import Any
 
 from hiro.brain import hif_rules as rules
 from hiro.state.catalog import Catalog, CatalogUnavailable  # noqa: F401
@@ -341,7 +342,7 @@ def situation(state: ProduceState, unknown: set[str] | frozenset = frozenset()) 
         "主属性": "{0}（{1}；社区：课程只上这一项，赌 SP）".format(*main_attr_basis(state)),  # noqa: UP030
         "星星": {"当前": state.star,
                  "获得倍率": f"{UNKNOWN}（预演里的星星按 1× 估，实际多半更高）" if "star_permil" in unknown else f"{state.star_permil / 1000:g}×",
-                 "离 R2 基准 800": max(0, 800 - state.star) or "已达到（继续拿，最多到 3 倍）",
+                 "离 R2 基准 800": (max(0, 800 - state.star) or "已达到（继续拿，最多到 3 倍）") if state.star is not None else "未读到",
                  "说明": "星星越多本战倍率越高；选拔考试的星星倍率封顶不代表星星没用"},
         "下一场考试": exam_brief(state, *exams[0]) if exams else None,
         "本战（按当前数值）": [exam_brief(state, FINALS, p) for p in (7, 9)] if state.mode == SELECTION else None,
@@ -363,7 +364,7 @@ def support_counts(state: ProduceState) -> dict | None:
     """支援卡编成的属性分布（Assist 不计）；未识别时 None。"""
     if not state.supports:
         return None
-    counts = dict.fromkeys(ATTRS, 0)
+    counts: dict[str, int] = dict.fromkeys(ATTRS, 0)
     for s in state.supports:
         try:
             row = catalog().one("SupportCard", s.support_card_id)
@@ -529,7 +530,7 @@ def _likely_sub(state: ProduceState, main: str) -> tuple[str, str]:
     """副属性没提供时，按社区统计取最可能的一项（剩余两项里流行顺序靠前的约 75%）。"""
     trend = _trend_or_none(state.idol_card_id)
     weights = rules.sub_parameter_weights(main, trend[1] if trend else tuple(ATTRS))
-    sub = max(weights, key=weights.get)
+    sub = max(weights, key=lambda k: weights[k] or 0.0)
     if trend is None:
         return sub, f"副属性未读到，这名偶像没有流行顺序数据，按 Vo / Da / Vi 顺序猜 {sub}（只是猜）"
     return sub, f"副属性未读到，按社区统计最可能是 {sub}（约 {weights[sub]:.0%}）"
@@ -554,7 +555,7 @@ def preview_lessons(
                 "option": "training", "attr": o.main, "sp": sp,
                 "选项": f"{o.main} 课程（副 {sub}，{'SP' if sp else '非 SP'}）" + ("〔当天才知道是否 SP，两种都列出〕" if o.sp is None else ""),
                 "属性": " ".join(f"{a}+{v}" for a, v in real.items()),
-                "星星": f"+{star} → {state.star + star}" + ("（获得倍率未识别，按 1× 估，实际多半更高）" if "star_permil" in unknown else ""),
+                "星星": f"+{star} → {(state.star or 0) + star}" + ("（获得倍率未识别，按 1× 估，实际多半更高）" if "star_permil" in unknown else ""),
                 "P点": f"+{st['base_p_points']}",
                 "体力": f"-{row['stamina']}" + ("（不够）" if hp < 0 else ""),
                 "之后": _hp_note(state, hp),
@@ -658,13 +659,14 @@ def preview_action_select(
         opt, attr = o.get("option"), o.get("attr")
         if opt == "training" and attr:
             base = lessons.get(attr)
-            sp = LESSON_HP.get(o.get("hp_cost")) if o.get("hp_cost") is not None else (base.sp if base else None)
+            hp_cost = o.get("hp_cost")
+            sp = LESSON_HP.get(hp_cost) if isinstance(hp_cost, int) else (base.sp if base else None)
             out += preview_lessons(state, [LessonOption(attr, base.sub if base else None, sp)], unknown)
         elif opt == "class" and attr and "class" in st["options"]:
             out.append(_class_entry(state, st, attr, unknown))
         elif opt in ("exam", "round1", "round2"):
             out.append({"option": opt, "选项": OPTION_CN[opt], "说明": "进入考试", "delta": {}})
-        else:
+        elif isinstance(opt, str) and opt:
             out.append(_simple_entry(state, opt, unknown))
     for row in out:
         if (
@@ -768,7 +770,7 @@ def payload(state: ProduceState, page: str, **kw) -> dict:
     """LLM 输入：公共局面 + 页面预演。page：action_select（kw: available）/ card_pick（kw: candidates, change）；
     kw unknown：未观测字段（GameState.unobserved_produce_fields()），显示为「未识别」。"""
     unknown = frozenset(kw.get("unknown") or ())
-    out = {"局面": situation(state, unknown)}
+    out: dict[str, Any] = {"局面": situation(state, unknown)}
     if page == "action_select":
         out["选项预演"] = for_llm(preview_action_select(state, kw.get("available"), unknown))
     elif page == "card_pick":

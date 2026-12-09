@@ -16,12 +16,9 @@ from hiro.contracts import GameState, Observation, Step
 from hiro.loop.reduce import DEBOUNCE, reduce  # noqa: F401
 
 
-def load_observations(path: Path) -> tuple[list[list[Observation]], list[GameState | None]]:
-    """observations.jsonl 或 steps.jsonl → (观测组, 每组结束时记录的状态或 None)。
-
-    数据集样本一帧一组；trace 的一步一组：observations_before + observation + observations_after。"""
-    groups, recorded = [], []
-    load_observations.events = []  # 每组的事件（1.2）；数据集样本为空
+def load_observations_with_events(path: Path) -> tuple[list[list[Observation]], list[GameState | None], list[list]]:
+    """observations.jsonl 或 steps.jsonl → (观测组, 每组结束时记录的状态或 None, 每组事件)。"""
+    groups, recorded, events = [], [], []
     with path.open(encoding="utf-8") as f:
         for line in f:
             if not line.strip():
@@ -31,11 +28,19 @@ def load_observations(path: Path) -> tuple[list[list[Observation]], list[GameSta
                 step = Step.from_dict(d)
                 groups.append([*step.observations_before, step.observation, *step.observations_after])
                 recorded.append(step.state_after or step.state)  # 组末状态；1.1 起 state 是决策输入
-                load_observations.events.append(list(step.events))
+                events.append(list(step.events))
             else:
                 groups.append([Observation.from_dict(d)])
                 recorded.append(None)
-                load_observations.events.append([])
+                events.append([])
+    return groups, recorded, events
+
+
+def load_observations(path: Path) -> tuple[list[list[Observation]], list[GameState | None]]:
+    """observations.jsonl 或 steps.jsonl → (观测组, 每组结束时记录的状态或 None)。
+
+    数据集样本一帧一组；trace 的一步一组：observations_before + observation + observations_after。"""
+    groups, recorded, _ = load_observations_with_events(path)
     return groups, recorded
 
 
@@ -77,8 +82,7 @@ def flaps(states: list[GameState]) -> list[tuple[int, str, str]]:
 
 
 def report(path: Path, out: Path | None = None) -> dict:
-    observations, recorded = load_observations(path)
-    evs = getattr(load_observations, "events", None)
+    observations, recorded, evs = load_observations_with_events(path)
     a = run(observations, events=evs)
     b = run(observations, events=evs)
     identical = all(x.to_dict() == y.to_dict() for x, y in zip(a, b)) and len(a) == len(b)

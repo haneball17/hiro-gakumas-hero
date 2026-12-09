@@ -85,10 +85,10 @@ def r2_direct_summary(steps: list[Step]) -> dict | None:
 
 
 def summarize(steps: list[Step], run_meta: dict | None = None) -> dict:
-    decisions = [s for s in steps if s.decision is not None]
+    decs = [s.decision for s in steps if s.decision is not None]
     exam_lat = [s.timings_ms["shot_to_tap"] for s in steps if "shot_to_tap" in s.timings_ms]
-    decide_s = [s.decision.seconds for s in decisions if s.decision.seconds is not None]
-    llm_calls = [c for s in decisions for c in s.decision.llm]
+    decide_s = [d.seconds for d in decs if d.seconds is not None]
+    llm_calls = [c for d in decs for c in d.llm]
     recov = Counter()
     for s in steps:
         for n in s.notes:
@@ -121,12 +121,12 @@ def summarize(steps: list[Step], run_meta: dict | None = None) -> dict:
     out = {
         "run": run_meta or {},
         "steps": len(steps),
-        "decisions": len(decisions),
-        "decisions_by_source": dict(Counter(s.decision.source for s in decisions)),
-        "decisions_by_decider": dict(Counter(s.decision.decider or "?" for s in decisions)),
+        "decisions": len(decs),
+        "decisions_by_source": dict(Counter(d.source for d in decs)),
+        "decisions_by_decider": dict(Counter(d.decider or "?" for d in decs)),
         # 决策点补全（总控 11-13）：每个决策器各来源几次；兜底（fallback）次数应该逐局下降
-        "decisions_by_decider_source": {d: dict(c) for d, c in sorted(_by_decider_source(decisions).items())},
-        "fallbacks": sum(1 for s in decisions if s.decision.source == "fallback"),
+        "decisions_by_decider_source": {d: dict(c) for d, c in sorted(_by_decider_source(steps).items())},
+        "fallbacks": sum(1 for d in decs if d.source == "fallback"),
         "page_changes": page_changes,
         "final_page": steps[-1].state.page.name if steps else None,
         "exam_shot_to_tap_ms": {"n": len(exam_lat), "median": _pct(exam_lat, 0.5), "p90": _pct(exam_lat, 0.9), "max": max(exam_lat) if exam_lat else None},

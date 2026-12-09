@@ -120,8 +120,8 @@ def audit(trace_dirs: list[Path], until: int | None = 6) -> dict:
                     exp = dict(
                         exp
                     )  # 中间每拿一张卡触发一次ワッペン：+10 × star_permil（倍率未识别时按预测器的区间上下界）
-                    lo = exp.get("value", exp.get("min"))
-                    hi = exp.pop("value", None) or exp.get("max")
+                    lo = exp.get("value", exp.get("min")) or 0
+                    hi = exp.pop("value", None) or exp.get("max") or 0
                     exp["min"], exp["max"], exp["exact"] = lo + picks * 10, hi + picks * 20, False
                 if f.startswith("produce.params.") and (picks or drinks) and "max" in exp:
                     exp = dict(exp)  # 拿卡 / 拿饮料也会触发支援卡技能（「スキルカード獲得時」「Pドリンク獲得時」）

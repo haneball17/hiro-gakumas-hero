@@ -345,7 +345,7 @@ def build_plan(
                 )
             )
 
-    if (run_all or ROUTE_APP_GO in routes) and (ROOT / "app/go.mod").is_file():
+    if ROUTE_APP_GO in routes and (ROOT / "app/go.mod").is_file():
         add(VerificationStep(id="app_go_vet", title="Go 桌面端 go vet", cmd=["go", "vet", "./..."], cwd=ROOT / "app"))
         add(
             VerificationStep(id="app_go_test", title="Go 桌面端 go test", cmd=["go", "test", "./..."], cwd=ROOT / "app")

@@ -204,8 +204,10 @@ class Rescuer:
         rec = self.begin(img, context, boxes)
         if rec is not None:
             return rec
+        if self._job is None:
+            return {}
         self._job["future"].result()
-        return self.poll()
+        return self.poll() or {}
 
     @property
     def pending(self) -> bool:
@@ -297,7 +299,10 @@ class Rescuer:
         _, buf = cv2.imencode(".jpg", small, [cv2.IMWRITE_JPEG_QUALITY, 80])
         user = build_user(boxes, context)
         try:
-            return self.llm.ask_json_image(load_prompt("rescue.md"), user, buf.tobytes()), user
+            ask = getattr(self.llm, "ask_json_image", None)
+            if not callable(ask):
+                raise TypeError("LLM 适配器不支持图像问答（ask_json_image）")
+            return ask(load_prompt("rescue.md"), user, buf.tobytes()), user
         except Exception as e:  # noqa: BLE001  适配器不该抛，兜一下：按调用失败停机
             from hiro.brain.llm import LLMResult
 
