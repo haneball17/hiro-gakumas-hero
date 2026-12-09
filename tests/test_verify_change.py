@@ -68,6 +68,7 @@ def test_shared_config_triggers_full_offline_fallback() -> None:
     assert plan["run_all_fallback"] is True
     ids = {s.id for s in plan["steps"]}
     assert {"pstack_gate", "synthetic_trace_loop", "golden_cases_replay", "pytest_runtime_device"} <= ids
+    assert "app_go_vet" not in ids and "app_go_test" not in ids
 
 
 def test_collect_changes_local_worktree_and_markdown_format() -> None:
