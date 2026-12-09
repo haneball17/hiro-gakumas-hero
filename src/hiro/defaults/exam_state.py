@@ -11,6 +11,7 @@ frame 是执行器的帧对象（鸭子类型）：.img、.cards（每个有 .ca
 
 from __future__ import annotations
 
+import contextlib
 import time
 from typing import Any
 
@@ -151,11 +152,14 @@ class ScreenExamStateSource:
             # 非双路对照模式下直接走视觉，不采信旧来源。
             caps: set[str] | None = None
             raw_caps = getattr(provider, "_capabilities", None)
+            probe_caps = getattr(provider, "probe_capabilities", None)
             if isinstance(raw_caps, (set, frozenset, list, tuple)):
                 caps = {str(c) for c in raw_caps}
-            elif hasattr(provider, "probe_capabilities"):
+            elif callable(probe_caps):
                 try:
-                    caps = {str(c) for c in provider.probe_capabilities()}
+                    probed = probe_caps()
+                    if isinstance(probed, (set, frozenset, list, tuple)):
+                        caps = {str(c) for c in probed}
                 except Exception:  # noqa: BLE001
                     caps = None
             if caps is not None and "r2_exam_direct" not in caps and not self._r2_observer.dual_compare:
@@ -200,7 +204,13 @@ class ScreenExamStateSource:
 
     def begin(self, context: dict[str, Any]) -> None:
         """context：profile（IdolProfile）/ target_score / session（hiro.loop.session.Session，可选）/ exam。"""
-        from hiro.devices.exam_direct import HifR2DirectObserver, R2SourceStats, is_hif_r2, is_r2_fault_consumed, r2_fault_run_id
+        from hiro.devices.exam_direct import (
+            HifR2DirectObserver,
+            R2SourceStats,
+            is_hif_r2,
+            is_r2_fault_consumed,
+            r2_fault_run_id,
+        )
 
         ctx = context or {}
         self.profile = ctx.get("profile")
@@ -271,10 +281,8 @@ class ScreenExamStateSource:
                 frame.hp = direct_snap.hp
             except Exception:  # noqa: BLE001
                 pass
-        try:
+        with contextlib.suppress(Exception):
             frame._prepared_r2 = prepared
-        except Exception:  # noqa: BLE001
-            pass
         return prepared
 
     def read(self, frame: Any, memory: Any) -> tuple[Any | None, str]:

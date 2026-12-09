@@ -10,6 +10,7 @@ import json
 import os
 import sys
 from pathlib import Path
+from typing import Any
 
 from hiro.cli.home import ensure_home
 from hiro.cli.registry import Arg, Risk, command
@@ -79,8 +80,9 @@ def _platform(probe: bool) -> dict:
         from hiro.devices import open_device
 
         d = open_device("dmm" if dev == "auto" and sys.platform == "win32" else None)
-        if hasattr(d, "diagnose_readiness"):
-            report = d.diagnose_readiness()
+        diagnose_readiness = getattr(d, "diagnose_readiness", None)
+        if callable(diagnose_readiness):
+            report: Any = diagnose_readiness()
             live_wait = getattr(d, "_live_black_wait_s", None)
             non_live_wait = getattr(d, "_non_live_black_wait_s", None)
             d.close()
@@ -93,7 +95,7 @@ def _platform(probe: bool) -> dict:
                 + f"、虚拟输入={'就绪' if report.virtual_input_ready else '未就绪'}"
                 + f"、改名输入={'就绪' if report.text_input_ready else '未就绪'}"
             )
-            if ledger_blocked:
+            if ledger_blocked and ledger_summary is not None:
                 ok_val = False
                 detail_msg = f"{detail}；组件账本处于 {ledger_summary['status']}，需先完成就绪验证或回滚"
                 next_msg = "请先完成候选组件就绪验证或回滚上一套可用组合"

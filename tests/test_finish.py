@@ -307,7 +307,9 @@ def test_finish_records_memory_generate_result_frame_and_notes(monkeypatch, tmp_
 
     gen_btn = frame({"InProduce.End.ButtonGenerate": (360, 1100)}, [T("MEMORY", 360, 200), T("生成", 360, 1100)])
     gen_btn.img = np.full((1280, 720, 3), 20, dtype=np.uint8)
-    anim_noise = frame({}, [T(w, 200 + i * 20, 400) for i, w in enumerate(("日", "國", "X", "中", "★", "口-", "G", "A", "風"))])
+    anim_noise = frame(
+        {}, [T(w, 200 + i * 20, 400) for i, w in enumerate(("日", "國", "X", "中", "★", "口-", "G", "A", "風"))]
+    )
     anim_noise.img = np.full((1280, 720, 3), 30, dtype=np.uint8)
     result_page = _credible_memory_result_frame(40)
     home_page = frame(HOME)
@@ -335,7 +337,10 @@ def test_finish_records_memory_generate_result_frame_and_notes(monkeypatch, tmp_
 @pytest.mark.parametrize(
     "noise_texts",
     [
-        [T(w, 120 + i * 30, 500) for i, w in enumerate(("日", "國", "X", "中", "X", "A", "中", "★", "口-", "G", "A", "風"))],
+        [
+            T(w, 120 + i * 30, 500)
+            for i, w in enumerate(("日", "國", "X", "中", "X", "A", "中", "★", "口-", "G", "A", "風"))
+        ],
         [],
         [T("NOW LOADING", 360, 1100)],
         [T("次へ", 360, 1160)],

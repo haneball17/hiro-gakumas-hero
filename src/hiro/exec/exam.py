@@ -596,9 +596,7 @@ def _lite_sig(img):
 def _lite_same(a, b) -> bool:
     """手牌位置一致、剩余回合一致；体力 / 元気 一边读成 None（加分特效压暗）也算一致。"""
     (ha, la), (hb, lb) = a, b
-    turns_ok = ha[0] == hb[0] or (
-        _DIRECT_R2_STATE["active"] and (ha[0] == -1 or hb[0] == -1)
-    )
+    turns_ok = ha[0] == hb[0] or (_DIRECT_R2_STATE["active"] and (ha[0] == -1 or hb[0] == -1))
     return la == lb and turns_ok and all(x == y or x is None or y is None for x, y in zip(ha[1:], hb[1:]))
 
 
@@ -1481,17 +1479,20 @@ def run_exam(
     from hiro.defaults.exam_state import ScreenExamStateSource
     from hiro.devices.exam_direct import DmmR2ExamStateSource, HifR2DirectObserver, is_hif_r2
 
-    if (
-        source is not None
-        and not isinstance(source, (DmmR2ExamStateSource, ScreenExamStateSource))
-        and is_hif_r2(exam)
-    ):
+    if source is not None and not isinstance(source, (DmmR2ExamStateSource, ScreenExamStateSource)) and is_hif_r2(exam):
         r2_fetcher = getattr(device, "read_r2_exam_snapshot", None)
         if callable(r2_fetcher):
+            from hiro.devices.exam_direct import DirectExamSnapshot
+
             sess_key = getattr(device, "session_key", "") or "dmm-session"
             exam_uid = f"{exam}:{id(session) if session is not None else id(rec)}"
             obs_r2 = HifR2DirectObserver(session_key=sess_key, exam_id=exam_uid, exam_label=exam)
-            source = DmmR2ExamStateSource(source, observer=obs_r2, fetch_snapshot=lambda dp: r2_fetcher(exam_uid, dp))
+
+            def _fetch_r2(dp: int) -> DirectExamSnapshot | None:
+                got = r2_fetcher(exam_uid, dp)
+                return got if isinstance(got, DirectExamSnapshot) else None
+
+            source = DmmR2ExamStateSource(source, observer=obs_r2, fetch_snapshot=_fetch_r2)
     if source is None or advisor is None:
         raise RuntimeError("考试需要 ExamStateSource 与 ExamAdvisor 插件（hiro.plugins），一个都没拿到")
     memory = brain.new_memory(exam)
@@ -1680,9 +1681,7 @@ def run_exam(
             d = contract.to_battle()
             r2_res = getattr(source, "last_r2_resolution", None) or getattr(source, "last_resolution", None)
             extra_r2 = (
-                {"r2_source": r2_res.source, "r2_fallback_reason": r2_res.fallback_reason}
-                if r2_res is not None
-                else {}
+                {"r2_source": r2_res.source, "r2_fallback_reason": r2_res.fallback_reason} if r2_res is not None else {}
             )
             rec.log(
                 "battle_decision",

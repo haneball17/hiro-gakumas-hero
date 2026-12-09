@@ -338,7 +338,6 @@ def run(args, session) -> int:
     from hiro.devices.dmm_lifecycle import ManualInterventionRequired, prepare_gaku_task_device
     from hiro.loop.date_change import DateChanged
     from hiro.runtime import finish, opening
-    import os
 
     formation_env.apply_formation_plan(args.idol)
     # 本战不走编成步骤（opening.prepare 本战分支只核对选拔回忆），不要编成号：原来一律要，只开本战又没方案时一启动就退出码 2，

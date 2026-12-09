@@ -118,11 +118,10 @@ def _read_reconciled_ap(
     """从顶部状态栏或开局消耗预览提取可对账的正向 AP；不满足正向增量要求时返回 None。"""
     candidates: list[int] = []
     for s, _, y in texts:
-        if y <= 200:
-            if m := re.search(r"(\d+)\s*/\s*(\d+)", s):
-                cur, cap = int(m.group(1)), int(m.group(2))
-                if 0 < cap <= 999 and cur <= cap + 200:
-                    candidates.append(cur)
+        if y <= 200 and (m := re.search(r"(\d+)\s*/\s*(\d+)", s)):
+            cur, cap = int(m.group(1)), int(m.group(2))
+            if 0 < cap <= 999 and cur <= cap + 200:
+                candidates.append(cur)
         if m := re.search(r"(\d+)\s*(?:→|->)\s*(\d+)", s):
             cur, after = int(m.group(1)), int(m.group(2))
             if cur > after:
@@ -237,9 +236,13 @@ def refill(shoot: Callable, click: Callable[[int, int], None], ocr: Callable, *,
             t = look()
             ok_extra = True if extra_pred is None else bool(extra_pred(t))
             pos = finder(t) if ok_extra else None
-            if pos is not None and prev_pos is not None:
-                if abs(pos[0] - prev_pos[0]) <= max_delta and abs(pos[1] - prev_pos[1]) <= max_delta:
-                    return t, pos
+            if (
+                pos is not None
+                and prev_pos is not None
+                and abs(pos[0] - prev_pos[0]) <= max_delta
+                and abs(pos[1] - prev_pos[1]) <= max_delta
+            ):
+                return t, pos
             prev_pos = pos
             if clock() >= deadline:
                 return None, None
@@ -309,7 +312,7 @@ def refill(shoot: Callable, click: Callable[[int, int], None], ocr: Callable, *,
     click(*btn)  # 只提交一次；若抛出输入冻结等异常直接向上传播，不重试
 
     # 4. 等待正向可见证据（消耗完成提示 / 可对账正向 AP）；OCR 读空、确认框仍在或仅有背景列表一律不判成功，禁止重复提交
-    evidence = [None]
+    evidence: list[str | None] = [None]
 
     def _confirmed(ts):
         ev = _post_refill_evidence(ts, before_ap=before_ap, expected_ap=expected_ap, drinks=n)
@@ -323,9 +326,8 @@ def refill(shoot: Callable, click: Callable[[int, int], None], ocr: Callable, *,
         out["error"] = "点击「回復する」后未观测到可确认的补药结果（结果不明），安全停止，禁止重复提交"
         log(f"AP 补充不确定：{out['error']}")
         return out
-    if not _has_confirm_dialog(t):
-        if close := _lowest(t, "閉じる"):
-            click(*close)
+    if not _has_confirm_dialog(t) and (close := _lowest(t, "閉じる")):
+        click(*close)
     out["drinks"] = n
     out["ok"] = True
     log(f"AP 补充：缺 {gap}（预留 {extra_ap}，预期 {need} 瓶），实测使用数 {n} 瓶（证据 {evidence[0]}）")

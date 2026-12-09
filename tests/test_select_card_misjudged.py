@@ -4,12 +4,12 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-import numpy as np
-import pytest
-
+import hiro.vision.classify as classify_mod
 from hiro.contracts import Action, ActionKind, Decision, GameState, Observation
 from hiro.produce import hif as hif_mod
-import hiro.vision.classify as classify_mod
+
+import numpy as np
+import pytest
 
 
 def _run_select_card(monkeypatch, current_page: str):
@@ -53,7 +53,10 @@ def _run_select_card(monkeypatch, current_page: str):
     monkeypatch.setattr(hif_mod, "_acquire_overlay", lambda _im: None)
     monkeypatch.setattr("hiro.vision.card_select.select_card_options", lambda _im: [fake_opt, fake_opt, fake_opt])
     monkeypatch.setattr("hiro.vision.card_select.recommended_index", lambda _im, _opts: None)
-    monkeypatch.setattr("hiro.vision.extract.extract", lambda _scene, _im: ({"options": [{"card_id": None}, {"card_id": None}, {"card_id": None}]}, {}))
+    monkeypatch.setattr(
+        "hiro.vision.extract.extract",
+        lambda _scene, _im: ({"options": [{"card_id": None}, {"card_id": None}, {"card_id": None}]}, {}),
+    )
     monkeypatch.setattr(hif_mod, "sleep", lambda _s: None)
     monkeypatch.setattr(classify_mod, "classify", lambda _im: SimpleNamespace(name=current_page))
 

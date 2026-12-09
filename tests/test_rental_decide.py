@@ -31,7 +31,9 @@ def test_decide_not_repeated_when_list_closed(monkeypatch):
 def test_pick_rental_succeeds_when_card_name_is_none(monkeypatch):
     """T6：当租借卡已识别出 Da Lv60 但卡名未收录（name=None）时，选中后 pick_rental 不得误判为未找到卡。"""
     clicks = []
-    monkeypatch.setattr(rental, "device", NS(click=lambda x, y: clicks.append((x, y)), swipe=lambda *a: None, screenshot=lambda: None))
+    monkeypatch.setattr(
+        rental, "device", NS(click=lambda x, y: clicks.append((x, y)), swipe=lambda *a: None, screenshot=lambda: None)
+    )
     monkeypatch.setattr(rental, "_sleep", lambda s: None)
     monkeypatch.setattr(rental, "_ensure_plan_fit", lambda: None)
     monkeypatch.setattr(rental, "_list_still_open", lambda: False)
@@ -59,7 +61,9 @@ def test_pick_rental_succeeds_when_card_name_is_none(monkeypatch):
 def test_pick_rental_skips_duplicate_support_card(monkeypatch):
     """T6：租借列表带「サポート重複」标记（duplicate=True）的同卡必须跳过，选择非重复卡。"""
     clicks = []
-    monkeypatch.setattr(rental, "device", NS(click=lambda x, y: clicks.append((x, y)), swipe=lambda *a: None, screenshot=lambda: None))
+    monkeypatch.setattr(
+        rental, "device", NS(click=lambda x, y: clicks.append((x, y)), swipe=lambda *a: None, screenshot=lambda: None)
+    )
     monkeypatch.setattr(rental, "_sleep", lambda s: None)
     monkeypatch.setattr(rental, "_ensure_plan_fit", lambda: None)
     monkeypatch.setattr(rental, "_list_still_open", lambda: False)

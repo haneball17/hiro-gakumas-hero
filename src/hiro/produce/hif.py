@@ -258,14 +258,18 @@ class HifCore:
 
     def __init__(self, *, scenario: str, idol: str) -> None:
         """scenario：qualify（选拔）/ main（本战）；idol：偶像卡 skin id。"""
-        if type(self).recorder is None:
-            type(self).recorder = Recorder()
-        if type(self).session is None:
+        rec = type(self).recorder
+        if rec is None:
+            rec = Recorder()
+            type(self).recorder = rec
+        sess = type(self).session
+        if sess is None:
             from hiro.contracts import TraceWriter
 
-            type(self).session = Session(TraceWriter())
-        self.rec = type(self).recorder
-        self.s = type(self).session
+            sess = Session(TraceWriter())
+            type(self).session = sess
+        self.rec: Recorder = rec
+        self.s: Session = sess
         logger.info("Decision log: %s；trace: %s", self.rec.dir, self.s.trace.dir)
         self.scenario = scenario
         self.profile = profile_for(idol)
@@ -2419,18 +2423,26 @@ class HifCore:
             from hiro.brain.deciders import choose_card_to_change
 
             vis_cards = [
-                c for c in (self.s.state.page_fields.get("cards") or [])
+                c
+                for c in (self.s.state.page_fields.get("cards") or [])
                 if (c.get("card_id") if isinstance(c, dict) else getattr(c, "card_id", None)) not in failed_ids
             ]
             alt = choose_card_to_change(vis_cards, None)
             if alt is None:
                 ps = self.deciders.produce_state(self.s.state)
-                ledger = list(ps.deck) if ps is not None and ps.deck else [
-                    c if isinstance(c, dict) else {"card_id": getattr(c, "card_id", None), "upgrade": getattr(c, "upgrade", 0)}
-                    for c in (self.s.state.produce or {}).get("deck") or []
-                ]
+                ledger = (
+                    list(ps.deck)
+                    if ps is not None and ps.deck
+                    else [
+                        c
+                        if isinstance(c, dict)
+                        else {"card_id": getattr(c, "card_id", None), "upgrade": getattr(c, "upgrade", 0)}
+                        for c in (self.s.state.produce or {}).get("deck") or []
+                    ]
+                )
                 ledger = [
-                    c for c in ledger
+                    c
+                    for c in ledger
                     if (c.get("card_id") if isinstance(c, dict) else getattr(c, "card_id", None)) not in failed_ids
                 ]
                 alt = choose_card_to_change(ledger, None) if ledger else None
@@ -2471,7 +2483,9 @@ class HifCore:
                 if not hasattr(self, "_change_failed_ids"):
                     self._change_failed_ids = set()
                 self._change_failed_ids.add(card_id)
-            self.s.recover("tap_no_effect", f"换卡目标 {card_id} 未完成，下次跳过该目标（第 {self._change_fail_count} 次）")
+            self.s.recover(
+                "tap_no_effect", f"换卡目标 {card_id} 未完成，下次跳过该目标（第 {self._change_fail_count} 次）"
+            )
         result = self.s.verify(d.action, page_before="SKILL_CARD_CHANGE_2", taps=[], retries=0)
         result = replace(
             result,

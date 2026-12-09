@@ -12,7 +12,7 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Protocol
+from typing import Any, Protocol
 
 from hiro.loop import pause_flag
 from hiro.loop.errors import ResumeBlocked
@@ -162,8 +162,8 @@ class Runtime:
     ] = ()  # 模式自带的弹窗危险词（GuardedDevice 第 3 条；偶像之路用 hiro.runtime.tower.DIALOG_WORDS）
     rescue: bool = False  # 没有处理器的页长时间没操作时交 LLM 看图（hiro.loop.rescue）；各模式按 --no-llm 传，HIRO_RESCUE_LLM=0 也关
     rescuer: _Rescuer | None = None  # 测试注入；None 且 rescue 开着时按本局的截图 / OCR / 带拦截的点击建一个
-    handoff: object | None = None  # GakuAutoTools 人工接管控制器（hiro.devices.unity_menu.HandoffController）
-    menu_navigator: object | None = None  # GakuAutoTools Unity 菜单导航器（按设备类型懒初始化）
+    handoff: Any = None  # GakuAutoTools 人工接管控制器（hiro.devices.unity_menu.HandoffController）
+    menu_navigator: Any = None  # GakuAutoTools Unity 菜单导航器（按设备类型懒初始化）
 
     def __post_init__(self) -> None:
         self.screen = Screen(self.raw_device, self.clock)
@@ -341,9 +341,7 @@ class Runtime:
         self._err = (sig, n)
         tb = "".join(traceback.format_exception(type(e), e, e.__traceback__))
         if _is_recoverable_geometry_change(e):
-            logger.warning(
-                "窗口几何变化，放弃本拍并重抓定位（连续第 %d 次，到 %d 次停机）：%s", n, ERROR_LIMIT, e
-            )
+            logger.warning("窗口几何变化，放弃本拍并重抓定位（连续第 %d 次，到 %d 次停机）：%s", n, ERROR_LIMIT, e)
         else:
             logger.error(
                 "%s抛了异常（连续第 %d 次，到 %d 次停机）：%s: %s\n%s", where, n, ERROR_LIMIT, type(e).__name__, e, tb

@@ -3,12 +3,12 @@
 
 from __future__ import annotations
 
-import numpy as np
-import pytest
-
 from hiro.devices.base import DeviceGone
 from hiro.devices.gaku_autotools import InputFrozenError
 from hiro.produce import drink_swap
+
+import numpy as np
+import pytest
 
 
 def _clock():
@@ -122,9 +122,12 @@ class _FakeDrinkSwapUI:
             elif any(abs(x - cx) <= 45 and abs(y - cy) <= 45 for cx, cy in drink_swap.OFFER_CENTERS):
                 self.receive_lit = True
             # 点「受け取る」
-            elif abs(x - drink_swap.RECEIVE_TAP[0]) <= 80 and abs(y - drink_swap.RECEIVE_TAP[1]) <= 40:
-                if self.receive_lit:
-                    self.stage = "done"
+            elif (
+                abs(x - drink_swap.RECEIVE_TAP[0]) <= 80
+                and abs(y - drink_swap.RECEIVE_TAP[1]) <= 40
+                and self.receive_lit
+            ):
+                self.stage = "done"
         elif self.stage == "detail":
             # 只有点到稳定坐标 (604, 938) 才触发廃棄確認；点到动画中途坐标 (604, 1213) 会点空
             if abs(x - 604) <= 40 and abs(y - 938) <= 25:
@@ -135,25 +138,29 @@ class _FakeDrinkSwapUI:
                 self.confirm_poll = 0
             elif abs(x - 238) <= 80 and abs(y - 1160) <= 30:
                 self.stage = "select"
-        elif self.stage in ("confirm", "confirm_after_yes"):
-            if abs(x - 521) <= 60 and abs(y - 1161) <= 25:
-                self.yes_clicks += 1
-                if self.raise_on_yes is not None:
-                    raise self.raise_on_yes
-                if self.confirm_always_empty_after_yes or self.confirm_empty_polls_after_yes > 0:
-                    self.stage = "confirm_after_yes"
-                elif self.confirm_delayed_success_polls > 0:
-                    self.stage = "delayed_success"
-                elif not self.confirm_never_closes:
-                    self.occupied_slots = 3
-                    self.stage = "select"
+        elif self.stage in ("confirm", "confirm_after_yes") and abs(x - 521) <= 60 and abs(y - 1161) <= 25:
+            self.yes_clicks += 1
+            if self.raise_on_yes is not None:
+                raise self.raise_on_yes
+            if self.confirm_always_empty_after_yes or self.confirm_empty_polls_after_yes > 0:
+                self.stage = "confirm_after_yes"
+            elif self.confirm_delayed_success_polls > 0:
+                self.stage = "delayed_success"
+            elif not self.confirm_never_closes:
+                self.occupied_slots = 3
+                self.stage = "select"
 
 
 def test_swap_waits_for_detail_and_confirm_slide_in_before_clicking() -> None:
     ui = _FakeDrinkSwapUI(detail_name="アイスコーヒー")
     clock, sleep = _clock()
     held = [
-        {"index": i, "drink_id": f"d{i}", "name": "アイスコーヒー" if i == 3 else f"drink{i}", "center": [drink_swap.BAR_X[i], 1213]}
+        {
+            "index": i,
+            "drink_id": f"d{i}",
+            "name": "アイスコーヒー" if i == 3 else f"drink{i}",
+            "center": [drink_swap.BAR_X[i], 1213],
+        }
         for i in range(4)
     ]
     res = drink_swap.discard_then_receive(
@@ -180,7 +187,12 @@ def test_swap_cancels_when_detail_drink_name_mismatches() -> None:
     ui = _FakeDrinkSwapUI(detail_name="烏龍茶")
     clock, sleep = _clock()
     held = [
-        {"index": i, "drink_id": f"d{i}", "name": "アイスコーヒー" if i == 3 else f"drink{i}", "center": [drink_swap.BAR_X[i], 1213]}
+        {
+            "index": i,
+            "drink_id": f"d{i}",
+            "name": "アイスコーヒー" if i == 3 else f"drink{i}",
+            "center": [drink_swap.BAR_X[i], 1213],
+        }
         for i in range(4)
     ]
     res = drink_swap.discard_then_receive(
@@ -205,7 +217,12 @@ def test_swap_stops_safely_when_confirm_never_closes() -> None:
     ui = _FakeDrinkSwapUI(detail_name="フレッシュビネガー", confirm_never_closes=True)
     clock, sleep = _clock()
     held = [
-        {"index": i, "drink_id": f"d{i}", "name": "フレッシュビネガー" if i == 1 else f"drink{i}", "center": [drink_swap.BAR_X[i], 1213]}
+        {
+            "index": i,
+            "drink_id": f"d{i}",
+            "name": "フレッシュビネガー" if i == 1 else f"drink{i}",
+            "center": [drink_swap.BAR_X[i], 1213],
+        }
         for i in range(4)
     ]
     res = drink_swap.discard_then_receive(
@@ -230,7 +247,12 @@ def test_swap_propagates_input_frozen_and_device_gone_without_retry(exc: Excepti
     ui = _FakeDrinkSwapUI(detail_name="アイスコーヒー", raise_on_discard=exc)
     clock, sleep = _clock()
     held = [
-        {"index": i, "drink_id": f"d{i}", "name": "アイスコーヒー" if i == 3 else f"drink{i}", "center": [drink_swap.BAR_X[i], 1213]}
+        {
+            "index": i,
+            "drink_id": f"d{i}",
+            "name": "アイスコーヒー" if i == 3 else f"drink{i}",
+            "center": [drink_swap.BAR_X[i], 1213],
+        }
         for i in range(4)
     ]
     with pytest.raises(type(exc)):
@@ -253,7 +275,12 @@ def test_swap_propagates_input_frozen_and_device_gone_on_confirm_yes_without_ret
     ui = _FakeDrinkSwapUI(detail_name="アイスコーヒー", raise_on_yes=exc)
     clock, sleep = _clock()
     held = [
-        {"index": i, "drink_id": f"d{i}", "name": "アイスコーヒー" if i == 3 else f"drink{i}", "center": [drink_swap.BAR_X[i], 1213]}
+        {
+            "index": i,
+            "drink_id": f"d{i}",
+            "name": "アイスコーヒー" if i == 3 else f"drink{i}",
+            "center": [drink_swap.BAR_X[i], 1213],
+        }
         for i in range(4)
     ]
     with pytest.raises(type(exc)):
@@ -276,7 +303,12 @@ def test_swap_never_resubmits_when_ocr_misses_then_confirm_still_visible() -> No
     ui = _FakeDrinkSwapUI(detail_name="アイスコーヒー", confirm_empty_polls_after_yes=2)
     clock, sleep = _clock()
     held = [
-        {"index": i, "drink_id": f"d{i}", "name": "アイスコーヒー" if i == 3 else f"drink{i}", "center": [drink_swap.BAR_X[i], 1213]}
+        {
+            "index": i,
+            "drink_id": f"d{i}",
+            "name": "アイスコーヒー" if i == 3 else f"drink{i}",
+            "center": [drink_swap.BAR_X[i], 1213],
+        }
         for i in range(4)
     ]
     res = drink_swap.discard_then_receive(
@@ -302,7 +334,12 @@ def test_swap_succeeds_after_delayed_ocr_and_slot_reduction() -> None:
     ui = _FakeDrinkSwapUI(detail_name="アイスコーヒー", confirm_delayed_success_polls=2)
     clock, sleep = _clock()
     held = [
-        {"index": i, "drink_id": f"d{i}", "name": "アイスコーヒー" if i == 3 else f"drink{i}", "center": [drink_swap.BAR_X[i], 1213]}
+        {
+            "index": i,
+            "drink_id": f"d{i}",
+            "name": "アイスコーヒー" if i == 3 else f"drink{i}",
+            "center": [drink_swap.BAR_X[i], 1213],
+        }
         for i in range(4)
     ]
     res = drink_swap.discard_then_receive(
@@ -327,7 +364,12 @@ def test_swap_stops_safely_when_post_yes_ocr_always_empty_and_slots_unchanged() 
     ui = _FakeDrinkSwapUI(detail_name="アイスコーヒー", confirm_always_empty_after_yes=True)
     clock, sleep = _clock()
     held = [
-        {"index": i, "drink_id": f"d{i}", "name": "アイスコーヒー" if i == 3 else f"drink{i}", "center": [drink_swap.BAR_X[i], 1213]}
+        {
+            "index": i,
+            "drink_id": f"d{i}",
+            "name": "アイスコーヒー" if i == 3 else f"drink{i}",
+            "center": [drink_swap.BAR_X[i], 1213],
+        }
         for i in range(4)
     ]
     res = drink_swap.discard_then_receive(
@@ -396,9 +438,8 @@ class _FakeOverflowScrollUI:
                 self.new_on = not self.new_on
             elif abs(y - 720) <= 25 and x > 580:
                 self.owned_on[0] = not self.owned_on[0]
-            elif abs(y - 1140) <= 30:
-                if self.new_on and sum(self.owned_on) == 3:
-                    self.done = True
+            elif abs(y - 1140) <= 30 and self.new_on and sum(self.owned_on) == 3:
+                self.done = True
         else:
             for i, cy in enumerate((340, 560, 740, 910)):
                 if abs(y - cy) <= 25 and x > 580:
@@ -544,7 +585,9 @@ def test_on_pdrink_max_returns_cleanly_when_already_left_overflow_page(monkeypat
     monkeypatch.setattr(hif_mod, "_confirm_on_top", lambda _im: False)
     monkeypatch.setattr(hif_mod, "_pending_only", lambda _st, _sc: False)
     monkeypatch.setattr(hif_mod, "sleep", lambda _s: None)
-    monkeypatch.setattr(hif_mod, "device", type("D", (), {"screenshot": lambda _s: np.zeros((1280, 720, 3), dtype=np.uint8)})())
+    monkeypatch.setattr(
+        hif_mod, "device", type("D", (), {"screenshot": lambda _s: np.zeros((1280, 720, 3), dtype=np.uint8)})()
+    )
     monkeypatch.setattr(drink_swap, "skip_incoming", lambda **_kw: False)
     monkeypatch.setattr(drink_swap, "on_overflow_page", lambda _im: False)
 
@@ -587,7 +630,12 @@ def test_swap_waits_for_confirm_dialog_ready_before_tapping_yes() -> None:
         ui.click(x, y)
 
     held = [
-        {"index": i, "drink_id": f"d{i}", "name": "フレッシュビネガー" if i == 2 else f"drink{i}", "center": [drink_swap.BAR_X[i], 1213]}
+        {
+            "index": i,
+            "drink_id": f"d{i}",
+            "name": "フレッシュビネガー" if i == 2 else f"drink{i}",
+            "center": [drink_swap.BAR_X[i], 1213],
+        }
         for i in range(4)
     ]
     res = drink_swap.discard_then_receive(
@@ -605,5 +653,3 @@ def test_swap_waits_for_confirm_dialog_ready_before_tapping_yes() -> None:
     assert ui.yes_clicks == 1
     assert confirm_seen_time and yes_click_time
     assert yes_click_time[0] - confirm_seen_time[0] >= drink_swap.CONFIRM_READY_DELAY
-
-

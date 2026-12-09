@@ -21,6 +21,7 @@ import os
 import subprocess
 from collections.abc import Callable, Mapping
 from pathlib import Path
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -140,8 +141,8 @@ def _run(cmd: list[str]) -> int:
 def close_gaku_bound_game(
     *,
     env: Mapping[str, str] | None = None,
-    lifecycle_factory: Callable[..., object] | None = None,
-    bound_identity: object | None = None,
+    lifecycle_factory: Callable[..., Any] | None = None,
+    bound_identity: Any | None = None,
     verify_process: Callable[..., bool] | None = None,
     send_graceful_close: Callable[..., None] | None = None,
     is_process_alive: Callable[[int], bool] | None = None,
@@ -204,7 +205,9 @@ def _close_dmm_bound_instance(env: Mapping[str, str], *, why: str = "") -> bool:
         return False
 
     mgr = DmmLifecycleManager(install_dir or bound.install_dir)
-    logger.warning("正常退出已绑定 DMM 游戏实例 PID=%s（保持 DMM Game Player 运行）%s", bound.pid, f"：{why}" if why else "")
+    logger.warning(
+        "正常退出已绑定 DMM 游戏实例 PID=%s（保持 DMM Game Player 运行）%s", bound.pid, f"：{why}" if why else ""
+    )
     res = mgr.graceful_exit(
         bound,
         owner_token=f"close-game-{os.getpid()}",

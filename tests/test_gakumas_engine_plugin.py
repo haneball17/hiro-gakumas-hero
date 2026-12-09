@@ -119,7 +119,9 @@ def test_seedlock_auto_picks_seedlock_fast_when_full_schedule_probed(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """本分支禁用种子还原：即使设置 HIRO_GAKUMAS_ENGINE_MODE=auto 且探测到完整日程，也强制走 public-tree。"""
-    client = FakeClient(reply={"ok": True, "action": ["play", 1], "elapsed_ms": 110.0, "rollouts": 800, "locked": False})
+    client = FakeClient(
+        reply={"ok": True, "action": ["play", 1], "elapsed_ms": 110.0, "rollouts": 800, "locked": False}
+    )
     adv = _make_advisor(monkeypatch, tmp_path, client)
     monkeypatch.setenv("HIRO_GAKUMAS_ENGINE_MODE", "auto")
     tt = ["Vo", "Da", "Vi", "Vo", "Da", "Vi", "Vo", "Da", "Vi", "Vi", "Da", "Vo"]

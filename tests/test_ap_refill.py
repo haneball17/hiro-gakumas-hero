@@ -3,9 +3,9 @@
 
 from __future__ import annotations
 
-import pytest
-
 from hiro.loop import ap_refill
+
+import pytest
 
 
 def _clock():
@@ -192,14 +192,18 @@ def test_refill_cancels_when_count_mismatches_or_stock_limited():
     # 库存只有 1 瓶，需要 2 瓶
     ui_stock = _FakeRefillUI(gap=5, max_stock=1)
     _, clock, sleep = _clock()
-    r1 = ap_refill.refill(ui_stock.shoot, ui_stock.click, ui_stock.ocr, extra_ap=20, sleep=sleep, clock=clock, log=ui_stock.logs.append)
+    r1 = ap_refill.refill(
+        ui_stock.shoot, ui_stock.click, ui_stock.ocr, extra_ap=20, sleep=sleep, clock=clock, log=ui_stock.logs.append
+    )
     assert not r1["ok"] and r1["drinks"] == 0 and "不符" in (r1["error"] or "")
     assert ui_stock.submit_clicks == 0 and ui_stock.cancel_clicks == 1
 
     # 读到 3 瓶但预期 2 瓶
     ui_over = _FakeRefillUI(gap=5, override_count=3)
     _, clock, sleep = _clock()
-    r2 = ap_refill.refill(ui_over.shoot, ui_over.click, ui_over.ocr, extra_ap=20, sleep=sleep, clock=clock, log=ui_over.logs.append)
+    r2 = ap_refill.refill(
+        ui_over.shoot, ui_over.click, ui_over.ocr, extra_ap=20, sleep=sleep, clock=clock, log=ui_over.logs.append
+    )
     assert not r2["ok"] and r2["drinks"] == 0 and ui_over.submit_clicks == 0 and ui_over.cancel_clicks == 1
 
 

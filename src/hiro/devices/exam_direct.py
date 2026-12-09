@@ -12,14 +12,16 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
 import re
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 logger = logging.getLogger(__name__)
 DEFAULT_FAULT_STATE_FILE = Path.home() / ".hiro" / "dmm-r2-fault-state.json"
@@ -127,10 +129,8 @@ def mark_r2_fault_consumed(
 ) -> None:
     """记录当前验收局（及 session）已消耗本局唯一的 R2 故障注入。"""
     if session is not None:
-        try:
+        with contextlib.suppress(Exception):
             session._r2_fault_injected_done = True
-        except Exception:  # noqa: BLE001
-            pass
     rid = run_id if run_id is not None else r2_fault_run_id(env)
     if not rid:
         return
@@ -364,9 +364,12 @@ class HifR2DirectObserver:
             return "missing_state_seq"
         if isinstance(snap.state_seq, bool) or not isinstance(snap.state_seq, int) or snap.state_seq <= 0:
             return "invalid_state_seq"
-        if self._requires_seq_advance and self._last_committed_state_seq is not None:
-            if snap.state_seq <= self._last_committed_state_seq:
-                return "stale_snapshot_after_action"
+        if (
+            self._requires_seq_advance
+            and self._last_committed_state_seq is not None
+            and snap.state_seq <= self._last_committed_state_seq
+        ):
+            return "stale_snapshot_after_action"
 
         vals = snap.values()
         for k in R2_FIELDS:
@@ -541,11 +544,14 @@ def extract_r2_snapshot_from_ui(
     if isinstance(exam_state, dict):
         raw_stable = exam_state.get("stable")
         es_stable: bool | None = raw_stable if isinstance(raw_stable, bool) else None
-        if es_stable is not None:
-            if raw_ui.get("stable") is False or bool(raw_ui.get("scoreAnimating", False)) or bool(
-                raw_ui.get("scrolling", False)
-            ) or bool(exam_state.get("scoreAnimating")) or bool(exam_state.get("transitioning")):
-                es_stable = False
+        if es_stable is not None and (
+            raw_ui.get("stable") is False
+            or bool(raw_ui.get("scoreAnimating", False))
+            or bool(raw_ui.get("scrolling", False))
+            or bool(exam_state.get("scoreAnimating"))
+            or bool(exam_state.get("transitioning"))
+        ):
+            es_stable = False
 
         raw_occ_es = exam_state.get("occluded")
         raw_occ_ui = raw_ui.get("occluded")
@@ -560,7 +566,9 @@ def extract_r2_snapshot_from_ui(
         action_reflected: bool | None = raw_ar if isinstance(raw_ar, bool) else None
 
         available = bool(exam_state.get("available", True))
-        source_kind = str(exam_state.get("sourceKind") or exam_state.get("source_kind") or "unknown").strip() or "unknown"
+        source_kind = (
+            str(exam_state.get("sourceKind") or exam_state.get("source_kind") or "unknown").strip() or "unknown"
+        )
         state_seq = _parse_strict_int(exam_state.get("stateSeq", exam_state.get("state_seq")))
         raw_inst = exam_state.get("examInstanceId", exam_state.get("exam_instance_id"))
         exam_instance_id = raw_inst.strip() if isinstance(raw_inst, str) and raw_inst.strip() else None
@@ -659,7 +667,13 @@ def extract_r2_snapshot_from_ui(
                 if "ScoreRoot/Score" not in path:
                     continue
                 r = item.get("rect")
-                rx = float(r[0]) if isinstance(r, (list, tuple)) and r else float(r.get("x", 0.0)) if isinstance(r, dict) else 0.0
+                rx = (
+                    float(r[0])
+                    if isinstance(r, (list, tuple)) and r
+                    else float(r.get("x", 0.0))
+                    if isinstance(r, dict)
+                    else 0.0
+                )
                 ranking_scores.append((rx, v, node_occluded, bool(text)))
             else:
                 if node_occluded:
@@ -799,7 +813,13 @@ def inventory_extended_fields(
             "pitem_charges_covered": pitem_charges is not None,
             "effects_count": len(status_entries),
             "effects": status_entries,
-            "battle_state_fields": ["BattleState.genki", "BattleState.impression", "BattleState.motivation", "BattleState.buffs", "BattleState.pitem_charges"],
+            "battle_state_fields": [
+                "BattleState.genki",
+                "BattleState.impression",
+                "BattleState.motivation",
+                "BattleState.buffs",
+                "BattleState.pitem_charges",
+            ],
         },
         "turn_context": {
             "attr": attr_text,
@@ -913,10 +933,8 @@ class DmmR2ExamStateSource:
                 frame.hp = direct_res.values["hp"]
             except Exception:  # noqa: BLE001
                 pass
-        try:
+        with contextlib.suppress(Exception):
             frame._prepared_r2_wrap = prepared
-        except Exception:  # noqa: BLE001
-            pass
         return prepared
 
     def read(self, frame: Any, memory: Any) -> tuple[Any | None, str]:
@@ -940,7 +958,12 @@ class DmmR2ExamStateSource:
                 run_id=self._fault_run_id,
                 session=self._session,
             )
-            if not was_injected and self._fault_injected and self._session is not None and hasattr(self._session, "note"):
+            if (
+                not was_injected
+                and self._fault_injected
+                and self._session is not None
+                and hasattr(self._session, "note")
+            ):
                 self._session.note(f"R2 受控单次故障注入触发（dp={dp}，run_id={self._fault_run_id or 'session'}）")
             # 1. 非双路对照模式下，先校验直接快照；通过则直接采用，不运行三项视觉回退
             direct_res, _ = self.observer.try_direct_only(decision_point=dp, direct_snapshot=snap)
@@ -952,9 +975,11 @@ class DmmR2ExamStateSource:
             if state is None:
                 return None, why
             # 确保记账与 BattleState 共用同一组直接读数
-            if getattr(state, "remaining_turns", None) != direct_res.values["remaining_turns"] or getattr(
-                state, "hp", None
-            ) != direct_res.values["hp"] or getattr(state, "score", None) != direct_res.values["score"]:
+            if (
+                getattr(state, "remaining_turns", None) != direct_res.values["remaining_turns"]
+                or getattr(state, "hp", None) != direct_res.values["hp"]
+                or getattr(state, "score", None) != direct_res.values["score"]
+            ):
                 state = replace(
                     state,
                     remaining_turns=direct_res.values["remaining_turns"],

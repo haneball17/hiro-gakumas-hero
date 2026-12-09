@@ -287,7 +287,10 @@ def test_leave_title_falls_back_cleanly_when_unity_rule_missing(monkeypatch):
 
     rt = FakeRt()
     called = []
-    monkeypatch.setattr("hiro.devices.unity_menu.try_click_rule", lambda _rt, _rule: (_ for _ in ()).throw(MissingTargetError("missing")))
+    monkeypatch.setattr(
+        "hiro.devices.unity_menu.try_click_rule",
+        lambda _rt, _rule: (_ for _ in ()).throw(MissingTargetError("missing")),
+    )
     monkeypatch.setattr(date_change, "recover_to_home", lambda *a, **kw: called.append("recover") or True)
     finish.leave_title(rt)
     assert called == ["recover"]
@@ -295,14 +298,15 @@ def test_leave_title_falls_back_cleanly_when_unity_rule_missing(monkeypatch):
 
 def test_play_ps1_and_fit_dmm_window_backend_selection(monkeypatch):
     """T1：scripts/play.ps1 仅旧版 dmm-win32 才走 UAC 提权和 win_window；fit_dmm_window 与 doctor 覆盖 dmm/dmm-gaku/dmm-win32。"""
-    from pathlib import Path
     import sys
+    from pathlib import Path
+
     from hiro.cli import cmd_doctor
 
     ps1 = (Path(__file__).resolve().parents[1] / "scripts" / "play.ps1").read_text(encoding="utf-8")
     assert "$useLegacyDmmWin32" in ps1
-    assert "if ($Device -eq \"dmm\" -and $useLegacyDmmWin32 -and" in ps1
-    assert "if ($Device -eq \"dmm\" -and $useLegacyDmmWin32)" in ps1
+    assert 'if ($Device -eq "dmm" -and $useLegacyDmmWin32 -and' in ps1
+    assert 'if ($Device -eq "dmm" -and $useLegacyDmmWin32)' in ps1
 
     notes = []
     fake_session = NS(note=lambda m: notes.append(m))

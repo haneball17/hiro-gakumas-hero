@@ -202,7 +202,12 @@ def test_interval_loop_preserves_explicit_target_hp_over_fallback(monkeypatch):
     step = [0]
 
     def observe():
-        return {"stamina": 27 if step[0] == 0 else 35, "max_stamina": 35, "produce_point": 200 if step[0] == 0 else 160, "interval": SHELF}
+        return {
+            "stamina": 27 if step[0] == 0 else 35,
+            "max_stamina": 35,
+            "produce_point": 200 if step[0] == 0 else 160,
+            "interval": SHELF,
+        }
 
     def decide(pf):
         st.page_fields = pf
@@ -238,7 +243,12 @@ def test_interval_loop_preserves_explicit_target_hp_over_fallback(monkeypatch):
         return ExecutionResult(action=action, ok=True, taps=[], waited_s=0.0, page_before="HIF_ROUND_INTERVAL",
                                page_after="HIF_ROUND_INTERVAL", expected_transition=None, retries=0, error=None, seconds=0.1)  # fmt: skip
 
-    assert interval_loop(observe, decide_no_target, None, execute=execute_fb, hp_target=lambda m: m // 2 + 1, status=status) is True
+    assert (
+        interval_loop(
+            observe, decide_no_target, None, execute=execute_fb, hp_target=lambda m: m // 2 + 1, status=status
+        )
+        is True
+    )
     buys_fb = [a for a in seen_fallback if a.kind is ActionKind.INTERVAL_BUY]
     assert len(buys_fb) == 1
     assert buys_fb[0].args == {"service": "recover", "target_hp": 18}

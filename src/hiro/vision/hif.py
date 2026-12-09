@@ -1213,14 +1213,17 @@ def _read_hif_exam(img: MatLike, cache: RegionCache | None, *, skip_fields: froz
     x1, y1, x2, y2 = RANK_STRIP
     drink_slots = read_drink_slots(img, cache=cache)
     remaining_turns = (
-        None
-        if "remaining_turns" in skip_fields
-        else _with_extra(num("turns", BOX_TURNS), read_extra_turns(img, cache))
+        None if "remaining_turns" in skip_fields else _with_extra(num("turns", BOX_TURNS), read_extra_turns(img, cache))
     )
-    ranking = (
+    raw_ranking = (
         {"my_score": None, "score": None, "rank": None, "ranking": None}
         if "score" in skip_fields
         else cached(cache, "ranking", img[y1:y2, x1:x2], lambda: read_ranking(img))
+    )
+    ranking = (
+        raw_ranking
+        if isinstance(raw_ranking, dict)
+        else {"my_score": None, "score": None, "rank": None, "ranking": None}
     )
     hp_val = None if "hp" in skip_fields else num("hp", BOX_HP)
     out = {
