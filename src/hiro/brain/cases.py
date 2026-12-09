@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sys
 from pathlib import Path
 
 CASES = Path(__file__).resolve().parents[3] / "data" / "brain_cases" / "produce"
@@ -79,6 +80,9 @@ def main(argv=None) -> int:
         os.environ["HIRO_PRODUCE_LLM"] = a.paths
         llm = from_spec(a.llm)
     passed, total, _ = run(llm, a.only)
+    if total == 0:
+        print(f"没有匹配的黄金用例（目录：{CASES}，筛选：{a.only or '全部'}）", file=sys.stderr)
+        return 1
     return 0 if passed == total else 1
 
 
