@@ -256,7 +256,7 @@ class HifCore:
     main_attr: str | None = None  # run_hif 的 --main-attr：Vo / Da / Vi；支援卡编成识别到位前靠它指定
     llm_spec: str | None = None  # run_hif 的 --llm：claude:sonnet / openai:<model>，None 读 HIRO_LLM
 
-    def __init__(self, *, scenario: str, idol: str) -> None:
+    def __init__(self, *, scenario: str, idol: str | None) -> None:
         """scenario：qualify（选拔）/ main（本战）；idol：偶像卡 skin id。"""
         rec = type(self).recorder
         if rec is None:
@@ -2037,7 +2037,7 @@ class HifCore:
         if d.source == "fallback":
             self.s.recover("llm_invalid", f"{page}：{(d.warnings or [d.reason])[0]}")
 
-    def on_practice_entered(self, ctx):
+    def on_practice_entered(self, ctx: Any) -> Any:
         self._stop("PRACTICE", "H.I.F 不应出现练习课程页（KAA 默认只打日志后交给它自己的出牌）")
 
     def on_practice_exited(self):

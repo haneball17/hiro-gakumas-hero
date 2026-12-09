@@ -30,7 +30,7 @@ def retry_cost(dialog: dict | None) -> str | None:
 class TowerRun:
     """一次运行里偶像之路的进度：每层打了几次、最好几颗星、哪些层过关但放弃了三星。"""
 
-    tower_id: str
+    tower_id: str | None = None
     max_layer: int | None = None  # 最多打到第几层（含）；None 不限
     tries: dict[int, int] = field(default_factory=dict)
     best: dict[int, int] = field(default_factory=dict)

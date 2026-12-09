@@ -17,6 +17,7 @@ new_produce：培育入口 → 翻到 H.I.F → 选拔 / 本战（AP）→ 编�
 from __future__ import annotations
 
 import logging
+from typing import Any
 
 from hiro.loop.errors import ResumeBlocked
 from hiro.runtime import nav
@@ -88,7 +89,7 @@ def select_scenario(rt, logo: str, timeout: float = LOGO_TIMEOUT) -> None:
     """剧本选择页翻到 logo：认出当前是哪个剧本，按顺序往前 / 往后点一下箭头，等画面换到别的剧本再决定下一下。
     原来每拍都点（N.I.A 采样第一次实机 11-17：翻页动画中认不出 logo 又连着点，来回翻，30 秒停在 H.I.F）。"""
 
-    state = {"at": None, "from": None}
+    state: dict[str, Any] = {"at": None, "from": None}
 
     def step(f):
         cur = next((n for n in SCENARIO_ORDER if nav.find(f, n) is not None), None)

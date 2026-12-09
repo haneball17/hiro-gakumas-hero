@@ -205,7 +205,8 @@ def _now(rt) -> float:
     import time
 
     clock = getattr(rt, "clock", None)
-    return clock() if callable(clock) else time.monotonic()
+    val = clock() if callable(clock) else time.monotonic()
+    return float(val) if isinstance(val, (int, float)) else time.monotonic()
 
 
 def exam_over(img) -> bool:
@@ -418,11 +419,11 @@ class TowerPlay:
             self.page1 = fields
             if self.deck is None and fields.get("next_page"):
                 return self._tap(rt, fields["next_page"])  # 翻到第 2 页读牌组
-        p1 = self.page1
+        p1 = self.page1 or {}
         self.layer = p1.get("layer") or self.layer
         tower_id = f"{TOWER_NO}-{code}" if (code := idol_code(self.idol_name)) else None
         self.run.tower_id = tower_id
-        p1 = dict(p1 or {})
+        p1 = dict(p1)
         card, how = resolve_idol_card(p1.get("idol_card_title"), code, (self.deck or {}).get("cards"))
         if card is not None and how != "卡名":
             logger.info("偶像之路编成：卡名读成「%s」，%s → %s", p1.get("idol_card_title"), how, card)
@@ -494,12 +495,13 @@ class TowerPlay:
         try:
             from hiro.bench_bridge.tower import master
 
-            basics = master().idol_initial_cards(self.loadout.get("idol_card_id") or "")
+            loadout = self.loadout or {}
+            basics = master().idol_initial_cards(loadout.get("idol_card_id") or "")
         except Exception as e:  # noqa: BLE001  没有主数据
             logger.warning("偶像之路：基本卡查不到（%s），这场抽牌不记", e)
             return None
         if not basics:
-            logger.warning("偶像之路：%s 的基本卡查不到，这场抽牌不记", self.loadout.get("idol_card_id"))
+            logger.warning("偶像之路：%s 的基本卡查不到，这场抽牌不记", (self.loadout or {}).get("idol_card_id"))
             return None
         for cid in basics:
             deck.setdefault(cid, set()).add(0)
@@ -575,7 +577,9 @@ class TowerPlay:
     def _redo_result(self, rt, fields):
         """同一场考试的结果页又出现了（确认框淡出、下面的结果页又被认出来；或者点击没生效）：不再计数。
         刚处理过 / 刚点过再挑戦确认框就等；RESULT_REDO_S 后还在，照上次的结论再点一次（再挑戦 / 一覧に戻る）。"""
-        _, verdict, at = self._counted
+        if self._counted is None:
+            return STAY
+        counted_no, verdict, at = self._counted
         now = _now(rt)
         if self.result_handled or self._just_acted(rt, "TOWER_RETRY_CONFIRM") or now - at < RESULT_REDO_S:
             return STAY
@@ -590,7 +594,7 @@ class TowerPlay:
         )
         rt.device.tap(*pos)
         self.result_handled = True
-        self._counted = (self._counted[0], verdict, now)
+        self._counted = (counted_no, verdict, now)
         return DONE
 
     def on_result(self, rt, f, hit):
@@ -599,7 +603,7 @@ class TowerPlay:
         fields = hit.fields
         if self._counted is not None and self._counted[0] == self.exam_no:
             return self._redo_result(rt, fields)  # 这一场已经记过：按考试配对，不再计数
-        layer = fields.get("layer") or self.layer
+        layer = int(fields.get("layer") or self.layer or 0)
         self.layer = layer
         self.ensure_loadout(layer)  # 同编成再挑戦不经过编成页：下一场用这一层缓存的编成
         verdict = self.run.after_result(layer, bool(fields.get("cleared")), int(fields.get("stars") or 0))
@@ -642,7 +646,7 @@ class TowerPlay:
         self.result_handled = False
         if self._just_acted(rt, "TOWER_RANKING"):
             return STAY  # 刚记过、点过次へ：同一张名次页不再记一次
-        layer = self.layer
+        layer = int(self.layer or 0)
         self.run.rankings.setdefault(layer, []).append({"my_rank": fields.get("my_rank"), "rows": fields.get("rows")})
         logger.info("偶像之路第 %s 层名次：第 %s 名（%s）", layer, fields.get("my_rank"), fields.get("rows"))
         if self.exam_draws is not None:
@@ -662,7 +666,7 @@ class TowerPlay:
             (r for r in fields.get("rows") or [] if r.get("name") == (self.idol_name or "").replace(" ", "")), None
         )
         my_rank = mine["rank"] if mine else None
-        self.run.rankings.setdefault(self.layer, []).append(
+        self.run.rankings.setdefault(int(self.layer or 0), []).append(
             {"my_rank": my_rank, "rows": fields.get("rows"), "failed": True}
         )
         logger.info("偶像之路第 %s 层不合格：第 %s 名（%s）", self.layer, my_rank, fields.get("rows"))

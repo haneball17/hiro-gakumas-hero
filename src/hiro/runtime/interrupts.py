@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
+from typing import Any
 
 from hiro.loop import comm_error, date_change, skip_settings
 from hiro.loop.errors import ResumeBlocked
@@ -260,7 +261,8 @@ def reroll_confirm(frame, rt) -> str | None:
     act = reroll_confirm_action(frame.texts)
     if act is None:
         return None
-    kind, hit, cost = act
+    kind, hit_raw, cost = act
+    hit: Any = hit_raw
     if _recently(rt, "reroll_confirm"):
         return "再抽選确认框：刚点过，等框关"
     if kind == "cost":
@@ -269,6 +271,8 @@ def reroll_confirm(frame, rt) -> str | None:
         rt.device.tap(*hit.rect.center)
         _tapped(rt, "reroll_confirm")
         return f"再抽選确认框有消耗字样「{cost}」：点キャンセル"
+    if hit is None:
+        return None
     rt.device.tap(*hit.rect.center)
     _tapped(rt, "reroll_confirm")
     return f"再抽選确认框：点「{hit.text}」"

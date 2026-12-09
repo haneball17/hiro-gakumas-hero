@@ -24,6 +24,7 @@ import logging
 import os
 import time
 from pathlib import Path
+from typing import Any
 
 from hiro.loop.errors import ResumeBlocked
 from hiro.runtime import opening
@@ -217,7 +218,7 @@ def hajime_core(scenario_mode: str):
             return super().on_action_select(ctx)
 
         # ---------------------------------------------------------------- 练习课
-        def on_practice_entered(self, ctx):
+        def on_practice_entered(self, ctx: Any) -> Any:
             from hiro.runtime.loop import STAY, stop
 
             reenter = False
@@ -259,7 +260,7 @@ def hajime_core(scenario_mode: str):
             self.rec.log("exam_enter", image=img, exam=label)
             self.s.state.exam_session.label = label
             self.s.state.exam_session.lesson = dict(info.d)
-            gone = {"since": None}
+            gone: dict[str, float | None] = {"since": None}
             from hiro.brain import farm
 
             farming = farm.mode() == "bad"
@@ -281,9 +282,11 @@ def hajime_core(scenario_mode: str):
                     gone["since"] = None
                     return False
                 now = time.monotonic()
-                if gone["since"] is None:
+                gone_since = gone["since"]
+                if gone_since is None:
                     gone["since"] = now
-                return now - gone["since"] >= LESSON_END_S
+                    return False
+                return now - gone_since >= LESSON_END_S
 
             wrap = None
             if farming:
@@ -385,10 +388,10 @@ def hajime_core(scenario_mode: str):
                 if not remaining:
                     return None
                 prod = self.s.state.produce or {}
-                idol = prod.get("idol_card_id") or getattr(self.profile, "idol_id", None)
+                idol = str(prod.get("idol_card_id") or getattr(self.profile, "idol_id", None) or "")
+                mode_name = str(prod.get("mode") or scenario_mode)
                 turns = {
-                    st.kind: modes.audition_turns(prod.get("mode") or scenario_mode, idol, st.kind)
-                    for st in modes.auditions(prod.get("mode") or scenario_mode, idol)
+                    st.kind: modes.audition_turns(mode_name, idol, st.kind) for st in modes.auditions(mode_name, idol)
                 }
             except Exception:  # noqa: BLE001  识别 / 主数据不可用
                 return None
@@ -403,6 +406,7 @@ def hajime_core(scenario_mode: str):
 
             deadline = time.monotonic() + timeout
             res = None
+            img: Any = None
             while res is None:
                 img = active.device.screenshot()
                 res = hv.exam_rank(img)
@@ -411,6 +415,7 @@ def hajime_core(scenario_mode: str):
                         logger.warning("%s 打完 %.0fs 没等到结算名次页，交回主循环", label, timeout)
                         return False
                     active.sleep(0.5)
+            assert img is not None
             need = need_rank(label, modes.mode(scenario_mode).pass_rank, getattr(self, "final_rank", None))
             passed = hv.result_passed(res, need)
             self.rec.log("exam_result", image=img, exam=label, result={**res, "passed": passed})

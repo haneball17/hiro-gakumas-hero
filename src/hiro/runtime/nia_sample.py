@@ -388,7 +388,7 @@ def nia_core(scenario_mode: str):
             None  # 试镜选档页选的档（NiaPages 设）：标签带上「#audition-N」，8a3a1e7 的中转层按它查战斗配置
         )
         nia_stage = None  # 试镜选档页左上读到的场次（mid1 / mid2 / final）；读不到才按进了几场数
-        next_exam_file = None  # NiaPages 选档时写的文件（resume 后内存里的场次丢了，从这里读）
+        next_exam_file: Path | None = None  # NiaPages 选档时写的文件（resume 后内存里的场次丢了，从这里读）
 
         _retry_label = None  # 再挑戦同一场：重进考试时沿用的标签（_arm_rerun 设、_battle_label 取用）
         # 这一场已经记过的结果页（label, 分, 名次, 不合格）：收尾循环和主循环不重复记 exam_result
@@ -697,8 +697,9 @@ def run(args) -> int:
     sampler = Sampler(classify, Path(args.out))
     from hiro.produce.nia import NiaPages
 
-    Core.next_exam_file = Path(args.out) / "next-exam.json"
-    nia_pages = NiaPages(core, persist=Core.next_exam_file)
+    next_exam_file = Path(args.out) / "next-exam.json"
+    Core.next_exam_file = next_exam_file
+    nia_pages = NiaPages(core, persist=next_exam_file)
     from hiro.devices import device_name
     from hiro.devices.dmm_components import PendingVerificationBlockedError, assert_dmm_tasks_allowed
     from hiro.devices.dmm_lifecycle import ManualInterventionRequired, prepare_gaku_task_device

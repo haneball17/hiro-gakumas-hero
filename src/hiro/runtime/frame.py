@@ -36,7 +36,7 @@ class Frame:
     @property
     def boxes(self) -> list[tuple[str, float, tuple[int, int, int, int]]]:
         """texts 的 (文字, 置信度, (x1, y1, x2, y2)) 形式：loop 下 comm_error / date_change / skip_settings 收这种。"""
-        return [(t.text, t.conf, tuple(t.rect)) for t in self.texts]
+        return [(t.text, t.conf, (int(t.rect.x1), int(t.rect.y1), int(t.rect.x2), int(t.rect.y2))) for t in self.texts]
 
 
 class Screen:
