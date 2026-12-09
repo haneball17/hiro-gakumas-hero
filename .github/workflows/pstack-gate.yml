@@ -1,0 +1,39 @@
+name: pstack-gate
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  offline-verification:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.10"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - run: pip install -e ".[dev]"
+      - name: 离线 trace、复盘页和失败判定
+        run: |
+          python -m pytest -v -s --junitxml=pstack-replay.xml \
+            tests/test_pstack_replay.py::test_demo_replays_and_builds_view \
+            tests/test_pstack_replay.py::test_regressed_score_is_reported_and_filtered \
+            tests/test_pstack_replay.py::test_replay_rejects_missing_or_empty_run \
+            tests/test_pstack_replay.py::test_golden_case_cli_rejects_no_matches
+      - name: 确认必验用例执行并记录数量
+        run: |
+          python - <<'PY'
+          import os
+          import xml.etree.ElementTree as ET
+
+          cases = ET.parse("pstack-replay.xml").findall(".//testcase")
+          if not cases or any(case.find("skipped") is not None for case in cases):
+              raise SystemExit("PStack 必验用例缺失或被跳过")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              print(f"离线回放验收通过，执行 {len(cases)} 个用例。", file=summary)
+          PY

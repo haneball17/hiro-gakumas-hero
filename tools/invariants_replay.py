@@ -8,7 +8,7 @@ read_error 的字段用 filter_observation 去掉后再 reduce，统计：
 - 改变牌组 / P 点的决策（选卡、授業 / 外出、相談、删卡、换卡、轮间）清单：事件表需要覆盖的动作。
 
     PYTHONPATH=src .venv/bin/python tools/invariants_replay.py traces/<run> [...]
-    （传一局的第一段即可，后续 -rN 段自动接上；--json 输出明细）
+    （传一局的第一段即可，后续 -rN 段自动接上；--json 输出明细，--fail-on-read-error 让读错导致命令失败）
 """
 
 import argparse
@@ -44,14 +44,20 @@ def segments(first: Path) -> list[Path]:
 
 
 def replay(first: Path) -> dict:
+    if not first.is_dir():
+        raise FileNotFoundError(f"找不到对局目录：{first}")
     state = GameState()
     checks, decisions, deck_actions = [], [], []
-    for seg in segments(first):
+    runs = segments(first)
+    step_count = observation_count = 0
+    for seg in runs:
         for line in open(seg / "steps.jsonl", encoding="utf-8"):  # noqa: SIM115
             step = json.loads(line)
+            step_count += 1
             raws = step.get("observations_before", []) + [step["observation"]] + step.get("observations_after", [])
             for raw in raws:
                 obs = Observation.from_dict(raw)
+                observation_count += 1
                 found = check_invariants(state, obs)
                 checks += [{**c.to_dict(), "segment": seg.name, "screenshot": raw.get("screenshot")} for c in found]
                 state = reduce(state, filter_observation(obs, found, state))
@@ -67,12 +73,16 @@ def replay(first: Path) -> dict:
                 if d.get("decider") in DECK_DECIDERS or kind in ("PickCard", "ShopBuy", "RemoveCard", "ChangeCard"):
                     deck_actions.append({"segment": seg.name, "seq": step["seq"], "decider": d.get("decider"), "action": kind,
                                          "args": (d.get("action") or {}).get("args")})  # fmt: skip
-    return {"run": first.name, "segments": [p.name for p in segments(first)], "checks": checks,
+    if not step_count:
+        raise ValueError(f"对局没有可回放的步骤：{first}")
+    return {"run": first.name, "segments": [p.name for p in runs], "checks": checks,
+            "step_count": step_count, "observation_count": observation_count,
             "decisions": decisions, "deck_actions": deck_actions}  # fmt: skip
 
 
 def report(res: dict) -> str:
     lines = [f"## {res['run']}（{len(res['segments'])} 段）"]
+    lines.append(f"回放 {res['step_count']} 步，处理 {res['observation_count']} 条观测")
     by = Counter(f"{c['rule']}:{c['verdict']}" for c in res["checks"])
     lines.append("规则命中：" + ("、".join(f"{k} ×{v}" for k, v in sorted(by.items())) or "无"))
     for c in res["checks"]:
@@ -95,17 +105,22 @@ def report(res: dict) -> str:
     return "\n".join(lines)
 
 
-def main() -> None:
+def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("runs", nargs="+", type=Path)
     ap.add_argument("--json", type=Path)
+    ap.add_argument("--fail-on-read-error", action="store_true")
     args = ap.parse_args()
-    results = [replay(p) for p in args.runs]
+    try:
+        results = [replay(p) for p in args.runs]
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        ap.exit(1, f"回放失败：{error}\n")
     for r in results:
         print(report(r), "\n")
     if args.json:
         args.json.write_text(json.dumps(results, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
+    return int(args.fail_on_read_error and any(c["verdict"] == "read_error" for r in results for c in r["checks"]))
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import random
 from pathlib import Path
@@ -39,8 +40,11 @@ def card(slot: int, name: str, text: str) -> dict:
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--out", type=Path, default=OUT, help="写入 steps.jsonl 的对局目录")
+    out = parser.parse_args().out
     rng = random.Random(7)
-    OUT.mkdir(parents=True, exist_ok=True)
+    out.mkdir(parents=True, exist_ok=True)
     steps, seq, t = [], 0, 1_800_000_000.0
     score, genki, motivation, hp = 0, 0, 4, 30
     drinks = [{"slot": i, "name": n, "text": x} for i, (n, x) in enumerate(DRINKS)]
@@ -68,7 +72,8 @@ def main() -> None:
                   "drinks": drinks, "statuses": [{"name": "やる気", "value": motivation}]}  # fmt: skip
             steps.append({
                 "seq": seq, "t": t, "version": "1.2",
-                "observation": {"page": {"name": "HIF_EXAM"}, "fields": {}},
+                "observation": {"seq": seq, "t": t, "page": {"name": "HIF_EXAM", "area": "produce"},
+                                "fields": ex, "source": "replay"},
                 "state": {"page": {"name": "HIF_EXAM"}, "exam": ex, "exam_session": {"label": "demo"}},
                 "decision": {"action": {"kind": "PlayCard", "args": {"slot": pick["slot"]}}, "source": "expert",
                              "reason": f"预演专家：play:{pick['name']} 期望终局分 {best:,}", "warnings": []},
@@ -85,8 +90,9 @@ def main() -> None:
                 genki = 0 if pick["name"] == "Finale" else genki
             hp -= 2
     steps.append({"seq": seq, "t": t, "version": "1.2", "state": {"page": {"name": "HIF_EXAM_RESULT"}},
-                  "observation": {"page": {"name": "HIF_EXAM_RESULT"}, "fields": {"kind": "result", "score": score, "rank": 1, "passed": True}}})  # fmt: skip
-    path = OUT / "steps.jsonl"
+                  "observation": {"seq": seq, "t": t, "page": {"name": "HIF_EXAM_RESULT", "area": "produce"},
+                                  "fields": {"score": score, "rank": 1, "passed": True}, "source": "replay"}})  # fmt: skip
+    path = out / "steps.jsonl"
     path.write_text("".join(json.dumps(s, ensure_ascii=False) + "\n" for s in steps), encoding="utf-8")
     print(f"{path}（{len(steps)} 步，终局分 {score:,}）")
 
