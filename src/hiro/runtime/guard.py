@@ -19,7 +19,9 @@ from __future__ import annotations
 
 import contextlib
 import os
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 from hiro.loop.errors import ResumeBlocked
 from hiro.runtime.frame import Frame, Screen
@@ -108,7 +110,9 @@ class GuardedDevice:
     def __init__(self, device, screen: Screen, dialog_words: tuple[str, ...] = ()):
         self._device, self._screen, self._dialog_words = device, screen, dialog_words
         self.name = device.name
-        self.on_tap = None  # on_tap(x, y)：过了拦截、真点之前调（开局阶段存帧用，hiro.runtime.opening.new_produce）；出错不影响点击
+        self.on_tap: Callable[[int, int], Any] | None = (
+            None  # on_tap(x, y)：过了拦截、真点之前调（开局阶段存帧用，hiro.runtime.opening.new_produce）；出错不影响点击
+        )
         if hasattr(
             device, "real_tap"
         ):  # 只有 MaaToolsDevice 有（PlayCover 真实鼠标兜底）；调用方按 getattr(dev, "real_tap", None) 判断

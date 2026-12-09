@@ -146,7 +146,7 @@ class Runtime:
     advance: Callable[[Runtime, Frame, PageHit], bool] = lambda rt, f, hit: (
         False
     )  # 没有处理器的页：安全推进，点了返回 True
-    session: object | None = None  # hiro.loop.session.Session；有就每拍观测
+    session: Any = None  # hiro.loop.session.Session；有就每拍观测
     interrupts: tuple = _interrupts.DEFAULT
     clock: Callable[[], float] = pause_flag.active_clock
     sleep: Callable[[float], None] = time.sleep
@@ -154,7 +154,7 @@ class Runtime:
     idle_stop_s: float | None = (
         None  # 这么久没有任何操作（处理器没做事、advance 没点、中断没处理）就写日志停机；None = 不管
     )
-    landscape: object | None = (
+    landscape: Any = (
         None  # hiro.loop.landscape.LandscapeGuard：横屏 LIVE 黑屏切全屏（只 MaaTools 上 active）+ in_live 判断
     )
     dialog_words: tuple[

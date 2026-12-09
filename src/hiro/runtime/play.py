@@ -111,7 +111,7 @@ def advance(rt, frame, hit) -> bool:
     if scenes.first_run_settings(rt, frame):
         return True
     if hit.name in SHOW_PAGES:
-        if dialog_header(frame.img) is not None:
+        if frame.img is not None and dialog_header(frame.img) is not None:
             return False
         rt.device.tap(*adv.ADVANCE_TAP)
         return True
@@ -128,6 +128,8 @@ def _flag_deck_after_commu(rt) -> None:
     """培育中跳过了一段剧情：支援事件给的技能卡在跳过后不弹获得页，账本记不上（DMM mainverify2 11-17：支援卡 s_card-3-0094 的事件给
     「頭上に注意！」，R1 起手就有、模拟器牌组里没有，搜索整场跟丢）。把牌组标成待复核（UNMODELED_CHANGE），下次到选行动页读一次牌组。"""
     session = getattr(rt, "session", None)
+    if session is None:
+        return
     state = getattr(session, "state", None)
     prod = getattr(state, "produce", None) or {}
     if not prod.get("deck") or "produce.deck" in (getattr(state, "pending_review", None) or []):
@@ -202,8 +204,9 @@ def _quick_tap(rt, q: dict, now: float) -> bool:
             q["tap"],
         )
         return True
-    kind = (q.get("fields") or {}).get("kind")
-    key = (q["page"], kind)
+    kind_raw = (q.get("fields") or {}).get("kind")
+    kind = str(kind_raw) if isinstance(kind_raw, str) else ""
+    key = (q["page"], kind_raw)
     wait = getattr(rt, "_quick_wait", None)
     if wait is None or wait[0] != key:
         rt._quick_wait = (key, now)
