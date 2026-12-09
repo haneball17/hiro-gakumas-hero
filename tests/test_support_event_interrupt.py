@@ -26,7 +26,13 @@ def test_support_event_info_taps_ok_and_debounces():
     rt, taps = _rt(10.0)
     frame = SimpleNamespace(
         has_dialog=True,
-        dialog={"kind": "other", "title": "サポートイベント効果", "body": "効果は発揮されませんでした。", "danger": False, "y": 936},
+        dialog={
+            "kind": "other",
+            "title": "サポートイベント効果",
+            "body": "効果は発揮されませんでした。",
+            "danger": False,
+            "y": 936,
+        },
         texts=[_t("サポートイベント効果", 218, 935), _t("X", 270, 1159), _t("OK", 381, 1160)],
     )
     assert interrupts.support_event_info(frame, rt) == "サポートイベント効果：点 OK"
@@ -49,10 +55,10 @@ def test_support_event_info_accepts_ocr_0k():
 
 def test_support_event_info_rejects_danger_block_words_and_missing_ok():
     rt, taps = _rt(30.0)
-    base = dict(
-        has_dialog=True,
-        dialog={"kind": "other", "title": "サポートイベント効果", "body": "...", "danger": False, "y": 936},
-    )
+    base = {
+        "has_dialog": True,
+        "dialog": {"kind": "other", "title": "サポートイベント効果", "body": "...", "danger": False, "y": 936},
+    }
     # 含 キャンセル / ジュエル / 決定 等拦阻词：不点
     for word in ("キャンセル", "ジュエル", "決定", "使う"):
         f = SimpleNamespace(**base, texts=[_t(word, 200, 1160), _t("OK", 381, 1160)])

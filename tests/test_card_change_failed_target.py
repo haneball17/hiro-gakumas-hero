@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-import pytest
-
 from hiro.contracts import Action, ActionKind, Decision, ExecutionResult, GameState, Observation
 from hiro.produce import hif as hif_mod
+
+import pytest
 
 
 def _make_core(cards: list[dict]):
@@ -42,7 +42,9 @@ def _make_core(cards: list[dict]):
     class _DummyDeciders:
         def decide(self, scene, state):
             return Decision(
-                action=Action(ActionKind.CHANGE_CARD, {"stage": 2, "remove_card_id": "p_card-02-men-2_050", "remove_upgrade": 1}),
+                action=Action(
+                    ActionKind.CHANGE_CARD, {"stage": 2, "remove_card_id": "p_card-02-men-2_050", "remove_upgrade": 1}
+                ),
                 source="rule",
                 reason="换出 p_card-02-men-2_050",
             )

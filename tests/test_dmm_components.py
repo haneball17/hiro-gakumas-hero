@@ -5,8 +5,6 @@ from __future__ import annotations
 import hashlib
 from pathlib import Path
 
-import pytest
-
 from hiro.devices.dmm_components import (
     BASELINE_MANIFEST_V0_1_0,
     AssetChecksumError,
@@ -19,6 +17,8 @@ from hiro.devices.dmm_components import (
     UserModifiedConflictError,
 )
 from hiro.devices.gaku_autotools import ReadinessReport
+
+import pytest
 
 
 def _sha(data: bytes) -> str:
@@ -264,7 +264,8 @@ def test_file_lock_running_conflict_and_auto_discover_game_dir(tmp_path: Path, m
     import json
     import shutil
 
-    from hiro.devices.dmm_components import GameRunningConflictError, discover_dmm_game_dir, main as comp_main
+    from hiro.devices.dmm_components import GameRunningConflictError, discover_dmm_game_dir
+    from hiro.devices.dmm_components import main as comp_main
 
     game_dir = tmp_path / "game"
     state_dir = tmp_path / "state"
@@ -336,9 +337,11 @@ def test_task_admission_gate_install_lease_and_rollback_game_running_guard(
     mgr = DmmComponentManager(state_dir=state_dir, game_dir=game_dir)
 
     # 1. 组件安装与回滚共用同一安装目录的操作权租约
-    with DmmOperationLease(game_dir, owner_token="other-op", lock_root=state_dir / "locks"):
-        with pytest.raises(OperationLeaseBusyError):
-            mgr.stage_and_install(manifest, fetch_asset=_fetcher(blobs), is_game_or_task_running=lambda: False)
+    with (
+        DmmOperationLease(game_dir, owner_token="other-op", lock_root=state_dir / "locks"),
+        pytest.raises(OperationLeaseBusyError),
+    ):
+        mgr.stage_and_install(manifest, fetch_asset=_fetcher(blobs), is_game_or_task_running=lambda: False)
 
     # 2. 进入 pending_verify 后阻止常规任务（assert / service / cli / runtime.play）
     mgr.stage_and_install(manifest, fetch_asset=_fetcher(blobs), is_game_or_task_running=lambda: False)
@@ -365,8 +368,10 @@ def test_task_admission_gate_install_lease_and_rollback_game_running_guard(
     assert_dmm_tasks_allowed(home)
     with pytest.raises(GameRunningConflictError):
         mgr.rollback_to_previous(is_game_or_task_running=lambda: True)
-    with DmmOperationLease(game_dir, owner_token="other-op", lock_root=state_dir / "locks"):
-        with pytest.raises(OperationLeaseBusyError):
-            mgr.rollback_to_previous(is_game_or_task_running=lambda: False)
+    with (
+        DmmOperationLease(game_dir, owner_token="other-op", lock_root=state_dir / "locks"),
+        pytest.raises(OperationLeaseBusyError),
+    ):
+        mgr.rollback_to_previous(is_game_or_task_running=lambda: False)
     rolled = mgr.rollback_to_previous(is_game_or_task_running=lambda: False)
     assert rolled["status"] == "rolled_back"

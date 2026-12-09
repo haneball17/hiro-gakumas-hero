@@ -26,7 +26,7 @@ import tempfile
 import time
 import zipfile
 from collections.abc import Callable, Mapping
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -80,9 +80,7 @@ class UserModifiedConflictError(ComponentError):
     """回滚/降级前发现用户事后自行改动了文件，原样保留并暂停版本切换。"""
 
     def __init__(self, modified_paths: list[str]):
-        super().__init__(
-            "检测到用户事后改动了以下文件，已原样保留并暂停本次版本切换：" + "、".join(modified_paths)
-        )
+        super().__init__("检测到用户事后改动了以下文件，已原样保留并暂停本次版本切换：" + "、".join(modified_paths))
         self.modified_paths = list(modified_paths)
 
 
@@ -220,9 +218,7 @@ def assert_dmm_tasks_allowed(home: Path | None = None, game_dir: Path | None = N
         return
     status = ledger.get("status")
     if status in ("applying", "pending_verify"):
-        raise PendingVerificationBlockedError(
-            f"DMM 组件处于 {status} 状态，请先完成就绪验证或恢复上一套组合"
-        )
+        raise PendingVerificationBlockedError(f"DMM 组件处于 {status} 状态，请先完成就绪验证或恢复上一套组合")
 
 
 def _is_dmm_game_running(game_dir: Path | None = None) -> bool:
@@ -329,7 +325,9 @@ class DmmComponentManager:
         is_game_or_task_running: Callable[[], bool] | None = None,
     ) -> PreflightResult:
         """安装前检查：确认游戏与任务已退出，清点第三方 Loader、同名插件与非原版日文冲突。"""
-        running = is_game_or_task_running() if is_game_or_task_running is not None else _is_dmm_game_running(self.game_dir)
+        running = (
+            is_game_or_task_running() if is_game_or_task_running is not None else _is_dmm_game_running(self.game_dir)
+        )
         if running:
             raise GameRunningConflictError("请先退出 DMM 游戏及相关自动任务后再执行组件变更")
         if not self.game_dir.is_dir():
@@ -763,7 +761,12 @@ def main(argv: list[str] | None = None) -> int:
 
     game_dir = Path(args.game_dir) if args.game_dir else discover_dmm_game_dir()
     if game_dir is None:
-        payload = {"ok": False, "action": args.action, "error": "未能定位 DMM 游戏安装目录", "error_type": "GameDirNotFound"}
+        payload = {
+            "ok": False,
+            "action": args.action,
+            "error": "未能定位 DMM 游戏安装目录",
+            "error_type": "GameDirNotFound",
+        }
         print(json.dumps(payload, ensure_ascii=False) if args.as_json else f"ERROR: {payload['error']}")
         return 1
     ledger_dir = Path(args.ledger_dir) if args.ledger_dir else default_ledger_dir()

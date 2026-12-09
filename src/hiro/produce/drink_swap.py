@@ -378,10 +378,14 @@ def _wait_text_settled(
         boxes = r.ocr(last_img)
         last_boxes = boxes
         pos = find_text(boxes, needles, region=region)
-        if pos is not None and prev_pos is not None:
-            if abs(pos[0] - prev_pos[0]) <= max_delta and abs(pos[1] - prev_pos[1]) <= max_delta:
-                r.waited += r.clock() - t0
-                return pos, last_img, boxes
+        if (
+            pos is not None
+            and prev_pos is not None
+            and abs(pos[0] - prev_pos[0]) <= max_delta
+            and abs(pos[1] - prev_pos[1]) <= max_delta
+        ):
+            r.waited += r.clock() - t0
+            return pos, last_img, boxes
         prev_pos = pos
         if r.clock() - t0 >= timeout:
             r.waited += r.clock() - t0
@@ -404,7 +408,7 @@ def _detail_name_matches(boxes: list, detail_y: int, expected_name: str) -> bool
         return True
     candidates = []
     for text, _, (x1, y1, x2, y2) in boxes:
-        cx, cy = (x1 + x2) // 2, (y1 + y2) // 2
+        _cx, cy = (x1 + x2) // 2, (y1 + y2) // 2
         if not (detail_y + 15 <= cy <= detail_y + 180 and x1 < 540):
             continue
         nt = _norm_drink_name(text)
@@ -523,20 +527,17 @@ def discard_owned(
         )
         if not has_dialog:
             state["confirm_still_visible"] = False
-            if occupied(im, slots) < before:
-                return True
-            return False
+            return occupied(im, slots) < before
         state["confirm_still_visible"] = True
-        if not state["confirm_sent"]:
-            if btn := find_text(b_now, CONFIRM_TEXTS, region=DIALOG_BUTTONS):
-                seen_at = state["confirm_seen_at"]
-                if seen_at is None:
-                    state["confirm_seen_at"] = r.clock()
-                    return False
-                if r.clock() - float(seen_at) >= CONFIRM_READY_DELAY:
-                    r.snap(im, "discard-confirm")
-                    r.tap(btn)
-                    state["confirm_sent"] = True
+        if not state["confirm_sent"] and (btn := find_text(b_now, CONFIRM_TEXTS, region=DIALOG_BUTTONS)) is not None:
+            seen_at = state["confirm_seen_at"]
+            if seen_at is None:
+                state["confirm_seen_at"] = r.clock()
+                return False
+            if isinstance(seen_at, (int, float)) and r.clock() - float(seen_at) >= CONFIRM_READY_DELAY:
+                r.snap(im, "discard-confirm")
+                r.tap(btn)
+                state["confirm_sent"] = True
         return False
 
     ok, img = r.until(settled, DISCARD_TIMEOUT)

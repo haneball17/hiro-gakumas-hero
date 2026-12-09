@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import ClassVar
+
 from hiro.devices.exam_direct import (
     DirectExamSnapshot,
     HifR2DirectObserver,
@@ -9,26 +11,28 @@ from hiro.devices.exam_direct import (
     is_hif_r2,
 )
 
+import pytest
+
 
 def _snap(**overrides) -> DirectExamSnapshot:
-    base = dict(
-        session_key="pid=4242|dir=e:\\game\\gakumas",
-        exam_id="hif-finals-r2-001",
-        decision_point=1,
-        snapshot_seq=10,
-        state_seq=10,
-        exam_instance_id="exam-inst-1",
-        source_kind="runtime_model",
-        remaining_turns=12,
-        hp=28,
-        score=54320,
-        stable=True,
-        occluded=False,
-        modal_open=False,
-        action_reflected=True,
-        available=True,
-        http_received_at=100.0,
-    )
+    base = {
+        "session_key": "pid=4242|dir=e:\\game\\gakumas",
+        "exam_id": "hif-finals-r2-001",
+        "decision_point": 1,
+        "snapshot_seq": 10,
+        "state_seq": 10,
+        "exam_instance_id": "exam-inst-1",
+        "source_kind": "runtime_model",
+        "remaining_turns": 12,
+        "hp": 28,
+        "score": 54320,
+        "stable": True,
+        "occluded": False,
+        "modal_open": False,
+        "action_reflected": True,
+        "available": True,
+        "http_received_at": 100.0,
+    }
     base.update(overrides)
     return DirectExamSnapshot(**base)
 
@@ -549,7 +553,11 @@ def test_r2_fault_injection_triggers_once_and_recovers(monkeypatch) -> None:
     st3, _ = src.read(f3, mem)
     assert src.last_r2_resolution.source == "direct"
     assert (st3.remaining_turns, st3.hp, st3.score) == (7, 30, 3000)
-    assert src.r2_stats.to_dict() == {"direct": 2, "vision": 1, "fallback_reasons": {"missing_or_invalid_field:score": 1}}
+    assert src.r2_stats.to_dict() == {
+        "direct": 2,
+        "vision": 1,
+        "fallback_reasons": {"missing_or_invalid_field:score": 1},
+    }
 
 
 def test_p0_regression_legacy_placeholder_5_560_4256_rejected_and_dual_compare_records_diff(
@@ -581,8 +589,18 @@ def test_p0_regression_legacy_placeholder_5_560_4256_rejected_and_dual_compare_r
         "nodes": [
             {"path": "Canvas/Exam/TurnViewRoot/ExamAuditionTurnView/txt/TurnValue", "text": "5", "active": True},
             {"path": "Canvas/Exam/GaugeRoot/Text/StaminaValue", "text": "560", "active": True},
-            {"path": "Canvas/Exam/ExamAuditionScoreRankingView/Left/ScoreRoot/Score", "text": "1000", "active": True, "rect": [10, 10, 80, 30]},
-            {"path": "Canvas/Exam/ExamAuditionScoreRankingView/Right/ScoreRoot/Score", "text": "4256", "active": True, "rect": [500, 10, 80, 30]},
+            {
+                "path": "Canvas/Exam/ExamAuditionScoreRankingView/Left/ScoreRoot/Score",
+                "text": "1000",
+                "active": True,
+                "rect": [10, 10, 80, 30],
+            },
+            {
+                "path": "Canvas/Exam/ExamAuditionScoreRankingView/Right/ScoreRoot/Score",
+                "text": "4256",
+                "active": True,
+                "rect": [500, 10, 80, 30],
+            },
         ],
     }
 
@@ -696,7 +714,7 @@ def test_p0_legacy_capability_without_r2_exam_direct_falls_back_to_vision(monkey
 
     class _LegacyCapDevice:
         session_key = "pid=777|dir=e:/game/gakumas"
-        _capabilities = {"present_capture", "unity_ui_snapshot", "ui_snapshot_seq"}
+        _capabilities: ClassVar[set[str]] = {"present_capture", "unity_ui_snapshot", "ui_snapshot_seq"}
 
         def ui_snapshot(self, include_buttons: bool = False, timeout_ms: int = 2000) -> dict:
             return {
@@ -712,7 +730,14 @@ def test_p0_legacy_capability_without_r2_exam_direct_falls_back_to_vision(monkey
             }
 
     src = SimScreenExamStateSource()
-    src.begin({"exam": "r2", "direct_provider": _LegacyCapDevice(), "session_key": _LegacyCapDevice.session_key, "dual_compare": False})
+    src.begin(
+        {
+            "exam": "r2",
+            "direct_provider": _LegacyCapDevice(),
+            "session_key": _LegacyCapDevice.session_key,
+            "dual_compare": False,
+        }
+    )
     f = SimpleNamespace(img=None, cards=[], drinks=[], remaining=11, hp=26, genki=5, raw=None)
     src.prepare_frame(f)
     st, _ = src.read(f, ExamMemory(exam="r2"))
@@ -808,10 +833,27 @@ def test_t1_explicit_exam_state_conditions_and_sim_conservative_fallback(monkeyp
 
     # 2. 错场次（examInstanceId 切换）拒收
     obs_inst = HifR2DirectObserver(session_key="s-t1", exam_id="r2:t1", exam_label="r2", dual_compare=False)
-    s1 = extract_r2_snapshot_from_ui({"snapshotSeq": 1, "examState": _base_es(examInstanceId="exam-A", stateSeq=1)}, session_key="s-t1", exam_id="r2:t1", decision_point=1)
-    s2 = extract_r2_snapshot_from_ui({"snapshotSeq": 2, "examState": _base_es(examInstanceId="exam-B", stateSeq=2)}, session_key="s-t1", exam_id="r2:t1", decision_point=2)
-    assert obs_inst.apply_to_exam_fields({"remaining_turns": 9, "hp": 28, "score": 1000}, decision_point=1, direct_snapshot=s1)[1].source == "direct"
-    res_wrong = obs_inst.apply_to_exam_fields({"remaining_turns": 9, "hp": 28, "score": 1000}, decision_point=2, direct_snapshot=s2)[1]
+    s1 = extract_r2_snapshot_from_ui(
+        {"snapshotSeq": 1, "examState": _base_es(examInstanceId="exam-A", stateSeq=1)},
+        session_key="s-t1",
+        exam_id="r2:t1",
+        decision_point=1,
+    )
+    s2 = extract_r2_snapshot_from_ui(
+        {"snapshotSeq": 2, "examState": _base_es(examInstanceId="exam-B", stateSeq=2)},
+        session_key="s-t1",
+        exam_id="r2:t1",
+        decision_point=2,
+    )
+    assert (
+        obs_inst.apply_to_exam_fields(
+            {"remaining_turns": 9, "hp": 28, "score": 1000}, decision_point=1, direct_snapshot=s1
+        )[1].source
+        == "direct"
+    )
+    res_wrong = obs_inst.apply_to_exam_fields(
+        {"remaining_turns": 9, "hp": 28, "score": 1000}, decision_point=2, direct_snapshot=s2
+    )[1]
     assert res_wrong.source == "vision" and res_wrong.fallback_reason == "exam_instance_mismatch"
 
     # 3. 沿真实 SimScreenExamStateSource：直读被拒且视觉也缺字段时返回 None，不推进 ExamMemory 与模拟器
@@ -1009,9 +1051,13 @@ def test_t1_unstable_snapshot_does_not_consume_fault_injection(monkeypatch: pyte
         }
 
     # 1. 默认 SimScreenExamStateSource：dp=2 首帧 unstable，重查/下一帧稳定时才消耗注入
-    seq_sim = iter([make_ui(1, stable=True), make_ui(2, stable=False), make_ui(2, stable=True), make_ui(3, stable=True)])
+    seq_sim = iter(
+        [make_ui(1, stable=True), make_ui(2, stable=False), make_ui(2, stable=True), make_ui(3, stable=True)]
+    )
     src = SimScreenExamStateSource()
-    src.begin({"exam": "r2", "direct_provider": lambda _dp: next(seq_sim), "session_key": "s-inj", "dual_compare": False})
+    src.begin(
+        {"exam": "r2", "direct_provider": lambda _dp: next(seq_sim), "session_key": "s-inj", "dual_compare": False}
+    )
     mem = ExamMemory(exam="r2")
 
     f1 = SimpleNamespace(img=None, cards=[], drinks=[], remaining=None, hp=None, genki=5, raw=None)
@@ -1036,10 +1082,50 @@ def test_t1_unstable_snapshot_does_not_consume_fault_injection(monkeypatch: pyte
 
     # 2. 备用 DmmR2ExamStateSource：dp=2 为 unstable（不消耗注入），dp=3 稳定时才消耗注入，dp=4 自动恢复
     snaps_wrap = [
-        _snap(session_key="s-inj", exam_id="r2:inj", decision_point=1, snapshot_seq=1, state_seq=1, remaining_turns=9, hp=30, score=1000, stable=True),
-        _snap(session_key="s-inj", exam_id="r2:inj", decision_point=2, snapshot_seq=2, state_seq=2, remaining_turns=8, hp=30, score=2000, stable=False),
-        _snap(session_key="s-inj", exam_id="r2:inj", decision_point=3, snapshot_seq=3, state_seq=3, remaining_turns=7, hp=30, score=3000, stable=True),
-        _snap(session_key="s-inj", exam_id="r2:inj", decision_point=4, snapshot_seq=4, state_seq=4, remaining_turns=6, hp=30, score=4000, stable=True),
+        _snap(
+            session_key="s-inj",
+            exam_id="r2:inj",
+            decision_point=1,
+            snapshot_seq=1,
+            state_seq=1,
+            remaining_turns=9,
+            hp=30,
+            score=1000,
+            stable=True,
+        ),
+        _snap(
+            session_key="s-inj",
+            exam_id="r2:inj",
+            decision_point=2,
+            snapshot_seq=2,
+            state_seq=2,
+            remaining_turns=8,
+            hp=30,
+            score=2000,
+            stable=False,
+        ),
+        _snap(
+            session_key="s-inj",
+            exam_id="r2:inj",
+            decision_point=3,
+            snapshot_seq=3,
+            state_seq=3,
+            remaining_turns=7,
+            hp=30,
+            score=3000,
+            stable=True,
+        ),
+        _snap(
+            session_key="s-inj",
+            exam_id="r2:inj",
+            decision_point=4,
+            snapshot_seq=4,
+            state_seq=4,
+            remaining_turns=6,
+            hp=30,
+            score=4000,
+            stable=True,
+        ),
     ]
     obs = HifR2DirectObserver(session_key="s-inj", exam_id="r2:inj", exam_label="r2", dual_compare=False)
     wrap = DmmR2ExamStateSource(
@@ -1049,7 +1135,10 @@ def test_t1_unstable_snapshot_does_not_consume_fault_injection(monkeypatch: pyte
             executed=lambda _a, _r: None,
             previews=lambda _s: None,
             end=lambda _r: None,
-            read=lambda f, _m: (SimpleNamespace(remaining_turns=f.remaining, hp=f.hp, score=getattr(f, "score", 1500)), "screen"),
+            read=lambda f, _m: (
+                SimpleNamespace(remaining_turns=f.remaining, hp=f.hp, score=getattr(f, "score", 1500)),
+                "screen",
+            ),
         ),
         observer=obs,
         fetch_snapshot=lambda dp: snaps_wrap[dp - 1],
@@ -1061,14 +1150,30 @@ def test_t1_unstable_snapshot_does_not_consume_fault_injection(monkeypatch: pyte
     wrap.prepare_frame(wf1)
     assert wrap.read(wf1, mem2)[1] == "dmm_r2_direct"
 
-    wf2 = SimpleNamespace(img=None, cards=[], drinks=[], remaining=8, hp=25, score=1500, raw={"remaining_turns": 8, "hp": 25, "score": 1500})
+    wf2 = SimpleNamespace(
+        img=None,
+        cards=[],
+        drinks=[],
+        remaining=8,
+        hp=25,
+        score=1500,
+        raw={"remaining_turns": 8, "hp": 25, "score": 1500},
+    )
     wrap.prepare_frame(wf2)
     wrap.read(wf2, mem2)
     assert wrap.last_resolution.source == "vision"
     assert wrap.last_resolution.fallback_reason == "snapshot_unstable"
     assert wrap._fault_injected is False  # 不稳定快照不得消耗注入
 
-    wf3 = SimpleNamespace(img=None, cards=[], drinks=[], remaining=7, hp=25, score=1500, raw={"remaining_turns": 7, "hp": 25, "score": 1500})
+    wf3 = SimpleNamespace(
+        img=None,
+        cards=[],
+        drinks=[],
+        remaining=7,
+        hp=25,
+        score=1500,
+        raw={"remaining_turns": 7, "hp": 25, "score": 1500},
+    )
     wrap.prepare_frame(wf3)
     wrap.read(wf3, mem2)
     assert wrap.last_resolution.source == "vision"
@@ -1106,10 +1211,12 @@ def test_t6_report_summarizes_r2_direct_and_fallback_reasons() -> None:
 
     steps = [
         _step(["H.I.F R2 数值来源=direct（seq=5，turns=12、hp=35、score=0）"]),
-        _step([
-            "H.I.F R2 数值来源=vision（回退原因=missing_or_invalid_field:score，turns=12、hp=35、score=0）",
-            "H.I.F R2 数值来源=direct（seq=9，turns=12、hp=35、score=0）",
-        ]),
+        _step(
+            [
+                "H.I.F R2 数值来源=vision（回退原因=missing_or_invalid_field:score，turns=12、hp=35、score=0）",
+                "H.I.F R2 数值来源=direct（seq=9，turns=12、hp=35、score=0）",
+            ]
+        ),
         _step(["H.I.F R2 数值来源=vision（回退原因=snapshot_unstable，turns=11、hp=35、score=0）"]),
     ]
     out = summarize(steps, {})
@@ -1174,12 +1281,23 @@ def test_r2_fault_inject_once_per_run_across_retry_and_resume(monkeypatch, tmp_p
 
     notes: list[str] = []
     sess = SimpleNamespace(note=notes.append)
-    snaps = iter([
-        _snap(exam_id="r2:1", decision_point=1, snapshot_seq=1, state_seq=1, remaining_turns=12, hp=30, score=100),
-        _snap(exam_id="r2:1", decision_point=2, snapshot_seq=2, state_seq=2, remaining_turns=11, hp=28, score=200, stable=False),
-        _snap(exam_id="r2:1", decision_point=3, snapshot_seq=3, state_seq=3, remaining_turns=10, hp=28, score=300),
-        _snap(exam_id="r2:1", decision_point=4, snapshot_seq=4, state_seq=4, remaining_turns=9, hp=27, score=400),
-    ])
+    snaps = iter(
+        [
+            _snap(exam_id="r2:1", decision_point=1, snapshot_seq=1, state_seq=1, remaining_turns=12, hp=30, score=100),
+            _snap(
+                exam_id="r2:1",
+                decision_point=2,
+                snapshot_seq=2,
+                state_seq=2,
+                remaining_turns=11,
+                hp=28,
+                score=200,
+                stable=False,
+            ),
+            _snap(exam_id="r2:1", decision_point=3, snapshot_seq=3, state_seq=3, remaining_turns=10, hp=28, score=300),
+            _snap(exam_id="r2:1", decision_point=4, snapshot_seq=4, state_seq=4, remaining_turns=9, hp=27, score=400),
+        ]
+    )
 
     def _fetch(_dp):
         return next(snaps)
@@ -1187,7 +1305,9 @@ def test_r2_fault_inject_once_per_run_across_retry_and_resume(monkeypatch, tmp_p
     def _vision(frame):
         return dict(frame.raw)
 
-    obs1 = HifR2DirectObserver(session_key="pid=4242|dir=e:\\game\\gakumas", exam_id="r2:1", exam_label="r2", dual_compare=False)
+    obs1 = HifR2DirectObserver(
+        session_key="pid=4242|dir=e:\\game\\gakumas", exam_id="r2:1", exam_label="r2", dual_compare=False
+    )
     wrap1 = DmmR2ExamStateSource(_Inner(), observer=obs1, fetch_snapshot=_fetch, vision_triple_reader=_vision)
     wrap1.begin({"session": sess, "rec": None})
     mem = SimpleNamespace(last_remaining=None)
@@ -1220,8 +1340,12 @@ def test_r2_fault_inject_once_per_run_across_retry_and_resume(monkeypatch, tmp_p
     assert why4 == "dmm_r2_direct" and st4.score == 400
 
     # 3. 同局再挑战（同 session 重建来源）-> 不得重复注入
-    snaps_retry = iter([_snap(exam_id="r2:1b", decision_point=1, snapshot_seq=10, state_seq=10, remaining_turns=12, hp=30, score=500)])
-    obs_retry = HifR2DirectObserver(session_key="pid=4242|dir=e:\\game\\gakumas", exam_id="r2:1b", exam_label="r2", dual_compare=False)
+    snaps_retry = iter(
+        [_snap(exam_id="r2:1b", decision_point=1, snapshot_seq=10, state_seq=10, remaining_turns=12, hp=30, score=500)]
+    )
+    obs_retry = HifR2DirectObserver(
+        session_key="pid=4242|dir=e:\\game\\gakumas", exam_id="r2:1b", exam_label="r2", dual_compare=False
+    )
     wrap_retry = DmmR2ExamStateSource(
         _Inner(), observer=obs_retry, fetch_snapshot=lambda _dp: next(snaps_retry), vision_triple_reader=_vision
     )
@@ -1232,8 +1356,12 @@ def test_r2_fault_inject_once_per_run_across_retry_and_resume(monkeypatch, tmp_p
     assert whyr == "dmm_r2_direct" and str_.score == 500
 
     # 4. 模拟进程续跑（新 session、新来源实例、相同 run_id="run-1"）-> 不得重复注入
-    snaps_resume = iter([_snap(exam_id="r2:2", decision_point=1, snapshot_seq=20, state_seq=20, remaining_turns=8, hp=25, score=600)])
-    obs2 = HifR2DirectObserver(session_key="pid=4242|dir=e:\\game\\gakumas", exam_id="r2:2", exam_label="r2", dual_compare=False)
+    snaps_resume = iter(
+        [_snap(exam_id="r2:2", decision_point=1, snapshot_seq=20, state_seq=20, remaining_turns=8, hp=25, score=600)]
+    )
+    obs2 = HifR2DirectObserver(
+        session_key="pid=4242|dir=e:\\game\\gakumas", exam_id="r2:2", exam_label="r2", dual_compare=False
+    )
     wrap2 = DmmR2ExamStateSource(
         _Inner(), observer=obs2, fetch_snapshot=lambda _dp: next(snaps_resume), vision_triple_reader=_vision
     )
@@ -1245,11 +1373,19 @@ def test_r2_fault_inject_once_per_run_across_retry_and_resume(monkeypatch, tmp_p
 
     # 5. 独立新局（run_id="run-2"）-> 正常独立触发一次
     monkeypatch.setenv("HIRO_DMM_R2_FAULT_RUN_ID", "run-2")
-    snaps_new = iter([
-        _snap(exam_id="r2:3", decision_point=1, snapshot_seq=30, state_seq=30, remaining_turns=12, hp=30, score=700),
-        _snap(exam_id="r2:3", decision_point=2, snapshot_seq=31, state_seq=31, remaining_turns=11, hp=29, score=800),
-    ])
-    obs3 = HifR2DirectObserver(session_key="pid=4242|dir=e:\\game\\gakumas", exam_id="r2:3", exam_label="r2", dual_compare=False)
+    snaps_new = iter(
+        [
+            _snap(
+                exam_id="r2:3", decision_point=1, snapshot_seq=30, state_seq=30, remaining_turns=12, hp=30, score=700
+            ),
+            _snap(
+                exam_id="r2:3", decision_point=2, snapshot_seq=31, state_seq=31, remaining_turns=11, hp=29, score=800
+            ),
+        ]
+    )
+    obs3 = HifR2DirectObserver(
+        session_key="pid=4242|dir=e:\\game\\gakumas", exam_id="r2:3", exam_label="r2", dual_compare=False
+    )
     wrap3 = DmmR2ExamStateSource(
         _Inner(), observer=obs3, fetch_snapshot=lambda _dp: next(snaps_new), vision_triple_reader=_vision
     )
@@ -1268,6 +1404,7 @@ def test_r2_fault_inject_once_per_run_across_retry_and_resume(monkeypatch, tmp_p
 def test_run_hif_persists_and_resumes_r2_fault_run_id_without_manual_env(monkeypatch, tmp_path) -> None:
     """T4：正常 new/resume 入口持久化并续用同一局 R2 注入身份，独立进程续跑（不设 HIRO_DMM_R2_FAULT_RUN_ID）不重复注入。"""
     import json
+
     from hiro.devices.exam_direct import maybe_inject_r2_fault
     from hiro.run_hif import find_prev_run_meta, resolve_r2_fault_run_id, resume_trace_name
 
@@ -1292,7 +1429,9 @@ def test_run_hif_persists_and_resumes_r2_fault_run_id_without_manual_env(monkeyp
 
     # 模拟第一局在第 2 决策点健康帧触发 1 次注入
     monkeypatch.setenv("HIRO_DMM_R2_FAULT_RUN_ID", rid_new)
-    s_dp2, inj = maybe_inject_r2_fault(_snap(decision_point=2, snapshot_seq=101), decision_point=2, already_injected=False)
+    s_dp2, inj = maybe_inject_r2_fault(
+        _snap(decision_point=2, snapshot_seq=101), decision_point=2, already_injected=False
+    )
     assert inj is True and s_dp2 is not None and s_dp2.score is None
 
     # 3. 模拟独立进程正常 resume（清空 HIRO_DMM_R2_FAULT_RUN_ID），分别验证不带 --trace 与带 --trace <base>-r1
@@ -1309,7 +1448,9 @@ def test_run_hif_persists_and_resumes_r2_fault_run_id_without_manual_env(monkeyp
 
     # 在续跑进程第一个达到目标序号（dp=2）的健康决策点，不得重复注入
     monkeypatch.setenv("HIRO_DMM_R2_FAULT_RUN_ID", rid_resume_auto)
-    s_res, inj_res = maybe_inject_r2_fault(_snap(decision_point=2, snapshot_seq=202), decision_point=2, already_injected=False)
+    s_res, inj_res = maybe_inject_r2_fault(
+        _snap(decision_point=2, snapshot_seq=202), decision_point=2, already_injected=False
+    )
     assert inj_res is True and s_res is not None and s_res.score == 54320
 
     # 4. 验证通过 play_game.py 生成的 play-... 身份写入 run.json 后，独立 resume 也能接回
@@ -1328,7 +1469,9 @@ def test_run_hif_persists_and_resumes_r2_fault_run_id_without_manual_env(monkeyp
     rid_same = resolve_r2_fault_run_id("new", "main", "maindmm-1")
     assert rid_same is not None and rid_same.startswith("trace-maindmm-1-") and rid_same != rid_new
     monkeypatch.setenv("HIRO_DMM_R2_FAULT_RUN_ID", rid_other)
-    s_other, inj_other = maybe_inject_r2_fault(_snap(decision_point=2, snapshot_seq=301), decision_point=2, already_injected=False)
+    s_other, inj_other = maybe_inject_r2_fault(
+        _snap(decision_point=2, snapshot_seq=301), decision_point=2, already_injected=False
+    )
     assert inj_other is True and s_other is not None and s_other.score is None
 
 
@@ -1338,17 +1481,18 @@ def test_run_hif_main_same_trace_new_gets_fresh_r2_fault_run_id_and_resumes(monk
     import sys
     from types import SimpleNamespace
 
-    import numpy as np
-
     from hiro import formation_env, run_hif
     from hiro.brain import guides
     from hiro.brain.state import ExamMemory
     from hiro.contracts import trace as trace_mod
     from hiro.defaults import exam_state
     from hiro.devices.exam_direct import is_r2_fault_consumed
-    from hiro.loop import manifest as manifest_mod, pause_flag
+    from hiro.loop import manifest as manifest_mod
+    from hiro.loop import pause_flag
     from hiro.runtime import play as play_mod
     from hiro.sim.screen_source import SimScreenExamStateSource
+
+    import numpy as np
 
     traces_root = tmp_path / "traces"
     state_file = tmp_path / "r2-fault-state.json"
@@ -1356,7 +1500,7 @@ def test_run_hif_main_same_trace_new_gets_fresh_r2_fault_run_id_and_resumes(monk
     monkeypatch.setattr(trace_mod, "TRACES", traces_root)
     monkeypatch.setattr(guides, "refresh_if_stale", lambda: None)
     monkeypatch.setattr(formation_env, "apply_formation_plan", lambda _idol: None)
-    monkeypatch.setattr(manifest_mod, "collect", lambda: SimpleNamespace(problems=[], to_dict=lambda: {}))
+    monkeypatch.setattr(manifest_mod, "collect", lambda: SimpleNamespace(problems=[], to_dict=dict))
     monkeypatch.setattr(pause_flag, "wait_until_recording", lambda: None)
     monkeypatch.setattr(run_hif, "_write_report", lambda _trace, _name: None)
     monkeypatch.setenv("HIRO_DMM_R2_FAULT_STATE_FILE", str(state_file))
@@ -1550,4 +1694,3 @@ def test_run_hif_main_same_trace_new_gets_fresh_r2_fault_run_id_and_resumes(monk
     assert run_records[-1]["env_rid"] is None
     off_meta = json.loads((traces_root / "fault-off" / "run.json").read_text(encoding="utf-8"))
     assert "r2_fault_run_id" not in off_meta
-

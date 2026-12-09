@@ -154,7 +154,9 @@ def test_choose_mode_refills_ap_once(monkeypatch):
     with pytest.raises(ResumeBlocked, match="ジュエル"):
         opening.choose_mode(rt, "main")
     # 补药返回 ok=True 后仍提示 AP 不足：开局守卫安全停机，不二次喝药
-    monkeypatch.setattr("hiro.loop.ap_refill.refill", lambda *a, **k: {"ok": True, "drinks": 1, "shortfall": 5, "error": None})
+    monkeypatch.setattr(
+        "hiro.loop.ap_refill.refill", lambda *a, **k: {"ok": True, "drinks": 1, "shortfall": 5, "error": None}
+    )
     rt2, _ = rig(
         monkeypatch,
         [frame({"Produce.TextAPInsufficient": (360, 600)})],
@@ -705,7 +707,9 @@ def test_press_finals_start_refills_ap_and_resumes(monkeypatch):
 
 
 def test_press_finals_start_stops_if_still_insufficient_after_refill(monkeypatch):
-    monkeypatch.setattr("hiro.loop.ap_refill.refill", lambda *a, **k: {"ok": True, "drinks": 1, "shortfall": 15, "error": None})
+    monkeypatch.setattr(
+        "hiro.loop.ap_refill.refill", lambda *a, **k: {"ok": True, "drinks": 1, "shortfall": 15, "error": None}
+    )
     start_page = frame({opening.FINALS_START_BUTTON: (360, 1078)})
     ap_dlg = frame({"Produce.TextAPInsufficient": (360, 972)})
     rt, _ = rig(monkeypatch, [start_page], on_tap=lambda taps: [ap_dlg])

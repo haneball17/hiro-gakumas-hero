@@ -5,11 +5,7 @@ from __future__ import annotations
 import http.server
 import json
 import threading
-import time
 from typing import Any
-
-import numpy as np
-import pytest
 
 from hiro.devices.gaku_autotools import (
     CapabilityMissingError,
@@ -26,6 +22,9 @@ from hiro.devices.gaku_autotools import (
     SessionMismatchError,
     TokenRejectedError,
 )
+
+import numpy as np
+import pytest
 
 
 def _solid_bgr(w: int, h: int, color: tuple[int, int, int] = (20, 40, 80)) -> bytes:
@@ -123,7 +122,9 @@ class _FakeGakuServer:
                     self._send_json(200, {"tools": tools})
                     return
                 if self.path.startswith("/ui/snapshot"):
-                    self._send_json(200, {"activeScene": parent.active_scene, "topScreen": parent.active_scene, "nodes": []})
+                    self._send_json(
+                        200, {"activeScene": parent.active_scene, "topScreen": parent.active_scene, "nodes": []}
+                    )
                     return
                 if self.path.startswith("/frame.raw"):
                     if parent.frame_503_remaining > 0:

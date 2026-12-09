@@ -15,7 +15,7 @@ import logging
 import re
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
 from hiro.loop.errors import ResumeBlocked
@@ -266,8 +266,7 @@ def parse_snapshot(raw: dict[str, Any], *, session_key: str = "") -> UiSnapshot:
     modal_open = raw.get("modalOpen")
     if modal_open is None:
         modal_open = any(
-            any(k in n.path for k in ("Modal", "Dialog", "Popup", "SheetRoot")) and n.active
-            for n in nodes
+            any(k in n.path for k in ("Modal", "Dialog", "Popup", "SheetRoot")) and n.active for n in nodes
         )
     return UiSnapshot(
         active_scene=str(raw.get("activeScene") or ""),
@@ -652,8 +651,10 @@ def try_click_rule(
 
 def is_unity_menu_device(device: Any) -> bool:
     """判断设备是否支持 GakuAutoTools Unity UI 树菜单观测。"""
-    return device is not None and callable(getattr(device, "ui_snapshot", None)) and callable(
-        getattr(device, "client_to_logical", None)
+    return (
+        device is not None
+        and callable(getattr(device, "ui_snapshot", None))
+        and callable(getattr(device, "client_to_logical", None))
     )
 
 

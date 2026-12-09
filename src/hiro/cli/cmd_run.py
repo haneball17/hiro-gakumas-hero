@@ -960,7 +960,11 @@ def _game_screen(a: dict) -> dict:
 
     dev = open_device()
     readonly_parallel = hasattr(dev, "preview_screenshot")
-    if not readonly_parallel and (cur := client.data("status").get("current")) and cur.get("state") in (*LIVE, "stopping"):
+    if (
+        not readonly_parallel
+        and (cur := client.data("status").get("current"))
+        and cur.get("state") in (*LIVE, "stopping")
+    ):
         raise CliError("busy", "有任务在跑，画面由任务发", "看游戏运行现状页上任务的实时画面")
 
     try:

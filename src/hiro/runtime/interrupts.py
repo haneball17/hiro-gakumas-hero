@@ -402,8 +402,7 @@ def support_event_info(frame, rt) -> str | None:
         (
             t
             for t in frame.texts
-            if t.rect.center.y > min_y
-            and t.text.replace(" ", "").lstrip("×X").upper() in ("OK", "0K")
+            if t.rect.center.y > min_y and t.text.replace(" ", "").lstrip("×X").upper() in ("OK", "0K")
         ),
         None,
     )

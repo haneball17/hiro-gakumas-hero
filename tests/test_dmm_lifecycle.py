@@ -4,8 +4,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pytest
-
 from hiro.devices.dmm_lifecycle import (
     DmmLifecycleManager,
     DmmOperationLease,
@@ -15,6 +13,8 @@ from hiro.devices.dmm_lifecycle import (
     OperationLeaseBusyError,
 )
 from hiro.devices.gaku_autotools import ReadinessReport, SessionIdentity, SessionMismatchError
+
+import pytest
 
 
 def _ready_report() -> ReadinessReport:
@@ -32,13 +32,13 @@ def _ready_report() -> ReadinessReport:
 
 def test_operation_lease_mutual_exclusion_and_same_owner_reentry(tmp_path: Path) -> None:
     game_dir = r"E:\game\gakumas"
-    with DmmOperationLease(game_dir, owner_token="job-1", lock_root=tmp_path):
-        # 同一任务内部启动/收尾可重入
-        with DmmOperationLease(game_dir, owner_token="job-1", lock_root=tmp_path):
-            # 另一任务（如独立 CLI 或桌面任务争用）立即被拒
-            with pytest.raises(OperationLeaseBusyError):
-                with DmmOperationLease(game_dir, owner_token="cli-2", lock_root=tmp_path):
-                    pass
+    with (
+        DmmOperationLease(game_dir, owner_token="job-1", lock_root=tmp_path),
+        DmmOperationLease(game_dir, owner_token="job-1", lock_root=tmp_path),
+        pytest.raises(OperationLeaseBusyError),
+        DmmOperationLease(game_dir, owner_token="cli-2", lock_root=tmp_path),
+    ):
+        pass
 
     # 释放后另一任务可正常获取
     with DmmOperationLease(game_dir, owner_token="cli-2", lock_root=tmp_path):

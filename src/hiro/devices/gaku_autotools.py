@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import http.client
 import json
@@ -23,7 +24,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 from urllib.parse import urlencode
 
 import numpy as np
@@ -190,9 +191,7 @@ class SessionIdentity:
             return False
         self_dir = normalize_install_dir(self.install_dir)
         other_dir = normalize_install_dir(other.install_dir)
-        if self_dir and other_dir and self_dir != other_dir:
-            return False
-        return True
+        return not (self_dir and other_dir and self_dir != other_dir)
 
 
 @dataclass(frozen=True)
@@ -270,11 +269,7 @@ def _identity_from_status(payload: dict[str, Any], fallback_dir: str = "") -> Se
     start_time = payload.get("processStartTime") or payload.get("startTime") or payload.get("sessionStartTime")
     start_str = str(start_time) if start_time is not None and str(start_time) != "" else None
     install_dir = str(
-        payload.get("gameRoot")
-        or payload.get("installDir")
-        or payload.get("gameDir")
-        or fallback_dir
-        or ""
+        payload.get("gameRoot") or payload.get("installDir") or payload.get("gameDir") or fallback_dir or ""
     )
     return SessionIdentity(pid=pid, start_time=start_str, install_dir=normalize_install_dir(install_dir))
 
@@ -333,7 +328,9 @@ def resolve_local_port_identity(port: int) -> SessionIdentity | None:
         if handle:
             try:
                 ct, et, kt, ut = (wintypes.FILETIME(), wintypes.FILETIME(), wintypes.FILETIME(), wintypes.FILETIME())
-                if kernel32.GetProcessTimes(handle, ctypes.byref(ct), ctypes.byref(et), ctypes.byref(kt), ctypes.byref(ut)):
+                if kernel32.GetProcessTimes(
+                    handle, ctypes.byref(ct), ctypes.byref(et), ctypes.byref(kt), ctypes.byref(ut)
+                ):
                     ft = (ct.dwHighDateTime << 32) | ct.dwLowDateTime
                     if ft > 0:
                         start_str = str(ft)
@@ -392,7 +389,7 @@ class _LocalHttpTransport:
         try:
             try:
                 conn.connect()
-            except (ConnectionRefusedError, TimeoutError, socket.timeout, OSError) as exc:
+            except (ConnectionRefusedError, TimeoutError, OSError) as exc:
                 raise _PreSendTransportError(redact_token(str(exc), self.token)) from exc
             sent = True
             conn.request(method, path, body=payload, headers=headers)
@@ -402,7 +399,7 @@ class _LocalHttpTransport:
             return resp.status, resp_headers, raw
         except _PreSendTransportError:
             raise
-        except (http.client.HTTPException, TimeoutError, socket.timeout, OSError) as exc:
+        except (http.client.HTTPException, TimeoutError, OSError) as exc:
             msg = redact_token(str(exc), self.token)
             if sent:
                 raise _PostSendTransportError(msg) from exc
@@ -426,7 +423,7 @@ class GakuAutoToolsDevice:
     """
 
     # 按 session_key 持久化冻结状态，确保同一会话即使重连也受同一冻结约束
-    _SESSION_FREEZES: dict[str, FrozenAction] = {}
+    _SESSION_FREEZES: ClassVar[dict[str, FrozenAction]] = {}
 
     def __init__(
         self,
@@ -483,12 +480,16 @@ class GakuAutoToolsDevice:
             self._keep_bottom: bool | None = bool(keep_bottom)
         else:
             raw_kb = os.environ.get("HIRO_GAKU_KEEP_BOTTOM", "").strip().lower()
-            self._keep_bottom = True if raw_kb in ("1", "true", "yes") else (False if raw_kb in ("0", "false", "no") else None)
+            self._keep_bottom = (
+                True if raw_kb in ("1", "true", "yes") else (False if raw_kb in ("0", "false", "no") else None)
+            )
         if live_black_wait_s is not None:
             self._live_black_wait_s = max(0.0, float(live_black_wait_s))
         else:
             try:
-                self._live_black_wait_s = max(0.0, float(os.environ.get("HIRO_DMM_LIVE_BLACK_WAIT_S") or DEFAULT_LIVE_BLACK_WAIT_S))
+                self._live_black_wait_s = max(
+                    0.0, float(os.environ.get("HIRO_DMM_LIVE_BLACK_WAIT_S") or DEFAULT_LIVE_BLACK_WAIT_S)
+                )
             except ValueError:
                 self._live_black_wait_s = DEFAULT_LIVE_BLACK_WAIT_S
         if non_live_black_wait_s is not None:
@@ -685,10 +686,8 @@ class GakuAutoToolsDevice:
         self._connected = True
         self.probe_capabilities()
         if self._keep_bottom is not None and not self.is_input_frozen:
-            try:
+            with contextlib.suppress(GakuDeviceError):
                 self.set_keep_bottom(self._keep_bottom)
-            except GakuDeviceError:
-                pass
 
     def close(self) -> None:
         """仅释放本地连接，绝不退出游戏。冻结状态按会话保留。"""
@@ -709,7 +708,9 @@ class GakuAutoToolsDevice:
         try:
             health = self.fetch_health()
             status = self.fetch_status()
-            report.plugin_healthy = health.get("ok", True) is not False and status.get("runtimeReady", True) is not False
+            report.plugin_healthy = (
+                health.get("ok", True) is not False and status.get("runtimeReady", True) is not False
+            )
             report.window_found = status.get("windowFound", True) is not False
             report.session_bound = self._bound_identity is not None and (
                 self._bound_identity.is_bound() or not self._require_identity
@@ -758,15 +759,16 @@ class GakuAutoToolsDevice:
             return True
         cw = _parse_optional_int(status_payload.get("clientWidth"))
         ch = _parse_optional_int(status_payload.get("clientHeight"))
-        if (cw is not None and cw <= 0) or (ch is not None and ch <= 0):
-            return True
-        return False
+        return (cw is not None and cw <= 0) or (ch is not None and ch <= 0)
 
     def _is_live_transition_context(self) -> bool:
         scene = self._last_active_scene.lower()
         if "live" in scene:
             return True
-        if self._last_live_seen_at is not None and (self._clock() - self._last_live_seen_at) <= DEFAULT_LIVE_CONTEXT_TTL_S:
+        if (
+            self._last_live_seen_at is not None
+            and (self._clock() - self._last_live_seen_at) <= DEFAULT_LIVE_CONTEXT_TTL_S
+        ):
             return True
         if self._last_frame_meta is not None and self._last_frame_meta.orientation == "landscape":
             return True
@@ -835,12 +837,14 @@ class GakuAutoToolsDevice:
 
         # 校验帧响应头中的可选会话 PID（防止状态与帧跨进程错配）
         hdr_pid = _parse_optional_int(headers.get("x-game-pid") or headers.get("x-process-id"))
-        if hdr_pid is not None and self._bound_identity is not None and self._bound_identity.pid is not None:
-            if hdr_pid != self._bound_identity.pid:
-                self._invalidate_cached_frame()
-                raise SessionMismatchError(
-                    f"帧响应归属进程不匹配：绑定 PID={self._bound_identity.pid}，帧 PID={hdr_pid}"
-                )
+        if (
+            hdr_pid is not None
+            and self._bound_identity is not None
+            and self._bound_identity.pid is not None
+            and hdr_pid != self._bound_identity.pid
+        ):
+            self._invalidate_cached_frame()
+            raise SessionMismatchError(f"帧响应归属进程不匹配：绑定 PID={self._bound_identity.pid}，帧 PID={hdr_pid}")
 
         # 校验客户区尺寸与抓帧尺寸是否一致（DPI / 全屏裁切变化）
         hdr_cw = _parse_optional_int(headers.get("x-client-width"))

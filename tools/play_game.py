@@ -295,7 +295,9 @@ def _main(argv: list[str]) -> int:
     if (os.environ.get("HIRO_DMM_R2_FAULT_INJECT_DP") or "").strip() and not (
         os.environ.get("HIRO_DMM_R2_FAULT_RUN_ID") or ""
     ).strip():
-        os.environ["HIRO_DMM_R2_FAULT_RUN_ID"] = f"play-{args.tag or 'run'}-{datetime.now():%Y%m%d-%H%M%S}-{os.getpid()}"
+        os.environ["HIRO_DMM_R2_FAULT_RUN_ID"] = (
+            f"play-{args.tag or 'run'}-{datetime.now():%Y%m%d-%H%M%S}-{os.getpid()}"
+        )
 
     subprocess.call([PY, "-c", "from hiro.loop import pause_flag; pause_flag.wait_until_recording()"], cwd=ROOT,
                     env=child_env())  # fmt: skip

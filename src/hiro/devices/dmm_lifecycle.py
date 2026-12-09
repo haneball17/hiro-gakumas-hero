@@ -17,9 +17,9 @@ import logging
 import os
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 from hiro.cli.lock import FileLock
 from hiro.devices.gaku_autotools import (
@@ -125,7 +125,7 @@ def lease_lock_path(install_dir: str | Path, lock_root: Path | None = None) -> P
 class DmmOperationLease:
     """跨进程 DMM 操作权租约，支持同一任务内按 owner_token 重入。"""
 
-    _ACTIVE_IN_PROCESS: dict[str, tuple[str, int]] = {}
+    _ACTIVE_IN_PROCESS: ClassVar[dict[str, tuple[str, int]]] = {}
 
     def __init__(
         self,
@@ -325,17 +325,13 @@ class DmmLifecycleManager:
         if not bound.is_bound() or bound.pid is None:
             raise SessionMismatchError("缺少已绑定的游戏进程标识，拒绝执行退出")
         if bound.install_dir and normalize_install_dir(bound.install_dir) != self.install_dir:
-            raise SessionMismatchError(
-                f"退出目标目录不匹配：期望 {self.install_dir}，绑定 {bound.install_dir}"
-            )
+            raise SessionMismatchError(f"退出目标目录不匹配：期望 {self.install_dir}，绑定 {bound.install_dir}")
 
         with self.lease(owner_token):
             if not is_process_alive(bound.pid):
                 return BoundExitResult(exited=True, pid=bound.pid, reason="already_exited")
             if not verify_process(bound):
-                raise SessionMismatchError(
-                    f"发送退出前核验失败：PID={bound.pid} 已不再归属原绑定会话，拒绝关闭"
-                )
+                raise SessionMismatchError(f"发送退出前核验失败：PID={bound.pid} 已不再归属原绑定会话，拒绝关闭")
 
             try:
                 send_graceful_close(bound)
@@ -433,7 +429,6 @@ def send_windows_graceful_close(
                 from hiro.devices.gaku_autotools import (
                     DEFAULT_HOST,
                     DEFAULT_PORT,
-                    GakuDeviceError,
                     _LocalHttpTransport,
                 )
 

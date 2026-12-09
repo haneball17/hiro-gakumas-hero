@@ -36,7 +36,12 @@ def test_dmm_and_adb_commands():
     # 默认 gaku-autotools 走绑定实例优雅退出（不发 taskkill）；显式切回 dmm-win32 时走 taskkill
     assert cg.commands("dmm", "game", {}) == []
     assert cg.commands("dmm", "game", {"HIRO_DMM_BACKEND": "dmm-win32"}) == [["taskkill", "/f", "/im", "gakumas.exe"]]
-    assert cg.commands("dmm", "emulator", {"HIRO_DMM_BACKEND": "dmm-win32"})[-1] == ["taskkill", "/f", "/im", "DMMGamePlayer.exe"]
+    assert cg.commands("dmm", "emulator", {"HIRO_DMM_BACKEND": "dmm-win32"})[-1] == [
+        "taskkill",
+        "/f",
+        "/im",
+        "DMMGamePlayer.exe",
+    ]
     ld = cg.commands("leidian", "emulator", {"HIRO_ADB": "127.0.0.1:5557", "HIRO_LDCONSOLE": "ld.exe"})
     assert ld == [
         ["adb", "-s", "127.0.0.1:5557", "shell", "am", "force-stop", cg.PACKAGE],
@@ -53,7 +58,9 @@ def test_close_at_exit_respects_switch_and_parent():
         env={"HIRO_DEVICE": "dmm", "HIRO_CLOSE_GAME": "game", "HIRO_CLOSE_GAME_BY_PARENT": "1"}, run=run
     )
     assert ran == []  # play_game 的子进程不关
-    assert cg.close_at_exit(env={"HIRO_DEVICE": "dmm", "HIRO_DMM_BACKEND": "dmm-win32", "HIRO_CLOSE_GAME": "game"}, run=run)
+    assert cg.close_at_exit(
+        env={"HIRO_DEVICE": "dmm", "HIRO_DMM_BACKEND": "dmm-win32", "HIRO_CLOSE_GAME": "game"}, run=run
+    )
     assert ran == [["taskkill", "/f", "/im", "gakumas.exe"]]
 
 

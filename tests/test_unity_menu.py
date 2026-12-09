@@ -4,15 +4,12 @@ from __future__ import annotations
 
 from typing import Any
 
-import numpy as np
-import pytest
-
 from hiro.devices.unity_menu import (
+    MENU_MIGRATION_RULES,
     AmbiguousTargetError,
     DisabledTargetError,
     HandoffController,
     HandoffPausedError,
-    MENU_MIGRATION_RULES,
     MenuObservationError,
     MenuRule,
     MissingTargetError,
@@ -24,6 +21,9 @@ from hiro.devices.unity_menu import (
 )
 from hiro.runtime.frame import Screen
 from hiro.runtime.guard import DangerBlocked
+
+import numpy as np
+import pytest
 
 
 class _FakeMenuDevice:
@@ -43,7 +43,7 @@ class _FakeMenuDevice:
         return np.full((1280, 720, 3), 64, dtype=np.uint8)
 
     def client_to_logical(self, cx: float, cy: float) -> tuple[int, int]:
-        return int(round(cx)), int(round(cy))
+        return round(cx), round(cy)
 
     def tap(self, x: int, y: int) -> None:
         self.taps.append((x, y))
