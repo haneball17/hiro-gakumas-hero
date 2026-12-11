@@ -21,7 +21,7 @@ import os
 import socket
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from pathlib import Path
 from typing import Any, ClassVar
@@ -193,6 +193,16 @@ class SessionIdentity:
         other_dir = normalize_install_dir(other.install_dir)
         return not (self_dir and other_dir and self_dir != other_dir)
 
+    def refines(self, other: SessionIdentity) -> bool:
+        """判断当前身份是否是 other 的兼容严格补齐（保留 other 所有已有字段且至少多补齐一项）。"""
+        if self.session_key == other.session_key or not self.matches(other):
+            return False
+        if other.pid is not None and self.pid is None:
+            return False
+        if other.start_time and not self.start_time:
+            return False
+        return not (normalize_install_dir(other.install_dir) and not normalize_install_dir(self.install_dir))
+
 
 @dataclass(frozen=True)
 class FrameMeta:
@@ -272,6 +282,19 @@ def _identity_from_status(payload: dict[str, Any], fallback_dir: str = "") -> Se
         payload.get("gameRoot") or payload.get("installDir") or payload.get("gameDir") or fallback_dir or ""
     )
     return SessionIdentity(pid=pid, start_time=start_str, install_dir=normalize_install_dir(install_dir))
+
+
+def _parse_session_key_identity(key: str) -> SessionIdentity | None:
+    if not key.startswith("pid="):
+        return None
+    parts = key.split("|", 2)
+    if len(parts) != 3 or not parts[1].startswith("start=") or not parts[2].startswith("dir="):
+        return None
+    raw_pid = _parse_optional_int(parts[0][4:])
+    pid = raw_pid if raw_pid is not None and raw_pid > 0 else None
+    start_time = parts[1][6:] or None
+    install_dir = parts[2][4:]
+    return SessionIdentity(pid=pid, start_time=start_time, install_dir=install_dir)
 
 
 def resolve_local_port_identity(port: int) -> SessionIdentity | None:
@@ -530,9 +553,28 @@ class GakuAutoToolsDevice:
     def last_input_outcome(self) -> InputOutcome | None:
         return self._last_outcome
 
+    def _matching_freeze_keys(self) -> list[str]:
+        keys: list[str] = []
+        if self.session_key in self._SESSION_FREEZES:
+            keys.append(self.session_key)
+        if self._bound_identity is not None:
+            for key in self._SESSION_FREEZES:
+                if key in keys:
+                    continue
+                entry_id = _parse_session_key_identity(key)
+                if entry_id is not None and self._bound_identity.matches(entry_id):
+                    keys.append(key)
+        return keys
+
+    def _clear_matching_freezes(self) -> None:
+        for key in self._matching_freeze_keys():
+            self._SESSION_FREEZES.pop(key, None)
+        self._SESSION_FREEZES.pop(self.session_key, None)
+
     @property
     def frozen_action(self) -> FrozenAction | None:
-        return self._SESSION_FREEZES.get(self.session_key)
+        keys = self._matching_freeze_keys()
+        return self._SESSION_FREEZES[keys[0]] if keys else None
 
     @property
     def is_input_frozen(self) -> bool:
@@ -599,6 +641,25 @@ class GakuAutoToolsDevice:
             raise PluginNotReadyError(f"GakuAutoTools {path} 返回非对象 JSON")
         return data
 
+    def _migrate_session_freeze(self, old_key: str, new_identity: SessionIdentity) -> None:
+        """身份单调补齐（如补齐 pid、start_time 或 install_dir）时迁移兼容的会话冻结键。"""
+        new_key = new_identity.session_key
+        if old_key != new_key:
+            frozen = self._SESSION_FREEZES.pop(old_key, None)
+            if frozen is not None and new_key not in self._SESSION_FREEZES:
+                self._SESSION_FREEZES[new_key] = replace(frozen, session_key=new_key)
+            if self._last_frame_meta is not None and self._last_frame_meta.session_key == old_key:
+                self._last_frame_meta = replace(self._last_frame_meta, session_key=new_key)
+
+        for key in list(self._SESSION_FREEZES):
+            if key == new_key:
+                continue
+            partial = _parse_session_key_identity(key)
+            if partial is not None and new_identity.refines(partial):
+                frozen = self._SESSION_FREEZES.pop(key)
+                if new_key not in self._SESSION_FREEZES:
+                    self._SESSION_FREEZES[new_key] = replace(frozen, session_key=new_key)
+
     def _verify_and_bind_identity(self, status_payload: dict[str, Any]) -> SessionIdentity:
         observed = _identity_from_status(status_payload, fallback_dir=self.install_dir)
         if self._identity_resolver is not None and (
@@ -617,19 +678,25 @@ class GakuAutoToolsDevice:
                 "端口有响应但无法确认游戏进程归属（缺少 pid）",
                 details={"observed": observed.session_key},
             )
+        old_key = self.session_key
         if self._bound_identity is None:
             self._bound_identity = observed
+            self._migrate_session_freeze(old_key, observed)
             return observed
         if not self._bound_identity.matches(observed):
-            old_key = self._bound_identity.session_key
             self._invalidate_cached_frame()
             raise SessionMismatchError(
                 f"游戏会话已切换或归属不匹配：期望 {old_key}，实际 {observed.session_key}",
                 details={"expected": old_key, "observed": observed.session_key},
             )
-        # 若之前只绑定了部分字段（如 install_dir），补全 pid/start_time
-        if not self._bound_identity.is_bound() and observed.is_bound():
-            self._bound_identity = observed
+        # 若之前只绑定了部分字段（如 install_dir），单调补齐 pid/start_time/install_dir 并迁移冻结键
+        merged = SessionIdentity(
+            pid=self._bound_identity.pid if self._bound_identity.pid is not None else observed.pid,
+            start_time=self._bound_identity.start_time or observed.start_time,
+            install_dir=self._bound_identity.install_dir or observed.install_dir,
+        )
+        self._bound_identity = merged
+        self._migrate_session_freeze(old_key, merged)
         return self._bound_identity
 
     def fetch_health(self) -> dict[str, Any]:
@@ -1113,15 +1180,23 @@ class GakuAutoToolsDevice:
     ) -> tuple[np.ndarray, FrameMeta]:
         """限时只读核验被冻结会话的预期变化。
 
-        - 重复旧帧（相同 unity_frame 或相同像素哈希）、仅本地时间推进或等待超时均不足以证明输入未生效；
-        - 仅当读到非重复新帧且 check_changed 返回 True 时解冻会话并返回最新画面；
-        - 核验超时则保持冻结状态并抛 InputFrozenError 停机交由玩家确认。
+        - 重复旧帧（相同 unity_frame 或相同像素哈希）、冻结前缺少基线帧、仅本地时间推进或等待超时均不足以证明画面已更新；
+        - 仅当读到可证实晚于冻结前基线的新帧且 check_changed 返回 True 时解冻会话并返回最新画面；
+        - 无法证实画面更新或核验超时则保持冻结状态并抛 InputFrozenError 停机交由玩家确认。
         """
         frozen = self.frozen_action
         if frozen is None:
             img = self.screenshot()
             assert self._last_frame_meta is not None
             return img, self._last_frame_meta
+
+        has_baseline = frozen.pre_unity_frame is not None or bool(frozen.pre_frame_hash)
+        if not has_baseline:
+            raise InputFrozenError(
+                "冻结前缺少有效基线帧，无法证实画面更新，保持冻结状态并停机，请玩家确认当前画面后恢复",
+                outcome=InputOutcome.OUTCOME_UNKNOWN,
+                frozen_action=frozen,
+            )
 
         deadline = self._clock() + max(0.0, float(timeout_s))
         saw_fresh_frame = False
@@ -1130,17 +1205,17 @@ class GakuAutoToolsDevice:
             logical = self._screen.frame(raw_img)
             self._last_frame_img = logical
 
-            # 判断是否为区别于冻结前的新鲜帧
-            is_stale = False
+            # 闭失效：仅当能明确证实新帧晚于/不同于冻结前基线时才视为新鲜帧
+            is_fresh = False
             if frozen.pre_unity_frame is not None and meta.unity_frame is not None:
-                is_stale = meta.unity_frame <= frozen.pre_unity_frame
-            elif frozen.pre_frame_hash is not None:
-                is_stale = meta.frame_hash == frozen.pre_frame_hash
+                is_fresh = meta.unity_frame > frozen.pre_unity_frame
+            elif frozen.pre_frame_hash:
+                is_fresh = meta.frame_hash != frozen.pre_frame_hash
 
-            if not is_stale:
+            if is_fresh:
                 saw_fresh_frame = True
                 if check_changed(logical, meta):
-                    self._SESSION_FREEZES.pop(self.session_key, None)
+                    self._clear_matching_freezes()
                     logger.info("会话 %s 核验到预期变化（%s），解除输入冻结并继续", self.session_key, frozen.kind)
                     return logical, meta
 
@@ -1149,13 +1224,13 @@ class GakuAutoToolsDevice:
                 raise InputFrozenError(
                     f"会话输入核验超时（{detail}），保持冻结状态并停机，请玩家确认当前画面后恢复",
                     outcome=InputOutcome.OUTCOME_UNKNOWN,
-                    frozen_action=frozen,
+                    frozen_action=self.frozen_action or frozen,
                 )
             self._sleep(poll_s)
 
     def confirm_manual_recovery(self) -> None:
         """玩家确认恢复后解除冻结，并作废旧截图与坐标，要求重新读取当前状态。"""
-        self._SESSION_FREEZES.pop(self.session_key, None)
+        self._clear_matching_freezes()
         self._invalidate_cached_frame()
 
     @classmethod

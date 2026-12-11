@@ -799,3 +799,248 @@ def test_non_live_transient_black_frame_recovers_and_persistent_fails(server: _F
         dev.screenshot()
     assert exc.value.details.get("kind") == "black_frame_outside_live"
     server.frame_bytes = orig_frame
+
+
+def test_freeze_survives_pid_upgrade_and_reconnect_when_status_initially_omits_pid(
+    server: _FakeGakuServer,
+) -> None:
+    # 场景 A：初始 /status 缺 pid -> 冻结 -> fetch_status 补齐 pid -> 同实例/新实例重连仍保留冻结
+    server.pid = 0
+    server.start_time = ""
+
+    dev = GakuAutoToolsDevice(host="127.0.0.1", port=server.port, token=server.token, require_identity=False)
+    dev.connect()
+    dev.screenshot()
+    assert dev.session_identity is not None
+    assert dev.session_identity.pid is None
+
+    server.drop_next_input_response = True
+    with pytest.raises(InputFrozenError) as exc_info:
+        dev.tap(360, 640)
+    assert exc_info.value.outcome is InputOutcome.OUTCOME_UNKNOWN
+    assert dev.is_input_frozen is True
+    assert len(server.received_inputs) == 1
+
+    server.pid = 4242
+    server.start_time = "2026-12-01T10:00:00Z"
+    dev.fetch_status()
+    assert dev.session_identity is not None
+    assert dev.session_identity.pid == 4242
+    assert dev.is_input_frozen is True
+
+    with pytest.raises(InputFrozenError) as blocked:
+        dev.tap(360, 640)
+    assert blocked.value.outcome is InputOutcome.PRE_SEND_REJECTED
+    assert len(server.received_inputs) == 1
+
+    dev.close()
+    dev.connect()
+    assert dev.is_input_frozen is True
+
+    reconnected = GakuAutoToolsDevice(host="127.0.0.1", port=server.port, token=server.token)
+    reconnected.connect()
+    assert reconnected.is_input_frozen is True
+    with pytest.raises(InputFrozenError) as re_blocked:
+        reconnected.tap(360, 640)
+    assert re_blocked.value.outcome is InputOutcome.PRE_SEND_REJECTED
+    assert len(server.received_inputs) == 1
+
+    # 场景 B：旧实例未刷新 PID 直接断开，新实例带 PID 重连仍保留有效冻结
+    GakuAutoToolsDevice.clear_all_freezes()
+    server.pid = 0
+    server.start_time = ""
+
+    dev_partial = GakuAutoToolsDevice(host="127.0.0.1", port=server.port, token=server.token, require_identity=False)
+    dev_partial.connect()
+    dev_partial.screenshot()
+
+    server.drop_next_input_response = True
+    with pytest.raises(InputFrozenError) as partial_exc:
+        dev_partial.tap(360, 640)
+    assert partial_exc.value.outcome is InputOutcome.OUTCOME_UNKNOWN
+    dev_partial.close()
+
+    server.pid = 5150
+    server.start_time = "2026-12-01T11:00:00Z"
+    dev_rebound = GakuAutoToolsDevice(host="127.0.0.1", port=server.port, token=server.token)
+    dev_rebound.connect()
+    assert dev_rebound.is_input_frozen is True
+    with pytest.raises(InputFrozenError) as rebound_blocked:
+        dev_rebound.tap(360, 640)
+    assert rebound_blocked.value.outcome is InputOutcome.PRE_SEND_REJECTED
+    assert len(server.received_inputs) == 2
+
+
+def test_verify_frozen_outcome_stays_frozen_when_frame_update_unprovable(server: _FakeGakuServer) -> None:
+    fake_now = [0.0]
+
+    def clock() -> float:
+        return fake_now[0]
+
+    def sleep(dt: float) -> None:
+        fake_now[0] += dt
+
+    server.support_text_input = True
+    dev = GakuAutoToolsDevice(host="127.0.0.1", port=server.port, token=server.token, clock=clock, sleep=sleep)
+    dev.connect()
+    assert dev.last_frame_meta is None
+
+    server.drop_next_input_response = True
+    with pytest.raises(InputFrozenError) as exc_info:
+        dev.type_text("Hiro")
+    assert exc_info.value.outcome is InputOutcome.OUTCOME_UNKNOWN
+    assert dev.is_input_frozen is True
+    assert len(server.received_inputs) == 1
+
+    # 画面未变时无法证实更新，保持冻结
+    with pytest.raises(InputFrozenError) as verify_same:
+        dev.verify_frozen_outcome(lambda _img, _m: True, timeout_s=0.3, poll_s=0.05)
+    assert verify_same.value.outcome is InputOutcome.OUTCOME_UNKNOWN
+    assert dev.is_input_frozen is True
+
+    # 即使后续帧号与像素变化，因冻结前无基线帧，仍无法证实相对发送前的更新
+    server.unity_frame = 101
+    server.frame_bytes = _solid_bgr(540, 960, (120, 180, 220))
+    with pytest.raises(InputFrozenError) as verify_later:
+        dev.verify_frozen_outcome(lambda _img, _m: True, timeout_s=0.3, poll_s=0.05)
+    assert verify_later.value.outcome is InputOutcome.OUTCOME_UNKNOWN
+    assert dev.is_input_frozen is True
+
+    # 冻结期间后续自动输入全部被拦截
+    with pytest.raises(InputFrozenError) as blocked_text:
+        dev.type_text("Again")
+    assert blocked_text.value.outcome is InputOutcome.PRE_SEND_REJECTED
+    with pytest.raises(InputFrozenError) as blocked_bs:
+        dev.backspace(1)
+    assert blocked_bs.value.outcome is InputOutcome.PRE_SEND_REJECTED
+    assert len(server.received_inputs) == 1
+
+    # 人工确认恢复后可正常继续输入
+    dev.confirm_manual_recovery()
+    assert dev.is_input_frozen is False
+    dev.type_text("AfterRecovery")
+    assert len(server.received_inputs) == 2
+
+
+def test_freeze_survives_pid_bound_reconnect_when_start_time_and_dir_appear(
+    server: _FakeGakuServer,
+) -> None:
+    server.pid = 4242
+    server.start_time = ""
+    server.install_dir = ""
+
+    dev1 = GakuAutoToolsDevice(
+        host="127.0.0.1",
+        port=server.port,
+        token=server.token,
+        identity_resolver=lambda _p: None,
+    )
+    dev1.connect()
+    dev1.screenshot()
+
+    server.drop_next_input_response = True
+    with pytest.raises(InputFrozenError) as exc_info:
+        dev1.tap(360, 640)
+    assert exc_info.value.outcome is InputOutcome.OUTCOME_UNKNOWN
+    assert dev1.is_input_frozen is True
+    assert len(server.received_inputs) == 1
+    dev1.close()
+
+    server.start_time = "2026-12-01T10:00:00Z"
+    server.install_dir = "C:/Games/Gakumas"
+    dev2 = GakuAutoToolsDevice(host="127.0.0.1", port=server.port, token=server.token)
+    dev2.connect()
+    dev2.screenshot()
+    assert dev2.is_input_frozen is True
+    with pytest.raises(InputFrozenError) as blocked:
+        dev2.tap(360, 640)
+    assert blocked.value.outcome is InputOutcome.PRE_SEND_REJECTED
+    assert len(server.received_inputs) == 1
+
+
+def test_freeze_survives_partial_reconnect_when_install_dir_appears_without_pid(
+    server: _FakeGakuServer,
+) -> None:
+    server.pid = 0
+    server.start_time = ""
+    server.install_dir = ""
+
+    dev1 = GakuAutoToolsDevice(host="127.0.0.1", port=server.port, token=server.token, require_identity=False)
+    dev1.connect()
+    dev1.screenshot()
+
+    server.drop_next_input_response = True
+    with pytest.raises(InputFrozenError) as exc_info:
+        dev1.tap(360, 640)
+    assert exc_info.value.outcome is InputOutcome.OUTCOME_UNKNOWN
+    assert dev1.is_input_frozen is True
+    assert len(server.received_inputs) == 1
+    dev1.close()
+
+    server.install_dir = "D:\\Games\\gakumas"
+    dev2 = GakuAutoToolsDevice(host="127.0.0.1", port=server.port, token=server.token, require_identity=False)
+    dev2.connect()
+    dev2.screenshot()
+    assert dev2.is_input_frozen is True
+    with pytest.raises(InputFrozenError) as blocked:
+        dev2.tap(360, 640)
+    assert blocked.value.outcome is InputOutcome.PRE_SEND_REJECTED
+    assert len(server.received_inputs) == 1
+
+
+def test_existing_partial_instance_stays_frozen_after_bound_instance_migrates_freeze(
+    server: _FakeGakuServer,
+) -> None:
+    fake_now = [0.0]
+
+    def clock() -> float:
+        return fake_now[0]
+
+    def sleep(dt: float) -> None:
+        fake_now[0] += dt
+
+    server.pid = 0
+    server.start_time = ""
+    server.support_text_input = True
+
+    dev1 = GakuAutoToolsDevice(
+        host="127.0.0.1",
+        port=server.port,
+        token=server.token,
+        require_identity=False,
+        clock=clock,
+        sleep=sleep,
+    )
+    dev1.connect()
+    dev1.screenshot()
+
+    server.drop_next_input_response = True
+    with pytest.raises(InputFrozenError) as exc_info:
+        dev1.tap(360, 640)
+    assert exc_info.value.outcome is InputOutcome.OUTCOME_UNKNOWN
+    assert len(server.received_inputs) == 1
+
+    server.pid = 4242
+    server.start_time = "2026-12-01T10:00:00Z"
+    dev2 = GakuAutoToolsDevice(host="127.0.0.1", port=server.port, token=server.token)
+    dev2.connect()
+    assert dev2.is_input_frozen is True
+    assert dev1.is_input_frozen is True
+
+    with pytest.raises(InputFrozenError) as blocked_text:
+        dev1.type_text("Bypassed")
+    assert blocked_text.value.outcome is InputOutcome.PRE_SEND_REJECTED
+    with pytest.raises(InputFrozenError) as blocked_bs:
+        dev1.backspace(1)
+    assert blocked_bs.value.outcome is InputOutcome.PRE_SEND_REJECTED
+    assert len(server.received_inputs) == 1
+
+    with pytest.raises(InputFrozenError) as verify_same:
+        dev1.verify_frozen_outcome(lambda _img, _m: False, timeout_s=0.1, poll_s=0.02)
+    assert verify_same.value.outcome is InputOutcome.OUTCOME_UNKNOWN
+    assert dev1.is_input_frozen is True
+    assert dev2.is_input_frozen is True
+
+    dev1.confirm_manual_recovery()
+    assert dev1.is_input_frozen is False
+    assert dev2.is_input_frozen is False
