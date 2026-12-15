@@ -1,0 +1,460 @@
+[meta]
+schema_version = 1
+adr = "ADR-0003"
+local_dmm_modules = [
+    "src/hiro/devices/gaku_autotools.py",
+    "src/hiro/devices/dmm_lifecycle.py",
+    "src/hiro/devices/dmm_components.py",
+    "src/hiro/devices/exam_direct.py",
+    "src/hiro/devices/unity_menu.py",
+]
+
+# --- 5 local DMM modules ---
+
+[[coupling]]
+id = "local_mod_gaku_autotools"
+area = "local_module"
+language = "python"
+host_file = "src/hiro/devices/gaku_autotools.py"
+host_symbols = ["GakuAutoToolsDevice", "SessionIdentity", "InputOutcome", "InputFrozenError", "resolve_local_port_identity"]
+local_imports = []
+reason = "Local GakuAutoTools HTTP client, session binding, input freeze, and frame validation."
+expected_call_order = "Open via devices/__init__.py:open_device; bind pid/processStartTime before any input."
+tests = ["tests/test_gaku_autotools_device.py", "tests/test_dmm_boundary_acceptance.py", "tests/test_adr0003_m0_compat.py"]
+removal_condition = "M2 splits protocol client into hiro_local.gaku_client and freeze state into hiro_local_core."
+migration_phase = "M2"
+
+[[coupling]]
+id = "local_mod_dmm_lifecycle"
+area = "local_module"
+language = "python"
+host_file = "src/hiro/devices/dmm_lifecycle.py"
+host_symbols = ["DmmOperationLease", "DmmLifecycleManager", "prepare_gaku_task_device", "send_windows_graceful_close"]
+local_imports = ["hiro.devices.gaku_autotools", "hiro.devices.dmm_components"]
+reason = "Local DMM operation lease, official launcher flow, and bound graceful exit."
+expected_call_order = "Acquire DmmOperationLease -> assert_dmm_tasks_allowed -> prepare_gaku_task_device -> graceful exit."
+tests = ["tests/test_dmm_lifecycle.py", "tests/test_dmm_boundary_acceptance.py", "tests/test_adr0003_m0_compat.py"]
+removal_condition = "M2/M3 extracts lease and binding state machines into hiro_local_core."
+migration_phase = "M2"
+
+[[coupling]]
+id = "local_mod_dmm_components"
+area = "local_module"
+language = "python"
+host_file = "src/hiro/devices/dmm_components.py"
+host_symbols = ["DmmComponentManager", "assert_dmm_tasks_allowed", "discover_dmm_game_dir", "main"]
+local_imports = ["hiro.devices.gaku_autotools", "hiro.devices.dmm_lifecycle"]
+reason = "Local DMM component install, pending_verify gate, ledger persistence, and rollback."
+expected_call_order = "Check assert_dmm_tasks_allowed before tasks; acquire lease before install/verify/rollback."
+tests = ["tests/test_dmm_components.py", "tests/test_adr0003_m0_compat.py"]
+removal_condition = "M3 aligns ledger schema with desktop and extracts transaction state machine to hiro_local_core."
+migration_phase = "M3"
+
+[[coupling]]
+id = "local_mod_exam_direct"
+area = "local_module"
+language = "python"
+host_file = "src/hiro/devices/exam_direct.py"
+host_symbols = ["HifR2DirectObserver", "DmmR2ExamStateSource", "DirectExamSnapshot", "extract_r2_snapshot_from_ui"]
+local_imports = []
+reason = "Local H.I.F R2 atomic direct-read verification, vision fallback, and recovery."
+expected_call_order = "Select one complete R2 source per decision point before exam memory/sim consume."
+tests = ["tests/test_dmm_r2_direct.py", "tests/test_dmm_boundary_acceptance.py", "tests/test_adr0003_m0_compat.py"]
+removal_condition = "M1 extracts pure R2 validation/selection into hiro_local_core."
+migration_phase = "M1"
+
+[[coupling]]
+id = "local_mod_unity_menu"
+area = "local_module"
+language = "python"
+host_file = "src/hiro/devices/unity_menu.py"
+host_symbols = ["HandoffController", "MENU_MIGRATION_RULES", "try_click_rule", "navigator_for_runtime"]
+local_imports = ["hiro.devices"]
+reason = "Local Unity UI tree menu rules and GakuAutoTools handoff controller."
+expected_call_order = "Attempt Unity UI selector when is_unity_menu_device; fall back to vision OCR/template."
+tests = ["tests/test_dmm_boundary_acceptance.py"]
+removal_condition = "M2 moves menu bridge behind hiro_local.bridge."
+migration_phase = "M2"
+
+# --- 19 Python host coupling points ---
+
+[[coupling]]
+id = "host_devices_init"
+area = "device_factory"
+language = "python"
+host_file = "src/hiro/devices/__init__.py"
+host_symbols = ["dmm_backend_name", "is_gaku_autotools_device", "open_device"]
+local_imports = ["hiro.devices.gaku_autotools"]
+reason = "DMM factory entry defaults to GakuAutoToolsDevice and exposes identity probe."
+expected_call_order = "open_device -> GakuAutoToolsDevice when HIRO_DEVICE=dmm."
+tests = ["tests/test_gaku_autotools_device.py", "tests/test_adr0003_m0_compat.py"]
+removal_condition = "Keep minimal factory hook in M2 behind hiro_local.bridge."
+migration_phase = "M2"
+
+[[coupling]]
+id = "host_devices_active"
+area = "device_factory"
+language = "python"
+host_file = "src/hiro/devices/active.py"
+host_symbols = ["active", "current"]
+local_imports = []
+reason = "Exposes active raw device for exam_state and sim screen_source."
+expected_call_order = "Runtime registers active device; exam_state queries active.current()."
+tests = ["tests/test_dmm_r2_direct.py"]
+removal_condition = "M1/M2 passes explicit binding context through bridge instead of global active lookup."
+migration_phase = "M1"
+
+[[coupling]]
+id = "host_defaults_exam_state"
+area = "r2_exam_direct"
+language = "python"
+host_file = "src/hiro/defaults/exam_state.py"
+host_symbols = ["ScreenExamStateSource", "ScreenExamStateSource.prepare_frame", "ScreenExamStateSource._fetch_r2_snapshot"]
+local_imports = ["hiro.devices.gaku_autotools", "hiro.devices.exam_direct"]
+reason = "Integrates R2 direct snapshot selection and atomic vision fallback into default exam state source."
+expected_call_order = "prepare_frame -> _resolve_r2_provider -> single-source R2 selection -> read."
+tests = ["tests/test_dmm_r2_direct.py", "tests/test_adr0003_m0_compat.py"]
+removal_condition = "M1 isolates R2 pure selection and bridges prepare_frame/read."
+migration_phase = "M1"
+
+[[coupling]]
+id = "host_defaults_exam_bridge"
+area = "r2_exam_direct"
+language = "python"
+host_file = "src/hiro/defaults/exam_bridge.py"
+host_symbols = ["ObservationExamStateSource", "ObservationExamStateSource.prepare_frame", "ObservationExamStateSource.last_r2_resolution"]
+local_imports = []
+reason = "Forwards prepare_frame and R2 resolution diagnostics across plugin wrapper."
+expected_call_order = "exec/exam calls prepare_frame before progress/read."
+tests = ["tests/test_dmm_r2_direct.py"]
+removal_condition = "Keep or replace with upstream-equivalent frame hook once M1 validates."
+migration_phase = "M1"
+
+[[coupling]]
+id = "host_exec_exam"
+area = "r2_exam_direct"
+language = "python"
+host_file = "src/hiro/exec/exam.py"
+host_symbols = ["Frame"]
+local_imports = ["hiro.devices.exam_direct"]
+reason = "Wraps exam state source with DmmR2ExamStateSource for H.I.F R2 and invokes prepare_frame."
+expected_call_order = "prepare_frame(frame) -> usable/read -> executed()."
+tests = ["tests/test_dmm_r2_direct.py", "tests/test_adr0003_m0_compat.py"]
+removal_condition = "M1 verifies exact Session.observe + exec/exam.py call ordering."
+migration_phase = "M1"
+
+[[coupling]]
+id = "host_sim_screen_source"
+area = "r2_exam_direct"
+language = "python"
+host_file = "src/hiro/sim/screen_source.py"
+host_symbols = ["SimScreenExamStateSource", "SimScreenExamStateSource.begin", "SimScreenExamStateSource.end"]
+local_imports = []
+reason = "SimScreenExamStateSource wraps ScreenExamStateSource so sim previews consume same R2 choice."
+expected_call_order = "begin -> prepare_frame -> read -> executed -> end."
+tests = ["tests/test_dmm_r2_direct.py", "tests/test_adr0003_m0_compat.py"]
+removal_condition = "M1 ensures simulator never re-reads independently."
+migration_phase = "M1"
+
+[[coupling]]
+id = "host_run_hif"
+area = "r2_exam_direct"
+language = "python"
+host_file = "src/hiro/run_hif.py"
+host_symbols = ["resolve_r2_fault_run_id", "main"]
+local_imports = ["hiro.devices.exam_direct"]
+reason = "Persists and restores r2_fault_run_id across retry/resume."
+expected_call_order = "Resolve fault run id before starting/resuming HIF loop."
+tests = ["tests/test_dmm_r2_direct.py"]
+removal_condition = "M1/M2 keeps fault injection scoped to test/diagnostic bridge."
+migration_phase = "M1"
+
+[[coupling]]
+id = "host_runtime_play"
+area = "lifecycle_admission"
+language = "python"
+host_file = "src/hiro/runtime/play.py"
+host_symbols = ["advance"]
+local_imports = ["hiro.devices.dmm_components", "hiro.devices.dmm_lifecycle"]
+reason = "DMM component admission gate and GakuAutoTools device preparation at play entry."
+expected_call_order = "assert_dmm_tasks_allowed -> prepare_gaku_task_device -> runtime loop."
+tests = ["tests/test_dmm_components.py", "tests/test_dmm_lifecycle.py"]
+removal_condition = "M2/M3 unifies lease acquisition at shared task entry."
+migration_phase = "M2"
+
+[[coupling]]
+id = "host_runtime_hajime"
+area = "lifecycle_admission"
+language = "python"
+host_file = "src/hiro/runtime/hajime.py"
+host_symbols = ["new_produce"]
+local_imports = ["hiro.devices.dmm_components", "hiro.devices.dmm_lifecycle"]
+reason = "DMM component admission gate and GakuAutoTools device preparation at hajime entry."
+expected_call_order = "assert_dmm_tasks_allowed -> prepare_gaku_task_device."
+tests = ["tests/test_dmm_components.py"]
+removal_condition = "M2/M3 unifies lease acquisition at shared task entry."
+migration_phase = "M2"
+
+[[coupling]]
+id = "host_runtime_nia_sample"
+area = "lifecycle_admission"
+language = "python"
+host_file = "src/hiro/runtime/nia_sample.py"
+host_symbols = ["new_produce"]
+local_imports = ["hiro.devices.dmm_components", "hiro.devices.dmm_lifecycle"]
+reason = "DMM component admission gate and GakuAutoTools device preparation at nia_sample entry."
+expected_call_order = "assert_dmm_tasks_allowed -> prepare_gaku_task_device."
+tests = ["tests/test_dmm_components.py"]
+removal_condition = "M2/M3 unifies lease acquisition at shared task entry."
+migration_phase = "M2"
+
+[[coupling]]
+id = "host_runtime_close_game"
+area = "lifecycle_exit"
+language = "python"
+host_file = "src/hiro/runtime/close_game.py"
+host_symbols = ["_use_gaku_graceful_exit", "_run"]
+local_imports = ["hiro.devices.dmm_lifecycle", "hiro.devices.gaku_autotools"]
+reason = "Uses bound graceful exit and forbids taskkill under GakuAutoTools."
+expected_call_order = "DmmLifecycleManager.graceful_exit_bound_instance -> never taskkill."
+tests = ["tests/test_dmm_lifecycle.py", "tests/test_dmm_boundary_acceptance.py", "tests/test_adr0003_m0_compat.py"]
+removal_condition = "M2 keeps single bound-instance exit entry."
+migration_phase = "M2"
+
+[[coupling]]
+id = "host_runtime_loop"
+area = "runtime_handoff"
+language = "python"
+host_file = "src/hiro/runtime/loop.py"
+host_symbols = ["_is_recoverable_geometry_change", "_Flow"]
+local_imports = ["hiro.devices.gaku_autotools", "hiro.devices.unity_menu"]
+reason = "Handles transient GeometryChangedError and attaches HandoffController."
+expected_call_order = "Attach HandoffController for GakuAutoToolsDevice; catch recoverable GeometryChangedError."
+tests = ["tests/test_gaku_autotools_device.py", "tests/test_dmm_boundary_acceptance.py"]
+removal_condition = "M2 delegates handoff and geometry recovery policy to bridge."
+migration_phase = "M2"
+
+[[coupling]]
+id = "host_runtime_opening"
+area = "unity_menu"
+language = "python"
+host_file = "src/hiro/runtime/opening.py"
+host_symbols = ["enter_produce"]
+local_imports = ["hiro.devices.unity_menu"]
+reason = "Uses Unity UI menu click rules when opening produce on GakuAutoTools."
+expected_call_order = "try_click_rule before vision template fallback; never click start on other-device discard."
+tests = ["tests/test_pstack_guards.py", "tests/test_adr0003_m0_compat.py"]
+removal_condition = "M2 routes menu navigation through bridge/menu.py."
+migration_phase = "M2"
+
+[[coupling]]
+id = "host_runtime_finish"
+area = "unity_menu"
+language = "python"
+host_file = "src/hiro/runtime/finish.py"
+host_symbols = ["leave_title", "finish_produce_end"]
+local_imports = ["hiro.devices.gaku_autotools", "hiro.devices.unity_menu"]
+reason = "Handles CapabilityMissingError and Unity menu rules on produce finish."
+expected_call_order = "Try Unity menu rule -> fall back to vision on MissingTargetError/CapabilityMissingError."
+tests = ["tests/test_dmm_boundary_acceptance.py"]
+removal_condition = "M2 routes finish menu actions through bridge."
+migration_phase = "M2"
+
+[[coupling]]
+id = "host_produce_formation_menu"
+area = "unity_menu"
+language = "python"
+host_file = "src/hiro/produce/formation_menu.py"
+host_symbols = ["read_mode", "_set_number"]
+local_imports = ["hiro.devices.gaku_autotools", "hiro.devices.unity_menu"]
+reason = "Propagates InputFrozenError and uses MENU_MIGRATION_RULES for formation renaming."
+expected_call_order = "Never swallow InputFrozenError; map formation menu rules."
+tests = ["tests/test_dmm_boundary_acceptance.py"]
+removal_condition = "M2 moves menu mapping to bridge/menu.py."
+migration_phase = "M2"
+
+[[coupling]]
+id = "host_daily_contest"
+area = "unity_menu"
+language = "python"
+host_file = "src/hiro/daily/contest.py"
+host_symbols = ["goto_contest"]
+local_imports = ["hiro.devices.unity_menu"]
+reason = "Uses Unity UI menu navigation for daily contest."
+expected_call_order = "try_click_rule -> fallback to vision navigation."
+tests = ["tests/test_dmm_boundary_acceptance.py"]
+removal_condition = "M2 moves menu mapping to bridge/menu.py."
+migration_phase = "M2"
+
+[[coupling]]
+id = "host_cli_cmd_doctor"
+area = "cli_components"
+language = "python"
+host_file = "src/hiro/cli/cmd_doctor.py"
+host_symbols = ["_read_dmm_ledger_summary"]
+local_imports = ["hiro.devices.dmm_components"]
+reason = "Reports DMM component ledger status in doctor output."
+expected_call_order = "Read-only inspection of dmm_components ledger."
+tests = ["tests/test_doctor_dmm.py"]
+removal_condition = "M3 reads versioned component status from core."
+migration_phase = "M3"
+
+[[coupling]]
+id = "host_cli_cmd_run"
+area = "cli_components"
+language = "python"
+host_file = "src/hiro/cli/cmd_run.py"
+host_symbols = ["_precheck"]
+local_imports = ["hiro.devices.dmm_components"]
+reason = "Blocks run command when DMM components are in pending_verify or blocked state."
+expected_call_order = "assert_dmm_tasks_allowed before launching task."
+tests = ["tests/test_dmm_components.py"]
+removal_condition = "M3 enforces admission at unified task entry."
+migration_phase = "M3"
+
+[[coupling]]
+id = "host_cli_service"
+area = "cli_components"
+language = "python"
+host_file = "src/hiro/cli/service.py"
+host_symbols = ["Manager"]
+local_imports = ["hiro.devices.dmm_components"]
+reason = "Blocks background job service startup when DMM components disallow tasks."
+expected_call_order = "assert_dmm_tasks_allowed before starting job."
+tests = ["tests/test_dmm_components.py"]
+removal_condition = "M3 enforces admission at unified task entry."
+migration_phase = "M3"
+
+# --- 6 upstream-sensitive safety/observation boundaries ---
+
+[[coupling]]
+id = "policy_loop_comm_error"
+area = "safety_policy"
+language = "python"
+host_file = "src/hiro/loop/comm_error.py"
+host_symbols = ["comm_error", "handle", "CommErrorToTitle"]
+local_imports = []
+reason = "Must never tap 「タイトルへ」 on comm_error dialogs (protects against upstream #573 session_expired auto-click)."
+expected_call_order = "comm_error -> retry/close/unknown; 0 clicks on タイトルへ."
+tests = ["tests/test_comm_error.py", "tests/test_pstack_guards.py", "tests/test_adr0003_m0_compat.py"]
+removal_condition = "Permanent local redline policy; upstream sync must verify 0 clicks."
+migration_phase = "M2"
+
+[[coupling]]
+id = "policy_runtime_guard"
+area = "safety_policy"
+language = "python"
+host_file = "src/hiro/runtime/guard.py"
+host_symbols = ["DangerBlocked", "check_tap", "GuardedDevice"]
+local_imports = []
+reason = "Blocks jewel, purchase, retire, discard, and other-device confirm taps."
+expected_call_order = "GuardedDevice.tap checks current frame semantics before forwarding to device."
+tests = ["tests/test_pstack_guards.py", "tests/test_dmm_boundary_acceptance.py", "tests/test_adr0003_m0_compat.py"]
+removal_condition = "M2 integrates semantic intent check with core permit issuance."
+migration_phase = "M2"
+
+[[coupling]]
+id = "obs_loop_reduce"
+area = "observation_boundary"
+language = "python"
+host_file = "src/hiro/loop/reduce.py"
+host_symbols = ["reduce", "_observe_turn"]
+local_imports = []
+reason = "Pure state reducer; upstream #633/#635 changed remaining-turns hold and plugin unread counting."
+expected_call_order = "Screen observation updates page; plugin supplements fields without incrementing unread_remaining."
+tests = ["tests/test_reduce.py", "tests/test_adr0003_m0_compat.py"]
+removal_condition = "M1 verifies sample-id deduplication before reducer."
+migration_phase = "M1"
+
+[[coupling]]
+id = "obs_brain_state"
+area = "observation_boundary"
+language = "python"
+host_file = "src/hiro/brain/state.py"
+host_symbols = ["ExamMemory", "ExamMemory.to_dict"]
+local_imports = []
+reason = "ExamMemory tracks last/pending remaining turns; upstream #633/#635 added pending_remaining=0 persistence."
+expected_call_order = "ExamMemory.observe_turn / to_dict preserves pending_remaining=0."
+tests = ["tests/test_adr0003_m0_compat.py"]
+removal_condition = "M1 enforces sample-id deduplication ahead of plausible_remaining."
+migration_phase = "M1"
+
+[[coupling]]
+id = "obs_loop_session"
+area = "observation_boundary"
+language = "python"
+host_file = "src/hiro/loop/session.py"
+host_symbols = ["Session", "Session.observe"]
+local_imports = []
+reason = "Session.observe runs screen observation then plugin sources; M1 must bind R2 selection before first reduce."
+expected_call_order = "shoot -> classify -> extract -> plugin_sources -> reduce."
+tests = ["tests/test_pstack_state_loop_behavior.py"]
+removal_condition = "M1 checks exact hook point for single-source R2 selection."
+migration_phase = "M1"
+
+[[coupling]]
+id = "obs_loop_sources"
+area = "observation_boundary"
+language = "python"
+host_file = "src/hiro/loop/sources.py"
+host_symbols = ["read_sources"]
+local_imports = []
+reason = "Per-field source priority merge; can mix vision HP with plugin turns/score unless R2 is atomic."
+expected_call_order = "Merge registered ObservationSource fields after screen extraction."
+tests = ["tests/test_dmm_r2_direct.py", "tests/test_adr0003_m0_compat.py"]
+removal_condition = "M1 suppresses partial R2 field backfill once atomic R2 choice is selected."
+migration_phase = "M1"
+
+# --- 4 Go desktop component boundaries ---
+
+[[coupling]]
+id = "go_app_bootstrap"
+area = "desktop_component"
+language = "go"
+host_file = "app/bootstrap.go"
+host_symbols = ["dmmComponentStep", "PlanBootstrap"]
+local_imports = ["hiro.devices.dmm_components"]
+reason = "Desktop bootstrap invokes python -m hiro.devices.dmm_components recover."
+expected_call_order = "PlanBootstrap schedules dmmComponentStep during environment setup."
+tests = ["app/bootstrap_test.go"]
+removal_condition = "M3 stabilizes versioned CLI result contract."
+migration_phase = "M3"
+
+[[coupling]]
+id = "go_app_upgrade"
+area = "desktop_component"
+language = "go"
+host_file = "app/upgrade.go"
+host_symbols = ["recoverDmmComponents", "recoverSwap"]
+local_imports = ["hiro.devices.dmm_components"]
+reason = "Desktop self-upgrade invokes python -m hiro.devices.dmm_components recover."
+expected_call_order = "Upgrade -> swapSource -> recoverDmmComponents."
+tests = ["app/upgrade_test.go"]
+removal_condition = "M3 stabilizes versioned CLI result contract."
+migration_phase = "M3"
+
+[[coupling]]
+id = "go_app_wire"
+area = "desktop_component"
+language = "go"
+host_file = "app/wire.go"
+host_symbols = ["dmmComponentFunc", "settingsDeps"]
+local_imports = ["hiro.devices.dmm_components"]
+reason = "Wires DmmComponent CLI calls (status/preflight/verify/recover/rollback) for desktop settings."
+expected_call_order = "settingsDeps -> dmmComponentFunc -> python -m hiro.devices.dmm_components."
+tests = ["app/wire_test.go"]
+removal_condition = "M3 aligns nested ledger decoding with core result schema."
+migration_phase = "M3"
+
+[[coupling]]
+id = "go_app_settings"
+area = "desktop_component"
+language = "go"
+host_file = "app/plugins/settings/settings.go"
+host_symbols = ["DmmComponentStatus", "Deps"]
+local_imports = []
+reason = "Desktop settings UI consumes DmmComponentStatus summary and triggers recover/rollback."
+expected_call_order = "Settings panel queries DmmComponent and renders status without mutating ledger directly."
+tests = ["app/plugins/settings/settings_test.go"]
+removal_condition = "M3 locks Go command result schema."
+migration_phase = "M3"

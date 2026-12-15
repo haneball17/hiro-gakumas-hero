@@ -1,0 +1,141 @@
+[meta]
+schema_version = 1
+adr = "ADR-0003"
+stage = "M0"
+approved_live_combination = false
+note = "Offline compatibility baseline for H (hiro-gakumas-hero), G (GakuAutoTools), and U (matto49/hiro-gakumas-hero)."
+
+[upstream]
+repo = "matto49/hiro-gakumas-hero"
+ref = "upstream/main"
+sha = "15ecc6ba6a7ac13efcc860f04689b2b7ef9b1e2d"
+previous_baseline_sha = "9ca980a8999dc8642fd5b97f259b7b85e343dc7d"
+rewritten_from_sha = "b9cadb10e049eaee61c8b8ac3296e43f99c6a6b3"
+rewritten_to_sha = "45bfabc2a8757ccf00c752a086139e7ebe6e37fe"
+merge_base_with_h_main = "d04bd1e3fdf09abb675aff13daae1d52f2e88dad"
+expect_history_rewritten = true
+
+[hiro]
+main_sha = "6ce3d7ce74246f4ff5025620d0e606001c28a9d8"
+
+[[hiro.branches]]
+name = "fix/dmm-input-freeze-formal"
+sha = "8bc62e4257654cb07bf5666b3aaf0405d044ffff"
+status = "unmerged_candidate"
+scope = "formal/dmm_input_freeze + 37d22ec5 identity refinement; dirty workspace holds manual unfreeze and LegacyPresent/LegacyProvider cfgs."
+
+[[hiro.branches]]
+name = "feat/formal-dmm-lifecycle-components"
+sha = "31aeb67fa80d563e64fde83ec78de6ee3c6c1b10"
+status = "unmerged_candidate"
+scope = "formal/dmm_lifecycle + formal/dmm_components + lease depth + applying rollback."
+
+[[hiro.branches]]
+name = "feat/dmm-desktop-offline-wiring"
+sha = "6eb6955e1598c76609d319608810ac1357624453"
+status = "unmerged_candidate"
+scope = "app/ desktop takeover wiring, conflict lists, nested ledger decode."
+
+[[hiro.branches]]
+name = "codex/pstack-offline-verification"
+sha = "d962d40127a6cd90e9d8bc9b15b14d20f35936d5"
+status = "reference_branch"
+scope = "offline pstack replay acceptance reference."
+
+[[hiro.branches]]
+name = "refactor/pstack-state-loop-zero"
+sha = "2173f56bf9f52cd161cabdbc3814cbb091546837"
+status = "reference_branch"
+scope = "state/loop basedpyright zero-baseline reference."
+
+[gaku_autotools]
+main_sha = "25ffe01b564234442b665d2b94e7f212bf4832b8"
+candidate_sha = "d97cc2038f2f8a3e31deaa86ce65c6ff30d4896d"
+r2_recovery_sha = "6fc355e919e2b485fe4c22c08b78a32abb7fdecd"
+note = "Uncommitted account probe files in GakuAutoTools workspace are excluded from committed baselines."
+
+[[historical_experiments]]
+pr = 395
+sha = "b7b839e8fdf2405eaebffc1df0311dd571de9930"
+title = "新增 scrcpy"
+expected_files = 9
+expected_old_baseline_fails = 1
+expected_h_main_fails = 4
+expected_h_main_fail_paths = [
+    "src/hiro/cli/cmd_doctor.py",
+    "src/hiro/devices/__init__.py",
+    "src/hiro/runtime/close_game.py",
+    "src/hiro/runtime/prepare_start.py",
+]
+
+[[historical_experiments]]
+pr = 573
+sha = "a79138140316eae29e2b1737c0f92faf154bf668"
+title = "登录失效"
+expected_files = 6
+expected_old_baseline_fails = 3
+expected_h_main_fails = 3
+expected_h_main_fail_paths = [
+    "src/hiro/loop/comm_error.py",
+    "src/hiro/runtime/finish.py",
+    "src/hiro/runtime/interrupts.py",
+]
+behavioral_check = "comm_error_session_expired"
+
+[[historical_experiments]]
+pr = 339
+sha = "fdd0a0c86dede1c45411ad8e2042cbfaca7727a5"
+title = "WGC"
+expected_files = 2
+expected_old_baseline_fails = 0
+expected_h_main_fails = 0
+expected_h_main_fail_paths = []
+
+[[historical_experiments]]
+pr = 609
+sha = "2eba9df11d793cbceaac06214f5783f423194767"
+title = "MuMu IPC"
+expected_files = 3
+expected_old_baseline_fails = 2
+expected_h_main_fails = 2
+expected_h_main_fail_paths = [
+    "src/hiro/devices/__init__.py",
+    "src/hiro/devices/adb.py",
+]
+
+[[historical_experiments]]
+pr = 633
+sha = "81773dca4ef30fa0853a850780a13eaf98a755ee"
+title = "回合挂起"
+expected_files = 6
+expected_old_baseline_fails = 2
+expected_h_main_fails = 2
+expected_h_main_fail_paths = [
+    "src/hiro/brain/state.py",
+    "src/hiro/loop/reduce.py",
+]
+behavioral_check = "reduce_hold_remaining_unread"
+
+[[historical_experiments]]
+pr = 635
+sha = "ce52cc0b7f0b815308c0f5897440ea63522c1936"
+title = "插件漏读与零值"
+expected_files = 2
+expected_old_baseline_fails = 2
+expected_h_main_fails = 2
+expected_h_main_fail_paths = [
+    "src/hiro/brain/state.py",
+    "src/hiro/loop/reduce.py",
+]
+behavioral_check = "reduce_hold_remaining_zero_and_dedup"
+
+[[historical_experiments]]
+pr = 634
+sha = "e032e796fee64b4484088cb8f4eb5e7cd5d30c62"
+title = "编成菜单"
+expected_files = 1
+expected_old_baseline_fails = 1
+expected_h_main_fails = 1
+expected_h_main_fail_paths = [
+    "src/hiro/produce/formation_menu.py",
+]

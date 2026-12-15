@@ -1,0 +1,423 @@
+{
+  "schema_version": 1,
+  "sanitized": true,
+  "synthetic_identity": {
+    "port": 18499,
+    "install_dir": "C:/Games/GakumasSynthetic",
+    "pid": 42420,
+    "process_start_time": "2026-12-15T00:00:00Z",
+    "hwnd": "0x0012ABCD",
+    "exam_instance_id": "exam-0x1234",
+    "token": "synthetic-compat-token"
+  },
+  "required_g_source_keys": {
+    "6fc355e": {
+      "plugin_cpp": [
+        "\"capabilities\"",
+        "\"present_capture\"",
+        "\"unity_ui_snapshot\"",
+        "\"virtual_input\"",
+        "\"virtual_input_ready_signal\"",
+        "\"input_text\"",
+        "\"input_backspace\"",
+        "\"bound_graceful_exit\"",
+        "\"ui_snapshot_seq\"",
+        "\"r2_exam_direct\"",
+        "\"windowMinimized\""
+      ],
+      "ui_probe_hpp": [
+        "\"examState\"",
+        "\"available\"",
+        "\"sourceKind\"",
+        "\"examInstanceId\"",
+        "\"stateSeq\"",
+        "\"remainingTurns\"",
+        "\"hp\"",
+        "\"score\"",
+        "\"stable\"",
+        "\"occluded\"",
+        "\"modalOpen\"",
+        "\"actionReflected\"",
+        "\"reason\""
+      ]
+    },
+    "d97cc20": {
+      "plugin_cpp_present": ["\"capabilities\"", "\"ui_snapshot_seq\""],
+      "plugin_cpp_absent": ["\"r2_exam_direct\""]
+    },
+    "25ffe01": {
+      "plugin_cpp_absent": ["\"capabilities\"", "\"r2_exam_direct\""]
+    }
+  },
+  "versions": {
+    "g_v0_1_0_25ffe01": {
+      "commit": "25ffe01b564234442b665d2b94e7f212bf4832b8",
+      "label": "G v0.1.0 baseline (no capabilities/pid/r2)",
+      "health": {"ok": true, "plugin": "gaku.autotools", "version": "0.1.0"},
+      "status": {
+        "ok": true,
+        "plugin": "gaku.autotools",
+        "version": "0.1.0",
+        "port": 18499,
+        "windowFound": true,
+        "clientWidth": 720,
+        "clientHeight": 1280,
+        "runtimeReady": true,
+        "virtualInputHooks": true,
+        "inputGuard": true,
+        "frameProvider": {"registered": true, "owner": "gaku.autotools"},
+        "presentCapture": {"hookInstalled": true}
+      },
+      "tools": {"ok": true, "tools": [{"name": "present_capture"}, {"name": "unity_ui_snapshot"}, {"name": "virtual_input"}]}
+    },
+    "g_candidate_d97cc20": {
+      "commit": "d97cc2038f2f8a3e31deaa86ce65c6ff30d4896d",
+      "label": "G feat/dmm-candidate (capabilities + ui_snapshot_seq, no r2_exam_direct)",
+      "health": {"ok": true, "plugin": "gaku.autotools", "version": "0.2.0-candidate"},
+      "status": {
+        "ok": true,
+        "plugin": "gaku.autotools",
+        "version": "0.2.0-candidate",
+        "port": 18499,
+        "pid": 42420,
+        "processStartTime": "2026-12-15T00:00:00Z",
+        "windowFound": true,
+        "clientWidth": 720,
+        "clientHeight": 1280,
+        "runtimeReady": true,
+        "virtualInputHooks": true,
+        "virtualInputReady": true,
+        "textInputReady": true,
+        "inputGuard": true,
+        "capabilities": [
+          "present_capture",
+          "unity_ui_snapshot",
+          "virtual_input",
+          "virtual_input_ready_signal",
+          "input_text",
+          "input_backspace",
+          "bound_graceful_exit",
+          "ui_snapshot_seq"
+        ],
+        "frameProvider": {"registered": true, "owner": "gaku.autotools"},
+        "presentCapture": {"hookInstalled": true},
+        "windowGuard": {"hooksInstalled": true, "unityHwnd": "0x0012ABCD"}
+      },
+      "tools": {"ok": true, "tools": [{"name": "present_capture"}, {"name": "unity_ui_snapshot"}, {"name": "virtual_input"}]}
+    },
+    "g_r2_recovery_6fc355e": {
+      "commit": "6fc355e919e2b485fe4c22c08b78a32abb7fdecd",
+      "label": "G fix/dmm-r2-live-recovery (r2_exam_direct + examState)",
+      "health": {"ok": true, "plugin": "gaku.autotools", "version": "0.2.0-r2"},
+      "status": {
+        "ok": true,
+        "plugin": "gaku.autotools",
+        "version": "0.2.0-r2",
+        "port": 18499,
+        "pid": 42420,
+        "processStartTime": "2026-12-15T00:00:00Z",
+        "windowFound": true,
+        "clientWidth": 720,
+        "clientHeight": 1280,
+        "runtimeReady": true,
+        "virtualInputHooks": true,
+        "virtualInputReady": true,
+        "textInputReady": true,
+        "inputGuard": true,
+        "windowMinimized": false,
+        "capabilities": [
+          "present_capture",
+          "unity_ui_snapshot",
+          "virtual_input",
+          "virtual_input_ready_signal",
+          "input_text",
+          "input_backspace",
+          "bound_graceful_exit",
+          "ui_snapshot_seq",
+          "r2_exam_direct"
+        ],
+        "frameProvider": {"registered": true, "owner": "gaku.autotools"},
+        "presentCapture": {"hookInstalled": true},
+        "windowGuard": {"hooksInstalled": true, "unityMinimized": false, "unityHwnd": "0x0012ABCD"}
+      },
+      "tools": {"ok": true, "tools": [{"name": "present_capture"}, {"name": "unity_ui_snapshot"}, {"name": "virtual_input"}]}
+    }
+  },
+  "r2_snapshots": {
+    "valid_runtime_model_zero_score": {
+      "expected": "accept",
+      "payload": {
+        "ok": true,
+        "snapshotSeq": 10,
+        "nodes": [],
+        "examState": {
+          "available": true,
+          "sourceKind": "runtime_model",
+          "examInstanceId": "exam-0x1234",
+          "stateSeq": 1,
+          "remainingTurns": 5,
+          "hp": 17,
+          "score": 0,
+          "stable": true,
+          "occluded": false,
+          "modalOpen": false,
+          "actionReflected": true
+        }
+      }
+    },
+    "valid_runtime_model_after_action": {
+      "expected": "accept",
+      "payload": {
+        "ok": true,
+        "snapshotSeq": 11,
+        "nodes": [],
+        "examState": {
+          "available": true,
+          "sourceKind": "runtime_model",
+          "examInstanceId": "exam-0x1234",
+          "stateSeq": 2,
+          "remainingTurns": 4,
+          "hp": 15,
+          "score": 320,
+          "stable": true,
+          "occluded": false,
+          "modalOpen": false,
+          "actionReflected": true
+        }
+      }
+    },
+    "reject_unavailable": {
+      "expected": "reject",
+      "payload": {
+        "ok": true,
+        "snapshotSeq": 12,
+        "nodes": [],
+        "examState": {
+          "available": false,
+          "sourceKind": "unavailable",
+          "reason": "runtime_model_not_resolved",
+          "stable": true,
+          "occluded": false,
+          "modalOpen": false,
+          "actionReflected": true
+        }
+      }
+    },
+    "reject_missing_remaining": {
+      "expected": "reject",
+      "payload": {
+        "ok": true,
+        "snapshotSeq": 13,
+        "nodes": [],
+        "examState": {
+          "available": true,
+          "sourceKind": "runtime_model",
+          "examInstanceId": "exam-0x1234",
+          "stateSeq": 3,
+          "hp": 15,
+          "score": 320,
+          "stable": true,
+          "occluded": false,
+          "modalOpen": false,
+          "actionReflected": true
+        }
+      }
+    },
+    "reject_missing_hp": {
+      "expected": "reject",
+      "payload": {
+        "ok": true,
+        "snapshotSeq": 14,
+        "nodes": [],
+        "examState": {
+          "available": true,
+          "sourceKind": "runtime_model",
+          "examInstanceId": "exam-0x1234",
+          "stateSeq": 4,
+          "remainingTurns": 4,
+          "score": 320,
+          "stable": true,
+          "occluded": false,
+          "modalOpen": false,
+          "actionReflected": true
+        }
+      }
+    },
+    "reject_missing_score": {
+      "expected": "reject",
+      "payload": {
+        "ok": true,
+        "snapshotSeq": 15,
+        "nodes": [],
+        "examState": {
+          "available": true,
+          "sourceKind": "runtime_model",
+          "examInstanceId": "exam-0x1234",
+          "stateSeq": 5,
+          "remainingTurns": 4,
+          "hp": 15,
+          "stable": true,
+          "occluded": false,
+          "modalOpen": false,
+          "actionReflected": true
+        }
+      }
+    },
+    "reject_occluded": {
+      "expected": "reject",
+      "payload": {
+        "ok": true,
+        "snapshotSeq": 16,
+        "nodes": [],
+        "examState": {
+          "available": true,
+          "sourceKind": "runtime_model",
+          "examInstanceId": "exam-0x1234",
+          "stateSeq": 6,
+          "remainingTurns": 4,
+          "hp": 15,
+          "score": 320,
+          "stable": true,
+          "occluded": true,
+          "modalOpen": false,
+          "actionReflected": true
+        }
+      }
+    },
+    "reject_modal_open": {
+      "expected": "reject",
+      "payload": {
+        "ok": true,
+        "snapshotSeq": 17,
+        "nodes": [],
+        "examState": {
+          "available": true,
+          "sourceKind": "runtime_model",
+          "examInstanceId": "exam-0x1234",
+          "stateSeq": 7,
+          "remainingTurns": 4,
+          "hp": 15,
+          "score": 320,
+          "stable": true,
+          "occluded": false,
+          "modalOpen": true,
+          "actionReflected": true
+        }
+      }
+    },
+    "reject_unstable": {
+      "expected": "reject",
+      "payload": {
+        "ok": true,
+        "snapshotSeq": 18,
+        "nodes": [],
+        "examState": {
+          "available": true,
+          "sourceKind": "runtime_model",
+          "examInstanceId": "exam-0x1234",
+          "stateSeq": 8,
+          "remainingTurns": 4,
+          "hp": 15,
+          "score": 320,
+          "stable": false,
+          "occluded": false,
+          "modalOpen": false,
+          "actionReflected": true
+        }
+      }
+    },
+    "reject_action_not_reflected": {
+      "expected": "reject",
+      "payload": {
+        "ok": true,
+        "snapshotSeq": 19,
+        "nodes": [],
+        "examState": {
+          "available": true,
+          "sourceKind": "runtime_model",
+          "examInstanceId": "exam-0x1234",
+          "stateSeq": 9,
+          "remainingTurns": 4,
+          "hp": 15,
+          "score": 320,
+          "stable": true,
+          "occluded": false,
+          "modalOpen": false,
+          "actionReflected": false
+        }
+      }
+    },
+    "reject_stale_state_seq_after_action": {
+      "expected": "reject_after_action",
+      "payload": {
+        "ok": true,
+        "snapshotSeq": 99,
+        "nodes": [],
+        "examState": {
+          "available": true,
+          "sourceKind": "runtime_model",
+          "examInstanceId": "exam-0x1234",
+          "stateSeq": 1,
+          "remainingTurns": 4,
+          "hp": 15,
+          "score": 320,
+          "stable": true,
+          "occluded": false,
+          "modalOpen": false,
+          "actionReflected": true
+        }
+      }
+    },
+    "reject_wrong_instance": {
+      "expected": "reject",
+      "payload": {
+        "ok": true,
+        "snapshotSeq": 21,
+        "nodes": [],
+        "examState": {
+          "available": true,
+          "sourceKind": "runtime_model",
+          "examInstanceId": "exam-0x9999",
+          "stateSeq": 1,
+          "remainingTurns": 9,
+          "hp": 25,
+          "score": 0,
+          "stable": true,
+          "occluded": false,
+          "modalOpen": false,
+          "actionReflected": true
+        }
+      }
+    },
+    "reject_legacy_placeholder_triple": {
+      "expected": "reject",
+      "payload": {
+        "ok": true,
+        "snapshotSeq": 22,
+        "nodes": [],
+        "examState": {
+          "available": true,
+          "sourceKind": "legacy_placeholder",
+          "examInstanceId": "exam-0x1234",
+          "stateSeq": 22,
+          "remainingTurns": 5,
+          "hp": 560,
+          "score": 4256,
+          "stable": true,
+          "occluded": false,
+          "modalOpen": false,
+          "actionReflected": true
+        }
+      }
+    }
+  },
+  "primitives": {
+    "auth_401": {"http_status": 401, "body": {"ok": false, "error": "unauthorized"}},
+    "tap_ok": {"http_status": 200, "body": {"ok": true}},
+    "swipe_ok": {"http_status": 200, "body": {"ok": true}},
+    "text_ok": {"http_status": 200, "body": {"ok": true}},
+    "backspace_ok": {"http_status": 200, "body": {"ok": true}},
+    "missing_capability_404": {"http_status": 404, "body": {"ok": false, "error": "not_found"}},
+    "graceful_exit_ok": {"http_status": 200, "body": {"ok": true, "pid": 42420, "exiting": true}}
+  }
+}
