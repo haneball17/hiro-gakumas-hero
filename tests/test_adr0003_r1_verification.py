@@ -16,6 +16,7 @@ from hiro_local_core import build_machine_compat_report, evaluate_gate_verdict  
 from tools.compat_verify import (  # noqa: E402
     REQUIRED_CHECK_IDS,
     _parse_junit,
+    analyze_reduce_and_state_static,
     build_markdown_report,
     check_core_standalone_tests,
     check_packaging_wheel_install,
@@ -179,3 +180,41 @@ def test_d19_no_exec_or_eval_calls_in_compat_and_triage_tools() -> None:
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in {"exec", "eval"}:
                 hits.append(f"{path.name}:{node.lineno}:{node.func.id}")
     assert hits == [], f"Unexpected exec/eval calls found: {hits}"
+
+
+def test_d19_static_reduce_and_state_analysis_distinguishes_633_and_635() -> None:
+    state_633 = (
+        "class ExamMemory:\n"
+        "    def to_dict(self):\n"
+        "        for k in ('pending_remaining', 'unread_remaining'):\n"
+        "            if not data[k]:\n"
+        "                del data[k]\n"
+        "def plausible_remaining(last, new, pending):\n"
+        "    return (new, None, '')\n"
+    )
+    reduce_633 = (
+        "def _hold_remaining(s, obs, origin):\n    if new is None or new > 99:\n        es.unread_remaining += 1\n"
+    )
+    r633 = analyze_reduce_and_state_static(state_633, reduce_633)
+    assert r633["status"] == "ok"
+    assert r633["plugin_unread_guarded"] is False
+    assert r633["zero_preserved"] is False
+
+    state_635 = (
+        "class ExamMemory:\n"
+        "    def to_dict(self):\n"
+        '        if data["pending_remaining"] is None:\n'
+        '            del data["pending_remaining"]\n'
+        "def plausible_remaining(last, new, pending):\n"
+        "    return (new, None, '')\n"
+    )
+    reduce_635 = (
+        "def _hold_remaining(s, obs, origin):\n"
+        "    if (new is None or new > 99) and obs.source != 'plugin':\n"
+        "        es.unread_remaining += 1\n"
+    )
+    r635 = analyze_reduce_and_state_static(state_635, reduce_635)
+    assert r635["status"] == "ok"
+    assert r635["plugin_unread_guarded"] is True
+    assert r635["zero_preserved"] is True
+    assert r635["has_sample_id_dedup"] is False

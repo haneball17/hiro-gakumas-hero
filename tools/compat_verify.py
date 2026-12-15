@@ -519,8 +519,16 @@ def analyze_reduce_and_state_static(state_src: str, reduce_src: str) -> dict[str
     )
     if to_dict_fn is None:
         return {"status": "analysis_failed", "error": "ExamMemory missing to_dict"}
-    to_dict_src = ast.unparse(to_dict_fn)
-    zero_preserved = 'data["pending_remaining"] is None' in to_dict_src or "pending_remaining is None" in to_dict_src
+    zero_preserved = False
+    for node in ast.walk(to_dict_fn):
+        if (
+            isinstance(node, ast.Compare)
+            and any(isinstance(op, ast.Is) for op in node.ops)
+            and any(isinstance(c, ast.Constant) and c.value is None for c in node.comparators)
+            and "pending_remaining" in ast.unparse(node.left)
+        ):
+            zero_preserved = True
+            break
 
     plausible_args = [
         a.arg for a in plausible_fn.args.posonlyargs + plausible_fn.args.args + plausible_fn.args.kwonlyargs
