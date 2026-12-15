@@ -73,6 +73,27 @@ FORBIDDEN_CORE_IMPORTS = (
 R2_DIRECT_TEST_FILE = "tests/test_dmm_r2_direct.py"
 KNOWN_H01_REPORT_TEST = "test_t6_report_summarizes_r2_direct_and_fallback_reasons"
 
+REQUIRED_CHECK_IDS: tuple[str, ...] = (
+    "baselines",
+    "coupling_registry",
+    "core_isolation",
+    "core_standalone_tests",
+    "packaging_wheel_install",
+    "go_desktop_contract",
+    "historical_patch_drift",
+    "historical_behaviors",
+    "protocol_vectors",
+    "pytest_compat_core",
+    "pytest_r2_direct",
+    "pstack_offline_guards_and_lint",
+    "pstack_basedpyright_ci_dev",
+    "formal_main_branch",
+    "upstream_detection",
+    "impact_analysis",
+    "cross_version_matrix",
+    "regression_drills",
+)
+
 
 @dataclass
 class CheckResult:
@@ -787,7 +808,28 @@ def _parse_junit(xml_path: Path) -> dict[str, Any]:
     cases = root.findall(".//testcase")
     skipped = sum(1 for c in cases if c.find("skipped") is not None)
     failed = sum(1 for c in cases if c.find("failure") is not None or c.find("error") is not None)
-    return {"total": len(cases), "skipped": skipped, "failed": failed}
+    total = len(cases)
+    passed = max(0, total - skipped - failed)
+    return {"total": total, "passed": passed, "skipped": skipped, "failed": failed}
+
+
+def evaluate_h01_check(returncode: int, junit: dict[str, Any]) -> tuple[str, str]:
+    """判定存量 H01 用例状态：仅当 1/1 真实通过且 0 跳过才标 verified，跳过/未收集/失败一律 unverified。"""
+    total = int(junit.get("total") or 0)
+    passed = int(junit.get("passed") or 0)
+    skipped = int(junit.get("skipped") or 0)
+    failed = int(junit.get("failed") or 0)
+    if skipped > 0 or total == 0:
+        return (
+            "unverified",
+            f"H01 报告用例被跳过或未收集（total={total}, passed={passed}, skipped={skipped}），禁止标为 verified",
+        )
+    if returncode == 0 and total == 1 and passed == 1 and failed == 0:
+        return ("verified", "H01 报告用例已通过（1/1 passed, 0 skipped）")
+    return (
+        "unverified",
+        f"复现存量缺陷：test_t6_report_summarizes_r2_direct_and_fallback_reasons 未通过（failed={failed}, rc={returncode}，列为 unverified）",
+    )
 
 
 def check_pytest_compat_suite(repo_root: Path, python_exe: Path) -> list[CheckResult]:
@@ -817,14 +859,20 @@ def check_pytest_compat_suite(repo_root: Path, python_exe: Path) -> list[CheckRe
             errors="replace",
             check=False,
         )
-        j_core = _parse_junit(xml_core) if xml_core.is_file() else {"total": 0, "skipped": 0, "failed": 1}
-        core_ok = proc_core.returncode == 0 and j_core["total"] > 0 and j_core["skipped"] == 0 and j_core["failed"] == 0
+        j_core = _parse_junit(xml_core) if xml_core.is_file() else {"total": 0, "passed": 0, "skipped": 0, "failed": 1}
+        core_ok = (
+            proc_core.returncode == 0
+            and j_core["total"] > 0
+            and j_core["passed"] == j_core["total"]
+            and j_core["skipped"] == 0
+            and j_core["failed"] == 0
+        )
         out.append(
             CheckResult(
                 id="pytest_compat_core",
                 title="M0 契约与 DMM 核心离线测试集",
                 status="verified" if core_ok else "failed",
-                summary=f"用例 {j_core['total']}，失败 {j_core['failed']}，跳过 {j_core['skipped']}",
+                summary=f"用例 {j_core['total']}，通过 {j_core['passed']}，失败 {j_core['failed']}，跳过 {j_core['skipped']}",
                 details={"junit": j_core, "tail": (proc_core.stdout + "\n" + proc_core.stderr)[-2000:]},
             )
         )
@@ -852,18 +900,25 @@ def check_pytest_compat_suite(repo_root: Path, python_exe: Path) -> list[CheckRe
             errors="replace",
             check=False,
         )
-        j_r2 = _parse_junit(xml_r2) if xml_r2.is_file() else {"total": 0, "skipped": 0, "failed": 1}
-        r2_ok = proc_r2.returncode == 0 and j_r2["total"] > 0 and j_r2["skipped"] == 0 and j_r2["failed"] == 0
+        j_r2 = _parse_junit(xml_r2) if xml_r2.is_file() else {"total": 0, "passed": 0, "skipped": 0, "failed": 1}
+        r2_ok = (
+            proc_r2.returncode == 0
+            and j_r2["total"] > 0
+            and j_r2["passed"] == j_r2["total"]
+            and j_r2["skipped"] == 0
+            and j_r2["failed"] == 0
+        )
         out.append(
             CheckResult(
                 id="pytest_r2_direct",
                 title="R2 直接读数离线套件（除 H01 已知报告缺陷外）",
                 status="verified" if r2_ok else "failed",
-                summary=f"用例 {j_r2['total']}，失败 {j_r2['failed']}，跳过 {j_r2['skipped']}",
+                summary=f"用例 {j_r2['total']}，通过 {j_r2['passed']}，失败 {j_r2['failed']}，跳过 {j_r2['skipped']}",
                 details={"junit": j_r2, "tail": (proc_r2.stdout + "\n" + proc_r2.stderr)[-1500:]},
             )
         )
 
+        xml_h01 = Path(td) / "h01.xml"
         proc_h01 = subprocess.run(
             [
                 str(python_exe),
@@ -873,6 +928,7 @@ def check_pytest_compat_suite(repo_root: Path, python_exe: Path) -> list[CheckRe
                 "-p",
                 "no:cacheprovider",
                 "-q",
+                f"--junitxml={xml_h01}",
                 f"{R2_DIRECT_TEST_FILE}::{KNOWN_H01_REPORT_TEST}",
             ],
             cwd=repo_root,
@@ -883,18 +939,19 @@ def check_pytest_compat_suite(repo_root: Path, python_exe: Path) -> list[CheckRe
             errors="replace",
             check=False,
         )
-        h01_passed = proc_h01.returncode == 0
+        j_h01 = _parse_junit(xml_h01) if xml_h01.is_file() else {"total": 0, "passed": 0, "skipped": 0, "failed": 1}
+        h01_status, h01_summary = evaluate_h01_check(proc_h01.returncode, j_h01)
         out.append(
             CheckResult(
                 id="known_h01_report_defect",
                 title="存量已知缺陷 H01（loop/report.py 空决策）",
-                status="verified" if h01_passed else "unverified",
-                summary=(
-                    "H01 报告用例已通过"
-                    if h01_passed
-                    else "复现存量缺陷：test_t6_report_summarizes_r2_direct_and_fallback_reasons 因 loop/report.py:151 失败（M0 保持零业务改动，列为 unverified）"
-                ),
-                details={"returncode": proc_h01.returncode, "tail": (proc_h01.stdout + "\n" + proc_h01.stderr)[-800:]},
+                status=h01_status,
+                summary=h01_summary,
+                details={
+                    "returncode": proc_h01.returncode,
+                    "junit": j_h01,
+                    "tail": (proc_h01.stdout + "\n" + proc_h01.stderr)[-800:],
+                },
             )
         )
     return out
@@ -1627,8 +1684,37 @@ def run_all_checks(
     ]
     if not skip_pstack_gate:
         checks.extend(check_pstack_gate(repo_root, py, base_ref, fallback_sha=baseline["hiro"]["main_sha"]))
+    else:
+        checks.extend(
+            [
+                CheckResult(
+                    id="pstack_offline_guards_and_lint",
+                    title="pstack 守卫回放、ruff 与基线棘轮（必验）",
+                    status="unverified",
+                    summary="已通过 --skip-pstack-gate 跳过，必验项未执行",
+                    details={"skipped_by_flag": "--skip-pstack-gate"},
+                ),
+                CheckResult(
+                    id="pstack_basedpyright_ci_dev",
+                    title="pstack 全仓 basedpyright 类型门禁（ci-dev 口径）",
+                    status="unverified",
+                    summary="已通过 --skip-pstack-gate 跳过，必验项未执行",
+                    details={"skipped_by_flag": "--skip-pstack-gate"},
+                ),
+            ]
+        )
     if not skip_tlc:
         checks.extend(check_formal_tlc(repo_root, tla_jar))
+    else:
+        checks.append(
+            CheckResult(
+                id="formal_main_branch",
+                title="工作树形式化规约正/负向 TLC 验证",
+                status="unverified",
+                summary="已通过 --skip-tlc 跳过，必验项未执行",
+                details={"skipped_by_flag": "--skip-tlc"},
+            )
+        )
 
     up_checks, triage_rep = check_upstream_and_impact(
         repo_root,
@@ -1713,26 +1799,7 @@ def run_all_checks(
         )
     )
 
-    required_ids: list[str] = [
-        "coupling_registry",
-        "core_isolation",
-        "core_standalone_tests",
-        "packaging_wheel_install",
-        "historical_patch_drift",
-        "historical_behaviors",
-        "pytest_compat_core",
-        "pytest_r2_direct",
-        "upstream_detection",
-        "impact_analysis",
-        "cross_version_matrix",
-        "regression_drills",
-    ]
-    if not skip_pstack_gate:
-        required_ids.append("pstack_offline_guards_and_lint")
-    if not skip_tlc:
-        required_ids.append("formal_main_branch")
-    if gaku_repo is not None:
-        required_ids.extend(["baselines", "protocol_vectors"])
+    required_ids: list[str] = list(REQUIRED_CHECK_IDS)
 
     check_dicts = [
         {"id": c.id, "title": c.title, "status": c.status, "summary": c.summary, "details": c.details} for c in checks
@@ -1788,7 +1855,11 @@ def compute_replay_envelope(report: dict[str, Any]) -> dict[str, Any]:
     return {**payload, "replay_integrity": {"algorithm": "sha256", "digest": digest}}
 
 
-def verify_offline_replay(replay_path: Path) -> dict[str, Any]:
+def verify_offline_replay(
+    replay_path: Path,
+    *,
+    enforce_canonical_required: bool = False,
+) -> dict[str, Any]:
     """Re-verify saved replay report deterministically without live repo/network calls."""
     raw = json.loads(replay_path.read_text(encoding="utf-8"))
     integrity = raw.get("replay_integrity") or {}
@@ -1797,6 +1868,21 @@ def verify_offline_replay(replay_path: Path) -> dict[str, Any]:
     actual_digest = hashlib.sha256(json.dumps(body, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
     if not expected_digest or expected_digest != actual_digest:
         raise ValueError(f"离线重放完整性校验失败：expected={expected_digest}, actual={actual_digest}")
+
+    checks = body.get("checks") or []
+    expected_counts = {
+        "verified": sum(1 for c in checks if c.get("status") == "verified"),
+        "unverified": sum(1 for c in checks if c.get("status") == "unverified"),
+        "failed": sum(1 for c in checks if c.get("status") == "failed"),
+    }
+    if dict(body.get("counts") or {}) != expected_counts:
+        raise ValueError(f"离线重放 counts 不一致：saved={body.get('counts')}, actual={expected_counts}")
+
+    req_ids = tuple(str(x) for x in (body.get("required_check_ids") or ()))
+    if enforce_canonical_required:
+        missing_req = [rid for rid in REQUIRED_CHECK_IDS if rid not in req_ids]
+        if missing_req:
+            raise ValueError(f"离线重放必验项集合被缩减：missing={missing_req}")
 
     matrix_entries = [
         CombinationMatrixEntry(
@@ -1820,14 +1906,16 @@ def verify_offline_replay(replay_path: Path) -> dict[str, Any]:
     ]
     safety_blocked = bool((body.get("impact_analysis") or {}).get("upgrade_blocked"))
     ok, verdict, reasons = evaluate_gate_verdict(
-        body.get("checks") or [],
-        body.get("required_check_ids") or (),
+        checks,
+        req_ids,
         safety_blocked=safety_blocked,
         matrix_entries=matrix_entries,
     )
-    if ok != bool(body.get("ok")) or verdict != body.get("gate_verdict"):
+    saved_reasons = tuple(str(x) for x in (body.get("block_reasons") or ()))
+    if ok != bool(body.get("ok")) or verdict != body.get("gate_verdict") or reasons != saved_reasons:
         raise ValueError(
-            f"离线重放门禁裁决不一致：saved=({body.get('ok')}, {body.get('gate_verdict')}), replayed=({ok}, {verdict}, {reasons})"
+            f"离线重放门禁裁决不一致：saved=({body.get('ok')}, {body.get('gate_verdict')}, {saved_reasons}), "
+            f"replayed=({ok}, {verdict}, {reasons})"
         )
     return raw
 
@@ -1900,12 +1988,15 @@ def build_markdown_report(report: dict[str, Any]) -> str:
         for br in report["block_reasons"]:
             lines.append(f"- `{br}`")
 
+    unverified_ids = [x["id"] for x in report["checks"] if x.get("status") == "unverified"]
+    failed_ids = [x["id"] for x in report["checks"] if x.get("status") == "failed"]
     lines.extend(
         [
             "",
             "## 准入与未验项说明",
-            "- 必验项中任意 `unverified` 或 `failed` 均会阻断放行；`approved_live_combination` 保持 `false`。",
-            "- 当前仍标为 `unverified` 的遗留项：存量 `known_h01_report_defect`、`pstack_basedpyright_ci_dev`（本地为 `local-play` 环境），以及受控窗口下的 `live_windows_acceptance`。",
+            f"- 必验项集合（{len(report.get('required_check_ids') or [])} 项）中任意缺失、`unverified` 或 `failed` 均阻断放行；`approved_live_combination` 保持 `{report.get('approved_live_combination', False)}`。",
+            f"- 实际 `failed` 项：{', '.join(f'`{i}`' for i in failed_ids) if failed_ids else '无'}。",
+            f"- 实际 `unverified` 项：{', '.join(f'`{i}`' for i in unverified_ids) if unverified_ids else '无'}。",
         ]
     )
     return "\n".join(lines) + "\n"
@@ -1932,7 +2023,7 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
 
     if args.offline_replay is not None:
-        rep = verify_offline_replay(args.offline_replay.resolve())
+        rep = verify_offline_replay(args.offline_replay.resolve(), enforce_canonical_required=True)
         md = build_markdown_report(rep)
         if args.out_md:
             args.out_md.parent.mkdir(parents=True, exist_ok=True)
@@ -1941,7 +2032,11 @@ def main(argv: list[str] | None = None) -> int:
             args.out_json.parent.mkdir(parents=True, exist_ok=True)
             args.out_json.write_text(json.dumps(rep, ensure_ascii=False, indent=2), encoding="utf-8")
         print(md)
-        return 0 if rep["ok"] else 1
+        if not rep["ok"]:
+            return 1
+        if args.strict_unverified and rep["counts"]["unverified"] > 0:
+            return 2
+        return 0
 
     env_jar = (os.environ.get("TLA2TOOLS") or "").strip()
     tla_jar = args.tla_jar or (Path(env_jar) if env_jar else DEFAULT_TLA_JAR)

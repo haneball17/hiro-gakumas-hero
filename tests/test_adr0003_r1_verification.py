@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -11,7 +12,17 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from tools.compat_verify import check_core_standalone_tests, check_packaging_wheel_install  # noqa: E402
+from hiro_local_core import build_machine_compat_report, evaluate_gate_verdict  # noqa: E402
+from tools.compat_verify import (  # noqa: E402
+    REQUIRED_CHECK_IDS,
+    _parse_junit,
+    build_markdown_report,
+    check_core_standalone_tests,
+    check_packaging_wheel_install,
+    compute_replay_envelope,
+    evaluate_h01_check,
+    verify_offline_replay,
+)
 
 pytestmark = [pytest.mark.synthetic, pytest.mark.play_free]
 
@@ -52,3 +63,101 @@ def test_d04_no_hardcoded_dev_paths_or_local_branch_names() -> None:
     r2_test_src = (ROOT / "tests" / "test_dmm_r2_direct.py").read_text(encoding="utf-8")
     assert "pytest.mark.play_free" in r2_test_src
     assert "pytest.mark.synthetic" in r2_test_src
+
+
+def test_d06_h01_skipped_or_missing_never_reports_verified(tmp_path: Path) -> None:
+    skipped_xml = tmp_path / "h01_skipped.xml"
+    skipped_xml.write_text(
+        '<testsuite tests="1" skipped="1" failures="0" errors="0">'
+        '<testcase classname="tests.test_dmm_r2_direct" name="test_h01"><skipped message="no play"/></testcase>'
+        "</testsuite>",
+        encoding="utf-8",
+    )
+    j_skip = _parse_junit(skipped_xml)
+    st_skip, msg_skip = evaluate_h01_check(0, j_skip)
+    assert st_skip == "unverified"
+    assert "跳过" in msg_skip
+
+    empty_xml = tmp_path / "h01_empty.xml"
+    empty_xml.write_text('<testsuite tests="0" skipped="0" failures="0" errors="0"/>', encoding="utf-8")
+    st_empty, _ = evaluate_h01_check(0, _parse_junit(empty_xml))
+    assert st_empty == "unverified"
+
+    failed_xml = tmp_path / "h01_failed.xml"
+    failed_xml.write_text(
+        '<testsuite tests="1" skipped="0" failures="1" errors="0">'
+        '<testcase classname="tests.test_dmm_r2_direct" name="test_h01"><failure message="boom"/></testcase>'
+        "</testsuite>",
+        encoding="utf-8",
+    )
+    st_fail, _ = evaluate_h01_check(1, _parse_junit(failed_xml))
+    assert st_fail == "unverified"
+
+    passed_xml = tmp_path / "h01_passed.xml"
+    passed_xml.write_text(
+        '<testsuite tests="1" skipped="0" failures="0" errors="0">'
+        '<testcase classname="tests.test_dmm_r2_direct" name="test_h01"/>'
+        "</testsuite>",
+        encoding="utf-8",
+    )
+    st_ok, _ = evaluate_h01_check(0, _parse_junit(passed_xml))
+    assert st_ok == "verified"
+
+
+def test_d06_required_checks_cannot_shrink_and_verdicts_match_across_outputs(tmp_path: Path) -> None:
+    for must_id in (
+        "baselines",
+        "protocol_vectors",
+        "go_desktop_contract",
+        "pstack_basedpyright_ci_dev",
+        "formal_main_branch",
+        "packaging_wheel_install",
+    ):
+        assert must_id in REQUIRED_CHECK_IDS
+
+    checks = [
+        {"id": cid, "title": cid, "status": "verified", "summary": "ok", "details": {}} for cid in REQUIRED_CHECK_IDS
+    ]
+    # 模拟 --skip-tlc 把 formal_main_branch 标为 unverified
+    checks = [
+        {**c, "status": "unverified", "summary": "skipped"} if c["id"] == "formal_main_branch" else c for c in checks
+    ]
+    ok, verdict, reasons = evaluate_gate_verdict(checks, REQUIRED_CHECK_IDS)
+    assert ok is False
+    assert verdict == "blocked_unverified_required"
+    assert "unverified_required:formal_main_branch:unverified" in reasons
+
+    rep = build_machine_compat_report(
+        milestone="M4",
+        ok=ok,
+        counts={"verified": len(checks) - 1, "unverified": 1, "failed": 0},
+        baselines={"hiro_main": "h"},
+        checks=checks,
+        gate_verdict=verdict,
+        required_check_ids=REQUIRED_CHECK_IDS,
+        block_reasons=reasons,
+        approved_live_combination=False,
+    )
+    md = build_markdown_report(rep)
+    assert "（FAIL）" in md
+    assert "blocked_unverified_required" in md
+    assert "`formal_main_branch`" in md
+
+    replay_path = tmp_path / "d06_replay.json"
+    replay_path.write_text(json.dumps(compute_replay_envelope(rep), ensure_ascii=False, indent=2), encoding="utf-8")
+    replayed = verify_offline_replay(replay_path, enforce_canonical_required=True)
+    assert replayed["ok"] is False
+    assert replayed["gate_verdict"] == "blocked_unverified_required"
+
+    # 即使重签 SHA-256，缩水 required_check_ids 也必须被 enforce_canonical_required 拒绝
+    shrunk_rep = {**rep, "required_check_ids": [cid for cid in REQUIRED_CHECK_IDS if cid != "formal_main_branch"]}
+    ok_s, verdict_s, reasons_s = evaluate_gate_verdict(checks, shrunk_rep["required_check_ids"])
+    shrunk_rep["ok"] = ok_s
+    shrunk_rep["gate_verdict"] = verdict_s
+    shrunk_rep["block_reasons"] = list(reasons_s)
+    shrunk_path = tmp_path / "d06_shrunk_replay.json"
+    shrunk_path.write_text(
+        json.dumps(compute_replay_envelope(shrunk_rep), ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="必验项集合被缩减"):
+        verify_offline_replay(shrunk_path, enforce_canonical_required=True)

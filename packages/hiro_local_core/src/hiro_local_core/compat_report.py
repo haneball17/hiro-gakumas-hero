@@ -66,7 +66,11 @@ def evaluate_gate_verdict(
         cid = str(chk.get("id") or "")
         st = str(chk.get("status") or "")
         if cid:
-            by_id[cid] = chk
+            if cid in by_id:
+                has_failed = True
+                reasons.append(f"duplicate_check_id:{cid}")
+            else:
+                by_id[cid] = chk
         if st not in VALID_CHECK_STATUSES:
             has_failed = True
             reasons.append(f"invalid_check_status:{cid}:{st}")
@@ -78,12 +82,23 @@ def evaluate_gate_verdict(
         reasons.append("safety_conflict_blocked")
 
     missing_or_unverified_required: list[str] = []
+    if not required_check_ids:
+        missing_or_unverified_required.append("empty_required_check_ids")
     for req_id in required_check_ids:
         chk = by_id.get(req_id)
         if chk is None:
             missing_or_unverified_required.append(f"missing_required:{req_id}")
         elif str(chk.get("status") or "") != "verified":
             missing_or_unverified_required.append(f"unverified_required:{req_id}:{chk.get('status')}")
+        else:
+            details = chk.get("details")
+            if isinstance(details, Mapping):
+                junit = details.get("junit")
+                if isinstance(junit, Mapping) and (
+                    int(junit.get("skipped") or 0) > 0 or int(junit.get("total") or 0) <= 0
+                ):
+                    has_failed = True
+                    reasons.append(f"invalid_verified_with_skipped:{req_id}")
 
     matrix_failures: list[str] = []
     for entry in matrix_entries:

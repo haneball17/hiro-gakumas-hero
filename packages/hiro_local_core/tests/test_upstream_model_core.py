@@ -201,6 +201,36 @@ class UpstreamModelCoreTests(unittest.TestCase):
         self.assertFalse(rep["approved_live_combination"])
         self.assertEqual(rep["combination_matrix"][0]["baseline_kind"], "test_baseline")
 
+        # 空必验清单、重复 ID、跳过必验项均禁止放行
+        ok_empty, verdict_empty, reasons_empty = evaluate_gate_verdict(
+            checks=[{"id": "baselines", "status": "verified"}],
+            required_check_ids=(),
+        )
+        self.assertFalse(ok_empty)
+        self.assertEqual(verdict_empty, "blocked_unverified_required")
+        self.assertIn("empty_required_check_ids", reasons_empty)
+
+        ok_dup, verdict_dup, reasons_dup = evaluate_gate_verdict(
+            checks=[
+                {"id": "baselines", "status": "failed"},
+                {"id": "baselines", "status": "verified"},
+            ],
+            required_check_ids=("baselines",),
+        )
+        self.assertFalse(ok_dup)
+        self.assertEqual(verdict_dup, "blocked_failed")
+        self.assertIn("duplicate_check_id:baselines", reasons_dup)
+
+        ok_skip, verdict_skip, reasons_skip = evaluate_gate_verdict(
+            checks=[
+                {"id": "pytest_r2_direct", "status": "verified", "details": {"junit": {"total": 20, "skipped": 20}}}
+            ],
+            required_check_ids=("pytest_r2_direct",),
+        )
+        self.assertFalse(ok_skip)
+        self.assertEqual(verdict_skip, "blocked_failed")
+        self.assertIn("invalid_verified_with_skipped:pytest_r2_direct", reasons_skip)
+
 
 if __name__ == "__main__":
     unittest.main()
