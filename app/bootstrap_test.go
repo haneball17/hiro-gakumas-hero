@@ -352,6 +352,15 @@ func TestPlanWindowsWithInstalledMarkerStillChecksDmmComponentsWhenLedgerExists(
 	if ids(steps) != "dmm-components" {
 		t.Fatalf("已有 .hiro-installed 时有 DMM 账本不能跳过组件检查，实际=%s", ids(steps))
 	}
+	hasHome := false
+	for _, envLine := range steps[0].Env {
+		if envLine == "HIRO_HOME="+e.Home {
+			hasHome = true
+		}
+	}
+	if !hasHome {
+		t.Fatalf("dmm-components 步骤应透传 HIRO_HOME，实际=%v", steps[0].Env)
+	}
 }
 
 func TestReadDmmGameDirFromSettingsAndEnv(t *testing.T) {

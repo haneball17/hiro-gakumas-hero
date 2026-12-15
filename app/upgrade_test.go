@@ -231,3 +231,28 @@ func TestHiroRefusesCallsWhileUpgrading(t *testing.T) {
 		}
 	}
 }
+
+func TestRecoverDmmComponentsSpecIncludesHomeAndGameDir(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HIRO_DMM_GAME_DIR", "")
+	if err := os.WriteFile(filepath.Join(home, "settings.json"), []byte(`{"dmm_game_dir":"D:\\games\\gakumas"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dir, env, argv := recoverDmmComponentsSpec(home, "python.exe")
+	if dir != filepath.Join(home, "src") {
+		t.Fatalf("意外的工作目录：%q", dir)
+	}
+	hasHome := false
+	for _, e := range env {
+		if e == "HIRO_HOME="+home {
+			hasHome = true
+		}
+	}
+	if !hasHome {
+		t.Fatalf("env 缺少 HIRO_HOME=%s：%v", home, env)
+	}
+	joined := strings.Join(argv, " ")
+	if !strings.Contains(joined, "recover") || !strings.Contains(joined, `--game-dir D:\games\gakumas`) {
+		t.Fatalf("argv 缺少 recover 或 --game-dir：%v", argv)
+	}
+}

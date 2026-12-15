@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -279,6 +280,82 @@ func settingsDeps(d appDeps, cache *settingsCache) settings.Deps {
 	}
 }
 
+func isKnownDmmComponentPhase(phase string) bool {
+	switch phase {
+	case "unmanaged", "staged", "backed_up", "applying", "pending_verify", "committed", "rolling_back", "rolled_back", "blocked_recovery":
+		return true
+	default:
+		return false
+	}
+}
+
+func decodeDmmComponentStatus(out []byte, cmdErr error) (settings.DmmComponentStatus, error) {
+	var st settings.DmmComponentStatus
+	if jErr := json.Unmarshal(out, &st); jErr == nil {
+		var meta struct {
+			HasTasksAllowed     *bool `json:"tasks_allowed"`
+			HasRecoveryRequired *bool `json:"recovery_required"`
+			Ledger              *struct {
+				Status        string `json:"status"`
+				Phase         string `json:"phase"`
+				ManifestID    string `json:"manifest_id"`
+				CombinationID string `json:"combination_id"`
+			} `json:"ledger,omitempty"`
+		}
+		_ = json.Unmarshal(out, &meta)
+		if st.SchemaVersion > 1 {
+			st.OK = false
+			st.Status = "unknown_schema"
+			st.Phase = "unknown_schema"
+			st.TasksAllowed = false
+			st.RecoveryRequired = true
+			if st.Error == "" {
+				st.Error = fmt.Sprintf("unsupported component schema_version: %d", st.SchemaVersion)
+			}
+			return st, nil
+		}
+		if meta.Ledger != nil {
+			if st.Status == "" {
+				st.Status = meta.Ledger.Status
+			}
+			if st.Phase == "" {
+				st.Phase = meta.Ledger.Phase
+			}
+			if st.ManifestID == "" {
+				st.ManifestID = meta.Ledger.ManifestID
+			}
+			if st.CombinationID == "" {
+				st.CombinationID = meta.Ledger.CombinationID
+			}
+		}
+		if st.Phase == "" {
+			st.Phase = st.Status
+		}
+		if st.Status == "" {
+			st.Status = st.Phase
+		}
+		if meta.HasTasksAllowed == nil {
+			st.TasksAllowed = st.Status == "committed" || st.Status == "unmanaged" || st.Status == "rolled_back"
+		}
+		if meta.HasRecoveryRequired == nil {
+			st.RecoveryRequired = !st.TasksAllowed
+		}
+		if st.Status != "" && !isKnownDmmComponentPhase(st.Status) {
+			st.OK = false
+			st.TasksAllowed = false
+			st.RecoveryRequired = true
+		}
+		if cmdErr != nil && st.Error == "" {
+			st.Error = cmdErr.Error()
+		}
+		return st, nil
+	}
+	if cmdErr != nil {
+		return settings.DmmComponentStatus{}, errors.New(strings.TrimSpace(string(out)))
+	}
+	return settings.DmmComponentStatus{}, nil
+}
+
 func dmmComponentFunc(home string) func(context.Context, string, string, bool) (settings.DmmComponentStatus, error) {
 	if runtime.GOOS != "windows" {
 		return nil
@@ -295,20 +372,12 @@ func dmmComponentFunc(home string) func(context.Context, string, string, bool) (
 		if takeover && action == "install" {
 			argv = append(argv, "--takeover-conflicts")
 		}
+		src := filepath.Join(home, "src")
+		pyPath := filepath.Join(src, "packages", "hiro_local_core", "src") + string(os.PathListSeparator) + filepath.Join(src, "src")
 		cmd := exec.CommandContext(ctx, py, argv...)
-		cmd.Dir = filepath.Join(home, "src")
-		cmd.Env = append(os.Environ(), "PYTHONPATH="+filepath.Join(home, "src", "src"), "PYTHONUTF8=1", "HIRO_HOME="+home)
+		cmd.Dir = src
+		cmd.Env = append(os.Environ(), "PYTHONPATH="+pyPath, "PYTHONUTF8=1", "HIRO_HOME="+home)
 		out, err := cmd.CombinedOutput()
-		var st settings.DmmComponentStatus
-		if jErr := json.Unmarshal(out, &st); jErr == nil {
-			if err != nil && st.Error == "" {
-				st.Error = err.Error()
-			}
-			return st, nil
-		}
-		if err != nil {
-			return st, errors.New(strings.TrimSpace(string(out)))
-		}
-		return st, nil
+		return decodeDmmComponentStatus(out, err)
 	}
 }

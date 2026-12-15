@@ -258,6 +258,17 @@ func recoverSwap(home string) {
 	recoverDmmComponents(home, venvPython(home, runtime.GOOS))
 }
 
+func recoverDmmComponentsSpec(home, py string) (dir string, env []string, argv []string) {
+	dir = filepath.Join(home, "src")
+	pyPath := filepath.Join(dir, "packages", "hiro_local_core", "src") + string(os.PathListSeparator) + filepath.Join(dir, "src")
+	env = append(os.Environ(), "PYTHONPATH="+pyPath, "PYTHONUTF8=1", "HIRO_HOME="+home)
+	argv = []string{"-m", "hiro.devices.dmm_components", "recover", "--ledger-dir", filepath.Join(home, "dmm-ledger"), "--json"}
+	if gameDir := readDmmGameDir(home); gameDir != "" {
+		argv = append(argv, "--game-dir", gameDir)
+	}
+	return dir, env, argv
+}
+
 func recoverDmmComponents(home, py string) {
 	if runtime.GOOS != "windows" {
 		return
@@ -268,9 +279,10 @@ func recoverDmmComponents(home, py string) {
 	if _, err := os.Stat(py); err != nil {
 		return
 	}
-	cmd := exec.Command(py, "-m", "hiro.devices.dmm_components", "recover", "--ledger-dir", filepath.Join(home, "dmm-ledger"), "--json")
-	cmd.Dir = filepath.Join(home, "src")
-	cmd.Env = append(os.Environ(), "PYTHONPATH="+filepath.Join(home, "src", "src"), "PYTHONUTF8=1")
+	dir, env, argv := recoverDmmComponentsSpec(home, py)
+	cmd := exec.Command(py, argv...)
+	cmd.Dir = dir
+	cmd.Env = env
 	if out, err := cmd.CombinedOutput(); err != nil {
 		log.Printf("恢复 DMM 组件事务未完全成功：%v (%s)", err, strings.TrimSpace(string(out)))
 	}

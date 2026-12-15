@@ -1,54 +1,43 @@
-"""Windows DMM GakuLoader / GakuAutoTools 固定组件清单与事务型安装、升级、恢复管理（任务 4）。
-
-设计要点：
-- 固定组件清单钉住版本、资产文件名、SHA256 与兼容能力；
-  基线资产为 GakuLoader v1.1.0 和 GakuAutoTools v0.1.0，同时记录正式切换所需的候选能力门槛；
-- 安装前检查：确认游戏与相关任务已退出，清点现有 Loader / 插件 / 配置；
-  发现第三方 version.dll、同名插件或冲突配置（含非原版日文改字插件）时列出涉及文件，由玩家决定接管或取消；
-- 校验后暂存安装：先校验 SHA256、路径越界与布局，仅写清单列出的文件与配置键；
-  改动前在运行环境目录之外持久化账本（dmm-install-ledger.json）并备份上一套可用运行环境与游戏目录原值
-  （首次切换也记录原本不存在的文件，供退回旧版时还原）；
-- 就绪后提交：文件落地后标记为 pending_verify，仅允许启动验证流程；
-  通过插件版本、API、UI 树、抓帧与虚拟输入就绪验证后原子提交 committed；
-  验证明确失败自动恢复上一套组合；登录中断 / UAC 取消 / 用户关游戏保留 pending_verify 等下次启动重验；
-- 版本回滚与冲突保护：恢复前逐项比对账本记录的安装结果 SHA256 与当前磁盘文件，
-  用户事后改动的文件原样保留，报告具体冲突并暂停版本切换。
-"""
+"""Windows DMM GakuLoader / GakuAutoTools 固定组件清单与事务型安装、升级、恢复管理（ADR-0003 M3）。"""
 
 from __future__ import annotations
 
 import configparser
-import hashlib
+import contextlib
 import json
 import os
 import shutil
 import tempfile
 import time
-import zipfile
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from hiro.devices.gaku_autotools import ReadinessReport, normalize_install_dir
-
-LEDGER_FILENAME = "dmm-install-ledger.json"
-
-# 正式切换所需的全套能力；v0.1.0 基线缺少 formation_rename_text、bound_graceful_exit、r2_exam_direct 等候选能力
-REQUIRED_SWITCH_CAPABILITIES = frozenset(
-    {
-        "present_capture",
-        "unity_ui_snapshot",
-        "virtual_input",
-        "virtual_input_ready_signal",
-        "bound_graceful_exit",
-        "formation_rename_text",
-        "r2_exam_direct",
-    }
+from hiro_local.bridge.components_bridge import build_status_result, inspect_component_directory
+from hiro_local.store.component_store import (
+    LEDGER_FILENAME,
+    ComponentStorePathError,
+    JsonLedgerStore,
+    compute_disk_and_backup_state,
+    has_active_pending_input,
+    load_ini,
+    safe_extract_zip,
+    safe_target_path,
+    sha256_file,
+    split_cfg_key,
+    write_ini_atomic,
 )
-
-# 已知与原版日文 OCR 冲突的第三方插件特征名
-KNOWN_NON_JP_CONFLICTS = frozenset({"localify", "gakumas-localify", "gaku-localify", "xunity.autotranslator"})
+from hiro_local_core import (
+    KNOWN_NON_JP_CONFLICTS,
+    LEDGER_SCHEMA_VERSION,
+    RECOVERY_POLICY,
+    REQUIRED_SWITCH_CAPABILITIES,
+    ComponentCommandResult,
+    evaluate_mutation_preconditions,
+    verify_rollback_preconditions,
+)
 
 
 class ComponentError(RuntimeError):
@@ -73,7 +62,7 @@ class AssetChecksumError(ComponentError):
 
 
 class PendingVerificationBlockedError(ComponentError):
-    """候选组件处于 pending_verify 状态，仅允许运行验证流程，禁止启动常规任务。"""
+    """候选组件处于未收口事务状态，仅允许运行验证或恢复流程，禁止启动常规任务。"""
 
 
 class UserModifiedConflictError(ComponentError):
@@ -82,6 +71,22 @@ class UserModifiedConflictError(ComponentError):
     def __init__(self, modified_paths: list[str]):
         super().__init__("检测到用户事后改动了以下文件，已原样保留并暂停本次版本切换：" + "、".join(modified_paths))
         self.modified_paths = list(modified_paths)
+
+
+class OldCombinationUnverifiableError(ComponentError):
+    """回滚前无法验证上一套组合（备份缺失或 SHA256 校验失败），保持阻断。"""
+
+    def __init__(self, missing_paths: list[str]):
+        super().__init__("无法验证上一套组合，已阻止回滚并保留现场：" + "、".join(missing_paths))
+        self.missing_paths = list(missing_paths)
+
+
+class PendingInputConflictError(ComponentError):
+    """存在未决或已冻结的 M2 输入记录，禁止执行组件变更或清除未决记录。"""
+
+
+class CombinationIncompatibleError(ComponentError):
+    """组件组合不兼容或缺少必需能力，拒绝切换。"""
 
 
 @dataclass(frozen=True)
@@ -93,7 +98,6 @@ class AssetSpec:
     asset_filename: str
     sha256: str
     download_url: str
-    # 目标相对游戏目录的部署清单：{zip内路径或""表示单文件: 游戏目录相对路径}
     target_files: dict[str, str]
 
 
@@ -114,7 +118,6 @@ class ComponentManifest:
         return not self.missing_switch_capabilities()
 
 
-# 已核对 GitHub Release 资产的基线清单（v0.1.0 缺改名/R2直读等候选能力，不能直接用于正式切换）
 BASELINE_MANIFEST_V0_1_0 = ComponentManifest(
     manifest_id="dmm-baseline-gl1.1.0-gat0.1.0",
     runtime_version="baseline-v0.1.0",
@@ -152,53 +155,18 @@ class PreflightResult:
         return bool(self.conflicts or self.non_jp_conflicts)
 
 
-def sha256_file(path: Path) -> str:
-    h = hashlib.sha256()
-    with path.open("rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
+def _safe_target(game_dir: Path, rel_path: str) -> Path:
+    try:
+        return safe_target_path(game_dir, rel_path)
+    except ComponentStorePathError as exc:
+        raise AssetChecksumError(str(exc)) from exc
 
 
-def _safe_target_path(game_dir: Path, rel_path: str) -> Path:
-    root = game_dir.resolve()
-    target = (game_dir / rel_path).resolve()
-    if root != target and root not in target.parents:
-        raise AssetChecksumError(f"目标路径越界：{rel_path!r}")
-    return target
-
-
-def _safe_extract_zip(zip_path: Path, out_dir: Path) -> None:
-    root = out_dir.resolve()
-    with zipfile.ZipFile(zip_path, "r") as zf:
-        for info in zf.infolist():
-            dest = (out_dir / info.filename).resolve()
-            if root != dest and root not in dest.parents:
-                raise AssetChecksumError(f"压缩包内存在越界路径：{info.filename!r}")
-        zf.extractall(out_dir)
-
-
-def _load_ini(path: Path) -> configparser.ConfigParser:
-    cp = configparser.ConfigParser(interpolation=None)
-    cp.optionxform = str  # type: ignore[assignment]
-    if path.is_file():
-        cp.read_string(path.read_text(encoding="utf-8-sig"))
-    return cp
-
-
-def _write_ini(path: Path, cp: configparser.ConfigParser) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    part = path.with_name(path.name + ".hiro.part")
-    with part.open("w", encoding="utf-8", newline="\n") as f:
-        cp.write(f)
-    os.replace(part, path)
-
-
-def _split_cfg_key(full_key: str) -> tuple[str, str]:
-    if "." in full_key:
-        sec, opt = full_key.split(".", 1)
-        return sec.strip(), opt.strip()
-    return "GakuAutoTools", full_key.strip()
+def _safe_zip(zip_path: Path, out_dir: Path) -> None:
+    try:
+        safe_extract_zip(zip_path, out_dir)
+    except ComponentStorePathError as exc:
+        raise AssetChecksumError(str(exc)) from exc
 
 
 def default_ledger_dir(home: Path | None = None) -> Path:
@@ -207,18 +175,14 @@ def default_ledger_dir(home: Path | None = None) -> Path:
 
 
 def assert_dmm_tasks_allowed(home: Path | None = None, game_dir: Path | None = None) -> None:
-    """若存在未完成或待验证的 DMM 组件账本（applying / pending_verify），阻止普通自动任务启动。"""
+    """若存在未收口组件事务、损坏账本或 M2 未决输入，阻止普通自动任务启动。"""
     ledger_dir = default_ledger_dir(home)
-    ledger_path = ledger_dir / LEDGER_FILENAME
-    if not ledger_path.is_file():
-        return
-    try:
-        ledger = json.loads(ledger_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return
-    status = ledger.get("status")
-    if status in ("applying", "pending_verify"):
-        raise PendingVerificationBlockedError(f"DMM 组件处于 {status} 状态，请先完成就绪验证或恢复上一套组合")
+    resolved_game = game_dir or Path(os.environ.get("HIRO_DMM_GAME_DIR") or "")
+    insp, _raw = inspect_component_directory(ledger_dir, resolved_game)
+    if not insp.tasks_allowed:
+        raise PendingVerificationBlockedError(
+            f"DMM 组件处于 {insp.phase} 状态（{insp.reason or insp.recovery_action}），请先完成验证或恢复"
+        )
 
 
 def _is_dmm_game_running(game_dir: Path | None = None) -> bool:
@@ -287,10 +251,18 @@ def _is_dmm_game_running(game_dir: Path | None = None) -> bool:
 class DmmComponentManager:
     """事务型 DMM 组件安装、升级、验证提交与降级恢复管理器。"""
 
-    def __init__(self, state_dir: Path, game_dir: Path) -> None:
+    def __init__(
+        self,
+        state_dir: Path,
+        game_dir: Path,
+        *,
+        pending_dir: Path | None = None,
+    ) -> None:
         self.state_dir = Path(state_dir)
         self.game_dir = Path(game_dir)
-        self.ledger_path = self.state_dir / LEDGER_FILENAME
+        self.pending_dir = pending_dir
+        self._ledger_store = JsonLedgerStore(self.state_dir, LEDGER_FILENAME)
+        self.ledger_path = self._ledger_store.ledger_path
         self.backup_root = self.state_dir / "dmm-backups"
 
     def _lease(self, owner_token: str | None = None):
@@ -300,22 +272,45 @@ class DmmComponentManager:
         return DmmOperationLease(self.game_dir, owner_token=token, lock_root=self.state_dir / "locks")
 
     def load_ledger(self) -> dict[str, Any] | None:
-        if not self.ledger_path.is_file():
-            return None
-        return json.loads(self.ledger_path.read_text(encoding="utf-8"))
+        return self._ledger_store.load()
 
-    def _save_ledger(self, data: dict[str, Any]) -> None:
-        self.state_dir.mkdir(parents=True, exist_ok=True)
-        tmp = self.ledger_path.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-        os.replace(tmp, self.ledger_path)
+    def _save_ledger(self, data: Mapping[str, Any]) -> None:
+        self._ledger_store.save_atomic(data)
+
+    def _check_pending_input(self) -> tuple[bool, str | None]:
+        return has_active_pending_input(self.pending_dir, self.game_dir)
+
+    def _assert_mutation_allowed(
+        self,
+        phase: str,
+        *,
+        action: Any,
+        game_running: bool,
+    ) -> None:
+        has_pending, detail = self._check_pending_input()
+        decision = evaluate_mutation_preconditions(
+            phase,
+            action=action,
+            game_running=game_running,
+            lease_held=True,
+            has_pending_input=has_pending,
+        )
+        if decision.allowed:
+            return
+        if decision.error_code == "PendingInputConflictError":
+            raise PendingInputConflictError(f"{decision.reason}（{detail}）")
+        if decision.error_code == "GameRunningConflictError":
+            raise GameRunningConflictError(decision.reason)
+        if decision.error_code == "PendingVerificationBlockedError":
+            raise PendingVerificationBlockedError(decision.reason)
+        raise ComponentError(decision.reason)
 
     def assert_normal_tasks_allowed(self) -> None:
-        """若存在待验证候选组件，阻止普通自动任务启动（仅允许验证流程）。"""
-        ledger = self.load_ledger()
-        if ledger and ledger.get("status") in ("applying", "pending_verify"):
+        """若存在未收口事务、损坏账本或 M2 未决输入，阻止普通自动任务启动。"""
+        insp, _raw = inspect_component_directory(self.state_dir, self.game_dir, pending_dir=self.pending_dir)
+        if not insp.tasks_allowed:
             raise PendingVerificationBlockedError(
-                f"DMM 组件处于 {ledger['status']} 状态，请先完成就绪验证或恢复上一套组合"
+                f"DMM 组件处于 {insp.phase} 状态（{insp.reason or insp.recovery_action}），请先完成验证或恢复"
             )
 
     def preflight_check(
@@ -343,18 +338,14 @@ class DmmComponentManager:
             }
 
         res = PreflightResult(game_dir=normalize_install_dir(self.game_dir))
-
-        # 检查非原版日文改字冲突插件（扫描根目录与 GakuLoader/plugins）
         for cand in list(self.game_dir.glob("*.dll")) + list((self.game_dir / "GakuLoader" / "plugins").glob("*.dll")):
             stem = cand.stem.lower()
             if any(marker in stem for marker in KNOWN_NON_JP_CONFLICTS):
-                rel = cand.relative_to(self.game_dir).as_posix()
-                res.non_jp_conflicts.append(rel)
+                res.non_jp_conflicts.append(cand.relative_to(self.game_dir).as_posix())
 
-        # 检查清单涉及的目标文件是否已有外部第三方文件
         for asset in manifest.assets:
             for rel in asset.target_files.values():
-                target = _safe_target_path(self.game_dir, rel)
+                target = _safe_target(self.game_dir, rel)
                 if not target.exists():
                     continue
                 cur_sha = sha256_file(target)
@@ -362,7 +353,6 @@ class DmmComponentManager:
                     res.existing_managed.append(rel)
                 else:
                     res.conflicts.append(rel)
-
         return res
 
     def stage_and_install(
@@ -374,8 +364,9 @@ class DmmComponentManager:
         takeover_conflicts: bool = False,
         is_game_or_task_running: Callable[[], bool] | None = None,
         fail_after_first_write: bool = False,
+        fail_at_phase: str | None = None,
     ) -> dict[str, Any]:
-        """校验后暂存安装，持久化账本与完整备份，落地后标记为 pending_verify。"""
+        """校验后暂存安装，持久化分阶段账本与完整备份，落地后标记为 pending_verify。"""
         with self._lease():
             return self._stage_and_install_locked(
                 manifest,
@@ -384,6 +375,7 @@ class DmmComponentManager:
                 takeover_conflicts=takeover_conflicts,
                 is_game_or_task_running=is_game_or_task_running,
                 fail_after_first_write=fail_after_first_write,
+                fail_at_phase=fail_at_phase,
             )
 
     def _stage_and_install_locked(
@@ -395,8 +387,15 @@ class DmmComponentManager:
         takeover_conflicts: bool = False,
         is_game_or_task_running: Callable[[], bool] | None = None,
         fail_after_first_write: bool = False,
+        fail_at_phase: str | None = None,
     ) -> dict[str, Any]:
-        pre = self.preflight_check(manifest, is_game_or_task_running=is_game_or_task_running)
+        insp, prev_ledger = inspect_component_directory(self.state_dir, self.game_dir, pending_dir=self.pending_dir)
+        running = (
+            is_game_or_task_running() if is_game_or_task_running is not None else _is_dmm_game_running(self.game_dir)
+        )
+        self._assert_mutation_allowed(insp.phase, action="install", game_running=running)
+
+        pre = self.preflight_check(manifest, is_game_or_task_running=lambda: False)
         if pre.non_jp_conflicts:
             raise ThirdPartyConflictError(
                 "检测到可能修改游戏日文界面的插件，请先移除以保持原版日文界面：" + "、".join(pre.non_jp_conflicts),
@@ -417,7 +416,7 @@ class DmmComponentManager:
         backup_dir.mkdir(parents=True, exist_ok=True)
 
         try:
-            # 1. 下载到暂存目录并校验 SHA256 与文件布局
+            # 1. 下载并校验 SHA256 与路径安全
             staged_files: list[tuple[Path, str]] = []
             for asset in manifest.assets:
                 downloaded = fetch_asset(asset, work_dir)
@@ -431,23 +430,46 @@ class DmmComponentManager:
                 if downloaded.suffix.lower() == ".zip":
                     extract_dir = work_dir / f"extract-{asset.name}"
                     extract_dir.mkdir(parents=True, exist_ok=True)
-                    _safe_extract_zip(downloaded, extract_dir)
+                    _safe_zip(downloaded, extract_dir)
                     for inner, rel in asset.target_files.items():
                         src = extract_dir / inner
                         if not src.is_file():
                             raise AssetChecksumError(f"压缩包缺少布局文件：{inner}")
-                        _safe_target_path(self.game_dir, rel)
+                        _safe_target(self.game_dir, rel)
                         staged_files.append((src, rel))
                 else:
                     for _inner, rel in asset.target_files.items():
-                        _safe_target_path(self.game_dir, rel)
+                        _safe_target(self.game_dir, rel)
                         staged_files.append((downloaded, rel))
 
-            # 2. 持久化改动前账本与备份（首次安装也记录原本不存在的文件）
-            prev_ledger = self.load_ledger()
+            prev_comb = str(prev_ledger.get("active_combination_id") or "") if prev_ledger else ""
+            ledger: dict[str, Any] = {
+                "schema_version": LEDGER_SCHEMA_VERSION,
+                "tx_id": tx_id,
+                "status": "staged",
+                "phase": "staged",
+                "game_dir": normalize_install_dir(self.game_dir),
+                "manifest_id": manifest.manifest_id,
+                "combination_id": manifest.manifest_id,
+                "active_combination_id": prev_comb,
+                "target_runtime_version": manifest.runtime_version,
+                "previous_runtime_version": previous_runtime_version
+                or (prev_ledger.get("target_runtime_version", "") if prev_ledger else ""),
+                "previous_manifest_id": prev_ledger.get("manifest_id", "") if prev_ledger else "",
+                "backup_dir": str(backup_dir),
+                "files": [],
+                "configs": [],
+                "recovery_required": True,
+                "updated_at": time.time(),
+            }
+            self._save_ledger(ledger)
+            if fail_at_phase == "staged":
+                raise OSError("模拟 staged 阶段崩溃")
+
+            # 2. 备份原值并记录配置前状态
             file_records: list[dict[str, Any]] = []
             for src, rel in staged_files:
-                dst = _safe_target_path(self.game_dir, rel)
+                dst = _safe_target(self.game_dir, rel)
                 existed_before = dst.is_file()
                 backup_rel = None
                 before_sha = None
@@ -467,16 +489,15 @@ class DmmComponentManager:
                     }
                 )
 
-            # 2b. 记录并备份即将改动的配置键（只写清单列出的配置键，保留原值供回滚）
             config_records: list[dict[str, Any]] = []
             for rel_cfg, updates in (manifest.config_updates or {}).items():
-                cfg_dst = _safe_target_path(self.game_dir, rel_cfg)
+                cfg_dst = _safe_target(self.game_dir, rel_cfg)
                 existed_cfg = cfg_dst.is_file()
-                cp_before = _load_ini(cfg_dst) if existed_cfg else configparser.ConfigParser(interpolation=None)
+                cp_before = load_ini(cfg_dst) if existed_cfg else configparser.ConfigParser(interpolation=None)
                 cp_before.optionxform = str  # type: ignore[assignment]
                 key_records: list[dict[str, Any]] = []
                 for full_key, new_val in updates.items():
-                    sec, opt = _split_cfg_key(full_key)
+                    sec, opt = split_cfg_key(full_key)
                     had_key = cp_before.has_option(sec, opt)
                     old_val = cp_before.get(sec, opt) if had_key else None
                     key_records.append(
@@ -496,45 +517,43 @@ class DmmComponentManager:
                     }
                 )
 
-            ledger = {
-                "tx_id": tx_id,
-                "status": "applying",
-                "game_dir": normalize_install_dir(self.game_dir),
-                "manifest_id": manifest.manifest_id,
-                "target_runtime_version": manifest.runtime_version,
-                "previous_runtime_version": previous_runtime_version
-                or (prev_ledger.get("target_runtime_version", "") if prev_ledger else ""),
-                "previous_manifest_id": prev_ledger.get("manifest_id", "") if prev_ledger else "",
-                "backup_dir": str(backup_dir),
-                "files": file_records,
-                "configs": config_records,
-                "updated_at": time.time(),
-            }
+            ledger["files"] = file_records
+            ledger["configs"] = config_records
+            ledger["status"] = "backed_up"
+            ledger["phase"] = "backed_up"
+            ledger["updated_at"] = time.time()
+            self._save_ledger(ledger)
+            if fail_at_phase == "backed_up":
+                raise OSError("模拟 backed_up 阶段崩溃")
+
+            # 3. 写入应用阶段账本，再按清单原子替换文件与配置键
+            ledger["status"] = "applying"
+            ledger["phase"] = "applying"
+            ledger["updated_at"] = time.time()
             self._save_ledger(ledger)
 
-            # 3. 按清单写入目标文件（先写 .part 再原子替换）
             for idx, (src, rel) in enumerate(staged_files):
-                dst = _safe_target_path(self.game_dir, rel)
+                dst = _safe_target(self.game_dir, rel)
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 part = dst.with_name(dst.name + ".hiro.part")
                 shutil.copy2(src, part)
                 os.replace(part, dst)
-                if fail_after_first_write and idx == 0:
+                if (fail_after_first_write or fail_at_phase == "applying") and idx == 0:
                     raise OSError("模拟替换中途崩溃")
 
-            # 3b. 按清单写入配置键（仅改动清单列出的键）
             for cfg_entry in config_records:
-                cfg_dst = _safe_target_path(self.game_dir, cfg_entry["rel_path"])
-                cp = _load_ini(cfg_dst)
+                cfg_dst = _safe_target(self.game_dir, cfg_entry["rel_path"])
+                cp = load_ini(cfg_dst)
                 for krec in cfg_entry["keys"]:
                     sec, opt = krec["section"], krec["option"]
                     if not cp.has_section(sec):
                         cp.add_section(sec)
                     cp.set(sec, opt, krec["installed_value"])
-                _write_ini(cfg_dst, cp)
+                write_ini_atomic(cfg_dst, cp)
 
-            # 4. 文件全部落地 -> 标为 pending_verify，等待就绪验证后提交
             ledger["status"] = "pending_verify"
+            ledger["phase"] = "pending_verify"
+            ledger["recovery_required"] = True
             ledger["updated_at"] = time.time()
             self._save_ledger(ledger)
             return ledger
@@ -549,51 +568,58 @@ class DmmComponentManager:
         is_game_running: Callable[[], bool] | None = None,
         verify_restored: Callable[[], bool] | None = None,
     ) -> dict[str, Any]:
-        """验证候选组件就绪状态：
-        - 登录中断 / UAC 取消 / 用户关游戏（defer_reason 非空）：保留 pending_verify 等下次启动重验；
-        - 验证通过：提交 committed；
-        - 验证明确失败：确认游戏退出后自动恢复上一套组合并验证。
-        """
-        ledger = self.load_ledger()
-        if not ledger or ledger.get("status") != "pending_verify":
-            raise ComponentError("当前没有处于 pending_verify 状态的候选组件")
+        """验证候选组件就绪状态，通过提交 committed，明确失败后自动恢复上一套组合。"""
+        with self._lease():
+            ledger = self.load_ledger()
+            if not ledger or ledger.get("status") != "pending_verify":
+                raise ComponentError("当前没有处于 pending_verify 状态的候选组件")
 
-        if defer_reason:
-            ledger["last_defer_reason"] = defer_reason
-            ledger["updated_at"] = time.time()
-            self._save_ledger(ledger)
-            return ledger
+            if defer_reason:
+                ledger["last_defer_reason"] = defer_reason
+                ledger["updated_at"] = time.time()
+                self._save_ledger(ledger)
+                return ledger
 
-        report = probe_readiness()
-        if report.ready:
-            ledger["status"] = "committed"
-            ledger["committed_at"] = time.time()
-            ledger["verified_version"] = report.version
-            ledger["verified_frame_source"] = report.frame_source
-            self._save_ledger(ledger)
-            return ledger
+            report = probe_readiness()
+            if report.ready:
+                ledger["status"] = "committed"
+                ledger["phase"] = "committed"
+                ledger["active_combination_id"] = ledger.get("combination_id") or ledger.get("manifest_id")
+                ledger["recovery_required"] = False
+                ledger["committed_at"] = time.time()
+                ledger["verified_version"] = report.version
+                ledger["verified_frame_source"] = report.frame_source
+                self._save_ledger(ledger)
+                return ledger
 
-        # 验证明确失败 -> 确认游戏已退出后自动回滚上一套组合
-        running = is_game_running() if is_game_running is not None else _is_dmm_game_running(self.game_dir)
-        if running:
-            raise GameRunningConflictError("候选组件验证失败，但游戏仍在运行，请先退出游戏再执行自动恢复")
-        restored = self.rollback_to_previous(allow_from_pending=True, is_game_or_task_running=lambda: False)
-        if verify_restored is not None and not verify_restored():
-            raise ComponentError("自动恢复上一套组合后验证未通过")
-        restored["rollback_reason"] = "; ".join(report.errors) or "readiness_check_failed"
-        self._save_ledger(restored)
-        return restored
+            running = is_game_running() if is_game_running is not None else _is_dmm_game_running(self.game_dir)
+            if running:
+                raise GameRunningConflictError("候选组件验证失败，但游戏仍在运行，请先退出游戏再执行自动恢复")
+            restored = self._rollback_to_previous_locked(allow_from_pending=True)
+            if verify_restored is not None and not verify_restored():
+                raise ComponentError("自动恢复上一套组合后验证未通过")
+            restored["rollback_reason"] = "; ".join(report.errors) or "readiness_check_failed"
+            self._save_ledger(restored)
+            return restored
 
     def recover_unfinished_transaction(self) -> dict[str, Any] | None:
-        """助手重启时优先处理未完成事务：
-        - applying（替换中途崩溃）→ 自动恢复上一套组合；
-        - pending_verify → 保留待验证状态，不跳过验证。
-        """
-        ledger = self.load_ledger()
-        if not ledger:
+        """重启恢复：按核心 RECOVERY_POLICY 对每个阶段执行确定性恢复。"""
+        insp, ledger = inspect_component_directory(self.state_dir, self.game_dir, pending_dir=self.pending_dir)
+        if ledger is None:
             return None
-        status = ledger.get("status")
-        if status == "applying":
+        action = RECOVERY_POLICY.get(insp.phase, "manual_recovery_required")
+        if action == "cleanup_stage_and_reset":
+            with self._lease():
+                bdir = Path(str(ledger.get("backup_dir") or ""))
+                if bdir.is_dir():
+                    shutil.rmtree(bdir, ignore_errors=True)
+                ledger["status"] = "rolled_back"
+                ledger["phase"] = "rolled_back"
+                ledger["recovery_required"] = False
+                ledger["rolled_back_at"] = time.time()
+                self._save_ledger(ledger)
+                return ledger
+        if action in ("rollback_from_backup", "resume_rollback"):
             return self.rollback_to_previous(
                 allow_from_pending=True,
                 skip_user_mod_check=True,
@@ -607,23 +633,21 @@ class DmmComponentManager:
         allow_from_pending: bool = False,
         skip_user_mod_check: bool = False,
         is_game_or_task_running: Callable[[], bool] | None = None,
+        fail_during_rollback: bool = False,
     ) -> dict[str, Any]:
-        """恢复上一套可用运行环境及游戏目录状态（含首次引入 GakuAutoTools 后退回旧版）。
-
-        恢复前确认游戏已退出并获取同安装目录操作权，再比对账本记录与当前磁盘文件；
-        用户事后改动的文件原样保留，报告具体冲突并暂停切换。
-        """
+        """幂等安全回滚上一套组合：校验备份存在与完整性、保护用户改动、支持中断续回。"""
         with self._lease():
             running = (
                 is_game_or_task_running()
                 if is_game_or_task_running is not None
                 else _is_dmm_game_running(self.game_dir)
             )
-            if running:
-                raise GameRunningConflictError("请先退出 DMM 游戏及相关自动任务后再执行组件回滚")
+            insp, _ = inspect_component_directory(self.state_dir, self.game_dir, pending_dir=self.pending_dir)
+            self._assert_mutation_allowed(insp.phase, action="rollback", game_running=running)
             return self._rollback_to_previous_locked(
                 allow_from_pending=allow_from_pending,
                 skip_user_mod_check=skip_user_mod_check,
+                fail_during_rollback=fail_during_rollback,
             )
 
     def _rollback_to_previous_locked(
@@ -631,53 +655,56 @@ class DmmComponentManager:
         *,
         allow_from_pending: bool = False,
         skip_user_mod_check: bool = False,
+        fail_during_rollback: bool = False,
     ) -> dict[str, Any]:
+        del allow_from_pending
         ledger = self.load_ledger()
         if not ledger:
             raise ComponentError("没有可恢复的安装账本记录")
-        if ledger.get("status") == "pending_verify" and not allow_from_pending:
-            pass  # 允许玩家主动从 pending_verify 退回
 
-        backup_dir = Path(ledger["backup_dir"])
+        disk_hashes, backup_hashes, disk_cfg = compute_disk_and_backup_state(self.game_dir, ledger)
+        ok, reason, details = verify_rollback_preconditions(
+            ledger,
+            disk_hashes=disk_hashes,
+            backup_hashes=backup_hashes,
+            disk_config_values=disk_cfg,
+            skip_user_mod_check=skip_user_mod_check,
+        )
+        if not ok:
+            if reason == "old_combination_unverifiable":
+                ledger["status"] = "blocked_recovery"
+                ledger["phase"] = "blocked_recovery"
+                ledger["recovery_required"] = True
+                ledger["updated_at"] = time.time()
+                self._save_ledger(ledger)
+                raise OldCombinationUnverifiableError(details)
+            raise UserModifiedConflictError(details)
+
+        if reason == "idempotent_noop":
+            return {**ledger, "idempotent_noop": True}
+
+        backup_dir = Path(str(ledger["backup_dir"]))
         files: list[dict[str, Any]] = list(ledger.get("files") or [])
         configs: list[dict[str, Any]] = list(ledger.get("configs") or [])
 
-        # 1. 恢复前检查用户是否事后改动了已安装文件或配置键
-        if not skip_user_mod_check:
-            modified: list[str] = []
-            for entry in files:
-                rel = entry["rel_path"]
-                dst = _safe_target_path(self.game_dir, rel)
-                expected_sha = entry.get("installed_sha256")
-                if not dst.is_file():
-                    modified.append(f"{rel}（已被删除）")
-                elif expected_sha and sha256_file(dst) != expected_sha:
-                    modified.append(rel)
-            for cfg_entry in configs:
-                rel_cfg = cfg_entry["rel_path"]
-                cfg_dst = _safe_target_path(self.game_dir, rel_cfg)
-                if not cfg_dst.is_file():
-                    modified.append(f"{rel_cfg}（已被删除）")
-                    continue
-                cp_cur = _load_ini(cfg_dst)
-                for krec in cfg_entry.get("keys") or []:
-                    sec, opt = krec["section"], krec["option"]
-                    cur_val = cp_cur.get(sec, opt) if cp_cur.has_option(sec, opt) else None
-                    if cur_val != krec["installed_value"]:
-                        modified.append(f"{rel_cfg}[{sec}.{opt}]")
-            if modified:
-                raise UserModifiedConflictError(modified)
+        ledger["status"] = "rolling_back"
+        ledger["phase"] = "rolling_back"
+        ledger["recovery_required"] = True
+        ledger["updated_at"] = time.time()
+        self._save_ledger(ledger)
+        if fail_during_rollback:
+            raise OSError("模拟回滚中途崩溃")
 
-        # 2. 按记录逐项恢复配置键（原本不存在的文件删除，原本存在的只还原清单列出的键）
+        # 1. 按记录逐项恢复配置键
         for cfg_entry in reversed(configs):
             rel_cfg = cfg_entry["rel_path"]
-            cfg_dst = _safe_target_path(self.game_dir, rel_cfg)
+            cfg_dst = _safe_target(self.game_dir, rel_cfg)
             if not cfg_entry.get("existed_before"):
                 if cfg_dst.exists():
                     cfg_dst.unlink()
                 continue
             if cfg_dst.is_file():
-                cp = _load_ini(cfg_dst)
+                cp = load_ini(cfg_dst)
                 for krec in cfg_entry.get("keys") or []:
                     sec, opt = krec["section"], krec["option"]
                     if krec.get("existed_before"):
@@ -688,27 +715,32 @@ class DmmComponentManager:
                         cp.remove_option(sec, opt)
                         if not cp.options(sec):
                             cp.remove_section(sec)
-                _write_ini(cfg_dst, cp)
+                write_ini_atomic(cfg_dst, cp)
 
-        # 2b. 按记录逐项恢复文件（原本不存在的文件删除，原本存在的文件从备份还原）
+        # 2. 按记录逐项恢复文件（原本不存在的文件删除，原本存在的文件从备份还原并核验哈希）
         for entry in reversed(files):
             rel = entry["rel_path"]
-            dst = _safe_target_path(self.game_dir, rel)
+            dst = _safe_target(self.game_dir, rel)
             if entry.get("existed_before"):
                 bpath = backup_dir / entry["backup_rel"]
                 if not bpath.is_file():
-                    raise ComponentError(f"缺少备份文件，无法恢复 {rel}：{bpath}")
+                    raise OldCombinationUnverifiableError([rel])
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(bpath, dst)
-            else:
-                if dst.exists():
-                    dst.unlink()
+                want_sha = entry.get("before_sha256")
+                if want_sha and sha256_file(dst) != want_sha:
+                    raise OldCombinationUnverifiableError([f"{rel}（回滚写入校验失败）"])
+            elif dst.exists():
+                dst.unlink()
 
         ledger["status"] = "rolled_back"
+        ledger["phase"] = "rolled_back"
+        ledger["active_combination_id"] = ""
+        ledger["recovery_required"] = False
         ledger["active_runtime_version"] = ledger.get("previous_runtime_version", "")
         ledger["rolled_back_at"] = time.time()
         self._save_ledger(ledger)
-        return ledger
+        return {**ledger, "idempotent_noop": False}
 
 
 def discover_dmm_game_dir(env: Mapping[str, str] | None = None) -> Path | None:
@@ -747,13 +779,14 @@ def _download_asset_http(asset: AssetSpec, work_dir: Path) -> Path:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """供初星助手（Go 桌面端）与独立 CLI 调用的 DMM 组件管理入口。"""
+    """供初星助手（Go 桌面端）与独立 CLI 调用的 DMM 组件管理入口（输出 Schema v1 JSON）。"""
     import argparse
 
     parser = argparse.ArgumentParser(description="Windows DMM GakuLoader/GakuAutoTools 组件事务管理")
     parser.add_argument("action", choices=("status", "preflight", "install", "verify", "recover", "rollback"))
     parser.add_argument("--game-dir", default="", help="DMM 游戏安装目录（省略时自动从配置解析）")
     parser.add_argument("--ledger-dir", default="", help="安装账本与备份目录（位于运行环境目录之外）")
+    parser.add_argument("--pending-dir", default="", help="M2 未决输入记录目录（可选，默认读 HIRO_DMM_PENDING_DIR）")
     parser.add_argument("--takeover-conflicts", action="store_true", help="install：确认接管冲突的第三方文件")
     parser.add_argument("--defer-reason", default="", help="verify：延后原因（如 uac_cancelled / login_interrupted）")
     parser.add_argument("--json", action="store_true", dest="as_json", help="输出 JSON")
@@ -761,47 +794,64 @@ def main(argv: list[str] | None = None) -> int:
 
     game_dir = Path(args.game_dir) if args.game_dir else discover_dmm_game_dir()
     if game_dir is None:
-        payload = {
-            "ok": False,
-            "action": args.action,
-            "error": "未能定位 DMM 游戏安装目录",
-            "error_type": "GameDirNotFound",
-        }
-        print(json.dumps(payload, ensure_ascii=False) if args.as_json else f"ERROR: {payload['error']}")
+        err_res = ComponentCommandResult(
+            ok=False,
+            action=args.action,
+            status="unmanaged",
+            phase="unmanaged",
+            tasks_allowed=False,
+            recovery_required=False,
+            error="未能定位 DMM 游戏安装目录",
+            error_type="GameDirNotFound",
+        ).to_dict()
+        print(json.dumps(err_res, ensure_ascii=False) if args.as_json else f"ERROR: {err_res['error']}")
         return 1
-    ledger_dir = Path(args.ledger_dir) if args.ledger_dir else default_ledger_dir()
 
-    mgr = DmmComponentManager(state_dir=ledger_dir, game_dir=game_dir)
+    ledger_dir = Path(args.ledger_dir) if args.ledger_dir else default_ledger_dir()
+    pending_dir = Path(args.pending_dir) if args.pending_dir else None
+    mgr = DmmComponentManager(state_dir=ledger_dir, game_dir=game_dir, pending_dir=pending_dir)
+
+    def _emit(res_dict: dict[str, Any], code: int) -> int:
+        if args.as_json:
+            print(json.dumps(res_dict, ensure_ascii=False))
+        else:
+            print(res_dict if code == 0 else f"ERROR: {res_dict.get('error')}")
+        return code
+
     try:
         if args.action == "status":
-            ledger = mgr.load_ledger()
-            payload = {
-                "ok": True,
-                "action": "status",
-                "game_dir": normalize_install_dir(game_dir),
-                "status": ledger.get("status") if ledger else "unmanaged",
-                "manifest_id": ledger.get("manifest_id") if ledger else None,
-                "baseline_missing_capabilities": BASELINE_MANIFEST_V0_1_0.missing_switch_capabilities(),
-                "ledger": ledger,
-            }
-        elif args.action == "preflight":
+            insp, ledger = inspect_component_directory(ledger_dir, game_dir, pending_dir=pending_dir)
+            res = build_status_result(action="status", game_dir=game_dir, inspection=insp, ledger=ledger, ok=True)
+            payload = res.to_dict()
+            payload["baseline_missing_capabilities"] = BASELINE_MANIFEST_V0_1_0.missing_switch_capabilities()
+            return _emit(payload, 0)
+
+        if args.action == "preflight":
             pre = mgr.preflight_check(BASELINE_MANIFEST_V0_1_0)
-            payload = {
-                "ok": not pre.has_conflicts,
-                "action": "preflight",
-                "game_dir": pre.game_dir,
-                "conflicts": pre.conflicts,
-                "non_jp_conflicts": pre.non_jp_conflicts,
-                "existing_managed": pre.existing_managed,
-            }
-        elif args.action == "install":
-            res = mgr.stage_and_install(
+            insp, ledger = inspect_component_directory(ledger_dir, game_dir, pending_dir=pending_dir)
+            res = build_status_result(
+                action="preflight",
+                game_dir=game_dir,
+                inspection=insp,
+                ledger=ledger,
+                ok=not pre.has_conflicts,
+                conflicts=tuple(pre.conflicts),
+                non_jp_conflicts=tuple(pre.non_jp_conflicts),
+                existing_managed=tuple(pre.existing_managed),
+            )
+            return _emit(res.to_dict(), 0)
+
+        if args.action == "install":
+            ledger_res = mgr.stage_and_install(
                 BASELINE_MANIFEST_V0_1_0,
                 fetch_asset=_download_asset_http,
                 takeover_conflicts=bool(args.takeover_conflicts),
             )
-            payload = {"ok": True, "action": "install", "ledger": res}
-        elif args.action == "verify":
+            insp, _ = inspect_component_directory(ledger_dir, game_dir, pending_dir=pending_dir)
+            res = build_status_result(action="install", game_dir=game_dir, inspection=insp, ledger=ledger_res, ok=True)
+            return _emit(res.to_dict(), 0)
+
+        if args.action == "verify":
             from hiro.devices.gaku_autotools import GakuAutoToolsDevice, resolve_local_port_identity
 
             def _probe() -> ReadinessReport:
@@ -809,32 +859,75 @@ def main(argv: list[str] | None = None) -> int:
                 try:
                     return dev.diagnose_readiness()
                 finally:
-                    dev.close()
+                    with contextlib.suppress(Exception):
+                        dev.close()
 
-            res = mgr.verify_and_commit(
+            ledger_res = mgr.verify_and_commit(
                 probe_readiness=_probe,
                 defer_reason=(args.defer_reason or None),
             )
-            payload = {"ok": res.get("status") == "committed", "action": "verify", "ledger": res}
-        elif args.action == "recover":
-            res = mgr.recover_unfinished_transaction()
-            payload = {"ok": True, "action": "recover", "ledger": res}
-        else:
-            res = mgr.rollback_to_previous()
-            payload = {"ok": True, "action": "rollback", "ledger": res}
-    except ComponentError as exc:
-        payload = {"ok": False, "action": args.action, "error": str(exc), "error_type": type(exc).__name__}
-        if args.as_json:
-            print(json.dumps(payload, ensure_ascii=False))
-        else:
-            print(f"ERROR: {exc}")
-        return 1
+            insp, _ = inspect_component_directory(ledger_dir, game_dir, pending_dir=pending_dir)
+            res = build_status_result(
+                action="verify",
+                game_dir=game_dir,
+                inspection=insp,
+                ledger=ledger_res,
+                ok=(ledger_res.get("status") == "committed"),
+            )
+            return _emit(res.to_dict(), 0)
 
-    if args.as_json:
-        print(json.dumps(payload, ensure_ascii=False))
-    else:
-        print(payload)
-    return 0
+        if args.action == "recover":
+            ledger_res = mgr.recover_unfinished_transaction()
+            insp, raw_after = inspect_component_directory(ledger_dir, game_dir, pending_dir=pending_dir)
+            res = build_status_result(
+                action="recover",
+                game_dir=game_dir,
+                inspection=insp,
+                ledger=ledger_res or raw_after,
+                ok=True,
+            )
+            return _emit(res.to_dict(), 0)
+
+        ledger_res = mgr.rollback_to_previous()
+        insp, raw_after = inspect_component_directory(ledger_dir, game_dir, pending_dir=pending_dir)
+        res = build_status_result(
+            action="rollback",
+            game_dir=game_dir,
+            inspection=insp,
+            ledger=raw_after,
+            ok=True,
+            idempotent_noop=bool(ledger_res.get("idempotent_noop")),
+        )
+        return _emit(res.to_dict(), 0)
+
+    except ComponentError as exc:
+        insp, ledger = inspect_component_directory(ledger_dir, game_dir, pending_dir=pending_dir)
+        conflicts: tuple[str, ...] = ()
+        non_jp: tuple[str, ...] = ()
+        mod_paths: tuple[str, ...] = ()
+        if isinstance(exc, ThirdPartyConflictError):
+            if exc.non_jp_conflict:
+                non_jp = tuple(exc.conflicts)
+            else:
+                conflicts = tuple(exc.conflicts)
+        elif isinstance(exc, UserModifiedConflictError):
+            mod_paths = tuple(exc.modified_paths)
+        elif isinstance(exc, OldCombinationUnverifiableError):
+            mod_paths = tuple(exc.missing_paths)
+        res = build_status_result(
+            action=args.action,
+            game_dir=game_dir,
+            inspection=insp,
+            ledger=ledger,
+            ok=False,
+            conflicts=conflicts,
+            non_jp_conflicts=non_jp,
+            modified_paths=mod_paths,
+            pending_input_blocked=isinstance(exc, PendingInputConflictError) or insp.reason == "pending_input_active",
+            error=str(exc),
+            error_type=type(exc).__name__,
+        )
+        return _emit(res.to_dict(), 1)
 
 
 if __name__ == "__main__":

@@ -32,6 +32,7 @@ CORE_COMPAT_PYTEST_FILES = (
     "tests/test_adr0003_m0_compat.py",
     "tests/test_adr0003_m1_r2_core.py",
     "tests/test_adr0003_m2_input_core.py",
+    "tests/test_adr0003_m3_components.py",
     "tests/test_dmm_boundary_acceptance.py",
     "tests/test_gaku_autotools_device.py",
     "tests/test_dmm_components.py",
@@ -973,11 +974,30 @@ def check_formal_tlc(repo_root: Path, tla_jar: Path | None) -> list[CheckResult]
         positive_specs = (
             ("formal/dmm_input_freeze", "GakuInputFreeze.tla", "GakuInputFreeze.cfg"),
             ("formal/dmm_lifecycle", "DmmLifecycle.tla", "DmmLifecycle.cfg"),
+            ("formal/dmm_components", "DmmComponents.tla", "DmmComponents.cfg"),
         )
         negative_specs = (
             ("formal/dmm_input_freeze", "GakuInputFreeze.tla", "LegacyProvider.cfg", "VerifyRequiresFreshFrame"),
             ("formal/dmm_input_freeze", "GakuInputFreeze.tla", "LegacyPresent.cfg", "VerifyRequiresFreshFrame"),
             ("formal/dmm_input_freeze", "GakuInputFreeze.tla", "LegacyMemoryOnly.cfg", "UnknownRemainsFrozen"),
+            (
+                "formal/dmm_components",
+                "DmmComponents.tla",
+                "LegacyAllowTaskWhilePending.cfg",
+                "NormalTasksBlockedWhilePending",
+            ),
+            (
+                "formal/dmm_components",
+                "DmmComponents.tla",
+                "LegacyOverwriteUserMod.cfg",
+                "NoPartialRollbackCorruption",
+            ),
+            (
+                "formal/dmm_components",
+                "DmmComponents.tla",
+                "LegacyUnverifiedRollback.cfg",
+                "NoPartialRollbackCorruption",
+            ),
         )
         main_runs: list[dict[str, Any]] = []
         main_failed = False
@@ -1168,6 +1188,49 @@ def check_core_standalone_tests(repo_root: Path, python_exe: Path) -> CheckResul
     )
 
 
+def check_go_desktop_contract(repo_root: Path) -> CheckResult:
+    """运行 Go 桌面端 DMM 契约、升级恢复与设置界面测试。"""
+    go_bin = shutil.which("go")
+    app_dir = repo_root / "app"
+    if not go_bin or not app_dir.is_dir():
+        return CheckResult(
+            id="go_desktop_contract",
+            title="Go 桌面端组件契约与设置界面测试",
+            status="unverified",
+            summary="缺少 go 工具链或 app 目录，跳过桌面端契约测试",
+        )
+    p1 = subprocess.run(
+        [go_bin, "test", "-run", "Dmm|DMM|Decode|Recover|SettingsCache|TestPlanWindows", "."],
+        cwd=app_dir,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    p2 = subprocess.run(
+        [go_bin, "test", "./plugins/settings"],
+        cwd=app_dir,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    ok = p1.returncode == 0 and p2.returncode == 0
+    return CheckResult(
+        id="go_desktop_contract",
+        title="Go 桌面端组件契约与设置界面测试",
+        status="verified" if ok else "failed",
+        summary="Go 桌面端 app 与 plugins/settings 契约测试全过" if ok else "Go 桌面端契约测试失败",
+        details={
+            "app_rc": p1.returncode,
+            "settings_rc": p2.returncode,
+            "tail": (p1.stdout + p1.stderr + "\n" + p2.stdout + p2.stderr)[-1200:],
+        },
+    )
+
+
 def run_all_checks(
     *,
     repo_root: Path = ROOT,
@@ -1188,6 +1251,7 @@ def run_all_checks(
         check_coupling_registry(repo_root, registry),
         check_core_isolation(repo_root),
         check_core_standalone_tests(repo_root, py),
+        check_go_desktop_contract(repo_root),
         check_historical_patch_drift(repo_root, baseline),
         check_historical_behaviors(repo_root, baseline),
         check_protocol_vectors(vectors_path, gaku_repo),
@@ -1201,10 +1265,10 @@ def run_all_checks(
     checks.append(
         CheckResult(
             id="live_windows_acceptance",
-            title="Windows DMM 实机组合验收（ADR-0001 / M0 不启动游戏）",
+            title="Windows DMM 实机组合验收（ADR-0001 / 离线门禁不启动游戏）",
             status="unverified",
-            summary="M0 阶段不启动游戏，实机静默后台/R2 切回/整套回滚待受控窗口验收",
-            details={"required_for": "M1/live_release"},
+            summary="离线门禁阶段不启动游戏，实机静默后台/R2 切回/安装升级/整套回滚待受控窗口验收",
+            details={"required_for": "live_release"},
         )
     )
 
@@ -1213,11 +1277,20 @@ def run_all_checks(
         "unverified": sum(1 for c in checks if c.status == "unverified"),
         "failed": sum(1 for c in checks if c.status == "failed"),
     }
+    ok = counts["failed"] == 0
     return {
-        "ok": counts["failed"] == 0,
+        "schema_version": 1,
+        "milestone": "M3",
+        "ok": ok,
+        "gate_verdict": "ready_for_m4" if ok else "blocked",
         "repo_root": str(repo_root),
         "python": str(py),
         "counts": counts,
+        "baselines": {
+            "hiro_main": baseline["hiro"]["main_sha"],
+            "upstream": baseline["upstream"]["sha"],
+            "gaku_main": baseline["gaku_autotools"]["main_sha"],
+        },
         "checks": [
             {"id": c.id, "title": c.title, "status": c.status, "summary": c.summary, "details": c.details}
             for c in checks
@@ -1228,7 +1301,7 @@ def run_all_checks(
 def build_markdown_report(report: dict[str, Any]) -> str:
     c = report["counts"]
     lines = [
-        f"# ADR-0003 M0 兼容性验证报告（{'PASS' if report['ok'] else 'FAIL'}）",
+        f"# ADR-0003 {report.get('milestone', 'M3')} 兼容性验证报告（{'PASS' if report['ok'] else 'FAIL'}）",
         "",
         f"- 仓库工作树：`{report['repo_root']}`",
         f"- Python：`{report['python']}`",
@@ -1259,9 +1332,9 @@ def build_markdown_report(report: dict[str, Any]) -> str:
     lines.extend(
         [
             "",
-            "## M1 准入结论",
-            "- 若 `failed == 0`，M0 自动化兼容性保护网已就绪，允许在审阅批准后进入 **M1 只读 R2 切片**。",
-            "- 进入 M1/M2 前须单独处置的 `unverified` 项：未合入的三条候选分支、脏工作区人工解冻修复与 `Legacy*` 配置、H01 报告存量缺陷、`GakuAutoTools` 未提交账号探测，以及 Windows 实机组合验收。",
+            "## M4 准入结论",
+            "- 若 `failed == 0`，独立核心（R2 + 输入安全 + 组件事务）、Go 桌面契约与正/负向 TLA+ 验证均已离线就绪，可准入 **M4 双版本兼容矩阵与自动回归演练**。",
+            "- 仍标为 `unverified` 的遗留项：存量 `known_h01_report_defect`、本机缺少 `ci-dev` 解释器导致的 `pstack_gate` 全仓类型对比，以及受控窗口下的 Windows DMM 实机组合验收。",
         ]
     )
     return "\n".join(lines) + "\n"

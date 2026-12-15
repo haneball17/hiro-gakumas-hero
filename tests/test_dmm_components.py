@@ -375,3 +375,77 @@ def test_task_admission_gate_install_lease_and_rollback_game_running_guard(
         mgr.rollback_to_previous(is_game_or_task_running=lambda: False)
     rolled = mgr.rollback_to_previous(is_game_or_task_running=lambda: False)
     assert rolled["status"] == "rolled_back"
+
+
+def test_stage_install_blocks_when_unfinished_transaction_exists(tmp_path: Path) -> None:
+    game_dir = tmp_path / "game"
+    state_dir = tmp_path / "state"
+    game_dir.mkdir()
+    m1, blobs1 = _make_manifest("m1", "desktop-v2.0.0", b"loader-v1", b"plugin-v1")
+    m2, blobs2 = _make_manifest("m2", "desktop-v2.1.0", b"loader-v2", b"plugin-v2")
+    mgr = DmmComponentManager(state_dir=state_dir, game_dir=game_dir)
+
+    mgr.stage_and_install(m1, fetch_asset=_fetcher(blobs1))
+    with pytest.raises(PendingVerificationBlockedError):
+        mgr.stage_and_install(m2, fetch_asset=_fetcher(blobs2), takeover_conflicts=True)
+    assert (game_dir / "version.dll").read_bytes() == b"loader-v1"
+
+    # 连续两次回滚：第二次幂等无副作用且磁盘状态完全一致
+    first_roll = mgr.rollback_to_previous()
+    assert first_roll["status"] == "rolled_back"
+    second_roll = mgr.rollback_to_previous()
+    assert second_roll["status"] == "rolled_back"
+    assert second_roll.get("idempotent_noop") is True
+    assert not (game_dir / "version.dll").exists()
+
+
+def test_rollback_aborts_before_disk_mutation_when_backup_missing(tmp_path: Path) -> None:
+    from hiro.devices.dmm_components import OldCombinationUnverifiableError
+
+    game_dir = tmp_path / "game"
+    state_dir = tmp_path / "state"
+    game_dir.mkdir()
+    (game_dir / "version.dll").write_bytes(b"orig-loader")
+    ini_path = game_dir / "gakuloader.ini"
+    ini_path.write_text("[GakuAutoTools]\nport = 17171\n", encoding="utf-8")
+
+    base_manifest, blobs = _make_manifest("m-cfg", "desktop-v2.0.0", b"loader-v1", b"plugin-v1")
+    manifest = ComponentManifest(
+        manifest_id=base_manifest.manifest_id,
+        runtime_version=base_manifest.runtime_version,
+        assets=base_manifest.assets,
+        capabilities=base_manifest.capabilities,
+        config_updates={"gakuloader.ini": {"GakuAutoTools.port": "17170"}},
+    )
+    mgr = DmmComponentManager(state_dir=state_dir, game_dir=game_dir)
+    ledger = mgr.stage_and_install(manifest, fetch_asset=_fetcher(blobs), takeover_conflicts=True)
+
+    # 删除原版备份文件 -> 回滚必须在修改配置键或任何文件前中止并阻断后续任务
+    backup_file = Path(ledger["backup_dir"]) / "version.dll"
+    backup_file.unlink()
+
+    with pytest.raises(OldCombinationUnverifiableError):
+        mgr.rollback_to_previous()
+    assert "port = 17170" in ini_path.read_text(encoding="utf-8")
+    assert (game_dir / "version.dll").read_bytes() == b"loader-v1"
+    with pytest.raises(PendingVerificationBlockedError):
+        mgr.assert_normal_tasks_allowed()
+
+
+def test_direct_rollback_from_applying_does_not_misreport_unwritten_files(tmp_path: Path) -> None:
+    game_dir = tmp_path / "game"
+    state_dir = tmp_path / "state"
+    game_dir.mkdir()
+    (game_dir / "version.dll").write_bytes(b"orig")
+
+    m1, blobs1 = _make_manifest("m1", "desktop-v2.0.0", b"loader-v1", b"plugin-v1")
+    mgr = DmmComponentManager(state_dir=state_dir, game_dir=game_dir)
+
+    with pytest.raises(OSError):
+        mgr.stage_and_install(m1, fetch_asset=_fetcher(blobs1), takeover_conflicts=True, fail_after_first_write=True)
+    assert mgr.load_ledger()["status"] == "applying"
+
+    rolled = mgr.rollback_to_previous()
+    assert rolled["status"] == "rolled_back"
+    assert (game_dir / "version.dll").read_bytes() == b"orig"
+    assert not (game_dir / "GakuLoader" / "plugins" / "GakuAutoTools.dll").exists()

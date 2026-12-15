@@ -73,3 +73,42 @@ func TestSettingsCacheInvalidatesOnSave(t *testing.T) {
 		t.Error("保存后要立刻生效")
 	}
 }
+
+func TestDecodeDmmComponentStatusReadsNestedLedgerAndFailClosed(t *testing.T) {
+	raw := []byte(`{"ok":true,"action":"install","ledger":{"tx_id":"tx-1","status":"pending_verify","manifest_id":"m-cand"}}`)
+	st, err := decodeDmmComponentStatus(raw, nil)
+	if err != nil {
+		t.Fatalf("unexpected err: %v", err)
+	}
+	if !st.OK || st.Status != "pending_verify" || st.ManifestID != "m-cand" || st.TasksAllowed || !st.RecoveryRequired {
+		t.Fatalf("expected nested ledger pending_verify fail-closed, got %+v", st)
+	}
+
+	topRaw := []byte(`{"schema_version":1,"ok":true,"action":"status","status":"committed","phase":"committed","manifest_id":"m-top","tasks_allowed":true,"recovery_required":false}`)
+	stTop, err := decodeDmmComponentStatus(topRaw, nil)
+	if err != nil {
+		t.Fatalf("unexpected err: %v", err)
+	}
+	if stTop.Status != "committed" || stTop.ManifestID != "m-top" || !stTop.TasksAllowed || stTop.RecoveryRequired {
+		t.Fatalf("expected top-level status/manifest_id, got %+v", stTop)
+	}
+
+	// Unknown schema_version > 1 or unknown phase fails closed
+	futureRaw := []byte(`{"schema_version":99,"ok":true,"action":"status","status":"committed","tasks_allowed":true}`)
+	stFuture, err := decodeDmmComponentStatus(futureRaw, nil)
+	if err != nil {
+		t.Fatalf("unexpected err: %v", err)
+	}
+	if stFuture.OK || stFuture.TasksAllowed || !stFuture.RecoveryRequired {
+		t.Fatalf("future schema must fail closed, got %+v", stFuture)
+	}
+
+	unknownPhase := []byte(`{"schema_version":1,"ok":true,"action":"status","status":"alien_phase","tasks_allowed":true}`)
+	stAlien, err := decodeDmmComponentStatus(unknownPhase, nil)
+	if err != nil {
+		t.Fatalf("unexpected err: %v", err)
+	}
+	if stAlien.OK || stAlien.TasksAllowed || !stAlien.RecoveryRequired {
+		t.Fatalf("unknown phase must fail closed, got %+v", stAlien)
+	}
+}

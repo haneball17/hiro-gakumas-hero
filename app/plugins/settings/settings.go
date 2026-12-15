@@ -145,17 +145,27 @@ type Deps struct {
 	DmmComponent func(ctx context.Context, action, gameDir string, takeover bool) (DmmComponentStatus, error)
 }
 
-// DmmComponentStatus 是 DMM 组件事务管理 CLI 的返回摘要。
+// DmmComponentStatus 是 DMM 组件事务管理 CLI 的版本化返回摘要。
 type DmmComponentStatus struct {
-	OK             bool     `json:"ok"`
-	Action         string   `json:"action"`
-	GameDir        string   `json:"game_dir,omitempty"`
-	Status         string   `json:"status,omitempty"`
-	ManifestID     string   `json:"manifest_id,omitempty"`
-	Conflicts      []string `json:"conflicts,omitempty"`
-	NonJpConflicts []string `json:"non_jp_conflicts,omitempty"`
-	Error          string   `json:"error,omitempty"`
-	ErrorType      string   `json:"error_type,omitempty"`
+	SchemaVersion       int      `json:"schema_version,omitempty"`
+	OK                  bool     `json:"ok"`
+	Action              string   `json:"action"`
+	GameDir             string   `json:"game_dir,omitempty"`
+	Status              string   `json:"status,omitempty"`
+	Phase               string   `json:"phase,omitempty"`
+	ManifestID          string   `json:"manifest_id,omitempty"`
+	CombinationID       string   `json:"combination_id,omitempty"`
+	ActiveCombinationID string   `json:"active_combination_id,omitempty"`
+	TasksAllowed        bool     `json:"tasks_allowed,omitempty"`
+	RecoveryRequired    bool     `json:"recovery_required,omitempty"`
+	RecoveryAction      string   `json:"recovery_action,omitempty"`
+	Conflicts           []string `json:"conflicts,omitempty"`
+	NonJpConflicts      []string `json:"non_jp_conflicts,omitempty"`
+	ModifiedPaths       []string `json:"modified_paths,omitempty"`
+	PendingInputBlocked bool     `json:"pending_input_blocked,omitempty"`
+	IdempotentNoOp      bool     `json:"idempotent_noop,omitempty"`
+	Error               string   `json:"error,omitempty"`
+	ErrorType           string   `json:"error_type,omitempty"`
 }
 
 var providerName = map[string]string{
@@ -928,6 +938,7 @@ func (s *S) runDmmAction(h plugin.Host, action string) {
 		return func() {
 			s.dmmBusy = false
 			s.dmmStatus = &st
+			s.dmmTakeover = false
 			if err != nil {
 				s.dmmNote, s.dmmNoteBad = err.Error(), true
 				return
@@ -994,6 +1005,10 @@ func (s *S) dmmSection(c *ui.Context, h plugin.Host) {
 		if kit.Secondary(c, "安装前检查").Key("dmm-preflight").Disabled(s.dmmBusy || hasJob).Clicked() {
 			s.runDmmAction(h, "preflight")
 		}
+		if kit.Secondary(c, "安装组件").Key("dmm-install").Disabled(s.dmmBusy || hasJob).Clicked() {
+			s.dmmTakeover = false
+			s.runDmmAction(h, "install")
+		}
 		if kit.Secondary(c, "验证并提交").Key("dmm-verify").Disabled(s.dmmBusy || hasJob).Clicked() {
 			s.runDmmAction(h, "verify")
 		}
@@ -1004,6 +1019,19 @@ func (s *S) dmmSection(c *ui.Context, h plugin.Host) {
 			s.runDmmAction(h, "rollback")
 		}
 	})
+	if s.dmmStatus != nil && len(s.dmmStatus.NonJpConflicts) > 0 {
+		ui.Text(c, "检测到非原版日文插件冲突（"+strings.Join(s.dmmStatus.NonJpConflicts, "、")+"），请先手动移除后重试").FontSize(kit.FSmall).TextColor(kit.InkOf(kit.BadInk)).Wrap()
+	} else if s.dmmStatus != nil && len(s.dmmStatus.Conflicts) > 0 {
+		ui.Row(c).Gap(kit.S2).AlignItems(ui.Center).Children(func() {
+			if kit.Secondary(c, "确认接管并安装").Key("dmm-takeover-install").Disabled(s.dmmBusy || hasJob).Clicked() {
+				s.dmmTakeover = true
+				s.runDmmAction(h, "install")
+			}
+			ui.Text(c, "冲突文件："+strings.Join(s.dmmStatus.Conflicts, "、")).FontSize(kit.FSmall).TextColor(kit.InkOf(kit.WarnInk)).Wrap()
+		})
+	} else if s.dmmStatus != nil && len(s.dmmStatus.ModifiedPaths) > 0 {
+		ui.Text(c, "检测到用户改动文件（"+strings.Join(s.dmmStatus.ModifiedPaths, "、")+"），已原样保留").FontSize(kit.FSmall).TextColor(kit.InkOf(kit.BadInk)).Wrap()
+	}
 	if s.dmmNote != "" {
 		col := kit.GoodInk
 		if s.dmmNoteBad {

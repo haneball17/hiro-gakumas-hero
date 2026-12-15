@@ -134,11 +134,63 @@ area = "local_module"
 language = "python"
 host_file = "src/hiro/devices/dmm_components.py"
 host_symbols = ["DmmComponentManager", "assert_dmm_tasks_allowed", "discover_dmm_game_dir", "main"]
-local_imports = ["hiro.devices.gaku_autotools", "hiro.devices.dmm_lifecycle"]
-reason = "Local DMM component install, pending_verify gate, ledger persistence, and rollback."
-expected_call_order = "Check assert_dmm_tasks_allowed before tasks; acquire lease before install/verify/rollback."
-tests = ["tests/test_dmm_components.py", "tests/test_adr0003_m0_compat.py"]
-removal_condition = "M3 aligns ledger schema with desktop and extracts transaction state machine to hiro_local_core."
+local_imports = ["hiro.devices.gaku_autotools", "hiro.devices.dmm_lifecycle", "hiro_local_core", "hiro_local.store.component_store", "hiro_local.bridge.components_bridge"]
+reason = "Thin host facade delegating component ledger, admission, rollback verification, and schema v1 CLI result to hiro_local_core."
+expected_call_order = "Check assert_dmm_tasks_allowed before tasks; acquire lease and M2 pending check before install/verify/rollback."
+tests = ["tests/test_dmm_components.py", "tests/test_adr0003_m0_compat.py", "tests/test_adr0003_m3_components.py"]
+removal_condition = "M3 extracted core transaction and version compatibility logic into hiro_local_core.components."
+migration_phase = "M3"
+
+[[coupling]]
+id = "m3_core_components"
+area = "local_core"
+language = "python"
+host_file = "packages/hiro_local_core/src/hiro_local_core/components.py"
+host_symbols = ["CombinationManifest", "ComponentCommandResult", "evaluate_combination_compatibility", "inspect_ledger_summary", "verify_rollback_preconditions"]
+local_imports = []
+reason = "Standalone zero-dependency component compatibility matrix, ledger inspection, and rollback verification."
+expected_call_order = "evaluate_combination_compatibility / inspect_ledger_summary / verify_rollback_preconditions."
+tests = ["packages/hiro_local_core/tests/test_components_core.py", "tests/test_adr0003_m3_components.py"]
+removal_condition = "Permanent ADR-0003 independent core."
+migration_phase = "M3"
+
+[[coupling]]
+id = "m3_core_compat_report"
+area = "local_core"
+language = "python"
+host_file = "packages/hiro_local_core/src/hiro_local_core/compat_report.py"
+host_symbols = ["CombinationMatrixEntry", "build_machine_compat_report"]
+local_imports = []
+reason = "Machine-readable schema v1 compatibility report contract for M4 automation."
+expected_call_order = "build_machine_compat_report."
+tests = ["packages/hiro_local_core/tests/test_components_core.py", "tests/test_adr0003_m3_components.py"]
+removal_condition = "Permanent ADR-0003 independent core."
+migration_phase = "M3"
+
+[[coupling]]
+id = "m3_store_components"
+area = "local_store"
+language = "python"
+host_file = "src/hiro_local/store/component_store.py"
+host_symbols = ["JsonLedgerStore", "has_active_pending_input", "compute_disk_and_backup_state"]
+local_imports = ["hiro_local_core"]
+reason = "Atomic component ledger persistence and read-only M2 pending input check (zero hiro imports)."
+expected_call_order = "JsonLedgerStore.load_checked / save_atomic."
+tests = ["tests/test_adr0003_m3_components.py"]
+removal_condition = "Permanent ADR-0003 local store."
+migration_phase = "M3"
+
+[[coupling]]
+id = "m3_bridge_components"
+area = "host_bridge"
+language = "python"
+host_file = "src/hiro_local/bridge/components_bridge.py"
+host_symbols = ["inspect_component_directory", "build_status_result"]
+local_imports = ["hiro_local_core", "hiro_local.store.component_store"]
+reason = "Bridge mapping component store and core inspection into schema v1 ComponentCommandResult."
+expected_call_order = "inspect_component_directory -> build_status_result."
+tests = ["tests/test_adr0003_m3_components.py"]
+removal_condition = "Permanent ADR-0003 host bridge."
 migration_phase = "M3"
 
 [[coupling]]
@@ -555,7 +607,7 @@ id = "go_app_upgrade"
 area = "desktop_component"
 language = "go"
 host_file = "app/upgrade.go"
-host_symbols = ["recoverDmmComponents", "recoverSwap"]
+host_symbols = ["recoverDmmComponents", "recoverDmmComponentsSpec", "recoverSwap"]
 local_imports = ["hiro.devices.dmm_components"]
 reason = "Desktop self-upgrade invokes python -m hiro.devices.dmm_components recover."
 expected_call_order = "Upgrade -> swapSource -> recoverDmmComponents."
@@ -568,11 +620,11 @@ id = "go_app_wire"
 area = "desktop_component"
 language = "go"
 host_file = "app/wire.go"
-host_symbols = ["dmmComponentFunc", "settingsDeps"]
+host_symbols = ["dmmComponentFunc", "decodeDmmComponentStatus", "settingsDeps"]
 local_imports = ["hiro.devices.dmm_components"]
-reason = "Wires DmmComponent CLI calls (status/preflight/verify/recover/rollback) for desktop settings."
-expected_call_order = "settingsDeps -> dmmComponentFunc -> python -m hiro.devices.dmm_components."
-tests = ["app/wire_test.go"]
+reason = "Wires DmmComponent CLI calls (status/preflight/install/verify/recover/rollback) for desktop settings."
+expected_call_order = "settingsDeps -> dmmComponentFunc -> decodeDmmComponentStatus."
+tests = ["app/wire_test.go", "tests/test_adr0003_m3_components.py"]
 removal_condition = "M3 aligns nested ledger decoding with core result schema."
 migration_phase = "M3"
 

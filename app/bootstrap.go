@@ -80,11 +80,12 @@ func dmmComponentStep(e BootEnv, py string) Step {
 		argv = append(argv, "--game-dir", e.DmmGameDir)
 	}
 	src := filepath.Join(e.Home, "src")
+	pyPath := filepath.Join(src, "packages", "hiro_local_core", "src") + string(os.PathListSeparator) + filepath.Join(src, "src")
 	return Step{
 		ID:    "dmm-components",
 		Title: "检查与恢复 DMM 组件状态",
 		Dir:   src,
-		Env:   []string{"PYTHONPATH=" + filepath.Join(src, "src"), "PYTHONUTF8=1"},
+		Env:   []string{"PYTHONPATH=" + pyPath, "PYTHONUTF8=1", "HIRO_HOME=" + e.Home},
 		Argv:  argv,
 	}
 }

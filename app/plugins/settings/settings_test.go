@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -1015,6 +1016,58 @@ func TestDmmGameDirAndComponentControls(t *testing.T) {
 	}
 	if len(actions) != 3 || actions[0] != `status:D:\games\gakumas` || actions[1] != `verify:D:\games\gakumas` || actions[2] != `rollback:D:\games\gakumas` {
 		t.Fatalf("组件动作回调不符合预期：%v", actions)
+	}
+}
+
+func TestDmmInstallAndConflictTakeoverBoundaries(t *testing.T) {
+	f := &fake{secrets: map[string]string{}, ready: true}
+	f.s = Settings{WizardDone: true, DmmGameDir: `E:\game\gakumas`}
+	h := plugintest.New(map[string]string{"doctor": `{"items":[]}`, "doctor --probe": `{"items":[]}`})
+	d := f.deps()
+	var calls []string
+	var nextStatus DmmComponentStatus
+	d.DmmComponent = func(_ context.Context, action, gameDir string, takeover bool) (DmmComponentStatus, error) {
+		calls = append(calls, fmt.Sprintf("%s:%s:takeover=%v", action, gameDir, takeover))
+		return nextStatus, nil
+	}
+	s := New(d)
+	p := s.Plugin()
+	tt := ui.NewTester(plugintest.PanelView(func(c *ui.Context) { p.Panel(c, h, "game") }), 620, 1200)
+
+	// 1. 常规 install 默认不带 takeover，遇到普通第三方冲突后显示「确认接管并安装」
+	nextStatus = DmmComponentStatus{
+		OK: false, Action: "install", Conflicts: []string{"version.dll"}, Error: "存在冲突",
+	}
+	if err := plugintest.ClickButton(tt, "安装组件"); err != nil {
+		t.Fatalf("%v %q", err, tt.Texts())
+	}
+	tt.Frame()
+	nextStatus = DmmComponentStatus{OK: true, Action: "install", Status: "pending_verify"}
+	if err := plugintest.ClickButton(tt, "确认接管并安装"); err != nil {
+		t.Fatalf("普通冲突应展示接管按钮：%v %q", err, tt.Texts())
+	}
+	tt.Frame()
+
+	// 2. 非原版日文冲突禁止提供接管按钮
+	nextStatus = DmmComponentStatus{
+		OK: false, Action: "install", NonJpConflicts: []string{"localify.dll"}, Error: "非原版日文冲突",
+	}
+	if err := plugintest.ClickButton(tt, "安装组件"); err != nil {
+		t.Fatalf("%v %q", err, tt.Texts())
+	}
+	tt.Frame()
+	for _, txt := range tt.Texts() {
+		if txt == "确认接管并安装" {
+			t.Fatalf("非原版日文冲突禁止出现接管按钮：%q", tt.Texts())
+		}
+	}
+	want := []string{
+		`install:E:\game\gakumas:takeover=false`,
+		`install:E:\game\gakumas:takeover=true`,
+		`install:E:\game\gakumas:takeover=false`,
+	}
+	if strings.Join(calls, "|") != strings.Join(want, "|") {
+		t.Fatalf("install 调用序列不符合预期：got=%v want=%v", calls, want)
 	}
 }
 
