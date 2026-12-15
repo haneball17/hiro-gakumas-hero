@@ -1,0 +1,1862 @@
+[
+ {
+  "git_blob_sha": "c309025be2d3ef1fac650656448e70385fb01ac3",
+  "name": "Achievement.yaml",
+  "size": 869849,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/Achievement.yaml"
+ },
+ {
+  "git_blob_sha": "ee8042fd6d4089c443d62c187d858fbf51994982",
+  "name": "AchievementProgress.yaml",
+  "size": 1149852,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/AchievementProgress.yaml"
+ },
+ {
+  "git_blob_sha": "7d3f04da55d519b372a97ca186b9ca603dbc50b5",
+  "name": "AdvConditionBranch.yaml",
+  "size": 663,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/AdvConditionBranch.yaml"
+ },
+ {
+  "git_blob_sha": "d30503337a171ee2b612d7563f0b0e470cf5e1ef",
+  "name": "AdvOverrideCostume.yaml",
+  "size": 425,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/AdvOverrideCostume.yaml"
+ },
+ {
+  "git_blob_sha": "5c549e2335f807456e8a738c918bfaf9d90e0036",
+  "name": "AppReview.yaml",
+  "size": 430,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/AppReview.yaml"
+ },
+ {
+  "git_blob_sha": "ed3ce62e08b8e9bdffaac298e8ec0192cb81aa4f",
+  "name": "AssetDownload.yaml",
+  "size": 320976,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/AssetDownload.yaml"
+ },
+ {
+  "git_blob_sha": "749adb76f941124117834a3d9f480c6f6cf878cd",
+  "name": "Badge.yaml",
+  "size": 212705,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/Badge.yaml"
+ },
+ {
+  "git_blob_sha": "149818a10203b488a93bda56de8b303d71fd48c3",
+  "name": "Bgm.yaml",
+  "size": 280,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/Bgm.yaml"
+ },
+ {
+  "git_blob_sha": "35917805b11e627a27a3abc19bb1a5281312627e",
+  "name": "Character.yaml",
+  "size": 66278,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/Character.yaml"
+ },
+ {
+  "git_blob_sha": "1f0231ab5d5f418546ee552b5665247c362849e2",
+  "name": "CharacterActorLookEffector.yaml",
+  "size": 121,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/CharacterActorLookEffector.yaml"
+ },
+ {
+  "git_blob_sha": "84ee7a89d681630f32a712096be8f635d81db574",
+  "name": "CharacterAdv.yaml",
+  "size": 2181,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/CharacterAdv.yaml"
+ },
+ {
+  "git_blob_sha": "3f3187604378f31fac71076e2e13df163f9a0940",
+  "name": "CharacterColor.yaml",
+  "size": 8145,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/CharacterColor.yaml"
+ },
+ {
+  "git_blob_sha": "54abcd53605be88a584ddc974097ee6ac6d77945",
+  "name": "CharacterDearnessLevel.yaml",
+  "size": 590795,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/CharacterDearnessLevel.yaml"
+ },
+ {
+  "git_blob_sha": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+  "name": "CharacterDearnessStoryGashaCampaign.yaml",
+  "size": 0,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/CharacterDearnessStoryGashaCampaign.yaml"
+ },
+ {
+  "git_blob_sha": "96ee453b55ce39eb12bcf2c96aeb3c2e81a6c770",
+  "name": "CharacterDetail.yaml",
+  "size": 20553,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/CharacterDetail.yaml"
+ },
+ {
+  "git_blob_sha": "2c4d598aed6a15f7a47d51a803b5599d8866e4d1",
+  "name": "CharacterLookEffector.yaml",
+  "size": 3443,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/CharacterLookEffector.yaml"
+ },
+ {
+  "git_blob_sha": "62a5ad751525cc9012ef8c77a6f3fa34eba520a5",
+  "name": "CharacterPosition.yaml",
+  "size": 1583,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/CharacterPosition.yaml"
+ },
+ {
+  "git_blob_sha": "6bf39d70dcdb21ea2be817145f6dd46e0d370fc9",
+  "name": "CharacterProduceStory.yaml",
+  "size": 111227,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/CharacterProduceStory.yaml"
+ },
+ {
+  "git_blob_sha": "dcb68c382ebd8ef167749a739b87527303a11f94",
+  "name": "CharacterPushMessage.yaml",
+  "size": 38955,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/CharacterPushMessage.yaml"
+ },
+ {
+  "git_blob_sha": "9fb41fc1e123624550f7c0dcef5e48f9f51c2a81",
+  "name": "CharacterTrueEndAchievement.yaml",
+  "size": 8469,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/CharacterTrueEndAchievement.yaml"
+ },
+ {
+  "git_blob_sha": "b33cefdf650b5a2a3cc7407e5caf10f26b213106",
+  "name": "CharacterTrueEndBonus.yaml",
+  "size": 10423,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/CharacterTrueEndBonus.yaml"
+ },
+ {
+  "git_blob_sha": "b795a79f1da5d0661dccdfa781ad286c1f410661",
+  "name": "CoinGashaButton.yaml",
+  "size": 7713,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/CoinGashaButton.yaml"
+ },
+ {
+  "git_blob_sha": "b502947b92b1744837e1c140a1a50009b17b9e55",
+  "name": "CompetitionExamStatusEffectIcon.yaml",
+  "size": 626,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/CompetitionExamStatusEffectIcon.yaml"
+ },
+ {
+  "git_blob_sha": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+  "name": "CompetitionSeason.yaml",
+  "size": 0,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/CompetitionSeason.yaml"
+ },
+ {
+  "git_blob_sha": "883a1e871a03c3929c8a6b68922d9d20731e04b8",
+  "name": "CompetitionStageSectionLock.yaml",
+  "size": 2435,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/CompetitionStageSectionLock.yaml"
+ },
+ {
+  "git_blob_sha": "d87efc8253328452fa6ace0b9bd34d58e0449321",
+  "name": "ConditionSet.yaml",
+  "size": 1920223,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ConditionSet.yaml"
+ },
+ {
+  "git_blob_sha": "3165d5892aa971f2105445bd3d7dea33b239f922",
+  "name": "ConsumptionSet.yaml",
+  "size": 120955,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ConsumptionSet.yaml"
+ },
+ {
+  "git_blob_sha": "e7ecbf5075a543af656df2be9e1339023f08f189",
+  "name": "Costume.yaml",
+  "size": 353876,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/Costume.yaml"
+ },
+ {
+  "git_blob_sha": "5720b52eb6a91a4f6b30593cf917d7cf13aff6ac",
+  "name": "CostumeColorGroup.yaml",
+  "size": 32650,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/CostumeColorGroup.yaml"
+ },
+ {
+  "git_blob_sha": "8dc7e32e42779b6fe9ec68ca7557d40bf562faaf",
+  "name": "CostumeHead.yaml",
+  "size": 198712,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/CostumeHead.yaml"
+ },
+ {
+  "git_blob_sha": "1698a6d8659b266ba6488764f1a5b2a0d9df288a",
+  "name": "CostumeMotion.yaml",
+  "size": 19798,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/CostumeMotion.yaml"
+ },
+ {
+  "git_blob_sha": "d6d43a118bd51a782e2be3e8301298c66bb6a3d2",
+  "name": "CostumePhotoGroup.yaml",
+  "size": 3482,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/CostumePhotoGroup.yaml"
+ },
+ {
+  "git_blob_sha": "c60e23c0bc1f648309e896a4a4f81dd283490a56",
+  "name": "CostumeWaitMotion.yaml",
+  "size": 5980,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/CostumeWaitMotion.yaml"
+ },
+ {
+  "git_blob_sha": "da921b88ee51424bd8392a632563a32f3e151289",
+  "name": "DearnessBackground.yaml",
+  "size": 60258,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/DearnessBackground.yaml"
+ },
+ {
+  "git_blob_sha": "338937711ee1080d034429200c27776705b0a59f",
+  "name": "DearnessBgm.yaml",
+  "size": 839,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/DearnessBgm.yaml"
+ },
+ {
+  "git_blob_sha": "ffda599ce9da1329963854448f96c469da9381df",
+  "name": "DearnessBoostBgm.yaml",
+  "size": 779,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/DearnessBoostBgm.yaml"
+ },
+ {
+  "git_blob_sha": "9c2d81bcf749754af8e03aa110a0031c4add6da9",
+  "name": "DearnessLevelBgm.yaml",
+  "size": 3090,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/DearnessLevelBgm.yaml"
+ },
+ {
+  "git_blob_sha": "d5edc768a6f15af802954632728245bdfb522acd",
+  "name": "DearnessMotion.yaml",
+  "size": 1510276,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/DearnessMotion.yaml"
+ },
+ {
+  "git_blob_sha": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+  "name": "DearnessStoryCampaign.yaml",
+  "size": 0,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/DearnessStoryCampaign.yaml"
+ },
+ {
+  "git_blob_sha": "c70cbd88fa5d34018bfcdcb07c89ea85d4646c59",
+  "name": "DeepLinkTransition.yaml",
+  "size": 259,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/DeepLinkTransition.yaml"
+ },
+ {
+  "git_blob_sha": "4e406422467abdc819f01aa595d8b65ee79e43ee",
+  "name": "EffectGroup.yaml",
+  "size": 28380,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/EffectGroup.yaml"
+ },
+ {
+  "git_blob_sha": "df30eb82d18b08f3a5364bfa49f9ce7ec6213531",
+  "name": "EventLabel.yaml",
+  "size": 1194,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/EventLabel.yaml"
+ },
+ {
+  "git_blob_sha": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+  "name": "EventStoryCampaign.yaml",
+  "size": 0,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/EventStoryCampaign.yaml"
+ },
+ {
+  "git_blob_sha": "45095861b279195ee67491e92bd8ed6f8058dd18",
+  "name": "ExamContestEmbedProduceCard.yaml",
+  "size": 11930,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ExamContestEmbedProduceCard.yaml"
+ },
+ {
+  "git_blob_sha": "7fd561e4668f039bd792ae7675eb750f149d836d",
+  "name": "ExamInitialDeck.yaml",
+  "size": 10285,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ExamInitialDeck.yaml"
+ },
+ {
+  "git_blob_sha": "84db1fa809d2c0187d7e70e6eb43131742b1a94e",
+  "name": "ExamMainBuff.yaml",
+  "size": 550,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ExamMainBuff.yaml"
+ },
+ {
+  "git_blob_sha": "9e782da768c8d5ae9a56069bf259a6fe5b98b290",
+  "name": "ExamMotion.yaml",
+  "size": 1300030,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ExamMotion.yaml"
+ },
+ {
+  "git_blob_sha": "9525c449662600ec9c802c859e2ce8fe6217f113",
+  "name": "ExamOutGameMotion.yaml",
+  "size": 533339,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ExamOutGameMotion.yaml"
+ },
+ {
+  "git_blob_sha": "19038c55576f862fa91e74b27629d585d971cee6",
+  "name": "ExamSetting.yaml",
+  "size": 5083,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ExamSetting.yaml"
+ },
+ {
+  "git_blob_sha": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+  "name": "ExamSimulation.yaml",
+  "size": 0,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ExamSimulation.yaml"
+ },
+ {
+  "git_blob_sha": "0fae0c364bbbfec6199c136dac6ee6595d4227e6",
+  "name": "ExamUnitMotion.yaml",
+  "size": 1767,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ExamUnitMotion.yaml"
+ },
+ {
+  "git_blob_sha": "4edae657c85f7f757bb77805f56d2b8bb1c0fdb0",
+  "name": "ExchangeItemCategory.yaml",
+  "size": 1663,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ExchangeItemCategory.yaml"
+ },
+ {
+  "git_blob_sha": "146d6bbbb9265426c623a8f9b93c771b071dbe6f",
+  "name": "FeatureLock.yaml",
+  "size": 4096,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/FeatureLock.yaml"
+ },
+ {
+  "git_blob_sha": "09851b4fb37101f967e80f4c006e526e7643905f",
+  "name": "ForceAppVersion.yaml",
+  "size": 354,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ForceAppVersion.yaml"
+ },
+ {
+  "git_blob_sha": "4bdd5d083699dd5a347d354ec1ef51259c9079a3",
+  "name": "GashaAnimationStep.yaml",
+  "size": 26615,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/GashaAnimationStep.yaml"
+ },
+ {
+  "git_blob_sha": "826536f5740314bdd7eb0517b38a7ebaa967cef9",
+  "name": "GashaButton.yaml",
+  "size": 107489,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/GashaButton.yaml"
+ },
+ {
+  "git_blob_sha": "c108eab3f09388eb5dd1ba4ce31d936d6477fd7b",
+  "name": "GuildDonationItem.yaml",
+  "size": 449,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/GuildDonationItem.yaml"
+ },
+ {
+  "git_blob_sha": "10c362470f5b4525e6e8934769b444c34a2db8f2",
+  "name": "GuildReaction.yaml",
+  "size": 3597,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/GuildReaction.yaml"
+ },
+ {
+  "git_blob_sha": "ebce8832bd1e22ece49994358e1b8590958280bc",
+  "name": "GvgRaid.yaml",
+  "size": 326,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/GvgRaid.yaml"
+ },
+ {
+  "git_blob_sha": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+  "name": "GvgRaidStageLoop.yaml",
+  "size": 0,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/GvgRaidStageLoop.yaml"
+ },
+ {
+  "git_blob_sha": "d48c8db693b88b55e82284b63e93f77a83293a1d",
+  "name": "HelpCategory.yaml",
+  "size": 7751,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/HelpCategory.yaml"
+ },
+ {
+  "git_blob_sha": "ba2b74e03b5557d55f4185ed2515096c0ba87a19",
+  "name": "HelpContent.yaml",
+  "size": 93266,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/HelpContent.yaml"
+ },
+ {
+  "git_blob_sha": "d01400c479bdd3053c3b9baa921a3b97acb22707",
+  "name": "HelpInfo.yaml",
+  "size": 42019,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/HelpInfo.yaml"
+ },
+ {
+  "git_blob_sha": "e2345b92a41e0a5b01b46c65d95da007975bb27d",
+  "name": "HomeBackground.yaml",
+  "size": 6312,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/HomeBackground.yaml"
+ },
+ {
+  "git_blob_sha": "a9f1dce42ab594973c579c00920c19776a832bf8",
+  "name": "HomeBackgroundPrefabGroup.yaml",
+  "size": 25879,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/HomeBackgroundPrefabGroup.yaml"
+ },
+ {
+  "git_blob_sha": "05e8ca296e2c68d961df50a2a3f9ef3ed6625f18",
+  "name": "HomeBoard.yaml",
+  "size": 3162,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/HomeBoard.yaml"
+ },
+ {
+  "git_blob_sha": "8905d9ba381dc16e5a203437f3e575d889572967",
+  "name": "HomeMonitor.yaml",
+  "size": 442,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/HomeMonitor.yaml"
+ },
+ {
+  "git_blob_sha": "5feeb95db913d6695a7456718f84317765ed3620",
+  "name": "HomeMotion.yaml",
+  "size": 599652,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/HomeMotion.yaml"
+ },
+ {
+  "git_blob_sha": "463842501e60bece81638e08bb7e66b5e9b4f4bb",
+  "name": "HomeTime.yaml",
+  "size": 244,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/HomeTime.yaml"
+ },
+ {
+  "git_blob_sha": "224b26d68bd9ff558d50aca46559311e0353ac95",
+  "name": "IdolCard.yaml",
+  "size": 406397,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/IdolCard.yaml"
+ },
+ {
+  "git_blob_sha": "e3132122467fc27f2bc4c04b209c6093f6b9829a",
+  "name": "IdolCardLevelLimit.yaml",
+  "size": 23786,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/IdolCardLevelLimit.yaml"
+ },
+ {
+  "git_blob_sha": "c2405ea6c01a08a4f84c07e5983131b8d229605c",
+  "name": "IdolCardLevelLimitProduceSkill.yaml",
+  "size": 10852,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/IdolCardLevelLimitProduceSkill.yaml"
+ },
+ {
+  "git_blob_sha": "d5f7f475025e96ff61a56f1a7f3a569b46f44b45",
+  "name": "IdolCardLevelLimitStatusUp.yaml",
+  "size": 8993,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/IdolCardLevelLimitStatusUp.yaml"
+ },
+ {
+  "git_blob_sha": "c8f7a7bfc93da5100e92c583b2c6706757d7e31c",
+  "name": "IdolCardPiece.yaml",
+  "size": 36751,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/IdolCardPiece.yaml"
+ },
+ {
+  "git_blob_sha": "2f65a7b82c5b0cbd790c60912d73c50162787eb1",
+  "name": "IdolCardPieceQuantity.yaml",
+  "size": 127,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/IdolCardPieceQuantity.yaml"
+ },
+ {
+  "git_blob_sha": "4ce4b7db07506231d745c7a973a2fcd78712c41e",
+  "name": "IdolCardPotential.yaml",
+  "size": 221658,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/IdolCardPotential.yaml"
+ },
+ {
+  "git_blob_sha": "2e55bbdaaa50ec98a3b97d8fa827d93487d1b95a",
+  "name": "IdolCardPotentialProduceSkill.yaml",
+  "size": 68792,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/IdolCardPotentialProduceSkill.yaml"
+ },
+ {
+  "git_blob_sha": "79137bac84947daf7a3a2e5c12fcc69fb2108567",
+  "name": "IdolCardPrimaStellaProduceSkill.yaml",
+  "size": 2976,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/IdolCardPrimaStellaProduceSkill.yaml"
+ },
+ {
+  "git_blob_sha": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+  "name": "IdolCardSimulation.yaml",
+  "size": 0,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/IdolCardSimulation.yaml"
+ },
+ {
+  "git_blob_sha": "c711d149e3c37031e3b5fb2dedd05d3c2f986a79",
+  "name": "IdolCardSkin.yaml",
+  "size": 509075,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/IdolCardSkin.yaml"
+ },
+ {
+  "git_blob_sha": "dda77c5e23efec3e2673ca3f12b7ba02c044281b",
+  "name": "IdolCardSkinSelectReward.yaml",
+  "size": 2563,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/IdolCardSkinSelectReward.yaml"
+ },
+ {
+  "git_blob_sha": "127b63dd0f50f894dbfa4fda280f307f1cf51191",
+  "name": "IdolCardSkinUnit.yaml",
+  "size": 1107,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/IdolCardSkinUnit.yaml"
+ },
+ {
+  "git_blob_sha": "6b425ab778b50cc879384ea7d581ae3863018024",
+  "name": "InvitationMission.yaml",
+  "size": 162,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/InvitationMission.yaml"
+ },
+ {
+  "git_blob_sha": "9b445c41f72c74616493544000d32f7358dbc889",
+  "name": "InvitationPointReward.yaml",
+  "size": 1172,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/InvitationPointReward.yaml"
+ },
+ {
+  "git_blob_sha": "ef2acdf08944b1f562f58e1189fb32214e253e73",
+  "name": "Item.yaml",
+  "size": 403160,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/Item.yaml"
+ },
+ {
+  "git_blob_sha": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+  "name": "ItemAutoConversion.yaml",
+  "size": 0,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ItemAutoConversion.yaml"
+ },
+ {
+  "git_blob_sha": "9cade376b2afc4081ee5a416328dee7983bafa27",
+  "name": "JewelConsumptionCount.yaml",
+  "size": 263,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/JewelConsumptionCount.yaml"
+ },
+ {
+  "git_blob_sha": "f0ddc0530f58b1b50ea5063220281662e02dc2f8",
+  "name": "LimitItem.yaml",
+  "size": 1370,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/LimitItem.yaml"
+ },
+ {
+  "git_blob_sha": "3314bd22b04a6623f4c0a3440aac25b214e9e705",
+  "name": "LiveAdditionalAsset.yaml",
+  "size": 28887,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/LiveAdditionalAsset.yaml"
+ },
+ {
+  "git_blob_sha": "9e0d8fd0edc5b8c13fb920d1a4b80c8e5ba96280",
+  "name": "LiveAdditionalAssetConditionSet.yaml",
+  "size": 18979,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/LiveAdditionalAssetConditionSet.yaml"
+ },
+ {
+  "git_blob_sha": "bdaaa15aee656effe20c1c53805a567796b3d5be",
+  "name": "Localization.yaml",
+  "size": 14718,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/Localization.yaml"
+ },
+ {
+  "git_blob_sha": "7377e9240426c057cfe638d471df1338e3174082",
+  "name": "LoginBonusMotion.yaml",
+  "size": 6510,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/LoginBonusMotion.yaml"
+ },
+ {
+  "git_blob_sha": "e031892cafb0fdb1b62a1d7b45d8887b7873cbdc",
+  "name": "MainStoryChapter.yaml",
+  "size": 759,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/MainStoryChapter.yaml"
+ },
+ {
+  "git_blob_sha": "ca542d86b6291b86534e26fa7a1599f5b7038e55",
+  "name": "MainStoryPart.yaml",
+  "size": 88,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/MainStoryPart.yaml"
+ },
+ {
+  "git_blob_sha": "51cfcdc281b7adecc3a436013201a43ecc525625",
+  "name": "MainTask.yaml",
+  "size": 233844,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/MainTask.yaml"
+ },
+ {
+  "git_blob_sha": "83f9613a9589cdc56329e567fba424cc5fdff42b",
+  "name": "MainTaskGroup.yaml",
+  "size": 677,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/MainTaskGroup.yaml"
+ },
+ {
+  "git_blob_sha": "ba994041449f734051b97769eff917c018f76a1e",
+  "name": "MainTaskIcon.yaml",
+  "size": 14346,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/MainTaskIcon.yaml"
+ },
+ {
+  "git_blob_sha": "6e9617d96ba315fb351aafe40862efc8b18b76b3",
+  "name": "Media.yaml",
+  "size": 114540,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/Media.yaml"
+ },
+ {
+  "git_blob_sha": "ce1fcb90549ef3d9de4ae2a39b43d96685da02b6",
+  "name": "MediaExternalLink.yaml",
+  "size": 1123,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/MediaExternalLink.yaml"
+ },
+ {
+  "git_blob_sha": "d65c3bc78d01cab382e2f1003ac3ef1ee92ad0f6",
+  "name": "MediaMovieLabel.yaml",
+  "size": 198,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/MediaMovieLabel.yaml"
+ },
+ {
+  "git_blob_sha": "f8d38cbeb2427112d95cbcb047bf9d10dc2f5f4e",
+  "name": "MeishiBaseAsset.yaml",
+  "size": 51075,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/MeishiBaseAsset.yaml"
+ },
+ {
+  "git_blob_sha": "97312c90ed0d62ab96454c6fb8bea575033061a8",
+  "name": "MeishiBaseColor.yaml",
+  "size": 392,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/MeishiBaseColor.yaml"
+ },
+ {
+  "git_blob_sha": "72df78481917afa183f75c94a3fa49ef04ad9a7b",
+  "name": "MeishiIllustrationAsset.yaml",
+  "size": 263744,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/MeishiIllustrationAsset.yaml"
+ },
+ {
+  "git_blob_sha": "f88c0821f161f750fc3188074da4f6dbf3efb07e",
+  "name": "MeishiTextColor.yaml",
+  "size": 919,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/MeishiTextColor.yaml"
+ },
+ {
+  "git_blob_sha": "90e0a39337d261aeb00013e15a4e8fb57cdf4085",
+  "name": "MemoryAbility.yaml",
+  "size": 237903,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/MemoryAbility.yaml"
+ },
+ {
+  "git_blob_sha": "557c3e8b2dadb0f5da81685c8cf6aa2213636962",
+  "name": "MemoryExchangeItem.yaml",
+  "size": 215,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/MemoryExchangeItem.yaml"
+ },
+ {
+  "git_blob_sha": "e7b020453a1dec91f8b7ef285000b3bffda72135",
+  "name": "MemoryExchangeItemQuantity.yaml",
+  "size": 709,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/MemoryExchangeItemQuantity.yaml"
+ },
+ {
+  "git_blob_sha": "94fb689b83cbeefef6ee8760cd4d42e415d38629",
+  "name": "MemoryGift.yaml",
+  "size": 30672,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/MemoryGift.yaml"
+ },
+ {
+  "git_blob_sha": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+  "name": "MemoryRemake.yaml",
+  "size": 0,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/MemoryRemake.yaml"
+ },
+ {
+  "git_blob_sha": "5e574817fca9e89a28bb73785cf21c5673a7e088",
+  "name": "MemoryTag.yaml",
+  "size": 2337,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/MemoryTag.yaml"
+ },
+ {
+  "git_blob_sha": "5c058276e7132e3b140620f0d1290ae19dfbc840",
+  "name": "Mission.yaml",
+  "size": 2088625,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/Mission.yaml"
+ },
+ {
+  "git_blob_sha": "9e81bb233e35a4ee5c9ed2f7b6924478e33e53fc",
+  "name": "MissionDailyRelease.yaml",
+  "size": 25509,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/MissionDailyRelease.yaml"
+ },
+ {
+  "git_blob_sha": "28b72edb324c62d14e257c4be162c20cf90b2c02",
+  "name": "MissionDailyReleaseGroup.yaml",
+  "size": 13457,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/MissionDailyReleaseGroup.yaml"
+ },
+ {
+  "git_blob_sha": "bce9f023eb275420992677058e803d7ce208dd7f",
+  "name": "MissionGroup.yaml",
+  "size": 175832,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/MissionGroup.yaml"
+ },
+ {
+  "git_blob_sha": "0056378d3027f90d48e61c81678029d9a9c76bb9",
+  "name": "MissionPanelSheet.yaml",
+  "size": 33200,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/MissionPanelSheet.yaml"
+ },
+ {
+  "git_blob_sha": "8034a9f895318f6cac2195da1596e8731c9928f6",
+  "name": "MissionPanelSheetGroup.yaml",
+  "size": 11229,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/MissionPanelSheetGroup.yaml"
+ },
+ {
+  "git_blob_sha": "b57072e8620486812b4e99c51e6b0225a894cd84",
+  "name": "MissionPass.yaml",
+  "size": 60769,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/MissionPass.yaml"
+ },
+ {
+  "git_blob_sha": "9d85576949b30d87e266e722a03cedd543b79403",
+  "name": "MissionPassPoint.yaml",
+  "size": 105,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/MissionPassPoint.yaml"
+ },
+ {
+  "git_blob_sha": "e57ed4239d5ee601578743566ffc97ec9f2cb985",
+  "name": "MissionPassProgress.yaml",
+  "size": 216320,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/MissionPassProgress.yaml"
+ },
+ {
+  "git_blob_sha": "3e7edd9b6b178e26100118661c19ee3fb3e2e833",
+  "name": "MissionPoint.yaml",
+  "size": 6264,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/MissionPoint.yaml"
+ },
+ {
+  "git_blob_sha": "7768c871a9722f794bb8146b75251be35af2b771",
+  "name": "MissionPointRewardSet.yaml",
+  "size": 24929,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/MissionPointRewardSet.yaml"
+ },
+ {
+  "git_blob_sha": "670c5cecf2ad4ed8f1c64af47c17f46cfd497bb5",
+  "name": "MissionProgress.yaml",
+  "size": 736656,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/MissionProgress.yaml"
+ },
+ {
+  "git_blob_sha": "eda0f03970be65821cf05759b24f31744da10d43",
+  "name": "Money.yaml",
+  "size": 6775,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/Money.yaml"
+ },
+ {
+  "git_blob_sha": "cb61de5ca067ff352cf65b3c0d2e6b2bf1efab6e",
+  "name": "Music.yaml",
+  "size": 291151,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/Music.yaml"
+ },
+ {
+  "git_blob_sha": "b2fc8749d1001ddcab0e41397ebfab8143888384",
+  "name": "MusicHot.yaml",
+  "size": 305328,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/MusicHot.yaml"
+ },
+ {
+  "git_blob_sha": "a6d1b2a7119efd4bab4729e9a22340e822a43a7c",
+  "name": "MusicSinger.yaml",
+  "size": 54055,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/MusicSinger.yaml"
+ },
+ {
+  "git_blob_sha": "7fda9917ef0a701f4ed26f35dfee42a9d0028ceb",
+  "name": "PhotoBackground.yaml",
+  "size": 5214,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/PhotoBackground.yaml"
+ },
+ {
+  "git_blob_sha": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+  "name": "PhotoFacialLookTarget.yaml",
+  "size": 0,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/PhotoFacialLookTarget.yaml"
+ },
+ {
+  "git_blob_sha": "6e736a615bf7a2da1f6a2cea0a053fd204652b6a",
+  "name": "PhotoFacialMotionGroup.yaml",
+  "size": 639,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/PhotoFacialMotionGroup.yaml"
+ },
+ {
+  "git_blob_sha": "262805f591274a2b5996a8f1cbd85889d3dd92f8",
+  "name": "PhotoLookTargetVoiceCharacter.yaml",
+  "size": 1233,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/PhotoLookTargetVoiceCharacter.yaml"
+ },
+ {
+  "git_blob_sha": "c4afef7ebb6506fb6debaf063007e6ecd80ad060",
+  "name": "PhotoPose.yaml",
+  "size": 745136,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/PhotoPose.yaml"
+ },
+ {
+  "git_blob_sha": "a264dc77ccb1030fe18264a0f0c8f148610a5940",
+  "name": "PhotoReactionVoiceGroup.yaml",
+  "size": 108811,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/PhotoReactionVoiceGroup.yaml"
+ },
+ {
+  "git_blob_sha": "6124569c188f15c96710cc18e54c79e0f0608dc9",
+  "name": "PhotoWaitVoiceCharacter.yaml",
+  "size": 6299,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/PhotoWaitVoiceCharacter.yaml"
+ },
+ {
+  "git_blob_sha": "2a43385c0c26abb795a312ec86569be182835df0",
+  "name": "PhotoWaitVoiceGroup.yaml",
+  "size": 15497,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/PhotoWaitVoiceGroup.yaml"
+ },
+ {
+  "git_blob_sha": "7f25a483d5144ba8e4296797fc5db56ad805f9e7",
+  "name": "Produce.yaml",
+  "size": 7569,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/Produce.yaml"
+ },
+ {
+  "git_blob_sha": "17be4924266fa6e0cbc8ed8e03c44a9fac8f654f",
+  "name": "ProduceAdv.yaml",
+  "size": 5418,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceAdv.yaml"
+ },
+ {
+  "git_blob_sha": "ed01b0c54f787eb295ac1a1fe0bde0cc15d1ee08",
+  "name": "ProduceCard.yaml",
+  "size": 50277819,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceCard.yaml"
+ },
+ {
+  "git_blob_sha": "04ef8e042f6bce1750e2cad7a53d6011a32bb3f0",
+  "name": "ProduceCardConversion.yaml",
+  "size": 5021,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceCardConversion.yaml"
+ },
+ {
+  "git_blob_sha": "f3683558108f3da8e81971dacfa11f0592ed31c1",
+  "name": "ProduceCardCustomize.yaml",
+  "size": 126336,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceCardCustomize.yaml"
+ },
+ {
+  "git_blob_sha": "dc70f5696208d1b89168a10864e8f0854f452522",
+  "name": "ProduceCardCustomizeRarityEvaluation.yaml",
+  "size": 190,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceCardCustomizeRarityEvaluation.yaml"
+ },
+ {
+  "git_blob_sha": "3ca3e25826311b11a64119ae67312710553c640b",
+  "name": "ProduceCardGrowEffect.yaml",
+  "size": 304768,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceCardGrowEffect.yaml"
+ },
+ {
+  "git_blob_sha": "29257e3fad354a9f2723fa6059db67a021a77e77",
+  "name": "ProduceCardPool.yaml",
+  "size": 18359,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceCardPool.yaml"
+ },
+ {
+  "git_blob_sha": "69031e0a3344d924383be9f67e5ff1e23863d4bd",
+  "name": "ProduceCardRandomPool.yaml",
+  "size": 36434,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceCardRandomPool.yaml"
+ },
+ {
+  "git_blob_sha": "2c15e68e8bdcb1822dd54d826cb75cc9536b1e28",
+  "name": "ProduceCardSearch.yaml",
+  "size": 714771,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceCardSearch.yaml"
+ },
+ {
+  "git_blob_sha": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+  "name": "ProduceCardSimulation.yaml",
+  "size": 0,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceCardSimulation.yaml"
+ },
+ {
+  "git_blob_sha": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+  "name": "ProduceCardSimulationGroup.yaml",
+  "size": 0,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceCardSimulationGroup.yaml"
+ },
+ {
+  "git_blob_sha": "0d0678b7b42800b42832d09aafb7b523a5b751ab",
+  "name": "ProduceCardSkin.yaml",
+  "size": 6029,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceCardSkin.yaml"
+ },
+ {
+  "git_blob_sha": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+  "name": "ProduceCardStatusEffect.yaml",
+  "size": 0,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceCardStatusEffect.yaml"
+ },
+ {
+  "git_blob_sha": "ca9646bbd230c5d0283437baadf2f22df162ed9c",
+  "name": "ProduceCardStatusEnchant.yaml",
+  "size": 961179,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceCardStatusEnchant.yaml"
+ },
+ {
+  "git_blob_sha": "94dfb3570459e2b0c57cb8e1bfc787ac0ee8123e",
+  "name": "ProduceCardTag.yaml",
+  "size": 239,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceCardTag.yaml"
+ },
+ {
+  "git_blob_sha": "d729eb841beda7ce9950b383be88e5210bfa7571",
+  "name": "ProduceChallengeCharacter.yaml",
+  "size": 4048,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceChallengeCharacter.yaml"
+ },
+ {
+  "git_blob_sha": "df9784eb435aabbd4451da0ce6dd88976de1e71f",
+  "name": "ProduceChallengeSlot.yaml",
+  "size": 10787,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceChallengeSlot.yaml"
+ },
+ {
+  "git_blob_sha": "4f1c05b1cb0013636ff07b831e365364dc49c6da",
+  "name": "ProduceCharacter.yaml",
+  "size": 14632,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceCharacter.yaml"
+ },
+ {
+  "git_blob_sha": "4a5f5f6aa834325a9bff8c1182a48c10d694bf66",
+  "name": "ProduceCharacterAdv.yaml",
+  "size": 1489,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceCharacterAdv.yaml"
+ },
+ {
+  "git_blob_sha": "49d2c19ee5df09095fcc0cd955cb06710bb559aa",
+  "name": "ProduceCharacterUnit.yaml",
+  "size": 319,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceCharacterUnit.yaml"
+ },
+ {
+  "git_blob_sha": "54323db9ebeb5e3499f3a0909bc0aca7df2a4942",
+  "name": "ProduceCharacterUnitOverrideLiveCostume.yaml",
+  "size": 385,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceCharacterUnitOverrideLiveCostume.yaml"
+ },
+ {
+  "git_blob_sha": "4245e59c8c919d6b710d67f6a552ae1f7e1b380d",
+  "name": "ProduceCustomizeItem.yaml",
+  "size": 3964547,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceCustomizeItem.yaml"
+ },
+ {
+  "git_blob_sha": "e21b200dd52d706c1bc405833fe56c9dea8d718f",
+  "name": "ProduceCustomizeItemRelationship.yaml",
+  "size": 29312,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceCustomizeItemRelationship.yaml"
+ },
+ {
+  "git_blob_sha": "b124bab8d1c57ef898bc990e80c0747ba219566f",
+  "name": "ProduceDescriptionExamEffect.yaml",
+  "size": 28553,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceDescriptionExamEffect.yaml"
+ },
+ {
+  "git_blob_sha": "3716f1902ade1824973cd10691ebc15fb7269b7d",
+  "name": "ProduceDescriptionLabel.yaml",
+  "size": 825341,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceDescriptionLabel.yaml"
+ },
+ {
+  "git_blob_sha": "dbd1e52312725c8d843d2a95573665dea6793c3f",
+  "name": "ProduceDescriptionProduceCardGrowEffect.yaml",
+  "size": 12229,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceDescriptionProduceCardGrowEffect.yaml"
+ },
+ {
+  "git_blob_sha": "9f3ae2d9e162423c2df085efc42d619d15ff7742",
+  "name": "ProduceDescriptionProduceCardMoveEffectTrigger.yaml",
+  "size": 12328,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceDescriptionProduceCardMoveEffectTrigger.yaml"
+ },
+ {
+  "git_blob_sha": "182d44be5afd517532dbebfc7108d8b7da437725",
+  "name": "ProduceDescriptionProduceCardMovePosition.yaml",
+  "size": 1103,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceDescriptionProduceCardMovePosition.yaml"
+ },
+ {
+  "git_blob_sha": "2be963222153b926ae7a921b47c3450faafbd1e8",
+  "name": "ProduceDescriptionProduceEffect.yaml",
+  "size": 11797,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceDescriptionProduceEffect.yaml"
+ },
+ {
+  "git_blob_sha": "44956f8e3d4e51e2dce3949a7abbb640e114d3d3",
+  "name": "ProduceDescriptionProducePlan.yaml",
+  "size": 705,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceDescriptionProducePlan.yaml"
+ },
+ {
+  "git_blob_sha": "03b6743ca607d052e3351136d5207b6e5115d73e",
+  "name": "ProduceDescriptionProduceStep.yaml",
+  "size": 234,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceDescriptionProduceStep.yaml"
+ },
+ {
+  "git_blob_sha": "d1f88e64009fd95ba896bd350feb28e4fbe3d0fb",
+  "name": "ProduceDescriptionProduceType.yaml",
+  "size": 868,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceDescriptionProduceType.yaml"
+ },
+ {
+  "git_blob_sha": "2c56faa24ac4ecdd6d2946dc7c63422647be3a2a",
+  "name": "ProduceDescriptionSwap.yaml",
+  "size": 9238,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceDescriptionSwap.yaml"
+ },
+ {
+  "git_blob_sha": "91e81411cdd2b0614645e262bf056b0187367420",
+  "name": "ProduceDrink.yaml",
+  "size": 290695,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceDrink.yaml"
+ },
+ {
+  "git_blob_sha": "374c2580cae4c4aad42878be26122e08977d0c99",
+  "name": "ProduceDrinkEffect.yaml",
+  "size": 9241,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceDrinkEffect.yaml"
+ },
+ {
+  "git_blob_sha": "ab9eb00df148ab8c325e30d9faf7a9b25a94c889",
+  "name": "ProduceEffect.yaml",
+  "size": 1123376,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceEffect.yaml"
+ },
+ {
+  "git_blob_sha": "e541a66c71f2736091c81ef913e34a9aa1b98793",
+  "name": "ProduceEffectIcon.yaml",
+  "size": 24200,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceEffectIcon.yaml"
+ },
+ {
+  "git_blob_sha": "6676e7aa6c7150010ac45f3e2e1e84357edd5e75",
+  "name": "ProduceEventCharacterGrowth.yaml",
+  "size": 8409,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceEventCharacterGrowth.yaml"
+ },
+ {
+  "git_blob_sha": "b5701324950b9440fbe282c47a58c6f8975cfa13",
+  "name": "ProduceEventSupportCard.yaml",
+  "size": 69219,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceEventSupportCard.yaml"
+ },
+ {
+  "git_blob_sha": "b2447114144feb250a4515708e08557a075a7b62",
+  "name": "ProduceExamAutoCardSelectEvaluation.yaml",
+  "size": 45043,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceExamAutoCardSelectEvaluation.yaml"
+ },
+ {
+  "git_blob_sha": "13d2e481b8de1a7cda657c0ff4f0604197d68e06",
+  "name": "ProduceExamAutoEvaluation.yaml",
+  "size": 2735854,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceExamAutoEvaluation.yaml"
+ },
+ {
+  "git_blob_sha": "ecb37ea7e6ab304ccb9273849c9ab77ed846c89a",
+  "name": "ProduceExamAutoGrowEffectEvaluation.yaml",
+  "size": 882607,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceExamAutoGrowEffectEvaluation.yaml"
+ },
+ {
+  "git_blob_sha": "70fdd429029bfa24e4cd71f90f33c86f820d7b34",
+  "name": "ProduceExamAutoPlayCardEvaluation.yaml",
+  "size": 243715,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceExamAutoPlayCardEvaluation.yaml"
+ },
+ {
+  "git_blob_sha": "a63df7a87a9930f1c1b1b5529340a217fcb2a45d",
+  "name": "ProduceExamAutoPlayProduceCardEvaluation.yaml",
+  "size": 107303,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceExamAutoPlayProduceCardEvaluation.yaml"
+ },
+ {
+  "git_blob_sha": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+  "name": "ProduceExamAutoResourceEvaluation.yaml",
+  "size": 0,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceExamAutoResourceEvaluation.yaml"
+ },
+ {
+  "git_blob_sha": "711148890d99e526823276e00588e2bcd49dbf88",
+  "name": "ProduceExamAutoTriggerEvaluation.yaml",
+  "size": 61656,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceExamAutoTriggerEvaluation.yaml"
+ },
+ {
+  "git_blob_sha": "e4844f534acb11f276914573a968f857324ee68d",
+  "name": "ProduceExamBattleConfig.yaml",
+  "size": 258059,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceExamBattleConfig.yaml"
+ },
+ {
+  "git_blob_sha": "c9503655c15a14714d6f8335a0bb254883e0ed12",
+  "name": "ProduceExamBattleNpcGroup.yaml",
+  "size": 3915608,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceExamBattleNpcGroup.yaml"
+ },
+ {
+  "git_blob_sha": "8487073ec04c53b63043e90ecb1090db77fc3ba8",
+  "name": "ProduceExamBattleNpcMob.yaml",
+  "size": 6712,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceExamBattleNpcMob.yaml"
+ },
+ {
+  "git_blob_sha": "d95f914cea85ff0c4d87649804b66f3358f18907",
+  "name": "ProduceExamBattleScoreConfig.yaml",
+  "size": 669665,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceExamBattleScoreConfig.yaml"
+ },
+ {
+  "git_blob_sha": "7ce119c433731579e85203c94256bee4f90ec9fd",
+  "name": "ProduceExamEffect.yaml",
+  "size": 35397188,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceExamEffect.yaml"
+ },
+ {
+  "git_blob_sha": "e2cf22d2e34a42ae01fc6c7f1b8209a234ed3fec",
+  "name": "ProduceExamGimmickEffectGroup.yaml",
+  "size": 24962527,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceExamGimmickEffectGroup.yaml"
+ },
+ {
+  "git_blob_sha": "521a76acd83abf185f2d6e3e4951438c69722f39",
+  "name": "ProduceExamStatusEnchant.yaml",
+  "size": 31478391,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceExamStatusEnchant.yaml"
+ },
+ {
+  "git_blob_sha": "73a615b1aa44d7777c8f9ec3eabffa286091784f",
+  "name": "ProduceExamTrigger.yaml",
+  "size": 5894327,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceExamTrigger.yaml"
+ },
+ {
+  "git_blob_sha": "97c2c5c385aa7309c2aec8602d8fb77439a0efa9",
+  "name": "ProduceGrade.yaml",
+  "size": 3898,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceGrade.yaml"
+ },
+ {
+  "git_blob_sha": "a675f7f0cca6244b710a90aed02fb16f3a908625",
+  "name": "ProduceGroup.yaml",
+  "size": 1964,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceGroup.yaml"
+ },
+ {
+  "git_blob_sha": "7283386cc5d0183f922dada58ede0b7b4aa3c842",
+  "name": "ProduceGroupCharacter.yaml",
+  "size": 149,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceGroupCharacter.yaml"
+ },
+ {
+  "git_blob_sha": "7085d68b72c87c81158efc74fb9b06d3bc2f39df",
+  "name": "ProduceGroupLiveCommon.yaml",
+  "size": 66957,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceGroupLiveCommon.yaml"
+ },
+ {
+  "git_blob_sha": "85a7819b0eccb6940befc401aaa0f105539c020e",
+  "name": "ProduceGrowthPanel.yaml",
+  "size": 187295,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceGrowthPanel.yaml"
+ },
+ {
+  "git_blob_sha": "a63368710e1180c87e965a75a0508e34fb72460c",
+  "name": "ProduceGrowthPanelSheet.yaml",
+  "size": 235,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceGrowthPanelSheet.yaml"
+ },
+ {
+  "git_blob_sha": "afe46a82b84eab211c93a86aad2f4b4a8ccd7596",
+  "name": "ProduceGuide.yaml",
+  "size": 64171,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceGuide.yaml"
+ },
+ {
+  "git_blob_sha": "bc268f98a0dc5df2c9c8daa5e270529d601d7d1d",
+  "name": "ProduceGuideProduceCardCategory.yaml",
+  "size": 18066,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceGuideProduceCardCategory.yaml"
+ },
+ {
+  "git_blob_sha": "f3df0d61a81b92a8d0d0638a2630fddfebc5ccd2",
+  "name": "ProduceGuideProduceCardCategoryGroup.yaml",
+  "size": 6091,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceGuideProduceCardCategoryGroup.yaml"
+ },
+ {
+  "git_blob_sha": "22c7b5fa837ebbe7ecdcc4947d62b1285c8d79ad",
+  "name": "ProduceGuideProduceCardSampleDeckCategory.yaml",
+  "size": 15903,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceGuideProduceCardSampleDeckCategory.yaml"
+ },
+ {
+  "git_blob_sha": "62544b018c186aaaaeb3360098c63bc2cbb61a0a",
+  "name": "ProduceGuideProduceCardSampleDeckCategoryGroup.yaml",
+  "size": 5411,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceGuideProduceCardSampleDeckCategoryGroup.yaml"
+ },
+ {
+  "git_blob_sha": "bd29074bd9e3f7c1ec9e5cec94c76cb088432771",
+  "name": "ProduceHighScore.yaml",
+  "size": 5194,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceHighScore.yaml"
+ },
+ {
+  "git_blob_sha": "8006a72a02d8a916861fa5f1917dbac056d67567",
+  "name": "ProduceInitialDeck.yaml",
+  "size": 6829,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceInitialDeck.yaml"
+ },
+ {
+  "git_blob_sha": "a9a4412dd3b9bbd7d6b664b0ddf59a2d27a34e07",
+  "name": "ProduceItem.yaml",
+  "size": 22593400,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceItem.yaml"
+ },
+ {
+  "git_blob_sha": "01b69369a933c2df4d431bb8f7bd6296f4fe6015",
+  "name": "ProduceItemChallengeGroup.yaml",
+  "size": 66693,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceItemChallengeGroup.yaml"
+ },
+ {
+  "git_blob_sha": "f1901c26e081908e50b3cda4c28fb38f5a58cf81",
+  "name": "ProduceItemEffect.yaml",
+  "size": 317146,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceItemEffect.yaml"
+ },
+ {
+  "git_blob_sha": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+  "name": "ProduceItemSimulation.yaml",
+  "size": 0,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceItemSimulation.yaml"
+ },
+ {
+  "git_blob_sha": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+  "name": "ProduceItemSimulationGroup.yaml",
+  "size": 0,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceItemSimulationGroup.yaml"
+ },
+ {
+  "git_blob_sha": "7c225ce2ccd733c698c223b5e57e46e5e83a733c",
+  "name": "ProduceLegendProduceCard.yaml",
+  "size": 1376,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceLegendProduceCard.yaml"
+ },
+ {
+  "git_blob_sha": "c99e354073593b3fce2e6bde6be09159d97e71ab",
+  "name": "ProduceLive.yaml",
+  "size": 224943,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceLive.yaml"
+ },
+ {
+  "git_blob_sha": "b51503f82a233b039ef6188e5e74661683fb4308",
+  "name": "ProduceLiveEvaluation.yaml",
+  "size": 33569,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceLiveEvaluation.yaml"
+ },
+ {
+  "git_blob_sha": "dec4c1da4fc92586c2d151fda9989b0fe0021de6",
+  "name": "ProduceNavigation.yaml",
+  "size": 67575,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceNavigation.yaml"
+ },
+ {
+  "git_blob_sha": "d0ce5e4c76719253bc5cdc8c0af543157d4460cc",
+  "name": "ProduceNextIdolAuditionMasterRankingSeason.yaml",
+  "size": 473,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceNextIdolAuditionMasterRankingSeason.yaml"
+ },
+ {
+  "git_blob_sha": "bd88068ace53f56256dc590fd5a740fb930cd400",
+  "name": "ProduceResultMotion.yaml",
+  "size": 88166,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceResultMotion.yaml"
+ },
+ {
+  "git_blob_sha": "37d815c83aa15b9229e2eb6ea21821d3e5547bf9",
+  "name": "ProduceScheduleBackground.yaml",
+  "size": 3134,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceScheduleBackground.yaml"
+ },
+ {
+  "git_blob_sha": "48540b44e087301bd8b25649b1cf5dd9412f6be7",
+  "name": "ProduceScheduleMotion.yaml",
+  "size": 392721,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceScheduleMotion.yaml"
+ },
+ {
+  "git_blob_sha": "5ec1fa9f486671ea02718c3592d52c681075bec4",
+  "name": "ProduceSeason.yaml",
+  "size": 483,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceSeason.yaml"
+ },
+ {
+  "git_blob_sha": "1608b9837a8ae79e622f6a2951b38cd4a2aa8af0",
+  "name": "ProduceSeasonZeroGrade.yaml",
+  "size": 2379,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceSeasonZeroGrade.yaml"
+ },
+ {
+  "git_blob_sha": "d55c74591927b0b2f9ed12a3d1408b2b9370fc18",
+  "name": "ProduceSetting.yaml",
+  "size": 4967,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceSetting.yaml"
+ },
+ {
+  "git_blob_sha": "2ee3a0b199d7961db487b4d78dad1e5e8a6fe9a7",
+  "name": "ProduceSkill.yaml",
+  "size": 8330074,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceSkill.yaml"
+ },
+ {
+  "git_blob_sha": "2e2bcf77db3cb8da9ccabcd5260d02c079ec1d5a",
+  "name": "ProduceSplitAdv.yaml",
+  "size": 6394,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceSplitAdv.yaml"
+ },
+ {
+  "git_blob_sha": "81559eccfc6343c5e2d7607db189f1550f7c7f0a",
+  "name": "ProduceStartMotion.yaml",
+  "size": 8335,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceStartMotion.yaml"
+ },
+ {
+  "git_blob_sha": "8ac21a422a868e3d3e8ee26dfe8428814ca12076",
+  "name": "ProduceStepAuditionCharacter.yaml",
+  "size": 24091,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceStepAuditionCharacter.yaml"
+ },
+ {
+  "git_blob_sha": "3abbe32c1efb9bdaa851af1adbd80923e2e6a432",
+  "name": "ProduceStepAuditionCharacterBgm.yaml",
+  "size": 8297,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceStepAuditionCharacterBgm.yaml"
+ },
+ {
+  "git_blob_sha": "3249948bd14bc63293720a80ab305b06c3f42d84",
+  "name": "ProduceStepAuditionCharacterUnitMotion.yaml",
+  "size": 26327,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceStepAuditionCharacterUnitMotion.yaml"
+ },
+ {
+  "git_blob_sha": "74b8d6d5190d172ca9904d22c824405db5a4b0ed",
+  "name": "ProduceStepAuditionDifficulty.yaml",
+  "size": 3035852,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceStepAuditionDifficulty.yaml"
+ },
+ {
+  "git_blob_sha": "754b02c721b7542d3d0e3d3064403a2951bdfd5e",
+  "name": "ProduceStepAuditionMotion.yaml",
+  "size": 505703,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceStepAuditionMotion.yaml"
+ },
+ {
+  "git_blob_sha": "277e759bc3e6250fb2e3cf21b96cc17afe522678",
+  "name": "ProduceStepAuditionRivalActor.yaml",
+  "size": 3054,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceStepAuditionRivalActor.yaml"
+ },
+ {
+  "git_blob_sha": "e04b8d5317f18c8932c0e39ec16163a9a6645884",
+  "name": "ProduceStepAuditionRivalActorMotion.yaml",
+  "size": 545,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceStepAuditionRivalActorMotion.yaml"
+ },
+ {
+  "git_blob_sha": "976ed7084dd528d8fd5e6e9b43976797762fea5d",
+  "name": "ProduceStepEventDetail.yaml",
+  "size": 14504467,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceStepEventDetail.yaml"
+ },
+ {
+  "git_blob_sha": "b626c351ea5ed10822bd513101516d7b3cabfb92",
+  "name": "ProduceStepEventSuggestion.yaml",
+  "size": 11730777,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceStepEventSuggestion.yaml"
+ },
+ {
+  "git_blob_sha": "03ad6130bbf99d582d1182d6c8ea4ae475c42105",
+  "name": "ProduceStepFanPresentMotion.yaml",
+  "size": 8115,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceStepFanPresentMotion.yaml"
+ },
+ {
+  "git_blob_sha": "c75f0162f575e83b2b63026fe22b8afff27fa64d",
+  "name": "ProduceStepLesson.yaml",
+  "size": 143078,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceStepLesson.yaml"
+ },
+ {
+  "git_blob_sha": "0742bed4246aff6ea7d6f6a5518b7167e236e84b",
+  "name": "ProduceStepLessonLevel.yaml",
+  "size": 24022,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceStepLessonLevel.yaml"
+ },
+ {
+  "git_blob_sha": "1ba1726ea360b91d4e28a8ece6daeb48e7b4c60f",
+  "name": "ProduceStepOpenLesson.yaml",
+  "size": 7995,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceStepOpenLesson.yaml"
+ },
+ {
+  "git_blob_sha": "9f951bd604af37839321ae2ac8090e54bce188e8",
+  "name": "ProduceStepOpenLessonMotion.yaml",
+  "size": 166741,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceStepOpenLessonMotion.yaml"
+ },
+ {
+  "git_blob_sha": "dccda2c42800ca5790ba6ad8d9c00b1c6bd04b1c",
+  "name": "ProduceStepSelfLesson.yaml",
+  "size": 520,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceStepSelfLesson.yaml"
+ },
+ {
+  "git_blob_sha": "2548a9e98c3fa63b5f3a364a8cfdc886b9befff8",
+  "name": "ProduceStepSelfLessonMotion.yaml",
+  "size": 181418,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceStepSelfLessonMotion.yaml"
+ },
+ {
+  "git_blob_sha": "f8ef88dc6acedf6cea68c992f2dbd07e256c61ae",
+  "name": "ProduceStepTransition.yaml",
+  "size": 1592825,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceStepTransition.yaml"
+ },
+ {
+  "git_blob_sha": "0cd2efef7f0f5970a7b582c465bdcd8c34bb12f5",
+  "name": "ProduceStory.yaml",
+  "size": 1196653,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceStory.yaml"
+ },
+ {
+  "git_blob_sha": "1469bd1c344fe3dc9fa6179d49b0cdb21a9bc03b",
+  "name": "ProduceStoryGroup.yaml",
+  "size": 238243,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceStoryGroup.yaml"
+ },
+ {
+  "git_blob_sha": "8fa8f7eaf715f33e4e96b2344c5b15080fc5d438",
+  "name": "ProduceTrigger.yaml",
+  "size": 22626,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceTrigger.yaml"
+ },
+ {
+  "git_blob_sha": "f89671dc492e57fa4f8bf6f7dc699ce8c6cb2258",
+  "name": "ProduceWeekMotion.yaml",
+  "size": 71375,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProduceWeekMotion.yaml"
+ },
+ {
+  "git_blob_sha": "b93973610cb1e9c82685c6ae7efc37b711dd1ace",
+  "name": "ProducerLevel.yaml",
+  "size": 30284,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProducerLevel.yaml"
+ },
+ {
+  "git_blob_sha": "74f642d854b0c0d9146462f20ddd22080f2d3d42",
+  "name": "ProducerRanking.yaml",
+  "size": 3131,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProducerRanking.yaml"
+ },
+ {
+  "git_blob_sha": "58fdb7e6cbc7cc431748f6657a7306ebde0d1ead",
+  "name": "ProducerRankingCharacter.yaml",
+  "size": 1035,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProducerRankingCharacter.yaml"
+ },
+ {
+  "git_blob_sha": "f24a49ed83cde923fd3cd6ce5d303919c51de459",
+  "name": "ProducerRankingProduce.yaml",
+  "size": 1199,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProducerRankingProduce.yaml"
+ },
+ {
+  "git_blob_sha": "1ea8739181482280235c5df6337c2078a956580e",
+  "name": "ProducerRankingRankGrade.yaml",
+  "size": 3795,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProducerRankingRankGrade.yaml"
+ },
+ {
+  "git_blob_sha": "34106a1cffef63d53995c5b11458bfb440b4e9ad",
+  "name": "ProducerRankingTower.yaml",
+  "size": 6395,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ProducerRankingTower.yaml"
+ },
+ {
+  "git_blob_sha": "b4fef395ac10a20820bb2bf192efcc4d505aabbe",
+  "name": "PvpRateCommonProduceCard.yaml",
+  "size": 3005,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/PvpRateCommonProduceCard.yaml"
+ },
+ {
+  "git_blob_sha": "7447a2be6d254843dbeb088eefee50abd181e80c",
+  "name": "PvpRateConfig.yaml",
+  "size": 111117,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/PvpRateConfig.yaml"
+ },
+ {
+  "git_blob_sha": "44aa67902dd97dfeafd2da79b28cd932041718b5",
+  "name": "PvpRateMotion.yaml",
+  "size": 16151,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/PvpRateMotion.yaml"
+ },
+ {
+  "git_blob_sha": "5b9fdcc7e5945fcab4d88b6f493e1f1e973fefa6",
+  "name": "PvpRateUnitSlotUnlock.yaml",
+  "size": 511,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/PvpRateUnitSlotUnlock.yaml"
+ },
+ {
+  "git_blob_sha": "35b330b1d75156f3eb8ce14a94d61900c2eb7270",
+  "name": "RefineAdv.yaml",
+  "size": 312,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/RefineAdv.yaml"
+ },
+ {
+  "git_blob_sha": "20dcf9bf38080c4a43a6257ccdef11b9846f5274",
+  "name": "RefineDefaultMemory.yaml",
+  "size": 740,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/RefineDefaultMemory.yaml"
+ },
+ {
+  "git_blob_sha": "89c92256cc3d7465a3b202faed9125b9ac46a7dd",
+  "name": "RefinePark.yaml",
+  "size": 360862,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/RefinePark.yaml"
+ },
+ {
+  "git_blob_sha": "41cac6705e14641cd621627bc5be18a1aa3db091",
+  "name": "RefineProduceCardCustomizeGroup.yaml",
+  "size": 33375,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/RefineProduceCardCustomizeGroup.yaml"
+ },
+ {
+  "git_blob_sha": "11826dd1bb88ddcc9b8f472836a116e511f69f4f",
+  "name": "RefineSetting.yaml",
+  "size": 391,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/RefineSetting.yaml"
+ },
+ {
+  "git_blob_sha": "e1cb9224150374b158c6b92ea9b698a6c36fdfb5",
+  "name": "RefineStartMotion.yaml",
+  "size": 10693,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/RefineStartMotion.yaml"
+ },
+ {
+  "git_blob_sha": "1cdccb8c3842fd2a42569435d377a8d858731387",
+  "name": "RefineStepAudition.yaml",
+  "size": 2814,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/RefineStepAudition.yaml"
+ },
+ {
+  "git_blob_sha": "af11b54017afc1a0b2fd3bbc1e163d7b8876dc32",
+  "name": "RefineStepAuditionMotion.yaml",
+  "size": 24679,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/RefineStepAuditionMotion.yaml"
+ },
+ {
+  "git_blob_sha": "5d355eaba46051192675c18161bd14733293ea47",
+  "name": "RefineStepSetupCost.yaml",
+  "size": 16354,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/RefineStepSetupCost.yaml"
+ },
+ {
+  "git_blob_sha": "a267e7031b4e4be546b6df92e497b007f1b0f17b",
+  "name": "ResearchMemoryRerollCost.yaml",
+  "size": 2642,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ResearchMemoryRerollCost.yaml"
+ },
+ {
+  "git_blob_sha": "1115993c8fc0f4392a25b34f7cfc5dd155bc1b51",
+  "name": "ResultGradePattern.yaml",
+  "size": 6639,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ResultGradePattern.yaml"
+ },
+ {
+  "git_blob_sha": "f6053512e83fbc3a6c37f6c16426d50e3b340cf4",
+  "name": "Rule.yaml",
+  "size": 663980,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/Rule.yaml"
+ },
+ {
+  "git_blob_sha": "d26346598a520d614572bc4564d96c0750b63ad6",
+  "name": "SeminarExamTransition.yaml",
+  "size": 7061,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/SeminarExamTransition.yaml"
+ },
+ {
+  "git_blob_sha": "e37f7d31c26d9c91a82aa3ce6bb58324fbd578d3",
+  "name": "Setting.yaml",
+  "size": 11957,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/Setting.yaml"
+ },
+ {
+  "git_blob_sha": "c8799f6a6b5dc05cb08b96f42134795677829f6f",
+  "name": "Shop.yaml",
+  "size": 1105,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/Shop.yaml"
+ },
+ {
+  "git_blob_sha": "6eaadbdf827f626b25b85882b8a273b90c62fc14",
+  "name": "ShopItem.yaml",
+  "size": 265514,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ShopItem.yaml"
+ },
+ {
+  "git_blob_sha": "cdf0f60ef8a3f8f8f5ae72229c383630bb2e06a2",
+  "name": "ShopProduct.yaml",
+  "size": 3343,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ShopProduct.yaml"
+ },
+ {
+  "git_blob_sha": "1a4fd44884d81877352ffed35d745caf811bd828",
+  "name": "Story.yaml",
+  "size": 152163,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/Story.yaml"
+ },
+ {
+  "git_blob_sha": "5e682b7f8fa80c7548871dbc7119047492520104",
+  "name": "StoryEvent.yaml",
+  "size": 14689,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/StoryEvent.yaml"
+ },
+ {
+  "git_blob_sha": "7a822d635ac0fb25a3da2eac12b7c61c18718632",
+  "name": "StoryGroup.yaml",
+  "size": 58298,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/StoryGroup.yaml"
+ },
+ {
+  "git_blob_sha": "6968af4e2ecb7c8aad247135b448307a9776b8f2",
+  "name": "SupportCard.yaml",
+  "size": 411052,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/SupportCard.yaml"
+ },
+ {
+  "git_blob_sha": "3854e0c81bedd305647b63a4cfaa80e35dfde1b1",
+  "name": "SupportCardBonus.yaml",
+  "size": 947,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/SupportCardBonus.yaml"
+ },
+ {
+  "git_blob_sha": "ddd7a266dcd0f25e333f627f5e3771d72b567c9e",
+  "name": "SupportCardFlavor.yaml",
+  "size": 113210,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/SupportCardFlavor.yaml"
+ },
+ {
+  "git_blob_sha": "432dc0fbc1223b5e05123ace06ba458a332e2a4f",
+  "name": "SupportCardLevel.yaml",
+  "size": 9048,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/SupportCardLevel.yaml"
+ },
+ {
+  "git_blob_sha": "23b63bc4fd52c3d3ce6d9ba8d6acb7d6f033aab0",
+  "name": "SupportCardLevelLimit.yaml",
+  "size": 1379,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/SupportCardLevelLimit.yaml"
+ },
+ {
+  "git_blob_sha": "da353d11edeb105d47b65d4fc91c4643df91bb89",
+  "name": "SupportCardProduceSkillFilter.yaml",
+  "size": 22031,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/SupportCardProduceSkillFilter.yaml"
+ },
+ {
+  "git_blob_sha": "085fc583a81fb3fe072658ef409f003f32a27ba8",
+  "name": "SupportCardProduceSkillLevelAssist.yaml",
+  "size": 67311,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/SupportCardProduceSkillLevelAssist.yaml"
+ },
+ {
+  "git_blob_sha": "ea24eba9aed32358de185fc6d5b1a81e56a6ca44",
+  "name": "SupportCardProduceSkillLevelDance.yaml",
+  "size": 1095785,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/SupportCardProduceSkillLevelDance.yaml"
+ },
+ {
+  "git_blob_sha": "59ca48c60eadf6e17d0c8726c577fe497dfa6b72",
+  "name": "SupportCardProduceSkillLevelVisual.yaml",
+  "size": 1220393,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/SupportCardProduceSkillLevelVisual.yaml"
+ },
+ {
+  "git_blob_sha": "fe16b40c6474bd8693046bb9e20d773d16253d45",
+  "name": "SupportCardProduceSkillLevelVocal.yaml",
+  "size": 1248292,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/SupportCardProduceSkillLevelVocal.yaml"
+ },
+ {
+  "git_blob_sha": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+  "name": "SupportCardSimulation.yaml",
+  "size": 0,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/SupportCardSimulation.yaml"
+ },
+ {
+  "git_blob_sha": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+  "name": "SupportCardSimulationGroup.yaml",
+  "size": 0,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/SupportCardSimulationGroup.yaml"
+ },
+ {
+  "git_blob_sha": "0a7fa36415c7e6295a9d28d24e5c249921156c26",
+  "name": "Terms.yaml",
+  "size": 370,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/Terms.yaml"
+ },
+ {
+  "git_blob_sha": "4b402b2c1b4050a2a8ae452daca788a8824bd855",
+  "name": "Tips.yaml",
+  "size": 8672,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/Tips.yaml"
+ },
+ {
+  "git_blob_sha": "01b8a78bf6a0df17f91faf2362c7b59b1ac60f5b",
+  "name": "TitleAsset.yaml",
+  "size": 2331,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/TitleAsset.yaml"
+ },
+ {
+  "git_blob_sha": "a9c066d179dade57b6191258d0ae1866d78d5463",
+  "name": "TitleVoice.yaml",
+  "size": 1829,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/TitleVoice.yaml"
+ },
+ {
+  "git_blob_sha": "232911f1e03e116bf6aa2ae78c4f6cf09bbb0a34",
+  "name": "Tour.yaml",
+  "size": 1593,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/Tour.yaml"
+ },
+ {
+  "git_blob_sha": "07b28815d55f3c99fc875714d6ba059227d916e0",
+  "name": "TourMotion.yaml",
+  "size": 7762,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/TourMotion.yaml"
+ },
+ {
+  "git_blob_sha": "f0cff9598cff51fe1ae20590bcc5a72386d28e71",
+  "name": "TourStageTimeline.yaml",
+  "size": 4649,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/TourStageTimeline.yaml"
+ },
+ {
+  "git_blob_sha": "859496dc6ad4eec77bb1b2a8a57694bfd9f392ca",
+  "name": "Tower.yaml",
+  "size": 3067,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/Tower.yaml"
+ },
+ {
+  "git_blob_sha": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+  "name": "TowerLayer.yaml",
+  "size": 0,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/TowerLayer.yaml"
+ },
+ {
+  "git_blob_sha": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+  "name": "TowerLayerExam.yaml",
+  "size": 0,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/TowerLayerExam.yaml"
+ },
+ {
+  "git_blob_sha": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+  "name": "TowerLayerRank.yaml",
+  "size": 0,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/TowerLayerRank.yaml"
+ },
+ {
+  "git_blob_sha": "a825c784a594af622352e48a9805d192d0960080",
+  "name": "TowerReset.yaml",
+  "size": 96043,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/TowerReset.yaml"
+ },
+ {
+  "git_blob_sha": "2194af2acac34a6845b905ae4db3a1300c031216",
+  "name": "TowerTotalClearRankReward.yaml",
+  "size": 13495,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/TowerTotalClearRankReward.yaml"
+ },
+ {
+  "git_blob_sha": "8f203165e8ee967ee13be2d1d0a00cb82153372f",
+  "name": "Tutorial.yaml",
+  "size": 111565,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/Tutorial.yaml"
+ },
+ {
+  "git_blob_sha": "4744f97800d06ff4806e58de55639df20970fed1",
+  "name": "TutorialCharacterVoice.yaml",
+  "size": 2536,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/TutorialCharacterVoice.yaml"
+ },
+ {
+  "git_blob_sha": "1b98289c24ee0269a0313182dbfdfb4614ac9aec",
+  "name": "TutorialProduce.yaml",
+  "size": 2153,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/TutorialProduce.yaml"
+ },
+ {
+  "git_blob_sha": "2d439682188f4e997de34cddbc0286f59b7c016e",
+  "name": "TutorialProduceStep.yaml",
+  "size": 5874,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/TutorialProduceStep.yaml"
+ },
+ {
+  "git_blob_sha": "4fc4ac0201dde3bee0cabdc05ff2a65db3824f75",
+  "name": "Voice.yaml",
+  "size": 10287,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/Voice.yaml"
+ },
+ {
+  "git_blob_sha": "edd2db5c8bf24bafab37baa20994a9a32e3842b4",
+  "name": "VoiceGroup.yaml",
+  "size": 750261,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/VoiceGroup.yaml"
+ },
+ {
+  "git_blob_sha": "25d5972a7eeb5ace974438cc28e040fe0dcb5b0b",
+  "name": "VoiceRoster.yaml",
+  "size": 452246,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/VoiceRoster.yaml"
+ },
+ {
+  "git_blob_sha": "8bed609f3044d3e763e4b0dc2449275d3a7a4d18",
+  "name": "Work.yaml",
+  "size": 335,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/Work.yaml"
+ },
+ {
+  "git_blob_sha": "49c04dcb8a7fd0143b22ffb7ea1f6016ebefbeeb",
+  "name": "WorkLevel.yaml",
+  "size": 2039,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/WorkLevel.yaml"
+ },
+ {
+  "git_blob_sha": "87cac1f9256febc98ee3dfed82d1178887532ec0",
+  "name": "WorkLevelReward.yaml",
+  "size": 432445,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/WorkLevelReward.yaml"
+ },
+ {
+  "git_blob_sha": "96019d09233d3cf39a92c7938436237837db0f17",
+  "name": "WorkMotion.yaml",
+  "size": 16084,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/WorkMotion.yaml"
+ },
+ {
+  "git_blob_sha": "c9712e33a707aa68b6177c870d8d803ff45b9856",
+  "name": "WorkSkip.yaml",
+  "size": 204,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/WorkSkip.yaml"
+ },
+ {
+  "git_blob_sha": "8782e5e8a1b2d3b504bfa676c57e2943b07686d7",
+  "name": "WorkTime.yaml",
+  "size": 620,
+  "url": "https://raw.githubusercontent.com/vertesan/gakumasu-diff/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/WorkTime.yaml"
+ }
+]
