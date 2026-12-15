@@ -1352,6 +1352,7 @@ def _install_into_blank_venv(
 
 def check_core_standalone_tests(repo_root: Path, python_exe: Path) -> CheckResult:
     """构建独立 hiro_local_core wheel 并安装到空白 venv（无 hiro、无 PYTHONPATH）运行核心单测。"""
+    repo_root = repo_root.resolve()
     core_pkg = repo_root / "packages" / "hiro_local_core"
     core_tests = core_pkg / "tests"
     with tempfile.TemporaryDirectory(prefix="core-wheel-") as td:
@@ -1411,6 +1412,7 @@ def check_core_standalone_tests(repo_root: Path, python_exe: Path) -> CheckResul
 
 def check_packaging_wheel_install(repo_root: Path, python_exe: Path) -> CheckResult:
     """构建根包 wheel 并在干净环境（无 PYTHONPATH、非源码 cwd）验证真实入口导入且位于 site-packages。"""
+    repo_root = repo_root.resolve()
     with tempfile.TemporaryDirectory(prefix="hiro-wheel-") as td:
         tdp = Path(td)
         wheel, build_log = _build_wheel(repo_root, python_exe, tdp / "dist")

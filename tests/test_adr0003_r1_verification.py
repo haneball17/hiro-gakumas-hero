@@ -44,8 +44,9 @@ def test_d01_wheel_install_imports_without_source_tree_or_pythonpath() -> None:
     assert res.details["leaked"] == {}
 
 
-def test_d01_core_standalone_wheel_without_hiro() -> None:
-    res = check_core_standalone_tests(ROOT, Path(sys.executable))
+def test_d01_core_standalone_wheel_without_hiro(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(ROOT)
+    res = check_core_standalone_tests(Path("."), Path(sys.executable))
     assert res.status == "verified", res.details
     assert res.details["hiro_absent"] is True
 
