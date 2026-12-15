@@ -22,7 +22,20 @@ ChangeKind = Literal[
     "body_changed",
     "file_moved",
     "file_deleted",
+    "analysis_failed",
 ]
+KNOWN_CHANGE_KINDS: frozenset[str] = frozenset(
+    {
+        "added",
+        "removed",
+        "renamed",
+        "signature_changed",
+        "body_changed",
+        "file_moved",
+        "file_deleted",
+        "analysis_failed",
+    }
+)
 SafetySeverity = Literal["warn", "block"]
 
 CATEGORY_PRECEDENCE: dict[ImpactCategory, int] = {
@@ -400,7 +413,27 @@ def classify_impact(
         contracts = cp.affected_contracts if cp else ()
         tests = cp.tests if cp else ()
 
-        if _is_contract_breaking(ch, cp):
+        if ch.change_kind == "analysis_failed" or ch.change_kind not in KNOWN_CHANGE_KINDS:
+            reason = f"上游变更分析失败或遇到未知变更类型（{ch.change_kind}）：{ch.file_path}:{ch.symbol}" + (
+                f" ({ch.details})" if ch.details else ""
+            )
+            block_reasons.append(reason)
+            items.append(
+                ImpactItem(
+                    category="indeterminate",
+                    upstream_file=ch.file_path,
+                    upstream_symbol=ch.symbol,
+                    coupling_id=cp.coupling_id if cp else None,
+                    affected_adapters=adapters or ("src/hiro_local/bridge/",),
+                    affected_contracts=contracts or ("hiro_local_core",),
+                    affected_tests=tests or ("tests/test_upstream_triage.py", "tests/test_adr0003_m4_compat.py"),
+                    affected_safety_rules=safety_rules,
+                    reason=reason,
+                    remediation="静态分析失败或输入格式未知，已按 fail-closed 阻断升级，请人工核对原始文件。",
+                    blocks_upgrade=True,
+                )
+            )
+        elif _is_contract_breaking(ch, cp):
             reason = f"核心/插件契约变更（{ch.change_kind}）：{ch.file_path}:{ch.symbol}" + (
                 f" ({ch.details})" if ch.details else ""
             )

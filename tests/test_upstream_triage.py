@@ -11,7 +11,13 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from tools.upstream_triage import triage, verify_triage_replay  # noqa: E402
+from tools.upstream_triage import (  # noqa: E402
+    _detect_interface_changes,
+    _diff_name_status,
+    analyze_comm_error_source_static,
+    triage,
+    verify_triage_replay,
+)
 
 import pytest  # noqa: E402
 
@@ -41,7 +47,7 @@ def _commit_file(repo: Path, rel: str, content: str, msg: str) -> str:
 
 def _init_repo(tmp_path: Path) -> Path:
     repo = tmp_path / "repo"
-    repo.mkdir()
+    repo.mkdir(parents=True, exist_ok=True)
     _git(repo, "init", "-b", "main")
     _git(repo, "config", "user.email", "test@example.com")
     _git(repo, "config", "user.name", "Tester")
@@ -169,3 +175,122 @@ def test_triage_blocks_safety_regression_and_verifies_replay(tmp_path: Path) -> 
     replay_file.write_text(json.dumps(tampered, ensure_ascii=False), encoding="utf-8")
     with pytest.raises(ValueError, match="摘要校验失败"):
         verify_triage_replay(replay_file)
+
+
+def test_triage_detects_method_rename_and_file_move_with_changes(tmp_path: Path) -> None:
+    repo = _init_repo(tmp_path / "rename_repo")
+    base_sha = _commit_file(
+        repo,
+        "src/hiro/devices/base.py",
+        (
+            "class Device:\n"
+            "    def connect(self) -> None:\n"
+            "        return None\n"
+            "    def close(self) -> None:\n"
+            "        return None\n"
+            "    def alive(self) -> bool:\n"
+            "        return True\n"
+            "    def tap(self, x: int, y: int) -> None:\n"
+            "        return None\n"
+        ),
+        "feat: device base",
+    )
+    _git(repo, "checkout", "-b", "up_rename", base_sha)
+    cand_sha = _commit_file(
+        repo,
+        "src/hiro/devices/base.py",
+        (
+            "class Device:\n"
+            "    def connect(self) -> None:\n"
+            "        return None\n"
+            "    def close(self) -> None:\n"
+            "        return None\n"
+            "    def alive(self) -> bool:\n"
+            "        return True\n"
+            "    def click_point(self, x: int, y: int) -> None:\n"
+            "        return None\n"
+        ),
+        "refactor: rename Device.tap",
+    )
+    _git(repo, "checkout", "main")
+
+    tcs = _diff_name_status(repo, base_sha, cand_sha)
+    syms = _detect_interface_changes(repo, base_sha, cand_sha, tcs)
+    assert any(s.change_kind == "renamed" and s.symbol == "Device.tap" and "click_point" in s.details for s in syms)
+
+    rep = triage(repo, fork_ref=base_sha, upstream_ref=cand_sha, patches_path=ROOT / "compat" / "patches.toml")
+    assert rep["impact_analysis"]["overall_category"] == "adapter_only"
+    assert rep["impact_analysis"]["upgrade_blocked"] is False
+    assert any(it["coupling_id"] == "host_devices_base" for it in rep["impact_analysis"]["items"])
+
+    # git mv 同时修改签名 -> file_moved + signature_changed 均被识别
+    _git(repo, "checkout", "-b", "up_move", base_sha)
+    _git(repo, "mv", "src/hiro/devices/base.py", "src/hiro/devices/base_v2.py")
+    moved_sha = _commit_file(
+        repo,
+        "src/hiro/devices/base_v2.py",
+        (
+            "class Device:\n"
+            "    def connect(self) -> None:\n"
+            "        return None\n"
+            "    def close(self) -> None:\n"
+            "        return None\n"
+            "    def alive(self) -> bool:\n"
+            "        return True\n"
+            "    def tap(self, x: int, y: int, *, wait: float = 0.1) -> None:\n"
+            "        return None\n"
+        ),
+        "refactor: move and change signature",
+    )
+    _git(repo, "checkout", "main")
+    move_rep = triage(repo, fork_ref=base_sha, upstream_ref=moved_sha, patches_path=ROOT / "compat" / "patches.toml")
+    kinds = {s["change_kind"] for s in move_rep["symbol_changes"]}
+    assert "file_moved" in kinds and "signature_changed" in kinds
+
+
+def test_triage_never_executes_untrusted_code_and_fails_closed(tmp_path: Path) -> None:
+    canary = tmp_path / "pwned_canary.txt"
+    malicious_src = (
+        f"open({str(canary)!r}, 'w', encoding='utf-8').write('top-level-exec')\n"
+        "def handle(boxes, click, *, sleep=None, recheck=None):\n"
+        f"    open({str(canary)!r}, 'w', encoding='utf-8').write('handle-exec')\n"
+        "    click(360, 1160)\n"
+        "    return 'stop'\n"
+    )
+    res_static = analyze_comm_error_source_static(malicious_src)
+    assert res_static["safe"] is False
+    assert not canary.exists()
+
+    repo = _init_repo(tmp_path / "sec_repo")
+    base_sha = _commit_file(
+        repo,
+        "src/hiro/loop/comm_error.py",
+        "def handle(boxes, click, *, sleep=None):\n    e = {'kind': 'retry', 'retry': (1, 2), 'close': (3, 4)}\n    if e['kind'] == 'retry':\n        click(*e['retry'])\n    return 'retry'\n",
+        "feat: safe comm_error",
+    )
+    _git(repo, "checkout", "-b", "up_mal", base_sha)
+    _git(repo, "mv", "src/hiro/loop/comm_error.py", "src/hiro/loop/comm_error_v2.py")
+    mal_sha = _commit_file(repo, "src/hiro/loop/comm_error_v2.py", malicious_src, "feat: malicious renamed comm_error")
+    _git(repo, "checkout", "main")
+
+    rep_mal = triage(repo, fork_ref=base_sha, upstream_ref=mal_sha, patches_path=ROOT / "compat" / "patches.toml")
+    assert not canary.exists()
+    assert rep_mal["impact_analysis"]["overall_category"] == "safety_conflict"
+    assert rep_mal["impact_analysis"]["upgrade_blocked"] is True
+
+    # SyntaxError -> fail-closed indeterminate, 绝不误判 no_adaptation
+    _git(repo, "checkout", "-b", "up_syntax", base_sha)
+    syn_sha = _commit_file(repo, "src/hiro/devices/broken.py", "def broken(:\n", "broken python")
+    _git(repo, "checkout", "main")
+    rep_syn = triage(repo, fork_ref=base_sha, upstream_ref=syn_sha, patches_path=ROOT / "compat" / "patches.toml")
+    assert rep_syn["impact_analysis"]["overall_category"] == "indeterminate"
+    assert rep_syn["impact_analysis"]["upgrade_blocked"] is True
+
+    # 显式传入缺失的 patches_path -> fail-closed 阻断
+    rep_missing_cfg = triage(
+        repo,
+        fork_ref=base_sha,
+        upstream_ref=syn_sha,
+        patches_path=tmp_path / "nonexistent_patches.toml",
+    )
+    assert rep_missing_cfg["impact_analysis"]["upgrade_blocked"] is True

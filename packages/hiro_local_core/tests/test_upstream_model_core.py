@@ -132,6 +132,25 @@ class UpstreamModelCoreTests(unittest.TestCase):
         self.assertTrue(s_safety.upgrade_blocked)
         self.assertIn("REDLINE_COMM_ERROR_TITLE", s_safety.items[0].affected_safety_rules)
 
+        # 6. analysis_failed / unknown change_kind must fail closed as indeterminate
+        s_fail = classify_impact(
+            changed_files=("src/hiro/devices/base.py",),
+            symbol_changes=(SymbolChange("src/hiro/devices/base.py", "*", "analysis_failed", details="SyntaxError"),),
+            safety_signals=(),
+            couplings=SAMPLE_COUPLINGS,
+        )
+        self.assertEqual(s_fail.overall_category, "indeterminate")
+        self.assertTrue(s_fail.upgrade_blocked)
+
+        s_unknown = classify_impact(
+            changed_files=("src/hiro/devices/base.py",),
+            symbol_changes=(SymbolChange("src/hiro/devices/base.py", "*", "unexpected_kind"),),  # type: ignore[arg-type]
+            safety_signals=(),
+            couplings=SAMPLE_COUPLINGS,
+        )
+        self.assertEqual(s_unknown.overall_category, "indeterminate")
+        self.assertTrue(s_unknown.upgrade_blocked)
+
     def test_gate_verdict_blocks_unverified_required_and_safety_and_bad_matrix(self) -> None:
         ok, verdict, reasons = evaluate_gate_verdict(
             checks=[

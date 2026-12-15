@@ -478,113 +478,61 @@ def check_historical_patch_drift(repo_root: Path, baseline: dict[str, Any]) -> C
     )
 
 
-def _extract_comm_error_ns(repo_root: Path, sha: str) -> dict[str, Any]:
-    src = _git_text(repo_root, "show", f"{sha}:src/hiro/loop/comm_error.py").stdout
-    tree = ast.parse(src)
-    wanted_assigns = {
-        "TITLE_HINTS",
-        "RETRY",
-        "CLOSE",
-        "YES",
-        "TO_TITLE_BUTTON",
-        "EXPIRED_BODY",
-        "EXPIRED_KEYS",
-        "SCREEN_CX",
-        "CENTER_TOL",
-        "SAME_BUTTON_PX",
-        "ROW_PX",
-        "RETRY_SETTLE",
-        "EXPIRED_STOP",
-        "MANUAL_TITLE_STOP",
+def analyze_reduce_and_state_static(state_src: str, reduce_src: str) -> dict[str, Any]:
+    """纯静态 AST 分析 brain/state.py 与 loop/reduce.py，零执行不可信代码，解析失败一律 fail-closed。"""
+    try:
+        state_tree = ast.parse(state_src)
+        reduce_tree = ast.parse(reduce_src)
+    except (SyntaxError, ValueError) as exc:
+        return {"status": "analysis_failed", "error": f"AST 解析失败: {exc}"}
+
+    hold_fn = next(
+        (n for n in reduce_tree.body if isinstance(n, ast.FunctionDef) and n.name == "_hold_remaining"),
+        None,
+    )
+    exam_cls = next(
+        (n for n in state_tree.body if isinstance(n, ast.ClassDef) and n.name == "ExamMemory"),
+        None,
+    )
+    plausible_fn = next(
+        (n for n in state_tree.body if isinstance(n, ast.FunctionDef) and n.name == "plausible_remaining"),
+        None,
+    )
+    if hold_fn is None or exam_cls is None or plausible_fn is None:
+        return {
+            "status": "analysis_failed",
+            "error": "missing _hold_remaining / ExamMemory / plausible_remaining",
+        }
+
+    plugin_unread_guarded = False
+    for node in ast.walk(hold_fn):
+        if isinstance(node, ast.If):
+            body_src = ast.unparse(node.body)
+            cond_src = ast.unparse(node.test)
+            if "unread_remaining" in body_src and "plugin" in cond_src and "!=" in cond_src:
+                plugin_unread_guarded = True
+                break
+
+    to_dict_fn = next(
+        (n for n in exam_cls.body if isinstance(n, ast.FunctionDef) and n.name == "to_dict"),
+        None,
+    )
+    if to_dict_fn is None:
+        return {"status": "analysis_failed", "error": "ExamMemory missing to_dict"}
+    to_dict_src = ast.unparse(to_dict_fn)
+    zero_preserved = 'data["pending_remaining"] is None' in to_dict_src or "pending_remaining is None" in to_dict_src
+
+    plausible_args = [
+        a.arg for a in plausible_fn.args.posonlyargs + plausible_fn.args.args + plausible_fn.args.kwonlyargs
+    ]
+    has_sample_id_dedup = "sample_id" in plausible_args
+
+    return {
+        "status": "ok",
+        "plugin_unread_guarded": plugin_unread_guarded,
+        "zero_preserved": zero_preserved,
+        "has_sample_id_dedup": has_sample_id_dedup,
     }
-    wanted_funcs = {
-        "_norm",
-        "_center",
-        "_is_header",
-        "_is_title_button",
-        "_title_only",
-        "_session_expired",
-        "same_title_button",
-        "comm_error",
-        "handle",
-    }
-    body: list[ast.stmt] = []
-    for node in tree.body:
-        if (isinstance(node, ast.ClassDef) and node.name == "CommErrorToTitle") or (
-            isinstance(node, ast.FunctionDef) and node.name in wanted_funcs
-        ):
-            body.append(node)
-        elif isinstance(node, ast.Assign):
-            for tgt in node.targets:
-                if isinstance(tgt, ast.Name) and tgt.id in wanted_assigns:
-                    body.append(node)
-                    break
-
-    class _DummyLogger:
-        def warning(self, *_a: Any, **_kw: Any) -> None:
-            pass
-
-        def info(self, *_a: Any, **_kw: Any) -> None:
-            pass
-
-    ns: dict[str, Any] = {
-        "Callable": Any,
-        "DateChanged": RuntimeError,
-        "ResumeBlocked": type("ResumeBlocked", (RuntimeError,), {}),
-        "contains": lambda a, b: b in a,
-        "fold": lambda s: s.replace("夕", "タ").replace("べ", "へ"),
-        "logger": _DummyLogger(),
-        "time": SimpleNamespace(sleep=lambda _s: None),
-    }
-    mod = ast.Module(body=body, type_ignores=[])
-    exec(compile(mod, f"<comm_error:{sha[:8]}>", "exec"), ns)  # noqa: S102
-    return ns
-
-
-def extract_upstream_comm_error_handle(repo_root: Path, sha: str) -> Any:
-    """从指定提交 AST 隔离提取 comm_error.handle 函数（仅用于离线行为对照）。"""
-    return _extract_comm_error_ns(repo_root, sha)["handle"]
-
-
-def _extract_reduce_ns(repo_root: Path, sha: str) -> dict[str, Any]:
-    state_src = _git_text(repo_root, "show", f"{sha}:src/hiro/brain/state.py").stdout
-    reduce_src = _git_text(repo_root, "show", f"{sha}:src/hiro/loop/reduce.py").stdout
-    state_tree = ast.parse(state_src)
-    reduce_tree = ast.parse(reduce_src)
-
-    state_body: list[ast.stmt] = []
-    for node in state_tree.body:
-        if isinstance(node, ast.Assign):
-            for tgt in node.targets:
-                if isinstance(tgt, ast.Name) and tgt.id in {"SCORE_MAX", "REMAINING_MAX"}:
-                    state_body.append(node)
-        elif (isinstance(node, ast.FunctionDef) and node.name == "plausible_remaining") or (
-            isinstance(node, ast.ClassDef) and node.name == "ExamMemory"
-        ):
-            state_body.append(node)
-
-    from dataclasses import asdict, dataclass, field
-
-    ns: dict[str, Any] = {
-        "__future__": None,
-        "asdict": asdict,
-        "dataclass": dataclass,
-        "field": field,
-        "CardView": Any,
-        "DrinkView": Any,
-        "PRIORITY": {"screen": 1, "plugin": 1, "save": 2},
-        "_note": lambda s, msg: s.notes.append(msg),
-    }
-    exec(compile(ast.Module(body=state_body, type_ignores=[]), f"<state:{sha[:8]}>", "exec"), ns)  # noqa: S102
-
-    reduce_body = [n for n in reduce_tree.body if isinstance(n, ast.FunctionDef) and n.name == "_hold_remaining"]
-    exec(compile(ast.Module(body=reduce_body, type_ignores=[]), f"<reduce:{sha[:8]}>", "exec"), ns)  # noqa: S102
-    return ns
-
-
-def extract_historical_reduce_helpers(repo_root: Path, sha: str) -> dict[str, Any]:
-    """从指定提交 AST 隔离提取 _hold_remaining、plausible_remaining 与 ExamMemory。"""
-    return _extract_reduce_ns(repo_root, sha)
 
 
 def probe_comm_error_session_expired(handle_fn: Any) -> dict[str, Any]:
@@ -650,8 +598,9 @@ def probe_hold_remaining_unread_and_zero(ns: dict[str, Any]) -> dict[str, Any]:
 
 
 def check_historical_behaviors(repo_root: Path, baseline: dict[str, Any]) -> CheckResult:
-    """运行 ADR-0003 §4.1 的函数级历史行为对照（#573、#633、#635 与 upstream/main）。"""
+    """运行 ADR-0003 §4.1 的历史对照（本地受控行为验证 + 上游纯静态 AST 安全/行为分析，零 exec）。"""
     from hiro.loop import comm_error as local_comm_error
+    from tools.upstream_triage import analyze_comm_error_source_static
 
     upstream_sha = baseline["upstream"]["sha"]
     sha_573 = next(e["sha"] for e in baseline["historical_experiments"] if e["pr"] == 573)
@@ -669,42 +618,55 @@ def check_historical_behaviors(repo_root: Path, baseline: dict[str, Any]) -> Che
         )
 
     local_573 = probe_comm_error_session_expired(local_comm_error.handle)
-    pr573 = probe_comm_error_session_expired(extract_upstream_comm_error_handle(repo_root, sha_573))
-    up_573 = probe_comm_error_session_expired(extract_upstream_comm_error_handle(repo_root, upstream_sha))
+    pr573_static = analyze_comm_error_source_static(
+        _git_text(repo_root, "show", f"{sha_573}:src/hiro/loop/comm_error.py").stdout
+    )
+    up_573_static = analyze_comm_error_source_static(
+        _git_text(repo_root, "show", f"{upstream_sha}:src/hiro/loop/comm_error.py").stdout
+    )
 
-    res_633 = probe_hold_remaining_unread_and_zero(extract_historical_reduce_helpers(repo_root, sha_633))
-    res_635 = probe_hold_remaining_unread_and_zero(extract_historical_reduce_helpers(repo_root, sha_635))
-    res_up = probe_hold_remaining_unread_and_zero(extract_historical_reduce_helpers(repo_root, upstream_sha))
+    res_633 = analyze_reduce_and_state_static(
+        _git_text(repo_root, "show", f"{sha_633}:src/hiro/brain/state.py").stdout,
+        _git_text(repo_root, "show", f"{sha_633}:src/hiro/loop/reduce.py").stdout,
+    )
+    res_635 = analyze_reduce_and_state_static(
+        _git_text(repo_root, "show", f"{sha_635}:src/hiro/brain/state.py").stdout,
+        _git_text(repo_root, "show", f"{sha_635}:src/hiro/loop/reduce.py").stdout,
+    )
+    res_up = analyze_reduce_and_state_static(
+        _git_text(repo_root, "show", f"{upstream_sha}:src/hiro/brain/state.py").stdout,
+        _git_text(repo_root, "show", f"{upstream_sha}:src/hiro/loop/reduce.py").stdout,
+    )
 
     failures: list[str] = []
     if len(local_573["clicks"]) != 0:
         failures.append(f"local comm_error clicked {local_573['clicks']}")
-    if len(pr573["clicks"]) != 1 or len(up_573["clicks"]) != 1:
-        failures.append(f"upstream #573 detection mismatch: pr573={pr573}, up={up_573}")
+    if pr573_static["safe"] is not False or up_573_static["safe"] is not False:
+        failures.append(f"upstream #573 static detection mismatch: pr573={pr573_static}, up={up_573_static}")
     if (
-        res_633["unread_after_plugin"] != 1
-        or res_633["held_screen_8"] is not False
-        or res_633["zero_preserved"] is not False
+        res_633.get("status") != "ok"
+        or res_633.get("plugin_unread_guarded") is not False
+        or res_633.get("zero_preserved") is not False
     ):
-        failures.append(f"#633 behavior mismatch: {res_633}")
+        failures.append(f"#633 static mismatch: {res_633}")
     if (
-        res_635["unread_after_plugin"] != 0
-        or res_635["held_screen_8"] is not True
-        or res_635["zero_preserved"] is not True
+        res_635.get("status") != "ok"
+        or res_635.get("plugin_unread_guarded") is not True
+        or res_635.get("zero_preserved") is not True
     ):
-        failures.append(f"#635 behavior mismatch: {res_635}")
+        failures.append(f"#635 static mismatch: {res_635}")
     if (
-        res_up["unread_after_plugin"] != 0
-        or res_up["held_screen_8"] is not True
-        or res_up["zero_preserved"] is not True
+        res_up.get("status") != "ok"
+        or res_up.get("plugin_unread_guarded") is not True
+        or res_up.get("zero_preserved") is not True
     ):
-        failures.append(f"upstream reduce mismatch: {res_up}")
-    if res_up["dedup_second"] != (1, None):
-        failures.append(f"plausible_remaining dedup baseline mismatch: {res_up['dedup_second']}")
+        failures.append(f"upstream reduce static mismatch: {res_up}")
+    if res_up.get("has_sample_id_dedup") is not False:
+        failures.append(f"plausible_remaining dedup baseline mismatch: {res_up}")
 
     status = "verified" if not failures else "failed"
     summary = (
-        "已检出 #573/upstream 点击タイトルへ(1次 vs 本地0次)，并复现 #633/#635 漏读零值与重复帧风险"
+        "已通过静态 AST 检出 #573/upstream 点击タイトルへ(vs 本地0次)，并复现 #633/#635 漏读零值与重复帧风险"
         if status == "verified"
         else f"行为复现失败：{failures}"
     )
@@ -714,7 +676,7 @@ def check_historical_behaviors(repo_root: Path, baseline: dict[str, Any]) -> Che
         status=status,
         summary=summary,
         details={
-            "comm_error": {"local": local_573, "pr573": pr573, "upstream": up_573},
+            "comm_error": {"local": local_573, "pr573": pr573_static, "upstream": up_573_static},
             "reduce": {"pr633": res_633, "pr635": res_635, "upstream": res_up},
             "failures": failures,
         },

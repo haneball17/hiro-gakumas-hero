@@ -161,3 +161,20 @@ def test_d06_required_checks_cannot_shrink_and_verdicts_match_across_outputs(tmp
     )
     with pytest.raises(ValueError, match="必验项集合被缩减"):
         verify_offline_replay(shrunk_path, enforce_canonical_required=True)
+
+
+def test_d19_no_exec_or_eval_calls_in_compat_and_triage_tools() -> None:
+    import ast
+
+    targets = [
+        ROOT / "tools" / "upstream_triage.py",
+        ROOT / "tools" / "compat_verify.py",
+        *sorted((ROOT / "tests").glob("test_adr0003_*.py")),
+    ]
+    hits: list[str] = []
+    for path in targets:
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in {"exec", "eval"}:
+                hits.append(f"{path.name}:{node.lineno}:{node.func.id}")
+    assert hits == [], f"Unexpected exec/eval calls found: {hits}"

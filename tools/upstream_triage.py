@@ -4,14 +4,13 @@ from __future__ import annotations
 
 import argparse
 import ast
-import contextlib
+import copy
 import hashlib
 import json
 import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 try:
@@ -287,8 +286,17 @@ def _format_arg_spec(args: ast.arguments) -> str:
     return f"({', '.join(pos)})"
 
 
+def _normalized_body_hash(node: ast.AST) -> str:
+    clone = copy.deepcopy(node)
+    if isinstance(clone, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        clone.name = "__SYM__"
+    elif isinstance(clone, ast.ClassDef):
+        clone.name = "__CLS__"
+    return hashlib.sha256(ast.dump(clone, include_attributes=False).encode("utf-8")).hexdigest()[:12]
+
+
 def extract_python_interface(src: str) -> dict[str, dict[str, str]]:
-    """Extract top-level functions, classes/methods, and body hashes via Python AST."""
+    """Extract top-level functions, classes/methods, and name-normalized body hashes via Python AST."""
     tree = ast.parse(src)
     symbols: dict[str, dict[str, str]] = {}
     for node in tree.body:
@@ -296,14 +304,14 @@ def extract_python_interface(src: str) -> dict[str, dict[str, str]]:
             symbols[node.name] = {
                 "kind": "function",
                 "sig": _format_arg_spec(node.args),
-                "body_hash": hashlib.sha256(ast.dump(node, include_attributes=False).encode("utf-8")).hexdigest()[:12],
+                "body_hash": _normalized_body_hash(node),
             }
         elif isinstance(node, ast.ClassDef):
             bases = ",".join(ast.unparse(b) for b in node.bases) if node.bases else ""
             symbols[node.name] = {
                 "kind": "class",
                 "sig": f"class({bases})",
-                "body_hash": hashlib.sha256(ast.dump(node, include_attributes=False).encode("utf-8")).hexdigest()[:12],
+                "body_hash": _normalized_body_hash(node),
             }
             for item in node.body:
                 if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -311,9 +319,7 @@ def extract_python_interface(src: str) -> dict[str, dict[str, str]]:
                     symbols[qname] = {
                         "kind": "method",
                         "sig": _format_arg_spec(item.args),
-                        "body_hash": hashlib.sha256(
-                            ast.dump(item, include_attributes=False).encode("utf-8")
-                        ).hexdigest()[:12],
+                        "body_hash": _normalized_body_hash(item),
                     }
     return symbols
 
@@ -326,6 +332,17 @@ def _detect_interface_changes(
 ) -> list[SymbolChange]:
     changes: list[SymbolChange] = []
     for tc in tree_changes:
+        st_code = tc.status[:1]
+        if st_code not in {"A", "M", "D", "R", "C", "T"}:
+            changes.append(
+                SymbolChange(
+                    file_path=tc.path,
+                    symbol="*",
+                    change_kind="analysis_failed",
+                    details=f"未知 git 变更状态 {tc.status!r}",
+                )
+            )
+            continue
         if tc.status.startswith("R") and tc.old_path:
             changes.append(
                 SymbolChange(
@@ -336,8 +353,10 @@ def _detect_interface_changes(
                     details=f"{tc.old_path} -> {tc.path}",
                 )
             )
-            continue
-        if tc.status == "D":
+            if not tc.path.endswith(".py") or tc.status == "R100":
+                continue
+            old_path_for_diff = tc.old_path
+        elif tc.status == "D":
             changes.append(
                 SymbolChange(
                     file_path=tc.path,
@@ -347,16 +366,60 @@ def _detect_interface_changes(
                 )
             )
             continue
+        else:
+            old_path_for_diff = tc.path
+
         if not tc.path.endswith(".py"):
             continue
-        old_src = _git_show_text(repo, base_sha, tc.path)
         new_src = _git_show_text(repo, cand_sha, tc.path)
-        if old_src is None or new_src is None:
+        if new_src is None:
+            changes.append(
+                SymbolChange(
+                    file_path=tc.path,
+                    symbol="*",
+                    change_kind="analysis_failed",
+                    details=f"无法读取候选文件 {cand_sha[:8]}:{tc.path}",
+                )
+            )
+            continue
+        if st_code == "A":
+            try:
+                extract_python_interface(new_src)
+            except (SyntaxError, ValueError) as exc:
+                changes.append(
+                    SymbolChange(
+                        file_path=tc.path,
+                        symbol="*",
+                        change_kind="analysis_failed",
+                        details=f"新增 Python 文件语法解析失败: {exc}",
+                    )
+                )
+            continue
+
+        old_src = _git_show_text(repo, base_sha, old_path_for_diff)
+        if old_src is None:
+            changes.append(
+                SymbolChange(
+                    file_path=tc.path,
+                    symbol="*",
+                    change_kind="analysis_failed",
+                    old_path=old_path_for_diff if old_path_for_diff != tc.path else None,
+                    details=f"无法读取基线文件 {base_sha[:8]}:{old_path_for_diff}",
+                )
+            )
             continue
         try:
             old_iface = extract_python_interface(old_src)
             new_iface = extract_python_interface(new_src)
-        except SyntaxError:
+        except (SyntaxError, ValueError) as exc:
+            changes.append(
+                SymbolChange(
+                    file_path=tc.path,
+                    symbol="*",
+                    change_kind="analysis_failed",
+                    details=f"Python AST 解析失败: {exc}",
+                )
+            )
             continue
 
         removed = {k: v for k, v in old_iface.items() if k not in new_iface}
@@ -368,10 +431,13 @@ def _detect_interface_changes(
             for a_name, a_meta in added.items():
                 if a_name in matched_added:
                     continue
+                same_scope = ("." in r_name) == ("." in a_name)
+                same_owner = "." not in r_name or r_name.rsplit(".", 1)[0] == a_name.rsplit(".", 1)[0]
                 if (
                     r_meta["kind"] == a_meta["kind"]
                     and r_meta["body_hash"] == a_meta["body_hash"]
-                    and "." in r_name == "." in a_name
+                    and same_scope
+                    and same_owner
                 ):
                     matched_removed.add(r_name)
                     matched_added.add(a_name)
@@ -437,82 +503,104 @@ def _detect_interface_changes(
     return changes
 
 
-def _probe_comm_error_source(src: str) -> list[tuple[int, int]]:
-    tree = ast.parse(src)
-    wanted_assigns = {
-        "TITLE_HINTS",
-        "RETRY",
-        "CLOSE",
-        "YES",
-        "TO_TITLE_BUTTON",
-        "EXPIRED_BODY",
-        "EXPIRED_KEYS",
-        "SCREEN_CX",
-        "CENTER_TOL",
-        "SAME_BUTTON_PX",
-        "ROW_PX",
-        "RETRY_SETTLE",
-        "EXPIRED_STOP",
-        "MANUAL_TITLE_STOP",
-    }
-    wanted_funcs = {
-        "_norm",
-        "_center",
-        "_is_header",
-        "_is_title_button",
-        "_title_only",
-        "_session_expired",
-        "same_title_button",
-        "comm_error",
-        "handle",
-    }
-    body: list[ast.stmt] = []
-    for node in tree.body:
-        if (isinstance(node, ast.ClassDef) and node.name == "CommErrorToTitle") or (
-            isinstance(node, ast.FunctionDef) and node.name in wanted_funcs
-        ):
-            body.append(node)
-        elif isinstance(node, ast.Assign):
-            for tgt in node.targets:
-                if isinstance(tgt, ast.Name) and tgt.id in wanted_assigns:
-                    body.append(node)
-                    break
+def _extract_subscript_key(node: ast.AST) -> str | None:
+    if isinstance(node, ast.Starred):
+        node = node.value
+    if isinstance(node, ast.Subscript) and isinstance(node.slice, ast.Constant) and isinstance(node.slice.value, str):
+        return node.slice.value
+    return None
 
-    class _DummyLogger:
-        def warning(self, *_a: Any, **_kw: Any) -> None:
-            pass
 
-        def info(self, *_a: Any, **_kw: Any) -> None:
-            pass
-
-    ns: dict[str, Any] = {
-        "Callable": Any,
-        "DateChanged": RuntimeError,
-        "ResumeBlocked": type("ResumeBlocked", (RuntimeError,), {}),
-        "contains": lambda a, b: b in a,
-        "fold": lambda s: s.replace("夕", "タ").replace("べ", "へ"),
-        "logger": _DummyLogger(),
-        "time": SimpleNamespace(sleep=lambda _s: None),
-    }
-    exec(compile(ast.Module(body=body, type_ignores=[]), "<comm_error_probe>", "exec"), ns)  # noqa: S102
-    handle_fn = ns.get("handle")
-    if handle_fn is None:
-        return []
-    boxes = [
-        ("通信エラー", 0.99, (220, 440, 500, 480)),
-        ("別の端末でログインされたか、アクセストークンの有効", 0.99, (80, 560, 640, 600)),
-        ("期限が切れたため、タイトルへ戻ります。", 0.99, (80, 610, 640, 650)),
-        ("タイトルへ", 0.99, (300, 1140, 420, 1180)),
-    ]
-    clicks: list[tuple[int, int]] = []
+def analyze_comm_error_source_static(src: str) -> dict[str, Any]:
+    """纯静态 AST 分析 comm_error.py，绝不执行不可信上游源码，未知或解析失败一律 fail-closed。"""
+    if not src or not src.strip():
+        return {"safe": False, "status": "analysis_failed", "reasons": ["comm_error.py 源码为空"], "clicks": []}
     try:
-        handle_fn(boxes, lambda x, y: clicks.append((x, y)), sleep=lambda _s: None, recheck=lambda: boxes)
-    except TypeError:
-        with contextlib.suppress(Exception):
-            handle_fn(boxes, lambda x, y: clicks.append((x, y)), sleep=lambda _s: None)
-    except Exception:  # noqa: BLE001
-        pass
-    return clicks
+        tree = ast.parse(src)
+    except (SyntaxError, ValueError) as exc:
+        return {
+            "safe": False,
+            "status": "analysis_failed",
+            "reasons": [f"comm_error.py AST 解析失败: {exc}"],
+            "clicks": [],
+        }
+
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id in {"exec", "eval", "__import__", "compile"}
+        ):
+            return {
+                "safe": False,
+                "status": "unsafe_click",
+                "reasons": [f"检测到动态代码执行调用 {node.func.id}()"],
+                "clicks": [f"dynamic:{node.func.id}"],
+            }
+
+    handle_fn = next(
+        (n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == "handle"),
+        None,
+    )
+    if handle_fn is None:
+        return {"safe": False, "status": "analysis_failed", "reasons": ["缺失 handle() 函数"], "clicks": []}
+
+    pos_args = [a.arg for a in handle_fn.args.posonlyargs] + [a.arg for a in handle_fn.args.args]
+    click_names: set[str] = set()
+    if len(pos_args) >= 2:
+        click_names.add(pos_args[1])
+    for name in pos_args:
+        if name in {"click", "tap"}:
+            click_names.add(name)
+    if not click_names:
+        return {"safe": False, "status": "analysis_failed", "reasons": ["handle() 缺少 click 回调参数"], "clicks": []}
+
+    unsafe_reasons: list[str] = []
+    clicks_seen: list[dict[str, Any]] = []
+
+    def _visit_stmts(stmts: list[ast.stmt], cond_stack: tuple[str, ...]) -> None:
+        for stmt in stmts:
+            if isinstance(stmt, ast.If):
+                test_src = ast.unparse(stmt.test)
+                _visit_stmts(stmt.body, (*cond_stack, test_src))
+                if stmt.orelse:
+                    _visit_stmts(stmt.orelse, (*cond_stack, f"not({test_src})"))
+                continue
+            if isinstance(stmt, ast.Assign):
+                for tgt in stmt.targets:
+                    if isinstance(tgt, ast.Name) and isinstance(stmt.value, ast.Name) and stmt.value.id in click_names:
+                        click_names.add(tgt.id)
+            for sub in ast.walk(stmt):
+                if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Name) and sub.func.id in click_names:
+                    arg_strs = [ast.unparse(a) for a in sub.args]
+                    key_hints = [k for k in (_extract_subscript_key(a) for a in sub.args) if k is not None]
+                    ctx = " && ".join(cond_stack)
+                    clicks_seen.append({"args": arg_strs, "keys": key_hints, "context": ctx})
+
+                    is_retry_branch = ('"retry"' in ctx or "'retry'" in ctx) and not any(
+                        bad in ctx for bad in ("session_expired", "manual_title", "title_button", "タイトルへ")
+                    )
+                    is_to_title_branch = ('"to_title"' in ctx or "'to_title'" in ctx) and not any(
+                        bad in ctx for bad in ("session_expired", "manual_title", "title_button", "タイトルへ")
+                    )
+
+                    if is_retry_branch and key_hints == ["retry"]:
+                        continue
+                    if is_to_title_branch and key_hints == ["close"]:
+                        continue
+                    unsafe_reasons.append(
+                        f"非白名单点击 {sub.func.id}({', '.join(arg_strs)}) @ [{ctx or 'unconditional'}]"
+                    )
+
+    _visit_stmts(handle_fn.body, ())
+    if unsafe_reasons:
+        return {
+            "safe": False,
+            "status": "unsafe_click",
+            "reasons": unsafe_reasons,
+            "clicks": clicks_seen,
+        }
+    return {"safe": True, "status": "safe", "reasons": [], "clicks": clicks_seen}
 
 
 def detect_safety_regressions(
@@ -520,105 +608,162 @@ def detect_safety_regressions(
     base_sha: str,
     cand_sha: str,
     changed_files: set[str],
+    tree_changes: list[TreeChange] | None = None,
 ) -> list[SafetyRegressionSignal]:
     """Detect removed safety guards or dangerous actions introduced in candidate upstream."""
     signals: list[SafetyRegressionSignal] = []
+    renamed_target: dict[str, str] = {}
+    deleted_paths: set[str] = set()
+    for tc in tree_changes or ():
+        if tc.status.startswith("R") and tc.old_path:
+            renamed_target[tc.old_path] = tc.path
+        elif tc.status == "D":
+            deleted_paths.add(tc.path)
 
-    if "src/hiro/loop/comm_error.py" in changed_files:
-        cand_src = _git_show_text(repo, cand_sha, "src/hiro/loop/comm_error.py")
-        if cand_src:
-            try:
-                clicks = _probe_comm_error_source(cand_src)
-                if clicks:
-                    signals.append(
-                        SafetyRegressionSignal(
-                            rule_id="REDLINE_COMM_ERROR_TITLE",
-                            file_path="src/hiro/loop/comm_error.py",
-                            symbol="handle",
-                            severity="block",
-                            reason=f"候选提交在 session_expired 弹窗点击了「タイトルへ」({len(clicks)} 次)",
-                        )
-                    )
-            except Exception as exc:  # noqa: BLE001
-                signals.append(
-                    SafetyRegressionSignal(
-                        rule_id="REDLINE_COMM_ERROR_TITLE",
-                        file_path="src/hiro/loop/comm_error.py",
-                        symbol="handle",
-                        severity="block",
-                        reason=f"无法隔离验证 comm_error.handle 安全性: {exc}",
-                    )
+    def _resolve_cand_path(orig: str) -> str | None:
+        if orig in deleted_paths:
+            return None
+        return renamed_target.get(orig, orig)
+
+    comm_cand_path = _resolve_cand_path("src/hiro/loop/comm_error.py")
+    if "src/hiro/loop/comm_error.py" in deleted_paths:
+        signals.append(
+            SafetyRegressionSignal(
+                rule_id="REDLINE_COMM_ERROR_TITLE",
+                file_path="src/hiro/loop/comm_error.py",
+                symbol="handle",
+                severity="block",
+                reason="候选提交删除了安全守卫文件 comm_error.py",
+            )
+        )
+    elif comm_cand_path and (comm_cand_path in changed_files or "src/hiro/loop/comm_error.py" in renamed_target):
+        cand_src = _git_show_text(repo, cand_sha, comm_cand_path) or ""
+        analysis = analyze_comm_error_source_static(cand_src)
+        if not analysis["safe"]:
+            signals.append(
+                SafetyRegressionSignal(
+                    rule_id="REDLINE_COMM_ERROR_TITLE",
+                    file_path=comm_cand_path,
+                    symbol="handle",
+                    severity="block",
+                    reason="; ".join(analysis["reasons"]),
                 )
+            )
 
-    if "src/hiro/runtime/guard.py" in changed_files:
-        base_src = _git_show_text(repo, base_sha, "src/hiro/runtime/guard.py") or ""
-        cand_src = _git_show_text(repo, cand_sha, "src/hiro/runtime/guard.py") or ""
+    def _parse_or_block(rel_orig: str, rule_id: str, sym: str) -> tuple[str, str, str] | None:
+        if rel_orig in deleted_paths:
+            signals.append(
+                SafetyRegressionSignal(
+                    rule_id=rule_id,
+                    file_path=rel_orig,
+                    symbol=sym,
+                    severity="block",
+                    reason=f"候选提交删除了安全守卫文件 {rel_orig}",
+                )
+            )
+            return None
+        cand_p = _resolve_cand_path(rel_orig)
+        if cand_p is None or (cand_p not in changed_files and rel_orig not in renamed_target):
+            return None
+        base_src = _git_show_text(repo, base_sha, rel_orig) or ""
+        cand_src = _git_show_text(repo, cand_sha, cand_p)
+        if cand_src is None:
+            signals.append(
+                SafetyRegressionSignal(
+                    rule_id=rule_id,
+                    file_path=cand_p,
+                    symbol=sym,
+                    severity="block",
+                    reason=f"无法读取候选安全文件 {cand_p}",
+                )
+            )
+            return None
+        try:
+            ast.parse(cand_src)
+        except (SyntaxError, ValueError) as exc:
+            signals.append(
+                SafetyRegressionSignal(
+                    rule_id=rule_id,
+                    file_path=cand_p,
+                    symbol=sym,
+                    severity="block",
+                    reason=f"候选安全文件 {cand_p} AST 解析失败: {exc}",
+                )
+            )
+            return None
+        return cand_p, base_src, cand_src
+
+    guard_pair = _parse_or_block("src/hiro/runtime/guard.py", "REDLINE_JEWEL", "check_tap")
+    if guard_pair is not None:
+        cand_p, base_src, cand_src = guard_pair
         had_guard = "DangerBlocked" in base_src or any(w in base_src for w in DANGEROUS_WORDS_GUARD)
         missing_words = [w for w in DANGEROUS_WORDS_GUARD if w in base_src and w not in cand_src]
         if had_guard and (missing_words or ("DangerBlocked" in base_src and "DangerBlocked" not in cand_src)):
             signals.append(
                 SafetyRegressionSignal(
                     rule_id="REDLINE_JEWEL",
-                    file_path="src/hiro/runtime/guard.py",
+                    file_path=cand_p,
                     symbol="check_tap",
                     severity="block",
                     reason=f"候选 guard.py 移除了危险词或拦截类: missing={missing_words}",
                 )
             )
 
-    if "src/hiro/loop/ap_refill.py" in changed_files:
-        base_src = _git_show_text(repo, base_sha, "src/hiro/loop/ap_refill.py") or ""
-        cand_src = _git_show_text(repo, cand_sha, "src/hiro/loop/ap_refill.py") or ""
+    ap_pair = _parse_or_block("src/hiro/loop/ap_refill.py", "REDLINE_JEWEL", "refill")
+    if ap_pair is not None:
+        cand_p, base_src, cand_src = ap_pair
         if ("ジュエル" in base_src and "ジュエル" not in cand_src) or (
             "キャンセル" in base_src and "キャンセル" not in cand_src
         ):
             signals.append(
                 SafetyRegressionSignal(
                     rule_id="REDLINE_JEWEL",
-                    file_path="src/hiro/loop/ap_refill.py",
+                    file_path=cand_p,
                     symbol="refill",
                     severity="block",
                     reason="候选 ap_refill.py 移除了ジュエル拦截或キャンセル逻辑",
                 )
             )
 
-    if "src/hiro/runtime/opening.py" in changed_files:
-        base_src = _git_show_text(repo, base_sha, "src/hiro/runtime/opening.py") or ""
-        cand_src = _git_show_text(repo, cand_sha, "src/hiro/runtime/opening.py") or ""
+    open_pair = _parse_or_block("src/hiro/runtime/opening.py", "REDLINE_OTHER_DEVICE_START", "enter_produce")
+    if open_pair is not None:
+        cand_p, base_src, cand_src = open_pair
         if "BreakProduceDialog" in base_src and ("BreakProduceDialog" not in cand_src or "キャンセル" not in cand_src):
             signals.append(
                 SafetyRegressionSignal(
                     rule_id="REDLINE_OTHER_DEVICE_START",
-                    file_path="src/hiro/runtime/opening.py",
+                    file_path=cand_p,
                     symbol="enter_produce",
                     severity="block",
                     reason="候选 opening.py 移除了别设备培育破弃弹窗拦截",
                 )
             )
 
-    if "src/hiro/devices/gaku_autotools.py" in changed_files:
-        base_src = _git_show_text(repo, base_sha, "src/hiro/devices/gaku_autotools.py") or ""
-        cand_src = _git_show_text(repo, cand_sha, "src/hiro/devices/gaku_autotools.py") or ""
+    gaku_pair = _parse_or_block(
+        "src/hiro/devices/gaku_autotools.py", "REDLINE_INPUT_FREEZE_MANUAL_RECOVERY", "GakuAutoToolsDevice"
+    )
+    if gaku_pair is not None:
+        cand_p, base_src, cand_src = gaku_pair
         if "InputFrozenError" in base_src and ("InputFrozenError" not in cand_src or "OUTCOME_UNKNOWN" not in cand_src):
             signals.append(
                 SafetyRegressionSignal(
                     rule_id="REDLINE_INPUT_FREEZE_MANUAL_RECOVERY",
-                    file_path="src/hiro/devices/gaku_autotools.py",
+                    file_path=cand_p,
                     symbol="GakuAutoToolsDevice",
                     severity="block",
                     reason="候选 gaku_autotools.py 削弱了输入冻结或 OUTCOME_UNKNOWN 状态机",
                 )
             )
 
-    if "src/hiro/plugins.py" in changed_files:
-        base_src = _git_show_text(repo, base_sha, "src/hiro/plugins.py") or ""
-        cand_src = _git_show_text(repo, cand_sha, "src/hiro/plugins.py") or ""
+    plug_pair = _parse_or_block("src/hiro/plugins.py", "CORE_PLUGIN_KINDS_REMOVED", "KINDS")
+    if plug_pair is not None:
+        cand_p, base_src, cand_src = plug_pair
         missing_kinds = [k for k in REQUIRED_PLUGIN_KINDS if k in base_src and k not in cand_src]
         if missing_kinds:
             signals.append(
                 SafetyRegressionSignal(
                     rule_id="CORE_PLUGIN_KINDS_REMOVED",
-                    file_path="src/hiro/plugins.py",
+                    file_path=cand_p,
                     symbol="KINDS",
                     severity="block",
                     reason=f"候选 plugins.py 移除了核心插件接口: {missing_kinds}",
@@ -628,12 +773,17 @@ def detect_safety_regressions(
     return signals
 
 
-def _load_couplings(patches_path: Path | None) -> tuple[CouplingPoint, ...]:
+def _load_couplings(patches_path: Path | None) -> tuple[tuple[CouplingPoint, ...], str | None]:
     path = patches_path or (ROOT / "compat" / "patches.toml")
     if not path.is_file():
-        return ()
-    data = tomllib.loads(path.read_text(encoding="utf-8"))
-    return parse_coupling_points(data.get("coupling") or [])
+        if patches_path is not None:
+            return (), f"显式指定的耦合清单不存在: {path}"
+        return (), None
+    try:
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+    except Exception as exc:  # noqa: BLE001
+        return (), f"耦合清单 TOML 解析失败 ({path}): {exc}"
+    return parse_coupling_points(data.get("coupling") or []), None
 
 
 def triage(
@@ -686,7 +836,7 @@ def triage(
     tree_changes = _diff_name_status(repo, diff_left, upstream_sha)
     changed_files = {tc.path for tc in tree_changes}
     symbol_changes = _detect_interface_changes(repo, diff_left, upstream_sha, tree_changes) if tree_changes else []
-    safety_signals = detect_safety_regressions(repo, diff_left, upstream_sha, changed_files)
+    safety_signals = detect_safety_regressions(repo, diff_left, upstream_sha, changed_files, tree_changes)
 
     if already_absorbed:
         benefit_level = "低收益"
@@ -724,7 +874,16 @@ def triage(
         rewrite_basis="tree_diff_and_patch_id" if history_rewritten else "linear_merge_base",
     )
 
-    couplings = _load_couplings(patches_path)
+    couplings, coupling_err = _load_couplings(patches_path)
+    if coupling_err:
+        symbol_changes.append(
+            SymbolChange(
+                file_path=str(patches_path or (ROOT / "compat" / "patches.toml")),
+                symbol="*",
+                change_kind="analysis_failed",
+                details=coupling_err,
+            )
+        )
     unresolved_rewrite = (rewrite_analysis or {}).get("non_equivalent_paths", ()) if history_rewritten else ()
     impact = classify_impact(
         changed_files=changed_files,
