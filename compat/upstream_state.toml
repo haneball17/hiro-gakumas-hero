@@ -1,0 +1,23 @@
+[meta]
+schema_version = 1
+adr = "ADR-0003"
+stage = "M4"
+approved_live_combination = false
+default_check_mode = "manual"
+scheduled_remote_enabled = false
+note = "Tracks checked, adopted, and candidate upstream SHAs separately; never auto-merges or enables remote cron."
+
+[upstream]
+repo = "matto49/hiro-gakumas-hero"
+ref = "upstream/main"
+last_adopted_sha = "d04bd1e3fdf09abb675aff13daae1d52f2e88dad"
+last_checked_sha = "45bfabc2a8757ccf00c752a086139e7ebe6e37fe"
+candidate_sha = "15ecc6ba6a7ac13efcc860f04689b2b7ef9b1e2d"
+previous_merge_base_sha = "d04bd1e3fdf09abb675aff13daae1d52f2e88dad"
+pre_rewrite_baseline_sha = "9ca980a8999dc8642fd5b97f259b7b85e343dc7d"
+rewritten_from_sha = "b9cadb10e049eaee61c8b8ac3296e43f99c6a6b3"
+rewritten_to_sha = "45bfabc2a8757ccf00c752a086139e7ebe6e37fe"
+
+[fork]
+ref = "main"
+sha = "6ce3d7ce74246f4ff5025620d0e606001c28a9d8"

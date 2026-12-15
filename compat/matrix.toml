@@ -1,0 +1,177 @@
+[meta]
+schema_version = 1
+adr = "ADR-0003"
+stage = "M4"
+approved_live_combination = false
+baseline_kind = "test_baseline"
+note = "2x2 cross-version compatibility matrix + negative controls. All entries use explicit test_baseline markers until Windows DMM live acceptance completes."
+
+[hiro.current_h]
+label = "当前 Hiro (M3/M4 测试基线)"
+ref = "feat/adr0003-m3-components"
+hiro_version = "0.2.0"
+core_version = "0.1.0"
+protocol_ranges = [[1, 0, 1]]
+required_capabilities = [
+    "present_capture",
+    "unity_ui_snapshot",
+    "virtual_input",
+    "virtual_input_ready_signal",
+    "bound_graceful_exit",
+    "formation_rename_text",
+    "r2_exam_direct",
+]
+game_version_spec = "1.8.*"
+master_schema_version = "1"
+assets_version = "1"
+
+[hiro.candidate_h]
+label = "候选 Hiro (M4 适配演练基线)"
+ref = "feat/adr0003-m4-compat-matrix"
+hiro_version = "0.2.0-candidate"
+core_version = "0.1.0"
+protocol_ranges = [[1, 0, 2]]
+required_capabilities = [
+    "present_capture",
+    "unity_ui_snapshot",
+    "virtual_input",
+    "virtual_input_ready_signal",
+    "bound_graceful_exit",
+    "formation_rename_text",
+    "r2_exam_direct",
+]
+game_version_spec = "1.8.*"
+master_schema_version = "1"
+assets_version = "1"
+
+[gaku.current_g]
+label = "当前 GakuAutoTools (d97cc20 测试基线)"
+ref = "feat/dmm-candidate"
+sha = "d97cc2038f2f8a3e31deaa86ce65c6ff30d4896d"
+vector_key = "g_candidate_d97cc20"
+plugin_version = "0.2.0-candidate"
+loader_version = "v1.1.0"
+protocol_ranges = [[1, 0, 0]]
+declared_capabilities = [
+    "present_capture",
+    "unity_ui_snapshot",
+    "virtual_input",
+    "virtual_input_ready_signal",
+    "input_text",
+    "input_backspace",
+    "bound_graceful_exit",
+    "ui_snapshot_seq",
+]
+game_version_spec = "1.8.*"
+master_schema_version = "1"
+assets_version = "1"
+
+[gaku.candidate_g]
+label = "候选 GakuAutoTools (6fc355e R2 测试基线)"
+ref = "fix/dmm-r2-live-recovery"
+sha = "6fc355e919e2b485fe4c22c08b78a32abb7fdecd"
+vector_key = "g_r2_recovery_6fc355e"
+plugin_version = "0.2.0-r2"
+loader_version = "v1.1.0"
+protocol_ranges = [[1, 0, 1]]
+declared_capabilities = [
+    "present_capture",
+    "unity_ui_snapshot",
+    "virtual_input",
+    "virtual_input_ready_signal",
+    "input_text",
+    "input_backspace",
+    "bound_graceful_exit",
+    "ui_snapshot_seq",
+    "r2_exam_direct",
+    "formation_rename_text",
+]
+game_version_spec = "1.8.*"
+master_schema_version = "1"
+assets_version = "1"
+
+[gaku.legacy_g_v0_1_0]
+label = "旧版对照 GakuAutoTools (25ffe01 v0.1.0)"
+ref = "main"
+sha = "25ffe01b564234442b665d2b94e7f212bf4832b8"
+vector_key = "g_v0_1_0_25ffe01"
+plugin_version = "0.1.0"
+loader_version = "v1.0.0"
+protocol_ranges = [[0, 0, 1]]
+declared_capabilities = ["present_capture", "unity_ui_snapshot", "virtual_input"]
+game_version_spec = "1.8.*"
+master_schema_version = "1"
+assets_version = "1"
+
+[gaku.incompatible_g_proto_v2]
+label = "负向对照 GakuAutoTools (不兼容协议 v2)"
+ref = "synthetic-proto-v2"
+sha = "0000000000000000000000000000000000000002"
+vector_key = "g_r2_recovery_6fc355e"
+plugin_version = "2.0.0-incompatible"
+loader_version = "v2.0.0"
+protocol_ranges = [[2, 0, 0]]
+declared_capabilities = ["present_capture"]
+game_version_spec = "2.0.*"
+master_schema_version = "2"
+assets_version = "2"
+
+[[cells]]
+cell_id = "current_h_x_current_g"
+hiro_key = "current_h"
+gaku_key = "current_g"
+kind = "primary_2x2"
+expected = "vision_only_r2_rejected"
+r2_snapshot_key = "valid_runtime_model_zero_score"
+expect_r2_direct = false
+expect_write_requests_on_reject = 0
+
+[[cells]]
+cell_id = "current_h_x_candidate_g"
+hiro_key = "current_h"
+gaku_key = "candidate_g"
+kind = "primary_2x2"
+expected = "compatible_full"
+r2_snapshot_key = "valid_runtime_model_zero_score"
+expect_r2_direct = true
+expect_write_requests_on_reject = 0
+
+[[cells]]
+cell_id = "candidate_h_x_current_g"
+hiro_key = "candidate_h"
+gaku_key = "current_g"
+kind = "primary_2x2"
+expected = "vision_only_r2_rejected"
+r2_snapshot_key = "valid_runtime_model_zero_score"
+expect_r2_direct = false
+expect_write_requests_on_reject = 0
+
+[[cells]]
+cell_id = "candidate_h_x_candidate_g"
+hiro_key = "candidate_h"
+gaku_key = "candidate_g"
+kind = "primary_2x2"
+expected = "compatible_full"
+r2_snapshot_key = "valid_runtime_model_zero_score"
+expect_r2_direct = true
+expect_write_requests_on_reject = 0
+
+[[cells]]
+cell_id = "current_h_x_legacy_g_v0_1_0"
+hiro_key = "current_h"
+gaku_key = "legacy_g_v0_1_0"
+kind = "negative_control"
+expected = "blocked"
+r2_snapshot_key = "valid_runtime_model_zero_score"
+expect_r2_direct = false
+expect_write_requests_on_reject = 0
+
+[[cells]]
+cell_id = "current_h_x_incompatible_proto_v2"
+hiro_key = "current_h"
+gaku_key = "incompatible_g_proto_v2"
+kind = "negative_control"
+expected = "blocked"
+r2_snapshot_key = "valid_runtime_model_zero_score"
+expect_r2_direct = false
+expect_write_requests_on_reject = 0

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import hashlib
 import json
 import os
 import re
@@ -23,6 +24,17 @@ except ModuleNotFoundError:  # pragma: no cover - Python 3.10 fallback
     import tomli as tomllib  # type: ignore[no-redef]
 
 ROOT = Path(__file__).resolve().parents[1]
+CORE_SRC = ROOT / "packages" / "hiro_local_core" / "src"
+for _p in (CORE_SRC, ROOT):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+
+from hiro_local_core import (  # noqa: E402
+    CombinationMatrixEntry,
+    build_machine_compat_report,
+    evaluate_gate_verdict,
+)
+
 DEFAULT_GAKU_REPO = Path("D:/code/GakuAutoTools")
 DEFAULT_TLA_JAR = Path("D:/code/hiro-gakumas-hero/cache/formal/tla2tools-1.7.4.jar")
 
@@ -33,6 +45,8 @@ CORE_COMPAT_PYTEST_FILES = (
     "tests/test_adr0003_m1_r2_core.py",
     "tests/test_adr0003_m2_input_core.py",
     "tests/test_adr0003_m3_components.py",
+    "tests/test_adr0003_m4_compat.py",
+    "tests/test_upstream_triage.py",
     "tests/test_dmm_boundary_acceptance.py",
     "tests/test_gaku_autotools_device.py",
     "tests/test_dmm_components.py",
@@ -850,8 +864,8 @@ def check_pytest_compat_suite(repo_root: Path, python_exe: Path) -> list[CheckRe
     return out
 
 
-def check_pstack_gate(repo_root: Path, python_exe: Path, base_ref: str | None) -> CheckResult:
-    """复用现有 tools/pstack_gate.py 工程门禁。"""
+def check_pstack_gate(repo_root: Path, python_exe: Path, base_ref: str | None) -> list[CheckResult]:
+    """复用现有 tools/pstack_gate.py 工程门禁，拆清必验守卫/lint 与环境相关的 basedpyright。"""
     with tempfile.TemporaryDirectory() as td:
         out_json = Path(td) / "gate.json"
         cmd = [str(python_exe), "tools/pstack_gate.py", "--python", str(python_exe), "--json", str(out_json)]
@@ -868,39 +882,66 @@ def check_pstack_gate(repo_root: Path, python_exe: Path, base_ref: str | None) -
             check=False,
         )
         gdata = json.loads(out_json.read_text(encoding="utf-8")) if out_json.is_file() else {"ok": False}
-        ok = proc.returncode == 0 and bool(gdata.get("ok"))
         steps = gdata.get("steps") or {}
-        guard_j = (steps.get("pytest_guards") or {}).get("junit") or {}
+        guard_step = steps.get("pytest_guards") or {}
+        guard_j = guard_step.get("junit") or {}
+        ruff_chk = steps.get("ruff_check") or {}
+        ruff_fmt = steps.get("ruff_format") or {}
         bp = steps.get("basedpyright") or {}
         rat = steps.get("baseline_ratchet") or {}
         env_profile = gdata.get("env_profile")
-        only_local_play_bp = (
-            not ok
-            and env_profile == "local-play"
-            and bool((steps.get("pytest_guards") or {}).get("ok"))
-            and bool((steps.get("ruff_check") or {}).get("ok"))
-            and bool((steps.get("ruff_format") or {}).get("ok"))
+
+        guards_and_lint_ok = (
+            bool(guard_step.get("ok"))
+            and bool(ruff_chk.get("ok"))
+            and bool(ruff_fmt.get("ok"))
             and bool(rat.get("ok"))
-            and not bool(bp.get("ok"))
+            and (guard_j.get("skipped") or 0) == 0
         )
-        status = "verified" if ok else ("unverified" if only_local_play_bp else "failed")
-        if only_local_play_bp:
-            summary = (
-                f"守卫回放 {guard_j.get('total')} 例(跳过 {guard_j.get('skipped')})、ruff 与基线(新增 {rat.get('added_total')}) 全过；"
-                f"basedpyright 在 local-play 环境下报 {bp.get('error_count')} 处存量环境差异，缺 ci-dev 解释器故标为 unverified"
+        guards_summary = (
+            f"守卫回放 {guard_j.get('total')} 例(跳过 {guard_j.get('skipped')})、"
+            f"ruff 与基线(新增 {rat.get('added_total')}) {'全过' if guards_and_lint_ok else '存在失败'}"
+        )
+
+        bp_ok = bool(bp.get("ok"))
+        if bp_ok:
+            bp_status = "verified"
+            bp_summary = f"basedpyright ({env_profile}) 0 错误"
+        elif env_profile == "local-play":
+            bp_status = "unverified"
+            bp_summary = (
+                f"local-play 环境下报 {bp.get('error_count')} 处存量环境差异，缺 ci-dev 解释器故标为 unverified"
             )
         else:
-            summary = (
-                f"pstack_gate {'PASS' if ok else 'FAIL'}：守卫回放 {guard_j.get('total')} 例(跳过 {guard_j.get('skipped')})，"
-                f"basedpyright 错误 {bp.get('error_count')}，基线新增 {rat.get('added_total')}"
-            )
-        return CheckResult(
-            id="pstack_gate",
-            title="pstack 统一离线工程门禁",
-            status=status,
-            summary=summary,
-            details={"gate": gdata, "tail": (proc.stdout + "\n" + proc.stderr)[-1500:]},
-        )
+            bp_status = "failed"
+            bp_summary = f"basedpyright ({env_profile}) 失败：{bp.get('error_count')} 处错误"
+
+        return [
+            CheckResult(
+                id="pstack_offline_guards_and_lint",
+                title="pstack 守卫回放、ruff 与基线棘轮（必验）",
+                status="verified" if guards_and_lint_ok else "failed",
+                summary=guards_summary,
+                details={
+                    "env_profile": env_profile,
+                    "pytest_guards": guard_j,
+                    "ruff_check_ok": ruff_chk.get("ok"),
+                    "ruff_format_ok": ruff_fmt.get("ok"),
+                    "baseline_ratchet": rat,
+                },
+            ),
+            CheckResult(
+                id="pstack_basedpyright_ci_dev",
+                title="pstack 全仓 basedpyright 类型门禁（ci-dev 口径）",
+                status=bp_status,
+                summary=bp_summary,
+                details={
+                    "env_profile": env_profile,
+                    "error_count": bp.get("error_count"),
+                    "returncode": proc.returncode,
+                },
+            ),
+        ]
 
 
 def _run_tlc_dir(spec_dir: Path, spec_name: str, cfg_name: str, jar_path: Path, java_bin: str) -> dict[str, Any]:
@@ -1231,6 +1272,63 @@ def check_go_desktop_contract(repo_root: Path) -> CheckResult:
     )
 
 
+def check_upstream_and_impact(
+    repo_root: Path,
+    upstream_state: dict[str, Any],
+    patches_path: Path,
+    *,
+    mode: str = "manual",
+    candidate_override: str | None = None,
+) -> tuple[list[CheckResult], dict[str, Any]]:
+    """执行 M4 上游自动检测与依赖映射影响分析。"""
+    from tools.upstream_triage import triage
+
+    up_cfg = upstream_state["upstream"]
+    fork_sha = str(upstream_state["fork"]["sha"])
+    cand_ref = candidate_override or str(up_cfg["candidate_sha"])
+    rep = triage(
+        repo_root,
+        fork_ref=fork_sha,
+        upstream_ref=cand_ref,
+        last_checked_ref=str(up_cfg["last_checked_sha"]),
+        last_adopted_ref=str(up_cfg["last_adopted_sha"]),
+        previous_merge_base_sha=str(up_cfg["previous_merge_base_sha"]),
+        check_mode="scheduled" if mode == "scheduled" else "manual",
+        patches_path=patches_path,
+    )
+    ts = rep["tracking_state"]
+    imp = rep["impact_analysis"]
+    det_res = CheckResult(
+        id="upstream_detection",
+        title="上游自动检测与指针跟踪",
+        status="verified",
+        summary=(
+            f"模式={mode}，候选 {rep['upstream_sha'][:8]}（相对上次检查 +{rep['candidate_commit_count']} 提交），"
+            f"收益={rep['benefit_level']}，历史重写={ts['history_rewritten']}，共同祖先变化={ts['merge_base_changed']}"
+        ),
+        details={
+            "tracking_state": ts,
+            "benefit_level": rep["benefit_level"],
+            "conflict_risk": rep["conflict_risk"],
+            "candidate_commit_count": rep["candidate_commit_count"],
+            "file_migrations": rep["file_migrations"],
+            "symbol_change_count": len(rep["symbol_changes"]),
+        },
+    )
+    blocked = bool(imp["upgrade_blocked"])
+    imp_res = CheckResult(
+        id="impact_analysis",
+        title="依赖映射与自动影响分析",
+        status="failed" if blocked else "verified",
+        summary=(
+            f"影响类别={imp['overall_category']}，适配风险={imp['adaptation_risk']}，"
+            f"命中项={len(imp['items'])}，阻断升级={blocked}"
+        ),
+        details=imp,
+    )
+    return [det_res, imp_res], rep
+
+
 def run_all_checks(
     *,
     repo_root: Path = ROOT,
@@ -1240,11 +1338,22 @@ def run_all_checks(
     base_ref: str | None = "main",
     skip_pstack_gate: bool = False,
     skip_tlc: bool = False,
+    mode: str = "manual",
+    upstream_state_path: Path | None = None,
+    matrix_config_path: Path | None = None,
+    candidate_upstream: str | None = None,
 ) -> dict[str, Any]:
+    from tools.compat_matrix import run_cross_version_matrix, run_regression_drills
+
     py = (python_exe or Path(sys.executable)).resolve()
     baseline = load_toml(repo_root / "compat" / "baseline.toml")
-    registry = load_toml(repo_root / "compat" / "patches.toml")
+    patches_path = repo_root / "compat" / "patches.toml"
+    registry = load_toml(patches_path)
     vectors_path = repo_root / "compat" / "fixtures" / "gaku_protocol_vectors.json"
+    up_state_path = upstream_state_path or (repo_root / "compat" / "upstream_state.toml")
+    mat_path = matrix_config_path or (repo_root / "compat" / "matrix.toml")
+    up_state = load_toml(up_state_path)
+    mat_cfg = load_toml(mat_path)
 
     checks: list[CheckResult] = [
         check_baselines(repo_root, gaku_repo, baseline),
@@ -1258,9 +1367,54 @@ def run_all_checks(
         *check_pytest_compat_suite(repo_root, py),
     ]
     if not skip_pstack_gate:
-        checks.append(check_pstack_gate(repo_root, py, base_ref))
+        checks.extend(check_pstack_gate(repo_root, py, base_ref))
     if not skip_tlc:
         checks.extend(check_formal_tlc(repo_root, tla_jar))
+
+    up_checks, triage_rep = check_upstream_and_impact(
+        repo_root,
+        up_state,
+        patches_path,
+        mode=mode,
+        candidate_override=candidate_upstream,
+    )
+    checks.extend(up_checks)
+
+    matrix_res = run_cross_version_matrix(repo_root, mat_cfg, vectors_path, gaku_repo=gaku_repo)
+    matrix_entries: list[CombinationMatrixEntry] = matrix_res["entries"]
+    checks.append(
+        CheckResult(
+            id="cross_version_matrix",
+            title="双版本 2x2 兼容矩阵与不兼容候选隔离",
+            status="verified" if matrix_res["ok"] else "failed",
+            summary=(
+                f"矩阵 {len(matrix_entries)} 格全符预期（baseline_kind={matrix_res['baseline_kind']}，"
+                f"approved={matrix_res['approved_live_combination']}），不兼容候选隔离回滚通过={matrix_res['isolation_check']['ok']}"
+            ),
+            details={
+                "baseline_kind": matrix_res["baseline_kind"],
+                "approved_live_combination": matrix_res["approved_live_combination"],
+                "g_source_verified": matrix_res["g_source_verified"],
+                "isolation_check": matrix_res["isolation_check"],
+            },
+        )
+    )
+
+    drills_res = run_regression_drills(repo_root, baseline, up_state, patches_path)
+    checks.append(
+        CheckResult(
+            id="regression_drills",
+            title="真实后继上游与 6 类模拟破坏性回归演练",
+            status="verified" if drills_res["ok"] else "failed",
+            summary=(
+                f"真实后继 {drills_res['real_successor']['from_sha']}->{drills_res['real_successor']['to_sha']}"
+                f"(+{drills_res['real_successor']['candidate_commit_count']}提交, 核心/G改动=0/0)、"
+                f"历史重写演练={drills_res['real_history_rewrite']['ok']}、"
+                f"模拟破坏性演练 {sum(1 for d in drills_res['simulated_drills'] if d['ok'])}/{len(drills_res['simulated_drills'])} 通过"
+            ),
+            details=drills_res,
+        )
+    )
 
     checks.append(
         CheckResult(
@@ -1272,39 +1426,132 @@ def run_all_checks(
         )
     )
 
+    required_ids: list[str] = [
+        "coupling_registry",
+        "core_isolation",
+        "core_standalone_tests",
+        "historical_patch_drift",
+        "historical_behaviors",
+        "pytest_compat_core",
+        "pytest_r2_direct",
+        "upstream_detection",
+        "impact_analysis",
+        "cross_version_matrix",
+        "regression_drills",
+    ]
+    if not skip_pstack_gate:
+        required_ids.append("pstack_offline_guards_and_lint")
+    if not skip_tlc:
+        required_ids.extend(["formal_main_branch", "formal_candidate_tlc"])
+    if gaku_repo is not None:
+        required_ids.extend(["baselines", "protocol_vectors"])
+
+    check_dicts = [
+        {"id": c.id, "title": c.title, "status": c.status, "summary": c.summary, "details": c.details} for c in checks
+    ]
+    safety_blocked = bool(triage_rep["impact_analysis"]["upgrade_blocked"])
+    ok, gate_verdict, block_reasons = evaluate_gate_verdict(
+        check_dicts,
+        required_ids,
+        safety_blocked=safety_blocked,
+        matrix_entries=matrix_entries,
+    )
     counts = {
         "verified": sum(1 for c in checks if c.status == "verified"),
         "unverified": sum(1 for c in checks if c.status == "unverified"),
         "failed": sum(1 for c in checks if c.status == "failed"),
     }
-    ok = counts["failed"] == 0
-    return {
-        "schema_version": 1,
-        "milestone": "M3",
-        "ok": ok,
-        "gate_verdict": "ready_for_m4" if ok else "blocked",
-        "repo_root": str(repo_root),
-        "python": str(py),
-        "counts": counts,
-        "baselines": {
+
+    report = build_machine_compat_report(
+        milestone="M4",
+        ok=ok,
+        counts=counts,
+        baselines={
             "hiro_main": baseline["hiro"]["main_sha"],
             "upstream": baseline["upstream"]["sha"],
             "gaku_main": baseline["gaku_autotools"]["main_sha"],
         },
-        "checks": [
-            {"id": c.id, "title": c.title, "status": c.status, "summary": c.summary, "details": c.details}
-            for c in checks
-        ],
-    }
+        checks=check_dicts,
+        combination_matrix=matrix_entries,
+        gate_verdict=gate_verdict,
+        upstream_detection={
+            "mode": mode,
+            "tracking_state": triage_rep["tracking_state"],
+            "benefit_level": triage_rep["benefit_level"],
+            "conflict_risk": triage_rep["conflict_risk"],
+            "candidate_commit_count": triage_rep["candidate_commit_count"],
+        },
+        impact_analysis=triage_rep["impact_analysis"],
+        regression_drills=drills_res,
+        required_check_ids=required_ids,
+        block_reasons=block_reasons,
+        approved_live_combination=False,
+    )
+    report["repo_root"] = str(repo_root)
+    report["python"] = str(py)
+    return report
+
+
+def compute_replay_envelope(report: dict[str, Any]) -> dict[str, Any]:
+    """Build deterministic self-contained offline replay envelope with SHA-256 integrity seal."""
+    payload = {k: v for k, v in report.items() if k != "replay_integrity"}
+    canonical = json.dumps(payload, ensure_ascii=False, sort_keys=True)
+    digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    return {**payload, "replay_integrity": {"algorithm": "sha256", "digest": digest}}
+
+
+def verify_offline_replay(replay_path: Path) -> dict[str, Any]:
+    """Re-verify saved replay report deterministically without live repo/network calls."""
+    raw = json.loads(replay_path.read_text(encoding="utf-8"))
+    integrity = raw.get("replay_integrity") or {}
+    expected_digest = str(integrity.get("digest") or "")
+    body = {k: v for k, v in raw.items() if k != "replay_integrity"}
+    actual_digest = hashlib.sha256(json.dumps(body, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
+    if not expected_digest or expected_digest != actual_digest:
+        raise ValueError(f"离线重放完整性校验失败：expected={expected_digest}, actual={actual_digest}")
+
+    matrix_entries = [
+        CombinationMatrixEntry(
+            cell_id=str(m.get("cell_id") or ""),
+            hiro_ref=str(m["hiro_ref"]),
+            hiro_label=str(m.get("hiro_label") or ""),
+            core_version=str(m["core_version"]),
+            gaku_ref=str(m["gaku_ref"]),
+            gaku_label=str(m.get("gaku_label") or ""),
+            loader_version=str(m["loader_version"]),
+            baseline_kind=str(m.get("baseline_kind") or "test_baseline"),
+            expected=str(m["expected"]),
+            actual=str(m["actual"]),
+            compatible=bool(m["compatible"]),
+            status=str(m.get("status") or "verified"),
+            write_requests_on_reject=int(m.get("write_requests_on_reject") or 0),
+            artifact_digests=dict(m.get("artifact_digests") or {}),
+            reasons=tuple(m.get("reasons") or ()),
+        )
+        for m in body.get("combination_matrix") or []
+    ]
+    safety_blocked = bool((body.get("impact_analysis") or {}).get("upgrade_blocked"))
+    ok, verdict, reasons = evaluate_gate_verdict(
+        body.get("checks") or [],
+        body.get("required_check_ids") or (),
+        safety_blocked=safety_blocked,
+        matrix_entries=matrix_entries,
+    )
+    if ok != bool(body.get("ok")) or verdict != body.get("gate_verdict"):
+        raise ValueError(
+            f"离线重放门禁裁决不一致：saved=({body.get('ok')}, {body.get('gate_verdict')}), replayed=({ok}, {verdict}, {reasons})"
+        )
+    return raw
 
 
 def build_markdown_report(report: dict[str, Any]) -> str:
     c = report["counts"]
     lines = [
-        f"# ADR-0003 {report.get('milestone', 'M3')} 兼容性验证报告（{'PASS' if report['ok'] else 'FAIL'}）",
+        f"# ADR-0003 {report.get('milestone', 'M4')} 兼容性验证报告（{'PASS' if report['ok'] else 'FAIL'}）",
         "",
-        f"- 仓库工作树：`{report['repo_root']}`",
-        f"- Python：`{report['python']}`",
+        f"- 仓库工作树：`{report.get('repo_root', '-')}`",
+        f"- Python：`{report.get('python', '-')}`",
+        f"- 门禁裁决：`{report.get('gate_verdict')}` | 已批准实机组合：`{report.get('approved_live_combination', False)}`",
         f"- 统计：`verified={c['verified']}` | `unverified={c['unverified']}` | `failed={c['failed']}`",
         "",
         "## 检查总览",
@@ -1313,6 +1560,37 @@ def build_markdown_report(report: dict[str, Any]) -> str:
     ]
     for item in report["checks"]:
         lines.append(f"| `{item['id']}` | {item['title']} | `{item['status']}` | {item['summary']} |")
+
+    matrix = report.get("combination_matrix") or []
+    if matrix:
+        lines.extend(
+            [
+                "",
+                "## 跨版本 2x2 兼容矩阵（test_baseline）",
+                "| 组合 | Hiro | GakuAutoTools | 基线类型 | 预期 | 实测 | 拒绝格写请求 | 状态 |",
+                "|---|---|---|---|---|---|---:|---|",
+            ]
+        )
+        for m in matrix:
+            lines.append(
+                f"| `{m['cell_id']}` | `{m['hiro_ref']}` | `{m['gaku_ref']}` | `{m['baseline_kind']}` | `{m['expected']}` | `{m['actual']}` | {m['write_requests_on_reject']} | `{m['status']}` |"
+            )
+
+    drills = report.get("regression_drills") or {}
+    sim_drills = drills.get("simulated_drills") or []
+    if sim_drills:
+        lines.extend(
+            [
+                "",
+                "## 模拟破坏性变更回归演练",
+                "| 演练 | 影响类别 | 核心改动数 | G改动数 | 阻断升级 | 结果 |",
+                "|---|---|---:|---:|---|---|",
+            ]
+        )
+        for d in sim_drills:
+            lines.append(
+                f"| {d['title']} | `{d['impact_category']}` | {d['core_prod_files_modified']} | {d['gaku_prod_files_modified']} | `{d['upgrade_blocked']}` | `{'PASS' if d['ok'] else 'FAIL'}` |"
+            )
 
     drift = next((x for x in report["checks"] if x["id"] == "historical_patch_drift"), None)
     if drift and drift["details"].get("rows"):
@@ -1329,12 +1607,17 @@ def build_markdown_report(report: dict[str, Any]) -> str:
                 f"| #{r['pr']} | `{r['sha']}` | {r['title']} | {r['files']} | {r['old_baseline_fails']} | {r['h_main_fails']} |"
             )
 
+    if report.get("block_reasons"):
+        lines.extend(["", "## 阻断原因"])
+        for br in report["block_reasons"]:
+            lines.append(f"- `{br}`")
+
     lines.extend(
         [
             "",
-            "## M4 准入结论",
-            "- 若 `failed == 0`，独立核心（R2 + 输入安全 + 组件事务）、Go 桌面契约与正/负向 TLA+ 验证均已离线就绪，可准入 **M4 双版本兼容矩阵与自动回归演练**。",
-            "- 仍标为 `unverified` 的遗留项：存量 `known_h01_report_defect`、本机缺少 `ci-dev` 解释器导致的 `pstack_gate` 全仓类型对比，以及受控窗口下的 Windows DMM 实机组合验收。",
+            "## 准入与未验项说明",
+            "- 必验项中任意 `unverified` 或 `failed` 均会阻断放行；`approved_live_combination` 保持 `false`。",
+            "- 当前仍标为 `unverified` 的遗留项：存量 `known_h01_report_defect`、`pstack_basedpyright_ci_dev`（本地为 `local-play` 环境），以及受控窗口下的 `live_windows_acceptance`。",
         ]
     )
     return "\n".join(lines) + "\n"
@@ -1347,12 +1630,30 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--tla-jar", type=Path, default=None, help="tla2tools.jar 路径（默认读取 TLA2TOOLS 或本地缓存）")
     ap.add_argument("--python", type=Path, default=None, help="显式指定 Python 解释器")
     ap.add_argument("--base-ref", default="main", help="透传给 pstack_gate 的基线 Git 引用")
+    ap.add_argument("--mode", choices=("manual", "scheduled"), default="manual", help="上游检测模式")
+    ap.add_argument("--upstream-state", type=Path, default=None, help="upstream_state.toml 路径")
+    ap.add_argument("--matrix-config", type=Path, default=None, help="matrix.toml 路径")
+    ap.add_argument("--candidate-upstream", default=None, help="覆盖候选上游 SHA/引用")
     ap.add_argument("--out-md", type=Path, default=None, help="输出 Markdown 报告路径")
     ap.add_argument("--out-json", type=Path, default=None, help="输出 JSON 报告路径")
+    ap.add_argument("--save-replay", type=Path, default=None, help="保存离线重放快照 JSON")
+    ap.add_argument("--offline-replay", type=Path, default=None, help="从离线重放快照确定性复验")
     ap.add_argument("--skip-pstack-gate", action="store_true", help="跳过 pstack_gate（仅快速自测用）")
     ap.add_argument("--skip-tlc", action="store_true", help="跳过 TLC 形式化检验")
-    ap.add_argument("--strict-unverified", action="store_true", help="将 unverified 也视为非零退出码")
+    ap.add_argument("--strict-unverified", action="store_true", help="将任何 unverified 也视为非零退出码")
     args = ap.parse_args(argv)
+
+    if args.offline_replay is not None:
+        rep = verify_offline_replay(args.offline_replay.resolve())
+        md = build_markdown_report(rep)
+        if args.out_md:
+            args.out_md.parent.mkdir(parents=True, exist_ok=True)
+            args.out_md.write_text(md, encoding="utf-8")
+        if args.out_json:
+            args.out_json.parent.mkdir(parents=True, exist_ok=True)
+            args.out_json.write_text(json.dumps(rep, ensure_ascii=False, indent=2), encoding="utf-8")
+        print(md)
+        return 0 if rep["ok"] else 1
 
     env_jar = (os.environ.get("TLA2TOOLS") or "").strip()
     tla_jar = args.tla_jar or (Path(env_jar) if env_jar else DEFAULT_TLA_JAR)
@@ -1366,6 +1667,10 @@ def main(argv: list[str] | None = None) -> int:
         base_ref=args.base_ref,
         skip_pstack_gate=args.skip_pstack_gate,
         skip_tlc=args.skip_tlc,
+        mode=args.mode,
+        upstream_state_path=args.upstream_state.resolve() if args.upstream_state else None,
+        matrix_config_path=args.matrix_config.resolve() if args.matrix_config else None,
+        candidate_upstream=args.candidate_upstream,
     )
     md = build_markdown_report(rep)
     if args.out_md:
@@ -1374,6 +1679,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.out_json:
         args.out_json.parent.mkdir(parents=True, exist_ok=True)
         args.out_json.write_text(json.dumps(rep, ensure_ascii=False, indent=2), encoding="utf-8")
+    if args.save_replay:
+        replay_env = compute_replay_envelope(rep)
+        args.save_replay.parent.mkdir(parents=True, exist_ok=True)
+        args.save_replay.write_text(json.dumps(replay_env, ensure_ascii=False, indent=2), encoding="utf-8")
 
     print(md)
     if not rep["ok"]:

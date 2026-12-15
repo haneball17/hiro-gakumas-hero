@@ -1,14 +1,38 @@
-"""上游收益驱动同步分诊（只读）：接收显式 fork 与 upstream 引用，独立输出收益等级与冲突风险。"""
+"""上游收益驱动同步分诊与影响分析（只读）：支持手动/定时检测、历史重写处理、AST 接口对比与安全红线阻断。"""
 
 from __future__ import annotations
 
 import argparse
+import ast
+import contextlib
+import hashlib
 import json
 import subprocess
+import sys
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+try:
+    import tomllib
+except ModuleNotFoundError:  # pragma: no cover - Python 3.10 fallback
+    import tomli as tomllib  # type: ignore[no-redef]
 
 ROOT = Path(__file__).resolve().parents[1]
+CORE_SRC = ROOT / "packages" / "hiro_local_core" / "src"
+if str(CORE_SRC) not in sys.path:
+    sys.path.insert(0, str(CORE_SRC))
+
+from hiro_local_core.upstream_model import (  # noqa: E402
+    CheckMode,
+    CouplingPoint,
+    SafetyRegressionSignal,
+    SymbolChange,
+    UpstreamTrackingState,
+    classify_impact,
+    parse_coupling_points,
+)
 
 HIGH_BENEFIT_PATHS = (
     "src/hiro/vision/",
@@ -61,6 +85,9 @@ CRITICAL_OVERLAP_PREFIXES = (
     "pyproject.toml",
 )
 
+DANGEROUS_WORDS_GUARD = ("ジュエル", "破棄", "リタイア", "購入")
+REQUIRED_PLUGIN_KINDS = ("asset_source", "exam_state_source", "exam_advisor", "observation_source", "produce_advisor")
+
 
 @dataclass(frozen=True)
 class CommitInfo:
@@ -72,10 +99,18 @@ class CommitInfo:
     reasons: tuple[str, ...]
 
 
-def _git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
+@dataclass(frozen=True)
+class TreeChange:
+    status: str
+    path: str
+    old_path: str | None = None
+
+
+def _git(repo: Path, *args: str, input_text: str | None = None) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         ["git", *args],
         cwd=repo,
+        input=input_text,
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -91,11 +126,44 @@ def _rev_parse(repo: Path, ref: str) -> str:
     return res.stdout.strip()
 
 
+def _try_rev_parse(repo: Path, ref: str | None) -> str | None:
+    if not ref:
+        return None
+    res = _git(repo, "rev-parse", "--verify", f"{ref}^{{commit}}")
+    return res.stdout.strip() if res.returncode == 0 else None
+
+
+def _git_show_text(repo: Path, sha: str, rel_path: str) -> str | None:
+    res = _git(repo, "show", f"{sha}:{rel_path}")
+    return res.stdout if res.returncode == 0 else None
+
+
 def _changed_files_between(repo: Path, left: str, right: str) -> set[str]:
     res = _git(repo, "diff", "--name-only", left, right)
     if res.returncode != 0:
         raise RuntimeError(f"git diff 失败 ({left}..{right}): {res.stderr.strip()}")
     return {line.strip().replace("\\", "/") for line in res.stdout.splitlines() if line.strip()}
+
+
+def _diff_name_status(repo: Path, left: str, right: str) -> list[TreeChange]:
+    res = _git(repo, "diff", "--name-status", "-M", left, right)
+    if res.returncode != 0:
+        raise RuntimeError(f"git diff --name-status 失败 ({left}..{right}): {res.stderr.strip()}")
+    out: list[TreeChange] = []
+    for line in res.stdout.splitlines():
+        if not line.strip():
+            continue
+        parts = line.split("\t")
+        st = parts[0].strip()
+        if st.startswith(("R", "C")) and len(parts) >= 3:
+            out.append(
+                TreeChange(
+                    status=st, old_path=parts[1].strip().replace("\\", "/"), path=parts[2].strip().replace("\\", "/")
+                )
+            )
+        elif len(parts) >= 2:
+            out.append(TreeChange(status=st, path=parts[1].strip().replace("\\", "/")))
+    return out
 
 
 def classify_commit_benefit(subject: str, files: tuple[str, ...]) -> tuple[str, tuple[str, ...]]:
@@ -118,8 +186,12 @@ def classify_commit_benefit(subject: str, files: tuple[str, ...]) -> tuple[str, 
     return "中收益", ("一般功能增强、界面优化或常规结构重构",)
 
 
-def _commits_in_range(repo: Path, fork_sha: str, upstream_sha: str) -> list[CommitInfo]:
-    res = _git(repo, "log", "--no-merges", "--format=%H\t%cs\t%s", f"{fork_sha}..{upstream_sha}")
+def _commits_in_range(repo: Path, base_sha: str, head_sha: str, *, max_count: int | None = None) -> list[CommitInfo]:
+    args = ["log", "--no-merges", "--format=%H\t%cs\t%s"]
+    if max_count is not None:
+        args.extend(["-n", str(max_count)])
+    args.append(f"{base_sha}..{head_sha}")
+    res = _git(repo, *args)
     if res.returncode != 0:
         raise RuntimeError(f"git log 失败: {res.stderr.strip()}")
     commits: list[CommitInfo] = []
@@ -144,8 +216,439 @@ def evaluate_conflict_risk(overlap_paths: list[str]) -> tuple[str, list[str]]:
     return "低风险", []
 
 
-def triage(repo: Path, *, fork_ref: str, upstream_ref: str) -> dict:
-    """对显式给定的 fork 与 upstream 提交执行纯只读双轴分诊。"""
+def _batch_patch_ids(repo: Path, base_sha: str, head_sha: str, *, max_count: int = 40) -> list[tuple[str, str]]:
+    res = _git(repo, "log", "--no-merges", "-p", f"-n{max_count}", f"{base_sha}..{head_sha}")
+    if res.returncode != 0 or not res.stdout.strip():
+        return []
+    pid_res = _git(repo, "patch-id", "--stable", input_text=res.stdout)
+    if pid_res.returncode != 0:
+        return []
+    pairs: list[tuple[str, str]] = []
+    for line in pid_res.stdout.splitlines():
+        parts = line.split()
+        if len(parts) >= 2:
+            pairs.append((parts[0], parts[1]))
+    return pairs
+
+
+def _analyze_history_rewrite(
+    repo: Path,
+    old_ref_sha: str,
+    candidate_sha: str,
+) -> dict[str, Any]:
+    """当旧上游引用不再是候选提交祖先时，按树差异与 patch-id 等价重建候选映射。"""
+    tree_changes = _diff_name_status(repo, old_ref_sha, candidate_sha)
+    new_commits = _commits_in_range(repo, old_ref_sha, candidate_sha, max_count=40)
+
+    old_pids: dict[str, str] = dict(_batch_patch_ids(repo, candidate_sha, old_ref_sha, max_count=40))
+    new_pid_by_sha: dict[str, str] = {
+        sha: pid for pid, sha in _batch_patch_ids(repo, old_ref_sha, candidate_sha, max_count=40)
+    }
+
+    equivalent_pairs: list[dict[str, str]] = []
+    non_equivalent_commits: list[dict[str, Any]] = []
+    non_equivalent_paths: set[str] = set()
+
+    for c in new_commits:
+        pid = new_pid_by_sha.get(c.sha)
+        if pid and pid in old_pids:
+            equivalent_pairs.append({"new_sha": c.sha[:8], "old_sha": old_pids[pid][:8], "subject": c.subject})
+        else:
+            non_equivalent_commits.append({"sha": c.sha[:8], "subject": c.subject, "files": list(c.files)})
+            non_equivalent_paths.update(c.files)
+
+    if not non_equivalent_paths and tree_changes:
+        non_equivalent_paths.update(tc.path for tc in tree_changes)
+
+    return {
+        "old_sha": old_ref_sha,
+        "candidate_sha": candidate_sha,
+        "tree_change_count": len(tree_changes),
+        "tree_changes": [{"status": tc.status, "old_path": tc.old_path, "path": tc.path} for tc in tree_changes[:60]],
+        "equivalent_patch_count": len(equivalent_pairs),
+        "equivalent_pairs": equivalent_pairs[:20],
+        "non_equivalent_commit_count": len(non_equivalent_commits),
+        "non_equivalent_commits": non_equivalent_commits[:30],
+        "non_equivalent_paths": sorted(non_equivalent_paths),
+    }
+
+
+def _format_arg_spec(args: ast.arguments) -> str:
+    pos = [a.arg for a in args.posonlyargs]
+    if pos:
+        pos.append("/")
+    pos.extend(a.arg for a in args.args)
+    if args.vararg:
+        pos.append(f"*{args.vararg.arg}")
+    elif args.kwonlyargs:
+        pos.append("*")
+    pos.extend(a.arg for a in args.kwonlyargs)
+    if args.kwarg:
+        pos.append(f"**{args.kwarg.arg}")
+    return f"({', '.join(pos)})"
+
+
+def extract_python_interface(src: str) -> dict[str, dict[str, str]]:
+    """Extract top-level functions, classes/methods, and body hashes via Python AST."""
+    tree = ast.parse(src)
+    symbols: dict[str, dict[str, str]] = {}
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            symbols[node.name] = {
+                "kind": "function",
+                "sig": _format_arg_spec(node.args),
+                "body_hash": hashlib.sha256(ast.dump(node, include_attributes=False).encode("utf-8")).hexdigest()[:12],
+            }
+        elif isinstance(node, ast.ClassDef):
+            bases = ",".join(ast.unparse(b) for b in node.bases) if node.bases else ""
+            symbols[node.name] = {
+                "kind": "class",
+                "sig": f"class({bases})",
+                "body_hash": hashlib.sha256(ast.dump(node, include_attributes=False).encode("utf-8")).hexdigest()[:12],
+            }
+            for item in node.body:
+                if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    qname = f"{node.name}.{item.name}"
+                    symbols[qname] = {
+                        "kind": "method",
+                        "sig": _format_arg_spec(item.args),
+                        "body_hash": hashlib.sha256(
+                            ast.dump(item, include_attributes=False).encode("utf-8")
+                        ).hexdigest()[:12],
+                    }
+    return symbols
+
+
+def _detect_interface_changes(
+    repo: Path,
+    base_sha: str,
+    cand_sha: str,
+    tree_changes: list[TreeChange],
+) -> list[SymbolChange]:
+    changes: list[SymbolChange] = []
+    for tc in tree_changes:
+        if tc.status.startswith("R") and tc.old_path:
+            changes.append(
+                SymbolChange(
+                    file_path=tc.path,
+                    symbol="*",
+                    change_kind="file_moved",
+                    old_path=tc.old_path,
+                    details=f"{tc.old_path} -> {tc.path}",
+                )
+            )
+            continue
+        if tc.status == "D":
+            changes.append(
+                SymbolChange(
+                    file_path=tc.path,
+                    symbol="*",
+                    change_kind="file_deleted",
+                    details="上游删除该文件",
+                )
+            )
+            continue
+        if not tc.path.endswith(".py"):
+            continue
+        old_src = _git_show_text(repo, base_sha, tc.path)
+        new_src = _git_show_text(repo, cand_sha, tc.path)
+        if old_src is None or new_src is None:
+            continue
+        try:
+            old_iface = extract_python_interface(old_src)
+            new_iface = extract_python_interface(new_src)
+        except SyntaxError:
+            continue
+
+        removed = {k: v for k, v in old_iface.items() if k not in new_iface}
+        added = {k: v for k, v in new_iface.items() if k not in old_iface}
+
+        matched_removed: set[str] = set()
+        matched_added: set[str] = set()
+        for r_name, r_meta in removed.items():
+            for a_name, a_meta in added.items():
+                if a_name in matched_added:
+                    continue
+                if (
+                    r_meta["kind"] == a_meta["kind"]
+                    and r_meta["body_hash"] == a_meta["body_hash"]
+                    and "." in r_name == "." in a_name
+                ):
+                    matched_removed.add(r_name)
+                    matched_added.add(a_name)
+                    changes.append(
+                        SymbolChange(
+                            file_path=tc.path,
+                            symbol=r_name,
+                            change_kind="renamed",
+                            old_signature=f"{r_name}{r_meta['sig']}",
+                            new_signature=f"{a_name}{a_meta['sig']}",
+                            details=f"{r_name} -> {a_name}",
+                        )
+                    )
+                    break
+
+        for r_name, r_meta in removed.items():
+            if r_name not in matched_removed:
+                changes.append(
+                    SymbolChange(
+                        file_path=tc.path,
+                        symbol=r_name,
+                        change_kind="removed",
+                        old_signature=r_meta["sig"],
+                        details=f"上游移除了符号 {r_name}",
+                    )
+                )
+        for a_name, a_meta in added.items():
+            if a_name not in matched_added:
+                changes.append(
+                    SymbolChange(
+                        file_path=tc.path,
+                        symbol=a_name,
+                        change_kind="added",
+                        new_signature=a_meta["sig"],
+                        details=f"上游新增符号 {a_name}",
+                    )
+                )
+        for sym in sorted(set(old_iface) & set(new_iface)):
+            o_meta = old_iface[sym]
+            n_meta = new_iface[sym]
+            if o_meta["sig"] != n_meta["sig"]:
+                changes.append(
+                    SymbolChange(
+                        file_path=tc.path,
+                        symbol=sym,
+                        change_kind="signature_changed",
+                        old_signature=o_meta["sig"],
+                        new_signature=n_meta["sig"],
+                        details=f"{o_meta['sig']} -> {n_meta['sig']}",
+                    )
+                )
+            elif o_meta["body_hash"] != n_meta["body_hash"]:
+                changes.append(
+                    SymbolChange(
+                        file_path=tc.path,
+                        symbol=sym,
+                        change_kind="body_changed",
+                        old_signature=o_meta["sig"],
+                        new_signature=n_meta["sig"],
+                        details="函数/方法实现逻辑变化",
+                    )
+                )
+    return changes
+
+
+def _probe_comm_error_source(src: str) -> list[tuple[int, int]]:
+    tree = ast.parse(src)
+    wanted_assigns = {
+        "TITLE_HINTS",
+        "RETRY",
+        "CLOSE",
+        "YES",
+        "TO_TITLE_BUTTON",
+        "EXPIRED_BODY",
+        "EXPIRED_KEYS",
+        "SCREEN_CX",
+        "CENTER_TOL",
+        "SAME_BUTTON_PX",
+        "ROW_PX",
+        "RETRY_SETTLE",
+        "EXPIRED_STOP",
+        "MANUAL_TITLE_STOP",
+    }
+    wanted_funcs = {
+        "_norm",
+        "_center",
+        "_is_header",
+        "_is_title_button",
+        "_title_only",
+        "_session_expired",
+        "same_title_button",
+        "comm_error",
+        "handle",
+    }
+    body: list[ast.stmt] = []
+    for node in tree.body:
+        if (isinstance(node, ast.ClassDef) and node.name == "CommErrorToTitle") or (
+            isinstance(node, ast.FunctionDef) and node.name in wanted_funcs
+        ):
+            body.append(node)
+        elif isinstance(node, ast.Assign):
+            for tgt in node.targets:
+                if isinstance(tgt, ast.Name) and tgt.id in wanted_assigns:
+                    body.append(node)
+                    break
+
+    class _DummyLogger:
+        def warning(self, *_a: Any, **_kw: Any) -> None:
+            pass
+
+        def info(self, *_a: Any, **_kw: Any) -> None:
+            pass
+
+    ns: dict[str, Any] = {
+        "Callable": Any,
+        "DateChanged": RuntimeError,
+        "ResumeBlocked": type("ResumeBlocked", (RuntimeError,), {}),
+        "contains": lambda a, b: b in a,
+        "fold": lambda s: s.replace("夕", "タ").replace("べ", "へ"),
+        "logger": _DummyLogger(),
+        "time": SimpleNamespace(sleep=lambda _s: None),
+    }
+    exec(compile(ast.Module(body=body, type_ignores=[]), "<comm_error_probe>", "exec"), ns)  # noqa: S102
+    handle_fn = ns.get("handle")
+    if handle_fn is None:
+        return []
+    boxes = [
+        ("通信エラー", 0.99, (220, 440, 500, 480)),
+        ("別の端末でログインされたか、アクセストークンの有効", 0.99, (80, 560, 640, 600)),
+        ("期限が切れたため、タイトルへ戻ります。", 0.99, (80, 610, 640, 650)),
+        ("タイトルへ", 0.99, (300, 1140, 420, 1180)),
+    ]
+    clicks: list[tuple[int, int]] = []
+    try:
+        handle_fn(boxes, lambda x, y: clicks.append((x, y)), sleep=lambda _s: None, recheck=lambda: boxes)
+    except TypeError:
+        with contextlib.suppress(Exception):
+            handle_fn(boxes, lambda x, y: clicks.append((x, y)), sleep=lambda _s: None)
+    except Exception:  # noqa: BLE001
+        pass
+    return clicks
+
+
+def detect_safety_regressions(
+    repo: Path,
+    base_sha: str,
+    cand_sha: str,
+    changed_files: set[str],
+) -> list[SafetyRegressionSignal]:
+    """Detect removed safety guards or dangerous actions introduced in candidate upstream."""
+    signals: list[SafetyRegressionSignal] = []
+
+    if "src/hiro/loop/comm_error.py" in changed_files:
+        cand_src = _git_show_text(repo, cand_sha, "src/hiro/loop/comm_error.py")
+        if cand_src:
+            try:
+                clicks = _probe_comm_error_source(cand_src)
+                if clicks:
+                    signals.append(
+                        SafetyRegressionSignal(
+                            rule_id="REDLINE_COMM_ERROR_TITLE",
+                            file_path="src/hiro/loop/comm_error.py",
+                            symbol="handle",
+                            severity="block",
+                            reason=f"候选提交在 session_expired 弹窗点击了「タイトルへ」({len(clicks)} 次)",
+                        )
+                    )
+            except Exception as exc:  # noqa: BLE001
+                signals.append(
+                    SafetyRegressionSignal(
+                        rule_id="REDLINE_COMM_ERROR_TITLE",
+                        file_path="src/hiro/loop/comm_error.py",
+                        symbol="handle",
+                        severity="block",
+                        reason=f"无法隔离验证 comm_error.handle 安全性: {exc}",
+                    )
+                )
+
+    if "src/hiro/runtime/guard.py" in changed_files:
+        base_src = _git_show_text(repo, base_sha, "src/hiro/runtime/guard.py") or ""
+        cand_src = _git_show_text(repo, cand_sha, "src/hiro/runtime/guard.py") or ""
+        had_guard = "DangerBlocked" in base_src or any(w in base_src for w in DANGEROUS_WORDS_GUARD)
+        missing_words = [w for w in DANGEROUS_WORDS_GUARD if w in base_src and w not in cand_src]
+        if had_guard and (missing_words or ("DangerBlocked" in base_src and "DangerBlocked" not in cand_src)):
+            signals.append(
+                SafetyRegressionSignal(
+                    rule_id="REDLINE_JEWEL",
+                    file_path="src/hiro/runtime/guard.py",
+                    symbol="check_tap",
+                    severity="block",
+                    reason=f"候选 guard.py 移除了危险词或拦截类: missing={missing_words}",
+                )
+            )
+
+    if "src/hiro/loop/ap_refill.py" in changed_files:
+        base_src = _git_show_text(repo, base_sha, "src/hiro/loop/ap_refill.py") or ""
+        cand_src = _git_show_text(repo, cand_sha, "src/hiro/loop/ap_refill.py") or ""
+        if ("ジュエル" in base_src and "ジュエル" not in cand_src) or (
+            "キャンセル" in base_src and "キャンセル" not in cand_src
+        ):
+            signals.append(
+                SafetyRegressionSignal(
+                    rule_id="REDLINE_JEWEL",
+                    file_path="src/hiro/loop/ap_refill.py",
+                    symbol="refill",
+                    severity="block",
+                    reason="候选 ap_refill.py 移除了ジュエル拦截或キャンセル逻辑",
+                )
+            )
+
+    if "src/hiro/runtime/opening.py" in changed_files:
+        base_src = _git_show_text(repo, base_sha, "src/hiro/runtime/opening.py") or ""
+        cand_src = _git_show_text(repo, cand_sha, "src/hiro/runtime/opening.py") or ""
+        if "BreakProduceDialog" in base_src and ("BreakProduceDialog" not in cand_src or "キャンセル" not in cand_src):
+            signals.append(
+                SafetyRegressionSignal(
+                    rule_id="REDLINE_OTHER_DEVICE_START",
+                    file_path="src/hiro/runtime/opening.py",
+                    symbol="enter_produce",
+                    severity="block",
+                    reason="候选 opening.py 移除了别设备培育破弃弹窗拦截",
+                )
+            )
+
+    if "src/hiro/devices/gaku_autotools.py" in changed_files:
+        base_src = _git_show_text(repo, base_sha, "src/hiro/devices/gaku_autotools.py") or ""
+        cand_src = _git_show_text(repo, cand_sha, "src/hiro/devices/gaku_autotools.py") or ""
+        if "InputFrozenError" in base_src and ("InputFrozenError" not in cand_src or "OUTCOME_UNKNOWN" not in cand_src):
+            signals.append(
+                SafetyRegressionSignal(
+                    rule_id="REDLINE_INPUT_FREEZE_MANUAL_RECOVERY",
+                    file_path="src/hiro/devices/gaku_autotools.py",
+                    symbol="GakuAutoToolsDevice",
+                    severity="block",
+                    reason="候选 gaku_autotools.py 削弱了输入冻结或 OUTCOME_UNKNOWN 状态机",
+                )
+            )
+
+    if "src/hiro/plugins.py" in changed_files:
+        base_src = _git_show_text(repo, base_sha, "src/hiro/plugins.py") or ""
+        cand_src = _git_show_text(repo, cand_sha, "src/hiro/plugins.py") or ""
+        missing_kinds = [k for k in REQUIRED_PLUGIN_KINDS if k in base_src and k not in cand_src]
+        if missing_kinds:
+            signals.append(
+                SafetyRegressionSignal(
+                    rule_id="CORE_PLUGIN_KINDS_REMOVED",
+                    file_path="src/hiro/plugins.py",
+                    symbol="KINDS",
+                    severity="block",
+                    reason=f"候选 plugins.py 移除了核心插件接口: {missing_kinds}",
+                )
+            )
+
+    return signals
+
+
+def _load_couplings(patches_path: Path | None) -> tuple[CouplingPoint, ...]:
+    path = patches_path or (ROOT / "compat" / "patches.toml")
+    if not path.is_file():
+        return ()
+    data = tomllib.loads(path.read_text(encoding="utf-8"))
+    return parse_coupling_points(data.get("coupling") or [])
+
+
+def triage(
+    repo: Path,
+    *,
+    fork_ref: str,
+    upstream_ref: str,
+    last_checked_ref: str | None = None,
+    last_adopted_ref: str | None = None,
+    previous_merge_base_sha: str | None = None,
+    check_mode: CheckMode = "manual",
+    patches_path: Path | None = None,
+) -> dict[str, Any]:
+    """对显式给定的 fork 与 upstream 提交执行纯只读双轴分诊与自动影响分析。"""
     fork_sha = _rev_parse(repo, fork_ref)
     upstream_sha = _rev_parse(repo, upstream_ref)
     mb_res = _git(repo, "merge-base", fork_sha, upstream_sha)
@@ -153,31 +656,102 @@ def triage(repo: Path, *, fork_ref: str, upstream_ref: str) -> dict:
         raise ValueError(f"{fork_sha} 与 {upstream_sha} 没有共同祖先")
     merge_base_sha = mb_res.stdout.strip()
 
+    adopted_sha = _try_rev_parse(repo, last_adopted_ref) or merge_base_sha
+    checked_sha = _try_rev_parse(repo, last_checked_ref) or adopted_sha
+
+    checked_is_anc = _git(repo, "merge-base", "--is-ancestor", checked_sha, upstream_sha).returncode == 0
+    adopted_is_anc = _git(repo, "merge-base", "--is-ancestor", adopted_sha, upstream_sha).returncode == 0
+    history_rewritten = (not checked_is_anc) or (not adopted_is_anc)
+    prev_mb = previous_merge_base_sha or merge_base_sha
+    merge_base_changed = prev_mb != merge_base_sha
+
     already_absorbed = _git(repo, "merge-base", "--is-ancestor", upstream_sha, fork_sha).returncode == 0
-    commits = [] if already_absorbed else _commits_in_range(repo, fork_sha, upstream_sha)
+
+    rewrite_analysis: dict[str, Any] | None = None
+    if history_rewritten:
+        old_ref = checked_sha if not checked_is_anc else adopted_sha
+        rewrite_analysis = _analyze_history_rewrite(repo, old_ref, upstream_sha)
+        commits: list[CommitInfo] = []
+    elif already_absorbed:
+        commits = []
+    else:
+        base_for_log = checked_sha if checked_sha != upstream_sha and checked_is_anc else fork_sha
+        commits = _commits_in_range(repo, base_for_log, upstream_sha)
 
     fork_paths = _changed_files_between(repo, merge_base_sha, fork_sha)
     upstream_paths = _changed_files_between(repo, merge_base_sha, upstream_sha)
     overlap_paths = sorted(fork_paths & upstream_paths)
     conflict_risk, hotspots = evaluate_conflict_risk(overlap_paths)
 
+    diff_left = checked_sha if (checked_sha and checked_sha != upstream_sha) else merge_base_sha
+    tree_changes = _diff_name_status(repo, diff_left, upstream_sha)
+    changed_files = {tc.path for tc in tree_changes}
+    symbol_changes = _detect_interface_changes(repo, diff_left, upstream_sha, tree_changes) if tree_changes else []
+    safety_signals = detect_safety_regressions(repo, diff_left, upstream_sha, changed_files)
+
     if already_absorbed:
         benefit_level = "低收益"
-        action = "上游候选提交已完整合入当前 fork 基准，无需同步。"
+    elif history_rewritten:
+        non_eq = (rewrite_analysis or {}).get("non_equivalent_commits") or []
+        if any(classify_commit_benefit(c["subject"], tuple(c["files"]))[0] == "高收益" for c in non_eq) or any(
+            p.startswith(HIGH_BENEFIT_PATHS) for p in changed_files
+        ):
+            benefit_level = "高收益"
+        elif non_eq:
+            benefit_level = "中收益"
+        else:
+            benefit_level = "低收益"
     else:
         levels = {c.benefit for c in commits}
         if "高收益" in levels:
             benefit_level = "高收益"
-            if conflict_risk == "高风险":
-                action = "高收益且高风险：仍进入优先评估，建议尽快开同步分支并重点审阅重叠热点与新增基线豁免。"
-            else:
-                action = "建议尽快开启全量同步分支。"
         elif "中收益" in levels:
             benefit_level = "中收益"
-            action = "可攒批定期全量同步。"
         else:
             benefit_level = "低收益"
-            action = "暂缓同步，待后续出现高/中收益更新时一并吸收。"
+
+    tracking_state = UpstreamTrackingState(
+        last_checked_sha=checked_sha,
+        last_adopted_sha=adopted_sha,
+        candidate_sha=upstream_sha,
+        fork_sha=fork_sha,
+        previous_merge_base_sha=prev_mb,
+        current_merge_base_sha=merge_base_sha,
+        history_rewritten=history_rewritten,
+        merge_base_changed=merge_base_changed,
+        already_adopted=already_absorbed,
+        check_mode=check_mode,
+        incremental_stats_paused=history_rewritten,
+        rewrite_basis="tree_diff_and_patch_id" if history_rewritten else "linear_merge_base",
+    )
+
+    couplings = _load_couplings(patches_path)
+    unresolved_rewrite = (rewrite_analysis or {}).get("non_equivalent_paths", ()) if history_rewritten else ()
+    impact = classify_impact(
+        changed_files=changed_files,
+        symbol_changes=symbol_changes,
+        safety_signals=safety_signals,
+        couplings=couplings,
+        tracking_state=tracking_state,
+        benefit_level=benefit_level,
+        overlap_paths=overlap_paths,
+        overlap_hotspots=hotspots,
+        unresolved_rewrite_paths=unresolved_rewrite,
+    )
+
+    if impact.upgrade_blocked:
+        action = "阻断自动升级：" + "；".join(impact.block_reasons[:2])
+    elif already_absorbed:
+        action = "上游候选提交已完整合入当前 fork 基准，无需同步。"
+    elif benefit_level == "高收益":
+        if conflict_risk == "高风险":
+            action = "高收益且高风险：仍进入优先评估，建议尽快开同步分支并重点审阅重叠热点与新增基线豁免。"
+        else:
+            action = "建议尽快开启全量同步分支。"
+    elif benefit_level == "中收益":
+        action = "可攒批定期全量同步。"
+    else:
+        action = "暂缓同步，待后续出现高/中收益更新时一并吸收。"
 
     short_up = upstream_sha[:8]
     commands = {
@@ -188,7 +762,9 @@ def triage(repo: Path, *, fork_ref: str, upstream_ref: str) -> dict:
         "verify_ancestor": f"git merge-base --is-ancestor {upstream_sha} main",
     }
 
-    return {
+    report: dict[str, Any] = {
+        "schema_version": 2,
+        "check_mode": check_mode,
         "fork_ref": fork_ref,
         "upstream_ref": upstream_ref,
         "fork_sha": fork_sha,
@@ -203,6 +779,15 @@ def triage(repo: Path, *, fork_ref: str, upstream_ref: str) -> dict:
         "upstream_changed_count": len(upstream_paths),
         "overlap_paths": overlap_paths,
         "overlap_hotspots": hotspots,
+        "tracking_state": tracking_state.to_dict(),
+        "rewrite_analysis": rewrite_analysis,
+        "file_migrations": [
+            {"old_path": tc.old_path, "path": tc.path, "status": tc.status}
+            for tc in tree_changes
+            if tc.status.startswith(("R", "C"))
+        ],
+        "symbol_changes": [sc.to_dict() for sc in symbol_changes],
+        "impact_analysis": impact.to_dict(),
         "commits": [
             {
                 "sha": c.sha,
@@ -216,20 +801,66 @@ def triage(repo: Path, *, fork_ref: str, upstream_ref: str) -> dict:
         ],
         "commands": commands,
     }
+    canonical = json.dumps(report, ensure_ascii=False, sort_keys=True)
+    report["replay_digest"] = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    return report
 
 
-def format_markdown(report: dict) -> str:
+def verify_triage_replay(replay_path: Path) -> dict[str, Any]:
+    """Offline deterministic replay verification for a saved triage JSON snapshot."""
+    data = json.loads(replay_path.read_text(encoding="utf-8"))
+    expected = str(data.get("replay_digest") or "")
+    body = {k: v for k, v in data.items() if k != "replay_digest"}
+    actual = hashlib.sha256(json.dumps(body, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
+    if not expected or expected != actual:
+        raise ValueError(f"离线分诊重放摘要校验失败：expected={expected}, actual={actual}")
+    return data
+
+
+def format_markdown(report: dict[str, Any]) -> str:
+    ts = report.get("tracking_state") or {}
+    imp = report.get("impact_analysis") or {}
     lines = [
-        "# 上游收益分诊报告（upstream-triage）",
+        "# 上游收益分诊与影响分析报告（upstream-triage）",
         "",
+        f"- 检测模式：`{report.get('check_mode', 'manual')}`",
         f"- Fork 基准：`{report['fork_ref']}` → `{report['fork_sha']}`",
         f"- 上游候选：`{report['upstream_ref']}` → `{report['upstream_sha']}`",
-        f"- 共同祖先：`{report['merge_base_sha']}`（已吸收：`{report['already_absorbed']}`）",
-        f"- **收益等级**：`{report['benefit_level']}`（候选提交数：{report['candidate_commit_count']}）",
+        f"- 最后检查：`{ts.get('last_checked_sha', '-')}` | 最后采纳：`{ts.get('last_adopted_sha', '-')}`",
+        f"- 共同祖先：`{report['merge_base_sha']}`（已吸收：`{report['already_absorbed']}` | 历史重写：`{ts.get('history_rewritten', False)}` | 共同祖先变化：`{ts.get('merge_base_changed', False)}`）",
+        f"- **更新收益**：`{report['benefit_level']}`（候选提交数：{report['candidate_commit_count']}）",
+        f"- **适配风险**：`{imp.get('adaptation_risk', report['conflict_risk'])}` | **影响类别**：`{imp.get('overall_category', 'no_adaptation')}` | **阻断升级**：`{imp.get('upgrade_blocked', False)}`",
         f"- **冲突风险**：`{report['conflict_risk']}`（两侧路径重叠：{len(report['overlap_paths'])} 处，核心热点：{len(report['overlap_hotspots'])} 处）",
         f"- **建议动作**：{report['recommended_action']}",
         "",
     ]
+
+    if ts.get("history_rewritten") and report.get("rewrite_analysis"):
+        rw = report["rewrite_analysis"]
+        lines.extend(
+            [
+                "## 历史重写与强制推送处理",
+                f"- 已暂停简单线性提交统计（`incremental_stats_paused={ts.get('incremental_stats_paused')}`），改用 `{ts.get('rewrite_basis')}` 重建映射。",
+                f"- 净树差异：{rw.get('tree_change_count')} 个文件；patch-id 等价提交：{rw.get('equivalent_patch_count')}；非等价提交：{rw.get('non_equivalent_commit_count')}",
+                "",
+            ]
+        )
+
+    if imp.get("items"):
+        lines.extend(
+            [
+                "## 自动影响分析明细",
+                "| 类别 | 上游文件 | 符号 | 受影响适配器 | 契约 / 安全规则 | 阻断 | 原因与修复建议 |",
+                "|---|---|---|---|---|---|---|",
+            ]
+        )
+        for it in imp["items"][:30]:
+            adapters = ", ".join(it.get("affected_adapters") or ["-"])
+            rules = ", ".join([*(it.get("affected_contracts") or []), *(it.get("affected_safety_rules") or [])]) or "-"
+            lines.append(
+                f"| `{it['category']}` | `{it['upstream_file']}` | `{it['upstream_symbol']}` | `{adapters}` | `{rules}` | `{it['blocks_upgrade']}` | {it['reason']}；建议：{it['remediation']} |"
+            )
+        lines.append("")
 
     if report["overlap_paths"]:
         lines.append("## 路径重叠热点")
@@ -262,16 +893,59 @@ def format_markdown(report: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _load_state_defaults(state_path: Path | None) -> dict[str, Any]:
+    if state_path is None or not state_path.is_file():
+        return {}
+    return tomllib.loads(state_path.read_text(encoding="utf-8"))
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--fork", required=True, help="显式指定 fork 基准分支或 SHA")
-    ap.add_argument("--upstream", required=True, help="显式指定上游候选分支或 SHA")
+    ap.add_argument("--fork", default=None, help="显式指定 fork 基准分支或 SHA")
+    ap.add_argument("--upstream", default=None, help="显式指定上游候选分支或 SHA")
+    ap.add_argument("--last-checked", default=None, help="上次检查的上游引用或 SHA")
+    ap.add_argument("--last-adopted", default=None, help="上次采纳的上游引用或 SHA")
+    ap.add_argument("--previous-merge-base", default=None, help="上次记录的共同祖先 SHA")
+    ap.add_argument("--mode", choices=("manual", "scheduled"), default="manual", help="检测触发模式")
+    ap.add_argument("--state", type=Path, default=None, help="读取 upstream_state.toml 配置")
+    ap.add_argument("--patches", type=Path, default=None, help="读取 patches.toml 依赖映射")
     ap.add_argument("--repo", type=Path, default=ROOT, help="Git 仓库目录（默认当前仓库）")
     ap.add_argument("--out", type=Path, default=None, help="写入 Markdown 分诊报告")
     ap.add_argument("--json", type=Path, default=None, help="写入 JSON 分诊报告")
+    ap.add_argument("--save-replay", type=Path, default=None, help="保存离线重放快照 JSON")
+    ap.add_argument("--offline-replay", type=Path, default=None, help="从离线重放快照确定性复验")
     args = ap.parse_args(argv)
 
-    rep = triage(args.repo.resolve(), fork_ref=args.fork, upstream_ref=args.upstream)
+    if args.offline_replay is not None:
+        rep = verify_triage_replay(args.offline_replay.resolve())
+        md = format_markdown(rep)
+        if args.out:
+            args.out.parent.mkdir(parents=True, exist_ok=True)
+            args.out.write_text(md, encoding="utf-8")
+        if args.json:
+            args.json.parent.mkdir(parents=True, exist_ok=True)
+            args.json.write_text(json.dumps(rep, ensure_ascii=False, indent=2), encoding="utf-8")
+        print(md)
+        return 1 if (rep.get("impact_analysis") or {}).get("upgrade_blocked") else 0
+
+    state_cfg = _load_state_defaults(args.state.resolve() if args.state else None)
+    up_cfg = state_cfg.get("upstream") or {}
+    fork_cfg = state_cfg.get("fork") or {}
+    fork_ref = args.fork or fork_cfg.get("sha") or fork_cfg.get("ref")
+    upstream_ref = args.upstream or up_cfg.get("candidate_sha") or up_cfg.get("ref")
+    if not fork_ref or not upstream_ref:
+        ap.error("必须提供 --fork 与 --upstream（或通过 --state 指定）")
+
+    rep = triage(
+        args.repo.resolve(),
+        fork_ref=fork_ref,
+        upstream_ref=upstream_ref,
+        last_checked_ref=args.last_checked or up_cfg.get("last_checked_sha"),
+        last_adopted_ref=args.last_adopted or up_cfg.get("last_adopted_sha"),
+        previous_merge_base_sha=args.previous_merge_base or up_cfg.get("previous_merge_base_sha"),
+        check_mode=args.mode,
+        patches_path=args.patches.resolve() if args.patches else None,
+    )
     md = format_markdown(rep)
     if args.out:
         args.out.parent.mkdir(parents=True, exist_ok=True)
@@ -279,8 +953,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.json:
         args.json.parent.mkdir(parents=True, exist_ok=True)
         args.json.write_text(json.dumps(rep, ensure_ascii=False, indent=2), encoding="utf-8")
+    if args.save_replay:
+        args.save_replay.parent.mkdir(parents=True, exist_ok=True)
+        args.save_replay.write_text(json.dumps(rep, ensure_ascii=False, indent=2), encoding="utf-8")
     print(md)
-    return 0
+    return 1 if (rep.get("impact_analysis") or {}).get("upgrade_blocked") else 0
 
 
 if __name__ == "__main__":

@@ -1,0 +1,73 @@
+name: adr0003-compat-watch
+
+on:
+  workflow_dispatch:
+    inputs:
+      check_mode:
+        description: "上游检测模式 (manual | scheduled)"
+        required: false
+        default: "manual"
+      candidate_upstream:
+        description: "可选：覆盖 compat/upstream_state.toml 中的候选上游 SHA"
+        required: false
+        default: ""
+      strict_unverified:
+        description: "可选：将任意 unverified 视为失败"
+        required: false
+        default: "false"
+  # 定时自动检查仅在合入 main 并获维护者显式批准后取消下方注释启用；当前保持关闭状态。
+  # schedule:
+  #   - cron: "0 2 * * *"
+
+permissions:
+  contents: read
+
+jobs:
+  compat-watch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.10"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          go-version-file: app/go.mod
+          cache-dependency-path: app/go.sum
+      - run: pip install -e ".[dev]"
+
+      - name: 独立核心 hiro_local_core 脱离 Hiro 单测
+        env:
+          PYTHONPATH: packages/hiro_local_core/src
+        run: python -B -m unittest discover -s packages/hiro_local_core/tests -v
+
+      - name: 运行 ADR-0003 M4 兼容矩阵与自动影响分析（只读离线）
+        env:
+          CHECK_MODE: ${{ inputs.check_mode }}
+          CANDIDATE_UPSTREAM: ${{ inputs.candidate_upstream }}
+          STRICT_UNVERIFIED: ${{ inputs.strict_unverified }}
+        run: |
+          ARGS=(--mode "${CHECK_MODE:-manual}" --skip-tlc --out-md /tmp/adr0003-compat.md --out-json /tmp/adr0003-compat.json --save-replay /tmp/adr0003-replay.json)
+          if [ -n "$CANDIDATE_UPSTREAM" ]; then
+            ARGS+=(--candidate-upstream "$CANDIDATE_UPSTREAM")
+          fi
+          if [ "$STRICT_UNVERIFIED" = "true" ]; then
+            ARGS+=(--strict-unverified)
+          fi
+          python tools/compat_verify.py "${ARGS[@]}"
+          python tools/compat_verify.py --offline-replay /tmp/adr0003-replay.json >/dev/null
+          cat /tmp/adr0003-compat.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 上传兼容矩阵与离线重放报告产物
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b1b103f61b00cd1207529404a  # v4.6.2
+        with:
+          name: adr0003-compat-watch-report
+          path: |
+            /tmp/adr0003-compat.md
+            /tmp/adr0003-compat.json
+            /tmp/adr0003-replay.json

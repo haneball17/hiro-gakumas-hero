@@ -159,13 +159,26 @@ id = "m3_core_compat_report"
 area = "local_core"
 language = "python"
 host_file = "packages/hiro_local_core/src/hiro_local_core/compat_report.py"
-host_symbols = ["CombinationMatrixEntry", "build_machine_compat_report"]
+host_symbols = ["CombinationMatrixEntry", "build_machine_compat_report", "evaluate_gate_verdict"]
 local_imports = []
-reason = "Machine-readable schema v1 compatibility report contract for M4 automation."
-expected_call_order = "build_machine_compat_report."
-tests = ["packages/hiro_local_core/tests/test_components_core.py", "tests/test_adr0003_m3_components.py"]
+reason = "Machine-readable schema v1 compatibility report contract and fail-closed gate verdict for M3/M4."
+expected_call_order = "evaluate_gate_verdict -> build_machine_compat_report."
+tests = ["packages/hiro_local_core/tests/test_components_core.py", "packages/hiro_local_core/tests/test_upstream_model_core.py", "tests/test_adr0003_m3_components.py", "tests/test_adr0003_m4_compat.py"]
 removal_condition = "Permanent ADR-0003 independent core."
 migration_phase = "M3"
+
+[[coupling]]
+id = "m4_core_upstream_model"
+area = "local_core"
+language = "python"
+host_file = "packages/hiro_local_core/src/hiro_local_core/upstream_model.py"
+host_symbols = ["UpstreamTrackingState", "SymbolChange", "SafetyRegressionSignal", "CouplingPoint", "ImpactAnalysisSummary", "classify_impact", "parse_coupling_points"]
+local_imports = []
+reason = "Standalone pure-Python upstream tracking state, dependency mapping, and 5-way impact classifier."
+expected_call_order = "parse_coupling_points -> classify_impact."
+tests = ["packages/hiro_local_core/tests/test_upstream_model_core.py", "tests/test_adr0003_m4_compat.py"]
+removal_condition = "Permanent ADR-0003 independent core."
+migration_phase = "M4"
 
 [[coupling]]
 id = "m3_store_components"
