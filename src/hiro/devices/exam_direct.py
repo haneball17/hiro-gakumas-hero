@@ -23,10 +23,17 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
+import hiro_local  # noqa: F401  确保 packages/hiro_local_core/src 在 sys.path 中
+from hiro_local.gaku_client.r2 import decode_r2_ui_snapshot
+from hiro_local_core.contracts import DecisionPoint, DualCompareDiff, R2Choice, R2Sample
+from hiro_local_core.r2 import R2_FIELDS as CORE_R2_FIELDS
+from hiro_local_core.r2 import R2Selector
+from hiro_local_core.r2 import is_hif_r2 as _core_is_hif_r2
+
 logger = logging.getLogger(__name__)
 DEFAULT_FAULT_STATE_FILE = Path.home() / ".hiro" / "dmm-r2-fault-state.json"
 
-R2_FIELDS = ("remaining_turns", "hp", "score")
+R2_FIELDS = CORE_R2_FIELDS
 TRUSTED_R2_SOURCE_KINDS = frozenset({"runtime_model", "committed_state"})
 
 # 已知客户端布局节点路径片段（来自 hiro.vision.hif / 客户端布局，待实机采样校准锁定）
@@ -52,9 +59,7 @@ _PCT_RE = re.compile(r"(\d{2,4})\s*%")
 
 def is_hif_r2(exam_label: str | None) -> bool:
     """判断当前考试标签是否属于 H.I.F 本战 R2（支持 r2 / r2#2 等重试后缀）。"""
-    if not exam_label:
-        return False
-    return str(exam_label).split("#", 1)[0].strip().lower() == "r2"
+    return _core_is_hif_r2(exam_label)
 
 
 def dual_compare_enabled(env: dict[str, str] | None = None) -> bool:
@@ -252,7 +257,7 @@ class R2Resolution:
 
 
 class HifR2DirectObserver:
-    """H.I.F 本战 R2 首批三项数值直接读取器，保证原子整组采用与整组回退。"""
+    """H.I.F 本战 R2 首批三项数值直接读取器，内部委托 hiro_local_core.r2.R2Selector 保证原子整组采用与整组回退。"""
 
     def __init__(
         self,
@@ -261,11 +266,19 @@ class HifR2DirectObserver:
         exam_id: str,
         exam_label: str = "r2",
         dual_compare: bool | None = None,
+        strict_identity_stop: bool = False,
     ) -> None:
         self.session_key = session_key
         self.exam_id = exam_id
         self.exam_label = exam_label
         self.dual_compare = dual_compare_enabled() if dual_compare is None else bool(dual_compare)
+        self._selector = R2Selector(
+            binding_key=session_key,
+            exam_id=exam_id,
+            exam_label=exam_label,
+            dual_compare=self.dual_compare,
+            strict_identity_stop=strict_identity_stop,
+        )
         self._last_committed_seq: int | None = None
         self._last_committed_state_seq: int | None = None
         self._bound_exam_instance_id: str | None = None
@@ -275,52 +288,97 @@ class HifR2DirectObserver:
         self.fallback_counts: dict[str, int] = {}
         self.last_resolution: R2Resolution | None = None
 
-    def _record_resolution(self, res: R2Resolution) -> R2Resolution:
-        self.source_counts[res.source] = self.source_counts.get(res.source, 0) + 1
-        if res.source == "vision" and res.fallback_reason:
-            self.fallback_counts[res.fallback_reason] = self.fallback_counts.get(res.fallback_reason, 0) + 1
+    def _to_point(
+        self,
+        decision_point: int,
+        snap: DirectExamSnapshot | None,
+        *,
+        sample_id: str | None = None,
+    ) -> DecisionPoint:
+        return DecisionPoint(
+            binding_key=snap.session_key if snap is not None else self.session_key,
+            exam_id=snap.exam_id if snap is not None else self.exam_id,
+            decision_id=decision_point,
+            sample_id=sample_id,
+        )
+
+    def _to_sample(self, snap: DirectExamSnapshot | None, *, point: DecisionPoint) -> R2Sample | None:
+        if snap is None:
+            return None
+        return R2Sample(
+            point=point,
+            source_kind=snap.source_kind,
+            available=snap.available,
+            exam_instance_id=snap.exam_instance_id,
+            state_seq=snap.state_seq,
+            snapshot_seq=snap.snapshot_seq,
+            stable=snap.stable,
+            occluded=snap.occluded,
+            modal_open=snap.modal_open,
+            action_reflected=snap.action_reflected,
+            remaining_turns=snap.remaining_turns,
+            hp=snap.hp,
+            score=snap.score,
+        )
+
+    def _sync_from_selector(self, choice: R2Choice | None = None) -> None:
+        self._last_committed_seq = self._selector.last_committed_seq
+        self._last_committed_state_seq = self._selector.last_committed_state_seq
+        self._bound_exam_instance_id = self._selector.bound_exam_instance_id
+        self._requires_seq_advance = self._selector.requires_seq_advance
+        self.source_counts = dict(self._selector.source_counts)
+        self.fallback_counts = dict(self._selector.fallback_counts)
+        if choice is not None and not choice.from_cache and choice.compare_diff is not None:
+            self.compare_log.append(self._to_compare_record(choice.compare_diff))
+
+    @staticmethod
+    def _to_compare_record(diff: DualCompareDiff) -> DualCompareRecord:
+        return DualCompareRecord(
+            decision_point=diff.decision_id,
+            direct_values=diff.direct_values,
+            vision_values=diff.vision_values,
+            diffs=diff.diffs,
+            fallback_reason=diff.fallback_reason,
+            snapshot_seq=diff.snapshot_seq,
+            effective_source=diff.effective_source,
+        )
+
+    def _to_resolution(self, choice: R2Choice) -> R2Resolution:
+        source = "direct" if choice.kind == "direct" else "vision"
+        rec = self._to_compare_record(choice.compare_diff) if choice.compare_diff is not None else None
+        res = R2Resolution(
+            values=dict(choice.raw_values),
+            source=source,
+            fallback_reason=choice.reason,
+            compare_record=rec,
+        )
         self.last_resolution = res
         return res
 
     def summary(self) -> dict[str, Any]:
         """按来源汇总本次 R2 考试决策的直接读取/视觉回退次数与回退原因分布。"""
-        return {
-            "exam_id": self.exam_id,
-            "exam_label": self.exam_label,
-            "dual_compare": self.dual_compare,
-            "direct_count": self.source_counts.get("direct", 0),
-            "vision_count": self.source_counts.get("vision", 0),
-            "fallback_reasons": dict(self.fallback_counts),
-            "dual_compare_records": len(self.compare_log),
-        }
+        return self._selector.summary()
 
     def try_direct_only(
         self,
         *,
         decision_point: int,
         direct_snapshot: DirectExamSnapshot | None,
+        sample_id: str | None = None,
     ) -> tuple[R2Resolution | None, str | None]:
         """非双路对照模式下，先校验直接快照；通过时整组采用并跳过三项视觉回退。"""
-        if self.dual_compare:
-            return None, None
-        fallback_reason = self._validate_snapshot(direct_snapshot, expected_decision_point=decision_point)
-        if fallback_reason is None and direct_snapshot is not None:
-            self._commit_accepted_snapshot(direct_snapshot)
-            res = R2Resolution(values=direct_snapshot.values(), source="direct", fallback_reason=None)
-            return self._record_resolution(res), None
-        return None, fallback_reason
-
-    def _commit_accepted_snapshot(self, snap: DirectExamSnapshot) -> None:
-        self._last_committed_seq = snap.snapshot_seq
-        self._last_committed_state_seq = snap.state_seq
-        if snap.exam_instance_id:
-            self._bound_exam_instance_id = snap.exam_instance_id
-        self._requires_seq_advance = False
+        pt = self._to_point(decision_point, direct_snapshot, sample_id=sample_id)
+        sample = self._to_sample(direct_snapshot, point=pt)
+        choice, reason = self._selector.try_direct_only(pt, sample)
+        self._sync_from_selector(choice)
+        if choice is not None:
+            return self._to_resolution(choice), None
+        return None, reason
 
     def mark_action_sent(self) -> None:
         """出牌/动作发出后，若此前已采用过直接快照，则要求下一次直接读数必须有严格递增的逻辑状态序号（state_seq）。"""
-        if self._last_committed_state_seq is not None:
-            self._requires_seq_advance = True
+        self._selector.mark_action_sent()
+        self._sync_from_selector()
 
     def _validate_snapshot(
         self,
@@ -329,54 +387,8 @@ class HifR2DirectObserver:
         expected_decision_point: int,
     ) -> str | None:
         """校验快照是否可整组采用；返回 None 表示合法，否则返回明确的整组回退原因。"""
-        if not is_hif_r2(self.exam_label):
-            return f"non_r2_exam:{self.exam_label}"
-        if snap is None:
-            return "snapshot_unavailable"
-        if snap.session_key != self.session_key:
-            return "session_mismatch"
-        if snap.exam_id != self.exam_id:
-            return "exam_mismatch"
-        if snap.decision_point != expected_decision_point:
-            return "decision_point_mismatch"
-        if snap.source_kind not in TRUSTED_R2_SOURCE_KINDS:
-            return f"untrusted_source:{snap.source_kind}"
-        if not snap.available:
-            return "exam_state_unavailable"
-        if not snap.exam_instance_id:
-            return "missing_exam_instance_id"
-        if self._bound_exam_instance_id and snap.exam_instance_id != self._bound_exam_instance_id:
-            return "exam_instance_mismatch"
-        if snap.occluded is None or not isinstance(snap.occluded, bool):
-            return "missing_or_invalid_occluded"
-        if snap.occluded or snap.modal_open:
-            return "popup_occluded"
-        if snap.stable is None or not isinstance(snap.stable, bool):
-            return "missing_or_invalid_stable"
-        if not snap.stable:
-            return "snapshot_unstable"
-        if snap.action_reflected is None or not isinstance(snap.action_reflected, bool):
-            return "missing_or_invalid_action_reflected"
-        if not snap.action_reflected:
-            return "action_not_reflected"
-        # snapshot_seq / unityFrame / ticks 仅用于诊断，不能单独证明动作已反映；必须校验逻辑 state_seq
-        if snap.state_seq is None:
-            return "missing_state_seq"
-        if isinstance(snap.state_seq, bool) or not isinstance(snap.state_seq, int) or snap.state_seq <= 0:
-            return "invalid_state_seq"
-        if (
-            self._requires_seq_advance
-            and self._last_committed_state_seq is not None
-            and snap.state_seq <= self._last_committed_state_seq
-        ):
-            return "stale_snapshot_after_action"
-
-        vals = snap.values()
-        for k in R2_FIELDS:
-            v = vals[k]
-            if v is None or isinstance(v, bool) or not isinstance(v, int) or v < 0:
-                return f"missing_or_invalid_field:{k}"
-        return None
+        pt = self._to_point(expected_decision_point, snap)
+        return self._selector.validate(pt, self._to_sample(snap, point=pt))
 
     def resolve(
         self,
@@ -384,50 +396,15 @@ class HifR2DirectObserver:
         decision_point: int,
         vision_fields: dict[str, Any],
         direct_snapshot: DirectExamSnapshot | None,
+        sample_id: str | None = None,
     ) -> R2Resolution:
         """在当前决策点整合直接读数与视觉读数（绝不混拼半组字段）。"""
+        pt = self._to_point(decision_point, direct_snapshot, sample_id=sample_id)
+        sample = self._to_sample(direct_snapshot, point=pt)
         vision_triple = {k: vision_fields.get(k) for k in R2_FIELDS}
-        fallback_reason = self._validate_snapshot(direct_snapshot, expected_decision_point=decision_point)
-
-        if fallback_reason is None and direct_snapshot is not None:
-            self._commit_accepted_snapshot(direct_snapshot)
-            direct_triple = direct_snapshot.values()
-        else:
-            direct_triple = direct_snapshot.values() if direct_snapshot is not None else None
-
-        if self.dual_compare:
-            diffs: dict[str, tuple[int | None, int | None]] = {}
-            if direct_triple is not None:
-                for k in R2_FIELDS:
-                    if direct_triple[k] != vision_triple[k]:
-                        diffs[k] = (direct_triple[k], vision_triple[k])
-            rec = DualCompareRecord(
-                decision_point=decision_point,
-                direct_values=direct_triple,
-                vision_values=vision_triple,
-                diffs=diffs,
-                fallback_reason=fallback_reason,
-                snapshot_seq=direct_snapshot.snapshot_seq if direct_snapshot else None,
-                effective_source="vision",
-            )
-            self.compare_log.append(rec)
-            # 双路对照期间仍由视觉读数决定出牌
-            return self._record_resolution(
-                R2Resolution(
-                    values=vision_triple,
-                    source="vision",
-                    fallback_reason=fallback_reason,
-                    compare_record=rec,
-                )
-            )
-
-        if fallback_reason is None and direct_triple is not None:
-            return self._record_resolution(R2Resolution(values=direct_triple, source="direct", fallback_reason=None))
-
-        # 任一条件不满足 -> 整组回退到同一会话的视觉读数
-        return self._record_resolution(
-            R2Resolution(values=vision_triple, source="vision", fallback_reason=fallback_reason)
-        )
+        choice = self._selector.select(pt, sample, lambda: vision_triple)
+        self._sync_from_selector(choice)
+        return self._to_resolution(choice)
 
     def apply_to_exam_fields(
         self,
@@ -435,12 +412,14 @@ class HifR2DirectObserver:
         *,
         decision_point: int,
         direct_snapshot: DirectExamSnapshot | None,
+        sample_id: str | None = None,
     ) -> tuple[dict[str, Any], R2Resolution]:
         """返回更新后的 exam_fields 副本与解析元数据，供 ExamStateSource 接入。"""
         res = self.resolve(
             decision_point=decision_point,
             vision_fields=exam_fields,
             direct_snapshot=direct_snapshot,
+            sample_id=sample_id,
         )
         merged = dict(exam_fields)
         for k in R2_FIELDS:
@@ -454,10 +433,8 @@ class HifR2DirectObserver:
         direct_snapshot: DirectExamSnapshot | None,
     ) -> tuple[bool, str | None]:
         """在不触发视觉识别前预判：当前决策点能否整组采用直接读数（双路对照开启时仍需跑视觉）。"""
-        reason = self._validate_snapshot(direct_snapshot, expected_decision_point=decision_point)
-        if self.dual_compare:
-            return False, reason
-        return reason is None, reason
+        pt = self._to_point(decision_point, direct_snapshot)
+        return self._selector.can_use_direct(pt, self._to_sample(direct_snapshot, point=pt))
 
 
 @dataclass
@@ -515,203 +492,32 @@ def extract_r2_snapshot_from_ui(
     http_received_at: float = 0.0,
     allow_legacy_ui_texts: bool = False,
 ) -> DirectExamSnapshot | None:
-    """将 GakuAutoTools /ui/snapshot（结构化 examState 或仅诊断路径的旧 UI 节点）解析为原子 DirectExamSnapshot。
-
-    稳定性与时序规则：
-    - 正式直读仅采信结构化 examState（且 sourceKind 为 runtime_model / committed_state）；
-    - 旧 Unity Canvas UI 文本节点（TMP_Text）已知存在预制体占位符与过渡帧错读，仅在诊断/双路对照显式允许时解析，
-      并标记 source_kind='legacy_ui_texts'、state_seq=None，绝不进入正式直读决策；
-    - snapshotSeq / unityFrame / ticks 仅用于诊断，不能替代逻辑 stateSeq 证明动作已反映。
-    """
-    if not isinstance(raw_ui, dict):
+    """将 GakuAutoTools /ui/snapshot 委托给 hiro_local.gaku_client.r2 解码为 DirectExamSnapshot。"""
+    pt = DecisionPoint(binding_key=session_key, exam_id=exam_id, decision_id=decision_point)
+    sample = decode_r2_ui_snapshot(
+        raw_ui,
+        point=pt,
+        allow_legacy_ui_texts=allow_legacy_ui_texts,
+    )
+    if sample is None:
         return None
-
-    seq_raw = raw_ui.get("snapshotSeq")
-    if seq_raw is None:
-        seq_raw = raw_ui.get("unityFrame")
-    if seq_raw is None:
-        seq_raw = raw_ui.get("ticks")
-    snapshot_seq = _parse_strict_int(seq_raw) if seq_raw is not None else None
-
-    modal_open = bool(raw_ui.get("modalOpen", False))
-    occluded = bool(raw_ui.get("occluded", False))
-    stable = not bool(raw_ui.get("scoreAnimating", False) or raw_ui.get("scrolling", False))
-    if "stable" in raw_ui:
-        stable = stable and bool(raw_ui.get("stable"))
-
-    # 1. 优先读取上游候选包提供的结构化 examState（运行时模型反射 / 已提交状态）
-    exam_state = raw_ui.get("examState")
-    if isinstance(exam_state, dict):
-        raw_stable = exam_state.get("stable")
-        es_stable: bool | None = raw_stable if isinstance(raw_stable, bool) else None
-        if es_stable is not None and (
-            raw_ui.get("stable") is False
-            or bool(raw_ui.get("scoreAnimating", False))
-            or bool(raw_ui.get("scrolling", False))
-            or bool(exam_state.get("scoreAnimating"))
-            or bool(exam_state.get("transitioning"))
-        ):
-            es_stable = False
-
-        raw_occ_es = exam_state.get("occluded")
-        raw_occ_ui = raw_ui.get("occluded")
-        es_occluded: bool | None
-        if isinstance(raw_occ_es, bool) or isinstance(raw_occ_ui, bool):
-            es_occluded = (raw_occ_es is True) or (raw_occ_ui is True)
-        else:
-            es_occluded = None
-
-        has_ar = "actionReflected" in exam_state or "action_reflected" in exam_state
-        raw_ar = exam_state.get("actionReflected", exam_state.get("action_reflected")) if has_ar else None
-        action_reflected: bool | None = raw_ar if isinstance(raw_ar, bool) else None
-
-        available = bool(exam_state.get("available", True))
-        source_kind = (
-            str(exam_state.get("sourceKind") or exam_state.get("source_kind") or "unknown").strip() or "unknown"
-        )
-        state_seq = _parse_strict_int(exam_state.get("stateSeq", exam_state.get("state_seq")))
-        raw_inst = exam_state.get("examInstanceId", exam_state.get("exam_instance_id"))
-        exam_instance_id = raw_inst.strip() if isinstance(raw_inst, str) and raw_inst.strip() else None
-        return DirectExamSnapshot(
-            session_key=session_key,
-            exam_id=exam_id,
-            decision_point=decision_point,
-            snapshot_seq=snapshot_seq,
-            remaining_turns=_parse_strict_int(exam_state.get("remainingTurns", exam_state.get("remaining_turns"))),
-            hp=_parse_strict_int(exam_state.get("hp", exam_state.get("stamina"))),
-            score=_parse_strict_int(exam_state.get("score")),
-            stable=es_stable,
-            occluded=es_occluded,
-            modal_open=modal_open or bool(exam_state.get("modalOpen", False)),
-            http_received_at=http_received_at,
-            source_kind=source_kind,
-            state_seq=state_seq,
-            exam_instance_id=exam_instance_id,
-            action_reflected=action_reflected,
-            available=available,
-        )
-
-    # 2. 旧 Unity Canvas UI 文本节点：仅限诊断与双路对照路径
-    if not allow_legacy_ui_texts:
-        return DirectExamSnapshot(
-            session_key=session_key,
-            exam_id=exam_id,
-            decision_point=decision_point,
-            snapshot_seq=snapshot_seq,
-            remaining_turns=None,
-            hp=None,
-            score=None,
-            stable=stable,
-            occluded=occluded,
-            modal_open=modal_open,
-            http_received_at=http_received_at,
-            source_kind="legacy_ui_texts",
-            state_seq=None,
-            exam_instance_id=None,
-            action_reflected=False,
-            available=False,
-        )
-
-    # 2. 从 Unity Canvas nodes / texts 解析
-    nodes = raw_ui.get("nodes") or raw_ui.get("elements") or raw_ui.get("texts") or []
-    if not isinstance(nodes, list):
-        return None
-    if "modalOpen" not in raw_ui:
-        modal_open = any(
-            isinstance(it, dict)
-            and it.get("active", True)
-            and any(k in str(it.get("path") or "") for k in ("Modal", "Dialog", "Popup", "SheetRoot"))
-            for it in nodes
-        )
-
-    base_turn: int | None = None
-    extra_turn = 0
-    hp: int | None = None
-    score: int | None = None
-    ranking_scores: list[tuple[float, int | None, bool, bool]] = []
-
-    for item in nodes:
-        if not isinstance(item, dict) or not item.get("active", True):
-            continue
-        path = str(item.get("path") or "")
-        text = str(item.get("text") or "").strip()
-        node_occluded = bool(item.get("occluded", False))
-
-        if any(path.endswith(ex) or ex in path for ex in _TURN_LABEL_EXCLUDES):
-            continue
-        if _node_matches(path, _EXTRA_TURN_PATH_HINTS):
-            m = _EXTRA_RE.match(text)
-            if m:
-                extra_turn = int(m.group(1))
-            elif text:
-                stable = False
-        elif _node_matches(path, _TURN_PATH_HINTS):
-            if node_occluded:
-                occluded = True
-            v = _parse_strict_int(text)
-            if v is not None:
-                base_turn = v
-            elif text:
-                stable = False
-        elif _node_matches(path, _HP_PATH_HINTS) and not any(ex in path for ex in _HP_EXCLUDES):
-            if node_occluded:
-                occluded = True
-            v = _parse_strict_int(text)
-            if v is not None:
-                hp = v
-            elif text:
-                stable = False
-        elif _node_matches(path, _SCORE_PATH_HINTS):
-            v = _parse_strict_int(text)
-            if "ExamAuditionScoreRankingView" in path:
-                if "ScoreRoot/Score" not in path:
-                    continue
-                r = item.get("rect")
-                rx = (
-                    float(r[0])
-                    if isinstance(r, (list, tuple)) and r
-                    else float(r.get("x", 0.0))
-                    if isinstance(r, dict)
-                    else 0.0
-                )
-                ranking_scores.append((rx, v, node_occluded, bool(text)))
-            else:
-                if node_occluded:
-                    occluded = True
-                if v is not None:
-                    score = v
-                elif text:
-                    stable = False
-
-    if score is None and ranking_scores:
-        # 实机排名条：最右侧（x 最大）为己方当前分数
-        ranking_scores.sort(key=lambda x: x[0])
-        _, val, r_occ, has_txt = ranking_scores[-1]
-        if r_occ:
-            occluded = True
-        if val is not None:
-            score = val
-        elif has_txt:
-            stable = False
-
-    remaining = (base_turn + extra_turn) if base_turn is not None else None
     return DirectExamSnapshot(
         session_key=session_key,
         exam_id=exam_id,
         decision_point=decision_point,
-        snapshot_seq=snapshot_seq,
-        remaining_turns=remaining,
-        hp=hp,
-        score=score,
-        stable=stable,
-        occluded=occluded,
-        modal_open=modal_open,
+        snapshot_seq=sample.snapshot_seq,
+        remaining_turns=sample.remaining_turns,
+        hp=sample.hp,
+        score=sample.score,
+        stable=sample.stable,
+        occluded=sample.occluded,
+        modal_open=sample.modal_open,
         http_received_at=http_received_at,
-        source_kind="legacy_ui_texts",
-        state_seq=None,
-        exam_instance_id=None,
-        action_reflected=False,
-        available=True,
+        source_kind=sample.source_kind,
+        state_seq=sample.state_seq,
+        exam_instance_id=sample.exam_instance_id,
+        action_reflected=sample.action_reflected,
+        available=sample.available,
     )
 
 

@@ -30,11 +30,29 @@ LOCAL_DMM_SHORT_NAMES = ("gaku_autotools", "dmm_lifecycle", "dmm_components", "e
 
 CORE_COMPAT_PYTEST_FILES = (
     "tests/test_adr0003_m0_compat.py",
+    "tests/test_adr0003_m1_r2_core.py",
     "tests/test_dmm_boundary_acceptance.py",
     "tests/test_gaku_autotools_device.py",
     "tests/test_dmm_components.py",
     "tests/test_dmm_lifecycle.py",
     "tests/test_reduce.py",
+)
+
+FORBIDDEN_CORE_IMPORTS = (
+    "hiro",
+    "hiro_local",
+    "gaku_autotools",
+    "numpy",
+    "cv2",
+    "urllib",
+    "http",
+    "socket",
+    "requests",
+    "httpx",
+    "sqlite3",
+    "subprocess",
+    "pathlib",
+    "os",
 )
 
 R2_DIRECT_TEST_FILE = "tests/test_dmm_r2_direct.py"
@@ -996,6 +1014,94 @@ def check_formal_tlc(repo_root: Path, tla_jar: Path | None) -> list[CheckResult]
     return results
 
 
+def audit_core_isolation(repo_root: Path, *, extra_core_files: dict[str, str] | None = None) -> dict[str, Any]:
+    """AST 审计：hiro_local_core 零反向依赖及 zero-I/O，gaku_client 零导入 hiro。"""
+    core_root = repo_root / "packages" / "hiro_local_core" / "src"
+    client_root = repo_root / "src" / "hiro_local" / "gaku_client"
+    violations: list[str] = []
+    scanned_core = 0
+    scanned_client = 0
+
+    def _scan_file(path: Path, rel: str, forbidden: tuple[str, ...]) -> None:
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    top = alias.name.split(".", 1)[0]
+                    if top in forbidden or alias.name in forbidden:
+                        violations.append(f"{rel}:{node.lineno} import {alias.name}")
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                top = node.module.split(".", 1)[0]
+                if top in forbidden or node.module in forbidden:
+                    violations.append(f"{rel}:{node.lineno} from {node.module}")
+
+    if core_root.is_dir():
+        for p in sorted(core_root.rglob("*.py")):
+            if "__pycache__" in p.parts:
+                continue
+            scanned_core += 1
+            _scan_file(p, p.relative_to(repo_root).as_posix(), FORBIDDEN_CORE_IMPORTS)
+
+    if extra_core_files:
+        with tempfile.TemporaryDirectory() as td:
+            tdp = Path(td)
+            for rel, code in extra_core_files.items():
+                fp = tdp / rel
+                fp.parent.mkdir(parents=True, exist_ok=True)
+                fp.write_text(code, encoding="utf-8")
+                _scan_file(fp, rel, FORBIDDEN_CORE_IMPORTS)
+
+    if client_root.is_dir():
+        for p in sorted(client_root.rglob("*.py")):
+            if "__pycache__" in p.parts:
+                continue
+            scanned_client += 1
+            _scan_file(p, p.relative_to(repo_root).as_posix(), ("hiro",))
+
+    return {
+        "ok": not violations and scanned_core > 0,
+        "scanned_core": scanned_core,
+        "scanned_client": scanned_client,
+        "violations": violations,
+    }
+
+
+def check_core_isolation(repo_root: Path) -> CheckResult:
+    audit = audit_core_isolation(repo_root)
+    return CheckResult(
+        id="core_isolation",
+        title="独立核心与协议客户端导入边界审计",
+        status="verified" if audit["ok"] else "failed",
+        summary=f"扫描 core {audit['scanned_core']} 文件、gaku_client {audit['scanned_client']} 文件，越界导入 {len(audit['violations'])}",
+        details=audit,
+    )
+
+
+def check_core_standalone_tests(repo_root: Path, python_exe: Path) -> CheckResult:
+    """在仅含 packages/hiro_local_core/src 的隔离 PYTHONPATH 下运行核心单元测试。"""
+    core_src = repo_root / "packages" / "hiro_local_core" / "src"
+    core_tests = repo_root / "packages" / "hiro_local_core" / "tests"
+    env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONPATH": str(core_src)}
+    proc = subprocess.run(
+        [str(python_exe), "-B", "-m", "unittest", "discover", "-s", str(core_tests), "-v"],
+        cwd=repo_root / "packages" / "hiro_local_core",
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    ok = proc.returncode == 0
+    return CheckResult(
+        id="core_standalone_tests",
+        title="hiro_local_core 脱离 Hiro 独立单测",
+        status="verified" if ok else "failed",
+        summary="hiro_local_core 脱离 src/hiro 独立运行通过" if ok else "hiro_local_core 独立单测失败",
+        details={"returncode": proc.returncode, "tail": (proc.stdout + "\n" + proc.stderr)[-1500:]},
+    )
+
+
 def run_all_checks(
     *,
     repo_root: Path = ROOT,
@@ -1014,6 +1120,8 @@ def run_all_checks(
     checks: list[CheckResult] = [
         check_baselines(repo_root, gaku_repo, baseline),
         check_coupling_registry(repo_root, registry),
+        check_core_isolation(repo_root),
+        check_core_standalone_tests(repo_root, py),
         check_historical_patch_drift(repo_root, baseline),
         check_historical_behaviors(repo_root, baseline),
         check_protocol_vectors(vectors_path, gaku_repo),

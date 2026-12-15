@@ -78,7 +78,7 @@ ignore = [
 unfixable = ["F401"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["hiro"]
+known-first-party = ["hiro", "hiro_local", "hiro_local_core"]
 # hiro 排在第三方包前面：`import hiro.sim`（引擎路径）要先于 gakumas_exam 等
 section-order = ["future", "standard-library", "first-party", "third-party", "local-folder"]
 
@@ -90,6 +90,7 @@ testpaths = ["tests"]
 # 类型检查（basedpyright = pyright 加基线功能）。现有错误记在 .basedpyright/baseline.json，CI 只拦新增的；
 # 修掉旧错误后跑 `basedpyright --writebaseline` 更新基线。分析环境以 CI 为准：只装 `.[dev]`、Linux、Python 3.10
 include = ["src"]
+extraPaths = ["packages/hiro_local_core/src"]
 exclude = ["vendor", "**/__pycache__"]
 pythonVersion = "3.10"
 pythonPlatform = "Linux"

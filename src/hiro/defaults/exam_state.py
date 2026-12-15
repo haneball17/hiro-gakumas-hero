@@ -99,6 +99,7 @@ class ScreenExamStateSource:
         self.last_raw: dict | None = None
         self.exam_label: str | None = None
         self._r2_observer: Any = None
+        self._r2_bridge: Any = None
         self._r2_provider: Any = None
         self._r2_decision_point: int = 0
         self._r2_fault_run_id: str | None = None
@@ -228,6 +229,8 @@ class ScreenExamStateSource:
         if is_hif_r2(self.exam_label):
             resolved = self._resolve_r2_provider(ctx)
             if resolved is not None:
+                from hiro_local.bridge.exam_r2 import R2ExamBridge
+
                 provider, session_key = resolved
                 self._r2_provider = provider
                 self._r2_observer = HifR2DirectObserver(
@@ -236,51 +239,156 @@ class ScreenExamStateSource:
                     exam_label=str(self.exam_label),
                     dual_compare=ctx.get("dual_compare"),
                 )
+                self._r2_bridge = R2ExamBridge(selector=self._r2_observer._selector)
+        else:
+            self._r2_bridge = None
 
-    def prepare_frame(self, frame: Any) -> Any:
+    def _provider_capabilities(self) -> frozenset[str] | None:
+        provider = self._r2_provider
+        if provider is None:
+            return None
+        raw_caps = getattr(provider, "_capabilities", None)
+        probe_caps = getattr(provider, "probe_capabilities", None)
+        if isinstance(raw_caps, (set, frozenset, list, tuple)):
+            return frozenset(str(c) for c in raw_caps)
+        if callable(probe_caps):
+            try:
+                probed = probe_caps()
+                if isinstance(probed, (set, frozenset, list, tuple)):
+                    return frozenset(str(c) for c in probed)
+            except Exception:  # noqa: BLE001
+                return None
+        return None
+
+    def _raw_r2_fetch(self, decision_point: int) -> Any:
+        from hiro.devices.base import DeviceGone
+        from hiro.devices.exam_direct import DirectExamSnapshot
+        from hiro.devices.gaku_autotools import InputFrozenError
+
+        provider = self._r2_provider
+        if provider is None or self._r2_observer is None:
+            return None
+        try:
+            if callable(provider):
+                got = provider(decision_point)
+            elif hasattr(provider, "ui_snapshot"):
+                got = provider.ui_snapshot(include_buttons=False, timeout_ms=2000)
+            else:
+                return None
+        except (InputFrozenError, DeviceGone):
+            raise
+        except Exception:  # noqa: BLE001
+            return None
+        if isinstance(got, DirectExamSnapshot):
+            from hiro_local_core.contracts import DecisionPoint
+
+            pt = DecisionPoint(
+                binding_key=got.session_key,
+                exam_id=got.exam_id,
+                decision_id=decision_point,
+                sample_id=f"dp:{decision_point}",
+            )
+            return self._r2_observer._to_sample(got, point=pt)
+        return got
+
+    def _apply_fault_hook(self, sample: Any, decision_point: int, eligible: bool) -> Any:
+        from dataclasses import replace
+
+        from hiro.devices.exam_direct import maybe_inject_r2_fault
+
+        if sample is None:
+            return None
+        snap = self._r2_observer._to_snapshot(sample) if hasattr(self._r2_observer, "_to_snapshot") else None
+        if snap is None:
+            from hiro.devices.exam_direct import DirectExamSnapshot
+
+            snap = DirectExamSnapshot(
+                session_key=sample.point.binding_key,
+                exam_id=sample.point.exam_id,
+                decision_point=sample.point.decision_id,
+                snapshot_seq=sample.snapshot_seq,
+                remaining_turns=sample.remaining_turns,
+                hp=sample.hp,
+                score=sample.score,
+                stable=sample.stable,
+                occluded=sample.occluded,
+                modal_open=sample.modal_open,
+                source_kind=sample.source_kind,
+                state_seq=sample.state_seq,
+                exam_instance_id=sample.exam_instance_id,
+                action_reflected=sample.action_reflected,
+                available=sample.available,
+            )
+        was_injected = self._r2_fault_injected
+        patched, self._fault_injected_next = maybe_inject_r2_fault(
+            snap,
+            decision_point=decision_point,
+            already_injected=self._r2_fault_injected,
+            eligible=eligible,
+            run_id=self._r2_fault_run_id,
+            session=self.session,
+        )
+        self._r2_fault_injected = self._fault_injected_next
+        if not was_injected and self._r2_fault_injected and self.session is not None and hasattr(self.session, "note"):
+            self.session.note(
+                f"R2 受控单次故障注入触发（dp={decision_point}，run_id={self._r2_fault_run_id or 'session'}）"
+            )
+        if patched is None:
+            return None
+        return replace(
+            sample,
+            remaining_turns=patched.remaining_turns,
+            hp=patched.hp,
+            score=patched.score,
+        )
+
+    def prepare_frame(self, frame: Any, *, allow_retry: bool = True) -> Any:
         """在 exec/exam.py 的进度更新、恢复记忆判断和首次记账之前集中选择并校验 R2 三项直接读数。"""
         obs = self._r2_observer
-        if obs is None:
+        bridge = self._r2_bridge
+        if obs is None or bridge is None:
             return None
         cached = getattr(frame, "_prepared_r2", None)
         if isinstance(cached, dict) and cached.get("observer") is obs:
             return cached
-        decision_point = self._r2_decision_point + 1
-        direct_snap = self._fetch_r2_snapshot(decision_point)
-        use_direct_only, pre_reason = obs.can_use_direct(
-            decision_point=decision_point,
-            direct_snapshot=direct_snap,
+        prep = bridge.prepare_frame(
+            frame,
+            fetch_raw=self._raw_r2_fetch,
+            declared_capabilities=self._provider_capabilities(),
+            sleep_fn=time.sleep,
+            fault_hook=self._apply_fault_hook,
+            allow_retry=allow_retry,
         )
-        # 若仅因短暂动画/命令未落盘（snapshot_unstable / stale_snapshot_after_action）暂不可用，
-        # 在非双路对照模式下做有界只读短重查（最多 2 次，每次 0.2s），避免误把 0.2s 动画尾声判回视觉；
-        # 注意：缺少字段或故障注入等不可重试原因不重查。
-        if not obs.dual_compare and pre_reason in ("snapshot_unstable", "stale_snapshot_after_action"):
-            for _ in range(2):
-                time.sleep(0.2)
-                retry_snap = self._fetch_r2_snapshot(decision_point)
-                retry_ok, retry_reason = obs.can_use_direct(
-                    decision_point=decision_point,
-                    direct_snapshot=retry_snap,
-                )
-                direct_snap = retry_snap
-                use_direct_only = retry_ok
-                pre_reason = retry_reason
-                if retry_ok or retry_reason not in ("snapshot_unstable", "stale_snapshot_after_action"):
-                    break
+        sample = prep["sample"]
+        direct_snap = None
+        if sample is not None:
+            from hiro.devices.exam_direct import DirectExamSnapshot
+
+            direct_snap = DirectExamSnapshot(
+                session_key=sample.point.binding_key,
+                exam_id=sample.point.exam_id,
+                decision_point=sample.point.decision_id,
+                snapshot_seq=sample.snapshot_seq,
+                remaining_turns=sample.remaining_turns,
+                hp=sample.hp,
+                score=sample.score,
+                stable=sample.stable,
+                occluded=sample.occluded,
+                modal_open=sample.modal_open,
+                source_kind=sample.source_kind,
+                state_seq=sample.state_seq,
+                exam_instance_id=sample.exam_instance_id,
+                action_reflected=sample.action_reflected,
+                available=sample.available,
+            )
         prepared = {
             "observer": obs,
-            "decision_point": decision_point,
+            "decision_point": prep["decision_point"],
             "direct_snap": direct_snap,
-            "use_direct_only": use_direct_only,
-            "pre_reason": pre_reason,
+            "sample": sample,
+            "use_direct_only": prep["use_direct_only"],
+            "pre_reason": prep["pre_reason"],
         }
-        if use_direct_only and direct_snap is not None:
-            # 覆盖 frame 上的 remaining/hp，使进度更新、恢复记忆判断和 schedule_probe 与直读一致
-            try:
-                frame.remaining = direct_snap.remaining_turns
-                frame.hp = direct_snap.hp
-            except Exception:  # noqa: BLE001
-                pass
         with contextlib.suppress(Exception):
             frame._prepared_r2 = prepared
         return prepared
@@ -289,22 +397,29 @@ class ScreenExamStateSource:
         from hiro.devices.exam_direct import R2_FIELDS
 
         obs = self._r2_observer
+        bridge = self._r2_bridge
         direct_snap = None
         use_direct_only = False
         decision_point = self._r2_decision_point + 1
+        sample_id: str | None = None
 
-        if obs is not None:
-            prepared = getattr(frame, "_prepared_r2", None)
+        if obs is not None and bridge is not None:
+            cached_prep = getattr(frame, "_prepared_r2", None)
+            was_explicit_prep = isinstance(cached_prep, dict) and cached_prep.get("observer") is obs
+            if was_explicit_prep:
+                prepared = cached_prep
+            else:
+                bridge._frame_cache.pop(id(frame), None)
+                prepared = self.prepare_frame(frame, allow_retry=False)
+                # 未显式 prepare_frame 的复用帧（如离线测试循环）不在 read 后保留跨次缓存
+                bridge._frame_cache.pop(id(frame), None)
+                with contextlib.suppress(Exception):
+                    delattr(frame, "_prepared_r2")
             if isinstance(prepared, dict) and prepared.get("observer") is obs:
                 decision_point = prepared["decision_point"]
                 direct_snap = prepared["direct_snap"]
                 use_direct_only = prepared["use_direct_only"]
-            else:
-                direct_snap = self._fetch_r2_snapshot(decision_point)
-                use_direct_only, _pre_reason = obs.can_use_direct(
-                    decision_point=decision_point,
-                    direct_snapshot=direct_snap,
-                )
+                sample_id = f"frame:{id(frame)}:dp:{decision_point}"
 
         skip = frozenset(R2_FIELDS) if use_direct_only else frozenset()
         raw = getattr(frame, "raw", None)
@@ -316,35 +431,37 @@ class ScreenExamStateSource:
 
         fields = screen_fields(raw, self.session, img=getattr(frame, "img", None))
 
-        if obs is not None:
-            self._r2_decision_point = decision_point
-            # 若视觉识别在 fields 里没填（例如退回到 frame.remaining/frame.hp），构造完整视觉口径供回退与双路对照
+        if obs is not None and bridge is not None:
+            self._r2_decision_point = max(self._r2_decision_point, decision_point)
+            bridge._decision_point = max(bridge._decision_point, decision_point)
             vision_for_resolve = dict(fields)
             if not use_direct_only:
                 if vision_for_resolve.get("remaining_turns") is None:
                     vision_for_resolve["remaining_turns"] = getattr(frame, "remaining", None)
                 if vision_for_resolve.get("hp") is None:
                     vision_for_resolve["hp"] = getattr(frame, "hp", None)
+            already_decided = sample_id is not None and (decision_point, sample_id) in obs._selector._decided
             fields, res = obs.apply_to_exam_fields(
                 vision_for_resolve,
                 decision_point=decision_point,
                 direct_snapshot=direct_snap,
+                sample_id=sample_id,
             )
             self.last_r2_resolution = res
-            if self.r2_stats is not None:
+            if self.r2_stats is not None and not already_decided:
                 self.r2_stats.record(res.source, res.fallback_reason)
-            if self.session is not None and hasattr(self.session, "note"):
-                if res.source == "direct":
-                    seq = direct_snap.snapshot_seq if direct_snap is not None else None
-                    self.session.note(
-                        f"H.I.F R2 数值来源=direct（seq={seq}，turns={res.values['remaining_turns']}、"
-                        f"hp={res.values['hp']}、score={res.values['score']}）"
-                    )
-                else:
-                    self.session.note(
-                        f"H.I.F R2 数值来源=vision（回退原因={res.fallback_reason or 'dual_compare'}，"
-                        f"turns={res.values['remaining_turns']}、hp={res.values['hp']}、score={res.values['score']}）"
-                    )
+                if self.session is not None and hasattr(self.session, "note"):
+                    if res.source == "direct":
+                        seq = direct_snap.snapshot_seq if direct_snap is not None else None
+                        self.session.note(
+                            f"H.I.F R2 数值来源=direct（seq={seq}，turns={res.values['remaining_turns']}、"
+                            f"hp={res.values['hp']}、score={res.values['score']}）"
+                        )
+                    else:
+                        self.session.note(
+                            f"H.I.F R2 数值来源=vision（回退原因={res.fallback_reason or 'dual_compare'}，"
+                            f"turns={res.values['remaining_turns']}、hp={res.values['hp']}、score={res.values['score']}）"
+                        )
             if res.source == "vision":
                 missing = [k for k in R2_FIELDS if res.values.get(k) is None]
                 if missing:
@@ -359,6 +476,8 @@ class ScreenExamStateSource:
 
     def executed(self, action, result) -> None:
         """出牌/喝饮料后通知 R2 直接读取器：下一次决策必须核验快照已跨过上一次动作。"""
+        if self._r2_bridge is not None:
+            self._r2_bridge.mark_action_sent()
         if self._r2_observer is not None:
             self._r2_observer.mark_action_sent()
 

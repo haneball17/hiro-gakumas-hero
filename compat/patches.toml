@@ -56,11 +56,50 @@ area = "local_module"
 language = "python"
 host_file = "src/hiro/devices/exam_direct.py"
 host_symbols = ["HifR2DirectObserver", "DmmR2ExamStateSource", "DirectExamSnapshot", "extract_r2_snapshot_from_ui"]
-local_imports = []
-reason = "Local H.I.F R2 atomic direct-read verification, vision fallback, and recovery."
+local_imports = ["hiro_local_core", "hiro_local.gaku_client.r2"]
+reason = "Thin host facade delegating R2 validation/selection to hiro_local_core.r2.R2Selector and decoding to hiro_local.gaku_client.r2."
 expected_call_order = "Select one complete R2 source per decision point before exam memory/sim consume."
-tests = ["tests/test_dmm_r2_direct.py", "tests/test_dmm_boundary_acceptance.py", "tests/test_adr0003_m0_compat.py"]
-removal_condition = "M1 extracts pure R2 validation/selection into hiro_local_core."
+tests = ["tests/test_dmm_r2_direct.py", "tests/test_dmm_boundary_acceptance.py", "tests/test_adr0003_m0_compat.py", "tests/test_adr0003_m1_r2_core.py"]
+removal_condition = "M1 extracted pure R2 validation/selection into hiro_local_core; keep facade until all callers migrate."
+migration_phase = "M1"
+
+[[coupling]]
+id = "m1_core_r2"
+area = "local_core"
+language = "python"
+host_file = "packages/hiro_local_core/src/hiro_local_core/r2.py"
+host_symbols = ["R2Selector", "validate_r2_sample", "is_hif_r2"]
+local_imports = []
+reason = "Standalone zero-dependency R2 validation, atomic source selection, and per-sample idempotent deduplication."
+expected_call_order = "can_use_direct -> select(point, sample, read_vision_once)."
+tests = ["packages/hiro_local_core/tests/test_r2_core.py", "tests/test_adr0003_m1_r2_core.py"]
+removal_condition = "Permanent ADR-0003 independent core."
+migration_phase = "M1"
+
+[[coupling]]
+id = "m1_gaku_client_r2"
+area = "gaku_client"
+language = "python"
+host_file = "src/hiro_local/gaku_client/r2.py"
+host_symbols = ["parse_status_v1", "decode_r2_ui_snapshot"]
+local_imports = ["hiro_local_core"]
+reason = "Loopback protocol decoder for GakuAutoTools /status and /ui/snapshot R2 payloads (zero hiro imports)."
+expected_call_order = "parse_status_v1 -> decode_r2_ui_snapshot -> R2Sample."
+tests = ["tests/test_adr0003_m1_r2_core.py"]
+removal_condition = "Permanent ADR-0003 protocol decoder."
+migration_phase = "M1"
+
+[[coupling]]
+id = "m1_bridge_exam_r2"
+area = "host_bridge"
+language = "python"
+host_file = "src/hiro_local/bridge/exam_r2.py"
+host_symbols = ["HostFrameAdapter", "R2ExamBridge"]
+local_imports = ["hiro_local_core", "hiro_local.gaku_client.r2"]
+reason = "Host bridge isolating Frame attribute names and caching one fetch per frame for prepare_frame/read."
+expected_call_order = "prepare_frame -> resolve_frame -> mark_action_sent."
+tests = ["tests/test_adr0003_m1_r2_core.py", "tests/test_dmm_r2_direct.py"]
+removal_condition = "Permanent ADR-0003 host bridge."
 migration_phase = "M1"
 
 [[coupling]]
@@ -109,12 +148,12 @@ id = "host_defaults_exam_state"
 area = "r2_exam_direct"
 language = "python"
 host_file = "src/hiro/defaults/exam_state.py"
-host_symbols = ["ScreenExamStateSource", "ScreenExamStateSource.prepare_frame", "ScreenExamStateSource._fetch_r2_snapshot"]
-local_imports = ["hiro.devices.gaku_autotools", "hiro.devices.exam_direct"]
-reason = "Integrates R2 direct snapshot selection and atomic vision fallback into default exam state source."
-expected_call_order = "prepare_frame -> _resolve_r2_provider -> single-source R2 selection -> read."
-tests = ["tests/test_dmm_r2_direct.py", "tests/test_adr0003_m0_compat.py"]
-removal_condition = "M1 isolates R2 pure selection and bridges prepare_frame/read."
+host_symbols = ["ScreenExamStateSource", "ScreenExamStateSource.prepare_frame"]
+local_imports = ["hiro.devices.gaku_autotools", "hiro.devices.exam_direct", "hiro_local.bridge.exam_r2"]
+reason = "Integrates R2ExamBridge single-source selection and atomic vision fallback into default exam state source."
+expected_call_order = "prepare_frame -> _resolve_r2_provider -> R2ExamBridge -> read."
+tests = ["tests/test_dmm_r2_direct.py", "tests/test_adr0003_m0_compat.py", "tests/test_adr0003_m1_r2_core.py"]
+removal_condition = "M1 wired R2ExamBridge; keep minimal host hook."
 migration_phase = "M1"
 
 [[coupling]]
@@ -124,9 +163,9 @@ language = "python"
 host_file = "src/hiro/defaults/exam_bridge.py"
 host_symbols = ["ObservationExamStateSource", "ObservationExamStateSource.prepare_frame", "ObservationExamStateSource.last_r2_resolution"]
 local_imports = []
-reason = "Forwards prepare_frame and R2 resolution diagnostics across plugin wrapper."
-expected_call_order = "exec/exam calls prepare_frame before progress/read."
-tests = ["tests/test_dmm_r2_direct.py"]
+reason = "Forwards prepare_frame and blocks same/lower-tier plugins from overwriting atomic R2 triple."
+expected_call_order = "exec/exam calls prepare_frame before progress/read; plugin merge respects r2_locked."
+tests = ["tests/test_dmm_r2_direct.py", "tests/test_adr0003_m1_r2_core.py"]
 removal_condition = "Keep or replace with upstream-equivalent frame hook once M1 validates."
 migration_phase = "M1"
 

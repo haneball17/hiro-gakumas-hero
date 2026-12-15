@@ -1,0 +1,13 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hiro-local-core"
+version = "0.1.0"
+description = "Standalone pure-Python core for Hiro local compatibility contracts and R2 exam state selection."
+requires-python = ">=3.10"
+dependencies = []
+
+[tool.setuptools.packages.find]
+where = ["src"]

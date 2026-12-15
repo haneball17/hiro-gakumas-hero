@@ -129,7 +129,13 @@ class ObservationExamStateSource:
                     RECORD.deferred(point, lab)
                     continue
             else:
+                r2_locked = (
+                    getattr(self.inner, "last_r2_resolution", None) is not None
+                    or getattr(self.inner, "last_resolution", None) is not None
+                )
                 for k, v in fields.items():
+                    if r2_locked and k in ("remaining_turns", "hp", "score") and rank <= PRIORITY["screen"]:
+                        continue  # M1：R2 三项已完成原子选源，禁止同档或低档插件部分补写造成混源
                     if not hasattr(state, k) or (k in taken and taken[k] >= rank):
                         continue
                     cur = getattr(state, k)
