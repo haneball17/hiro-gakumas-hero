@@ -40,10 +40,14 @@ jobs:
           cache-dependency-path: app/go.sum
       - run: pip install -e ".[dev]"
 
-      - name: 独立核心 hiro_local_core 脱离 Hiro 单测
-        env:
-          PYTHONPATH: packages/hiro_local_core/src
-        run: python -B -m unittest discover -s packages/hiro_local_core/tests -v
+      - name: 独立核心 hiro_local_core 脱离 Hiro 构建 wheel 与单测
+        run: |
+          TMP_CORE="$(mktemp -d)"
+          python -m pip wheel --no-deps --no-build-isolation packages/hiro_local_core -w "$TMP_CORE/dist"
+          python -m venv "$TMP_CORE/venv"
+          "$TMP_CORE/venv/bin/python" -m pip install --no-deps "$TMP_CORE/dist"/hiro_local_core-*.whl
+          (cd "$TMP_CORE" && env -u PYTHONPATH "$TMP_CORE/venv/bin/python" -B -m unittest discover -s "$GITHUB_WORKSPACE/packages/hiro_local_core/tests" -v)
+          rm -rf "$TMP_CORE"
 
       - name: 运行 ADR-0003 M4 兼容矩阵与自动影响分析（只读离线）
         env:

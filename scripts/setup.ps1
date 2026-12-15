@@ -156,6 +156,9 @@ import os
 import sys
 
 import hiro.run_hif  # noqa: F401  入口能导入（策略、控制器、执行器）
+import hiro_local_core  # noqa: F401  独立核心正式安装可导入
+import hiro.devices.gaku_autotools  # noqa: F401
+import hiro.devices.dmm_components  # noqa: F401
 from hiro.loop import manifest
 
 m = manifest.collect()

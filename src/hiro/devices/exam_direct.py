@@ -23,7 +23,6 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-import hiro_local  # noqa: F401  确保 packages/hiro_local_core/src 在 sys.path 中
 from hiro_local.gaku_client.r2 import decode_r2_ui_snapshot
 from hiro_local_core.contracts import DecisionPoint, DualCompareDiff, R2Choice, R2Sample
 from hiro_local_core.r2 import R2_FIELDS as CORE_R2_FIELDS

@@ -49,8 +49,12 @@ bench = [
     "onnxruntime",
 ]
 
+[tool.setuptools.package-dir]
+"" = "src"
+hiro_local_core = "packages/hiro_local_core/src/hiro_local_core"
+
 [tool.setuptools.packages.find]
-where = ["src"]
+where = ["src", "packages/hiro_local_core/src"]
 
 [tool.setuptools.package-data]
 # 识别层的界面文字小模板与实测数据、默认实现的日程表、模型价格表（都不是游戏原始素材）

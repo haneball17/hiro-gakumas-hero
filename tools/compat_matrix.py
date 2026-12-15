@@ -13,11 +13,8 @@ from types import SimpleNamespace
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
-CORE_SRC = ROOT / "packages" / "hiro_local_core" / "src"
-HOST_SRC = ROOT / "src"
-for _p in (CORE_SRC, HOST_SRC, ROOT):
-    if str(_p) not in sys.path:
-        sys.path.insert(0, str(_p))
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
 from hiro_local.bridge.device_bridge import GakuDeviceBridge, HostDeviceMethodMap  # noqa: E402
 from hiro_local.bridge.exam_r2 import HostFrameAdapter, R2ExamBridge  # noqa: E402

@@ -251,6 +251,11 @@ func TestRecoverDmmComponentsSpecIncludesHomeAndGameDir(t *testing.T) {
 	if !hasHome {
 		t.Fatalf("env 缺少 HIRO_HOME=%s：%v", home, env)
 	}
+	for _, e := range env {
+		if strings.Contains(e, "packages/hiro_local_core/src") || strings.Contains(e, `packages\hiro_local_core\src`) {
+			t.Fatalf("env 不应注入 packages/hiro_local_core/src：%v", env)
+		}
+	}
 	joined := strings.Join(argv, " ")
 	if !strings.Contains(joined, "recover") || !strings.Contains(joined, `--game-dir D:\games\gakumas`) {
 		t.Fatalf("argv 缺少 recover 或 --game-dir：%v", argv)

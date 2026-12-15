@@ -24,10 +24,8 @@ except ModuleNotFoundError:  # pragma: no cover - Python 3.10 fallback
     import tomli as tomllib  # type: ignore[no-redef]
 
 ROOT = Path(__file__).resolve().parents[1]
-CORE_SRC = ROOT / "packages" / "hiro_local_core" / "src"
-for _p in (CORE_SRC, ROOT):
-    if str(_p) not in sys.path:
-        sys.path.insert(0, str(_p))
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
 from hiro_local_core import (  # noqa: E402
     CombinationMatrixEntry,
@@ -46,6 +44,7 @@ CORE_COMPAT_PYTEST_FILES = (
     "tests/test_adr0003_m2_input_core.py",
     "tests/test_adr0003_m3_components.py",
     "tests/test_adr0003_m4_compat.py",
+    "tests/test_adr0003_r1_verification.py",
     "tests/test_upstream_triage.py",
     "tests/test_dmm_boundary_acceptance.py",
     "tests/test_gaku_autotools_device.py",
@@ -1204,29 +1203,256 @@ def check_core_isolation(repo_root: Path) -> CheckResult:
     )
 
 
-def check_core_standalone_tests(repo_root: Path, python_exe: Path) -> CheckResult:
-    """在仅含 packages/hiro_local_core/src 的隔离 PYTHONPATH 下运行核心单元测试。"""
-    core_src = repo_root / "packages" / "hiro_local_core" / "src"
-    core_tests = repo_root / "packages" / "hiro_local_core" / "tests"
-    env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONPATH": str(core_src)}
-    proc = subprocess.run(
-        [str(python_exe), "-B", "-m", "unittest", "discover", "-s", str(core_tests), "-v"],
-        cwd=repo_root / "packages" / "hiro_local_core",
-        env=env,
+def _venv_python(venv_dir: Path) -> Path:
+    win = venv_dir / "Scripts" / "python.exe"
+    return win if win.is_file() else (venv_dir / "bin" / "python")
+
+
+def _clean_import_env() -> dict[str, str]:
+    return {k: v for k, v in os.environ.items() if k.upper() not in {"PYTHONPATH", "VIRTUAL_ENV"}} | {
+        "PYTHONIOENCODING": "utf-8"
+    }
+
+
+def _build_wheel(pkg_dir: Path, python_exe: Path, dist_dir: Path) -> tuple[Path | None, str]:
+    with tempfile.TemporaryDirectory(prefix="wheel-src-") as src_td:
+        build_src = Path(src_td) / "pkg"
+        shutil.copytree(
+            pkg_dir,
+            build_src,
+            ignore=shutil.ignore_patterns(
+                ".git",
+                ".venv",
+                "__pycache__",
+                "build",
+                "dist",
+                "*.egg-info",
+                "cache",
+                "resources",
+                "traces",
+                "reports",
+                "datasets",
+                "vendor",
+                "app",
+                "formal",
+            ),
+        )
+        uv_bin = shutil.which("uv")
+        if uv_bin:
+            for extra in (["--offline"], []):
+                proc = subprocess.run(
+                    [uv_bin, "build", "--wheel", *extra, "--out-dir", str(dist_dir)],
+                    cwd=build_src,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    check=False,
+                )
+                wheels = sorted(dist_dir.glob("*.whl"))
+                if proc.returncode == 0 and len(wheels) == 1:
+                    return wheels[0], proc.stdout + "\n" + proc.stderr
+        proc_pip = subprocess.run(
+            [
+                str(python_exe),
+                "-m",
+                "pip",
+                "wheel",
+                "--no-deps",
+                "--no-build-isolation",
+                str(build_src),
+                "-w",
+                str(dist_dir),
+            ],
+            cwd=build_src,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+        wheels = sorted(dist_dir.glob("*.whl"))
+        if proc_pip.returncode == 0 and len(wheels) == 1:
+            return wheels[0], proc_pip.stdout + "\n" + proc_pip.stderr
+        return None, (proc_pip.stdout + "\n" + proc_pip.stderr)[-1500:]
+
+
+def _install_into_blank_venv(
+    python_exe: Path, venv_dir: Path, wheel_path: Path, *, no_deps: bool
+) -> tuple[Path | None, str]:
+    uv_bin = shutil.which("uv")
+    if uv_bin:
+        mk = subprocess.run(
+            [uv_bin, "venv", "--offline", "--python", str(python_exe), str(venv_dir)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+        if mk.returncode != 0:
+            mk = subprocess.run(
+                [uv_bin, "venv", "--python", str(python_exe), str(venv_dir)],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+            )
+        if mk.returncode != 0:
+            return None, mk.stderr
+        vpy = _venv_python(venv_dir)
+        inst_cmd = [uv_bin, "pip", "install", "--offline", "--python", str(vpy)]
+        if no_deps:
+            inst_cmd.append("--no-deps")
+        inst_cmd.append(str(wheel_path))
+        inst = subprocess.run(inst_cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
+        if inst.returncode != 0:
+            inst = subprocess.run(
+                [uv_bin, "pip", "install", "--python", str(vpy), *(["--no-deps"] if no_deps else []), str(wheel_path)],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+            )
+        return (vpy if inst.returncode == 0 else None), (inst.stdout + "\n" + inst.stderr)[-1500:]
+
+    mk = subprocess.run([str(python_exe), "-m", "venv", str(venv_dir)], capture_output=True, text=True, check=False)
+    if mk.returncode != 0:
+        return None, mk.stderr
+    vpy = _venv_python(venv_dir)
+    inst = subprocess.run(
+        [str(vpy), "-m", "pip", "install", *(["--no-deps"] if no_deps else []), str(wheel_path)],
         capture_output=True,
         text=True,
         encoding="utf-8",
         errors="replace",
         check=False,
     )
-    ok = proc.returncode == 0
-    return CheckResult(
-        id="core_standalone_tests",
-        title="hiro_local_core 脱离 Hiro 独立单测",
-        status="verified" if ok else "failed",
-        summary="hiro_local_core 脱离 src/hiro 独立运行通过" if ok else "hiro_local_core 独立单测失败",
-        details={"returncode": proc.returncode, "tail": (proc.stdout + "\n" + proc.stderr)[-1500:]},
-    )
+    return (vpy if inst.returncode == 0 else None), (inst.stdout + "\n" + inst.stderr)[-1500:]
+
+
+def check_core_standalone_tests(repo_root: Path, python_exe: Path) -> CheckResult:
+    """构建独立 hiro_local_core wheel 并安装到空白 venv（无 hiro、无 PYTHONPATH）运行核心单测。"""
+    core_pkg = repo_root / "packages" / "hiro_local_core"
+    core_tests = core_pkg / "tests"
+    with tempfile.TemporaryDirectory(prefix="core-wheel-") as td:
+        tdp = Path(td)
+        wheel, build_log = _build_wheel(core_pkg, python_exe, tdp / "dist")
+        if wheel is None:
+            return CheckResult(
+                id="core_standalone_tests",
+                title="hiro_local_core 脱离 Hiro 独立单测",
+                status="failed",
+                summary="hiro_local_core wheel 构建失败",
+                details={"build_log": build_log},
+            )
+        vpy, inst_log = _install_into_blank_venv(python_exe, tdp / "venv", wheel, no_deps=True)
+        if vpy is None:
+            return CheckResult(
+                id="core_standalone_tests",
+                title="hiro_local_core 脱离 Hiro 独立单测",
+                status="failed",
+                summary="hiro_local_core wheel 安装失败",
+                details={"install_log": inst_log},
+            )
+        env = _clean_import_env()
+        no_hiro = subprocess.run(
+            [str(vpy), "-c", "import hiro"],
+            cwd=tdp,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        hiro_absent = no_hiro.returncode != 0 and "ModuleNotFoundError" in no_hiro.stderr
+        proc = subprocess.run(
+            [str(vpy), "-B", "-m", "unittest", "discover", "-s", str(core_tests), "-v"],
+            cwd=tdp,
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+        ok = hiro_absent and proc.returncode == 0
+        return CheckResult(
+            id="core_standalone_tests",
+            title="hiro_local_core 脱离 Hiro 独立单测",
+            status="verified" if ok else "failed",
+            summary="hiro_local_core 独立 wheel 脱离 Hiro 运行通过" if ok else "hiro_local_core 独立 wheel 单测失败",
+            details={
+                "wheel": wheel.name,
+                "hiro_absent": hiro_absent,
+                "returncode": proc.returncode,
+                "tail": (proc.stdout + "\n" + proc.stderr)[-1500:],
+            },
+        )
+
+
+def check_packaging_wheel_install(repo_root: Path, python_exe: Path) -> CheckResult:
+    """构建根包 wheel 并在干净环境（无 PYTHONPATH、非源码 cwd）验证真实入口导入且位于 site-packages。"""
+    with tempfile.TemporaryDirectory(prefix="hiro-wheel-") as td:
+        tdp = Path(td)
+        wheel, build_log = _build_wheel(repo_root, python_exe, tdp / "dist")
+        if wheel is None:
+            return CheckResult(
+                id="packaging_wheel_install",
+                title="正式 wheel 打包与干净环境入口导入",
+                status="failed",
+                summary="hiro-gakumas-hero wheel 构建失败",
+                details={"build_log": build_log},
+            )
+        vpy, inst_log = _install_into_blank_venv(python_exe, tdp / "venv", wheel, no_deps=False)
+        if vpy is None:
+            return CheckResult(
+                id="packaging_wheel_install",
+                title="正式 wheel 打包与干净环境入口导入",
+                status="failed",
+                summary="hiro-gakumas-hero wheel 安装失败",
+                details={"install_log": inst_log},
+            )
+        probe = (
+            "import json, pathlib\n"
+            "import hiro_local_core, hiro_local, hiro.devices.gaku_autotools, "
+            "hiro.devices.dmm_components, hiro.devices.exam_direct, hiro.cli.main\n"
+            "mods = [hiro_local_core, hiro_local, hiro.devices.gaku_autotools, "
+            "hiro.devices.dmm_components, hiro.devices.exam_direct, hiro.cli.main]\n"
+            "print(json.dumps({m.__name__: str(pathlib.Path(m.__file__).resolve()) for m in mods}))\n"
+        )
+        proc = subprocess.run(
+            [str(vpy), "-c", probe],
+            cwd=tdp,
+            env=_clean_import_env(),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+        if proc.returncode != 0:
+            return CheckResult(
+                id="packaging_wheel_install",
+                title="正式 wheel 打包与干净环境入口导入",
+                status="failed",
+                summary="正式 wheel 安装后真实入口导入失败",
+                details={"returncode": proc.returncode, "stderr": proc.stderr[-1500:]},
+            )
+        paths = json.loads(proc.stdout)
+        repo_res = str(repo_root.resolve())
+        leaked = {k: v for k, v in paths.items() if v.startswith(repo_res) or "site-packages" not in v}
+        ok = not leaked
+        return CheckResult(
+            id="packaging_wheel_install",
+            title="正式 wheel 打包与干净环境入口导入",
+            status="verified" if ok else "failed",
+            summary="正式 wheel 安装在干净环境导入全部真实入口且均位于 site-packages"
+            if ok
+            else f"存在非 site-packages 路径泄漏：{leaked}",
+            details={"wheel": wheel.name, "paths": paths, "leaked": leaked},
+        )
 
 
 def check_go_desktop_contract(repo_root: Path) -> CheckResult:
@@ -1360,6 +1586,7 @@ def run_all_checks(
         check_coupling_registry(repo_root, registry),
         check_core_isolation(repo_root),
         check_core_standalone_tests(repo_root, py),
+        check_packaging_wheel_install(repo_root, py),
         check_go_desktop_contract(repo_root),
         check_historical_patch_drift(repo_root, baseline),
         check_historical_behaviors(repo_root, baseline),
@@ -1430,6 +1657,7 @@ def run_all_checks(
         "coupling_registry",
         "core_isolation",
         "core_standalone_tests",
+        "packaging_wheel_install",
         "historical_patch_drift",
         "historical_behaviors",
         "pytest_compat_core",

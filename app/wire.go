@@ -373,10 +373,9 @@ func dmmComponentFunc(home string) func(context.Context, string, string, bool) (
 			argv = append(argv, "--takeover-conflicts")
 		}
 		src := filepath.Join(home, "src")
-		pyPath := filepath.Join(src, "packages", "hiro_local_core", "src") + string(os.PathListSeparator) + filepath.Join(src, "src")
 		cmd := exec.CommandContext(ctx, py, argv...)
 		cmd.Dir = src
-		cmd.Env = append(os.Environ(), "PYTHONPATH="+pyPath, "PYTHONUTF8=1", "HIRO_HOME="+home)
+		cmd.Env = append(os.Environ(), "PYTHONUTF8=1", "HIRO_HOME="+home)
 		out, err := cmd.CombinedOutput()
 		return decodeDmmComponentStatus(out, err)
 	}

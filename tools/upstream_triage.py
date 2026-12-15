@@ -20,9 +20,8 @@ except ModuleNotFoundError:  # pragma: no cover - Python 3.10 fallback
     import tomli as tomllib  # type: ignore[no-redef]
 
 ROOT = Path(__file__).resolve().parents[1]
-CORE_SRC = ROOT / "packages" / "hiro_local_core" / "src"
-if str(CORE_SRC) not in sys.path:
-    sys.path.insert(0, str(CORE_SRC))
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
 from hiro_local_core.upstream_model import (  # noqa: E402
     CheckMode,

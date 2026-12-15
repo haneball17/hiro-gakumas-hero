@@ -361,6 +361,9 @@ func TestPlanWindowsWithInstalledMarkerStillChecksDmmComponentsWhenLedgerExists(
 	if !hasHome {
 		t.Fatalf("dmm-components 步骤应透传 HIRO_HOME，实际=%v", steps[0].Env)
 	}
+	if hasEnvPrefix(steps[0].Env, "PYTHONPATH=") {
+		t.Fatalf("dmm-components 步骤不应注入 PYTHONPATH：实际=%v", steps[0].Env)
+	}
 }
 
 func TestReadDmmGameDirFromSettingsAndEnv(t *testing.T) {

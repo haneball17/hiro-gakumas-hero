@@ -260,8 +260,7 @@ func recoverSwap(home string) {
 
 func recoverDmmComponentsSpec(home, py string) (dir string, env []string, argv []string) {
 	dir = filepath.Join(home, "src")
-	pyPath := filepath.Join(dir, "packages", "hiro_local_core", "src") + string(os.PathListSeparator) + filepath.Join(dir, "src")
-	env = append(os.Environ(), "PYTHONPATH="+pyPath, "PYTHONUTF8=1", "HIRO_HOME="+home)
+	env = append(os.Environ(), "PYTHONUTF8=1", "HIRO_HOME="+home)
 	argv = []string{"-m", "hiro.devices.dmm_components", "recover", "--ledger-dir", filepath.Join(home, "dmm-ledger"), "--json"}
 	if gameDir := readDmmGameDir(home); gameDir != "" {
 		argv = append(argv, "--game-dir", gameDir)
