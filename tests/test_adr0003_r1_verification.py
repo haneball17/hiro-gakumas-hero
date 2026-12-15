@@ -37,3 +37,18 @@ def test_d01_core_standalone_wheel_without_hiro() -> None:
     res = check_core_standalone_tests(ROOT, Path(sys.executable))
     assert res.status == "verified", res.details
     assert res.details["hiro_absent"] is True
+
+
+def test_d04_no_hardcoded_dev_paths_or_local_branch_names() -> None:
+    compat_verify_src = (ROOT / "tools" / "compat_verify.py").read_text(encoding="utf-8")
+    assert "D:/code/" not in compat_verify_src
+    assert "D:\\code\\" not in compat_verify_src
+
+    for p in sorted((ROOT / "tests").glob("test_adr0003_m*.py")):
+        txt = p.read_text(encoding="utf-8")
+        assert "feat/adr0003-m0-compat" not in txt, p.name
+        assert "feat/adr0003-m1-r2-core" not in txt, p.name
+
+    r2_test_src = (ROOT / "tests" / "test_dmm_r2_direct.py").read_text(encoding="utf-8")
+    assert "pytest.mark.play_free" in r2_test_src
+    assert "pytest.mark.synthetic" in r2_test_src

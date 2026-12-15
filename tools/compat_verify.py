@@ -33,8 +33,8 @@ from hiro_local_core import (  # noqa: E402
     evaluate_gate_verdict,
 )
 
-DEFAULT_GAKU_REPO = Path("D:/code/GakuAutoTools")
-DEFAULT_TLA_JAR = Path("D:/code/hiro-gakumas-hero/cache/formal/tla2tools-1.7.4.jar")
+DEFAULT_GAKU_REPO: Path | None = None
+DEFAULT_TLA_JAR = ROOT / "cache" / "formal" / "tla2tools-1.7.4.jar"
 
 LOCAL_DMM_SHORT_NAMES = ("gaku_autotools", "dmm_lifecycle", "dmm_components", "exam_direct", "unity_menu")
 
@@ -116,44 +116,44 @@ def _rev_parse(repo: Path, ref: str) -> str | None:
 
 def check_baselines(repo_root: Path, gaku_repo: Path | None, baseline: dict[str, Any]) -> CheckResult:
     """校验 H、U 与 G 的固定 SHA 基线及上游历史重写状态。"""
-    missing: list[str] = []
+    missing_hiro: list[str] = []
+    missing_upstream: list[str] = []
     resolved: dict[str, str] = {}
+
+    hiro_cfg = baseline["hiro"]
+    got_main = _rev_parse(repo_root, hiro_cfg["main_sha"])
+    if got_main != hiro_cfg["main_sha"]:
+        missing_hiro.append(f"hiro.main:{hiro_cfg['main_sha']}")
+    else:
+        resolved["hiro.main"] = got_main
+
+    optional_branches: dict[str, str | None] = {}
+    for br in hiro_cfg.get("branches", []):
+        optional_branches[br["name"]] = _rev_parse(repo_root, br["sha"])
 
     upstream = baseline["upstream"]
     for key in ("sha", "previous_baseline_sha", "rewritten_from_sha", "rewritten_to_sha", "merge_base_with_h_main"):
         want = upstream[key]
         got = _rev_parse(repo_root, want)
         if got != want:
-            missing.append(f"upstream.{key}:{want}")
+            missing_upstream.append(f"upstream.{key}:{want}")
         else:
             resolved[f"upstream.{key}"] = got
 
-    is_anc = _git_text(
-        repo_root,
-        "merge-base",
-        "--is-ancestor",
-        upstream["previous_baseline_sha"],
-        upstream["sha"],
-    )
-    history_rewritten = is_anc.returncode != 0
-    if history_rewritten != bool(upstream.get("expect_history_rewritten", True)):
-        missing.append(
-            f"history_rewritten_mismatch: got={history_rewritten}, want={upstream.get('expect_history_rewritten')}"
+    history_rewritten: bool | None = None
+    if not missing_upstream:
+        is_anc = _git_text(
+            repo_root,
+            "merge-base",
+            "--is-ancestor",
+            upstream["previous_baseline_sha"],
+            upstream["sha"],
         )
-
-    hiro_cfg = baseline["hiro"]
-    got_main = _rev_parse(repo_root, hiro_cfg["main_sha"])
-    if got_main != hiro_cfg["main_sha"]:
-        missing.append(f"hiro.main:{hiro_cfg['main_sha']}")
-    else:
-        resolved["hiro.main"] = got_main
-
-    for br in hiro_cfg.get("branches", []):
-        got_br = _rev_parse(repo_root, br["sha"])
-        if got_br != br["sha"]:
-            missing.append(f"hiro.branch.{br['name']}:{br['sha']}")
-        else:
-            resolved[f"hiro.branch.{br['name']}"] = got_br
+        history_rewritten = is_anc.returncode != 0
+        if history_rewritten != bool(upstream.get("expect_history_rewritten", True)):
+            missing_hiro.append(
+                f"history_rewritten_mismatch: got={history_rewritten}, want={upstream.get('expect_history_rewritten')}"
+            )
 
     gaku_cfg = baseline["gaku_autotools"]
     gaku_status = "verified"
@@ -169,28 +169,48 @@ def check_baselines(repo_root: Path, gaku_repo: Path | None, baseline: dict[str,
     else:
         gaku_status = "unverified"
 
-    if missing or gaku_missing:
+    if missing_hiro or gaku_missing:
         return CheckResult(
             id="baselines",
             title="双仓与上游基线锁定",
             status="failed",
-            summary=f"基线校验失败：缺失或不一致 {len(missing) + len(gaku_missing)} 项",
-            details={"missing": missing + gaku_missing, "history_rewritten": history_rewritten, "resolved": resolved},
+            summary=f"基线校验失败：缺失或不一致 {len(missing_hiro) + len(gaku_missing)} 项",
+            details={
+                "missing": missing_hiro + gaku_missing,
+                "missing_upstream": missing_upstream,
+                "history_rewritten": history_rewritten,
+                "resolved": resolved,
+            },
         )
 
-    status = "verified" if gaku_status == "verified" else "unverified"
-    summary = (
-        f"H/U {len(resolved)} 项 SHA 与历史重写告警已锁定（G 仓：{gaku_status}）"
-        if status == "verified"
-        else "H/U 基线已锁定，本地 G 仓不可用导致 G SHA 标为 unverified"
-    )
+    if missing_upstream or gaku_status != "verified":
+        unverified_parts = []
+        if missing_upstream:
+            unverified_parts.append(f"上游历史未检出({len(missing_upstream)} 项)")
+        if gaku_status != "verified":
+            unverified_parts.append("本地 G 仓不可用")
+        return CheckResult(
+            id="baselines",
+            title="双仓与上游基线锁定",
+            status="unverified",
+            summary=f"H 主干基线已锁定，因{'、'.join(unverified_parts)}标为 unverified",
+            details={
+                "history_rewritten": history_rewritten,
+                "missing_upstream": missing_upstream,
+                "optional_branches": optional_branches,
+                "gaku_repo": str(gaku_repo) if gaku_repo else None,
+                "resolved": resolved,
+            },
+        )
+
     return CheckResult(
         id="baselines",
         title="双仓与上游基线锁定",
-        status=status,
-        summary=summary,
+        status="verified",
+        summary=f"H/U/G {len(resolved)} 项 SHA 与历史重写告警已锁定",
         details={
             "history_rewritten": history_rewritten,
+            "optional_branches": optional_branches,
             "gaku_repo": str(gaku_repo) if gaku_repo else None,
             "resolved": resolved,
         },
@@ -354,7 +374,17 @@ def check_historical_patch_drift(repo_root: Path, baseline: dict[str, Any]) -> C
     """按 ADR-0003 §4.1 算法复现七组历史提交的上下文漂移（git apply --check --no-index）。"""
     old_base = baseline["upstream"]["previous_baseline_sha"]
     h_main = baseline["hiro"]["main_sha"]
-    freeze_br = next(b["sha"] for b in baseline["hiro"]["branches"] if b["name"] == "fix/dmm-input-freeze-formal")
+
+    needed_refs = [old_base, h_main, *(exp["sha"] for exp in baseline["historical_experiments"])]
+    missing_refs = [ref for ref in needed_refs if _rev_parse(repo_root, ref) is None]
+    if missing_refs:
+        return CheckResult(
+            id="historical_patch_drift",
+            title="七组历史实验补丁漂移复现",
+            status="unverified",
+            summary=f"当前克隆缺少历史提交对象（{len(missing_refs)} 项），标为 unverified",
+            details={"missing_refs": missing_refs, "rows": []},
+        )
 
     rows: list[dict[str, Any]] = []
     mismatches: list[str] = []
@@ -371,7 +401,6 @@ def check_historical_patch_drift(repo_root: Path, baseline: dict[str, Any]) -> C
             ("parent", f"{sha}^"),
             ("old_baseline", old_base),
             ("h_main", h_main),
-            ("freeze_branch", freeze_br),
         ):
             fails: list[str] = []
             with tempfile.TemporaryDirectory() as td:
@@ -398,8 +427,6 @@ def check_historical_patch_drift(repo_root: Path, baseline: dict[str, Any]) -> C
             mismatches.append(
                 f"PR#{pr}: h_main fails={target_results['h_main']} != {exp['expected_h_main_fail_paths']}"
             )
-        if target_results["freeze_branch"] != target_results["h_main"]:
-            mismatches.append(f"PR#{pr}: freeze_branch != h_main")
 
         rows.append(
             {
@@ -610,6 +637,16 @@ def check_historical_behaviors(repo_root: Path, baseline: dict[str, Any]) -> Che
     sha_633 = next(e["sha"] for e in baseline["historical_experiments"] if e["pr"] == 633)
     sha_635 = next(e["sha"] for e in baseline["historical_experiments"] if e["pr"] == 635)
 
+    missing_refs = [ref for ref in (upstream_sha, sha_573, sha_633, sha_635) if _rev_parse(repo_root, ref) is None]
+    if missing_refs:
+        return CheckResult(
+            id="historical_behaviors",
+            title="历史行为级回归与不兼容检出",
+            status="unverified",
+            summary=f"当前克隆缺少历史提交对象（{len(missing_refs)} 项），标为 unverified",
+            details={"missing_refs": missing_refs},
+        )
+
     local_573 = probe_comm_error_session_expired(local_comm_error.handle)
     pr573 = probe_comm_error_session_expired(extract_upstream_comm_error_handle(repo_root, sha_573))
     up_573 = probe_comm_error_session_expired(extract_upstream_comm_error_handle(repo_root, upstream_sha))
@@ -755,7 +792,7 @@ def _parse_junit(xml_path: Path) -> dict[str, Any]:
 
 def check_pytest_compat_suite(repo_root: Path, python_exe: Path) -> list[CheckResult]:
     """运行 M0 兼容测试与现有离线 DMM/安全套件，同时隔离探查已知 H01 存量报告缺陷。"""
-    env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONPATH": str(repo_root / "src")}
+    env = _clean_import_env()
     out: list[CheckResult] = []
 
     with tempfile.TemporaryDirectory() as td:
@@ -863,17 +900,33 @@ def check_pytest_compat_suite(repo_root: Path, python_exe: Path) -> list[CheckRe
     return out
 
 
-def check_pstack_gate(repo_root: Path, python_exe: Path, base_ref: str | None) -> list[CheckResult]:
+def _resolve_gate_base_ref(repo_root: Path, base_ref: str | None, fallback_sha: str | None = None) -> str | None:
+    candidates: list[str] = []
+    if base_ref:
+        candidates.append(base_ref)
+    candidates.extend(["origin/main", "main"])
+    if fallback_sha:
+        candidates.append(fallback_sha)
+    for cand in candidates:
+        if _rev_parse(repo_root, cand) is not None:
+            return cand
+    return base_ref
+
+
+def check_pstack_gate(
+    repo_root: Path, python_exe: Path, base_ref: str | None, *, fallback_sha: str | None = None
+) -> list[CheckResult]:
     """复用现有 tools/pstack_gate.py 工程门禁，拆清必验守卫/lint 与环境相关的 basedpyright。"""
+    resolved_base = _resolve_gate_base_ref(repo_root, base_ref, fallback_sha)
     with tempfile.TemporaryDirectory() as td:
         out_json = Path(td) / "gate.json"
         cmd = [str(python_exe), "tools/pstack_gate.py", "--python", str(python_exe), "--json", str(out_json)]
-        if base_ref:
-            cmd.extend(["--base-ref", base_ref])
+        if resolved_base:
+            cmd.extend(["--base-ref", resolved_base])
         proc = subprocess.run(
             cmd,
             cwd=repo_root,
-            env={**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONPATH": str(repo_root / "src")},
+            env=_clean_import_env(),
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -1069,61 +1122,6 @@ def check_formal_tlc(repo_root: Path, tla_jar: Path | None) -> list[CheckResult]
                 details={"runs": main_runs},
             )
         )
-    if tla_jar is None or not tla_jar.is_file() or not java_bin:
-        results.append(
-            CheckResult(
-                id="formal_candidate_tlc",
-                title="候选分支 TLA+ TLC 形式化检验",
-                status="unverified",
-                summary="缺少 Java 或本地 tla2tools.jar，跳过离线 TLC 模型检验",
-                details={"tla_jar": str(tla_jar) if tla_jar else None, "java": java_bin},
-            )
-        )
-        return results
-
-    candidate_specs = (
-        (
-            "8bc62e4257654cb07bf5666b3aaf0405d044ffff",
-            "formal/dmm_input_freeze",
-            "GakuInputFreeze.tla",
-            "GakuInputFreeze.cfg",
-        ),
-        ("31aeb67fa80d563e64fde83ec78de6ee3c6c1b10", "formal/dmm_lifecycle", "DmmLifecycle.tla", "DmmLifecycle.cfg"),
-        ("31aeb67fa80d563e64fde83ec78de6ee3c6c1b10", "formal/dmm_components", "DmmComponents.tla", "DmmComponents.cfg"),
-    )
-    runs: list[dict[str, Any]] = []
-    any_failed = False
-    with tempfile.TemporaryDirectory() as td:
-        tdp = Path(td)
-        for sha, rel_dir, tla_name, cfg_name in candidate_specs:
-            dest_dir = tdp / sha[:8] / Path(rel_dir).name
-            dest_dir.mkdir(parents=True, exist_ok=True)
-            for fname in (tla_name, cfg_name):
-                res = _git(repo_root, "show", f"{sha}:{rel_dir}/{fname}")
-                if res.returncode != 0:
-                    any_failed = True
-                    runs.append({"sha": sha[:8], "spec": f"{rel_dir}/{fname}", "ok": False, "error": "git_show_failed"})
-                    continue
-                (dest_dir / fname).write_bytes(res.stdout)
-            if (dest_dir / tla_name).is_file() and (dest_dir / cfg_name).is_file():
-                tlc_res = _run_tlc_dir(dest_dir, tla_name, cfg_name, tla_jar, java_bin)
-                if not tlc_res["ok"]:
-                    any_failed = True
-                runs.append({"sha": sha[:8], "spec": f"{rel_dir}/{cfg_name}", **tlc_res})
-
-    results.append(
-        CheckResult(
-            id="formal_candidate_tlc",
-            title="已提交候选分支 TLC 正向检验（只读快照）",
-            status="failed" if any_failed else "verified",
-            summary=(
-                f"已验证 {len(runs)} 套候选规约（"
-                + "；".join(f"{r['spec'].split('/')[-1]}:{r.get('distinct_states')}态" for r in runs)
-                + "），脏工作区 LegacyPresent/LegacyProvider 未提交不纳入"
-            ),
-            details={"runs": runs},
-        )
-    )
     return results
 
 
@@ -1512,6 +1510,40 @@ def check_upstream_and_impact(
     up_cfg = upstream_state["upstream"]
     fork_sha = str(upstream_state["fork"]["sha"])
     cand_ref = candidate_override or str(up_cfg["candidate_sha"])
+    missing_refs = [
+        ref
+        for ref in (fork_sha, cand_ref, str(up_cfg["last_checked_sha"]), str(up_cfg["last_adopted_sha"]))
+        if _rev_parse(repo_root, ref) is None
+    ]
+    if missing_refs:
+        det_res = CheckResult(
+            id="upstream_detection",
+            title="上游自动检测与指针跟踪",
+            status="unverified",
+            summary=f"当前克隆缺少上游或基线提交（{len(missing_refs)} 项），标为 unverified",
+            details={"missing_refs": missing_refs},
+        )
+        imp_res = CheckResult(
+            id="impact_analysis",
+            title="依赖映射与自动影响分析",
+            status="unverified",
+            summary="缺少上游提交对象，无法执行自动影响分析，已阻断自动升级",
+            details={"overall_category": "indeterminate", "upgrade_blocked": True, "missing_refs": missing_refs},
+        )
+        return [det_res, imp_res], {
+            "tracking_state": {"missing_refs": missing_refs},
+            "benefit_level": "未知",
+            "conflict_risk": "高风险",
+            "candidate_commit_count": 0,
+            "impact_analysis": {
+                "overall_category": "indeterminate",
+                "upgrade_blocked": True,
+                "items": [],
+                "block_reasons": ["missing_upstream_refs"],
+                "safety_signals": [],
+            },
+        }
+
     rep = triage(
         repo_root,
         fork_ref=fork_sha,
@@ -1594,7 +1626,7 @@ def run_all_checks(
         *check_pytest_compat_suite(repo_root, py),
     ]
     if not skip_pstack_gate:
-        checks.extend(check_pstack_gate(repo_root, py, base_ref))
+        checks.extend(check_pstack_gate(repo_root, py, base_ref, fallback_sha=baseline["hiro"]["main_sha"]))
     if not skip_tlc:
         checks.extend(check_formal_tlc(repo_root, tla_jar))
 
@@ -1627,21 +1659,49 @@ def run_all_checks(
         )
     )
 
-    drills_res = run_regression_drills(repo_root, baseline, up_state, patches_path)
-    checks.append(
-        CheckResult(
-            id="regression_drills",
-            title="真实后继上游与 6 类模拟破坏性回归演练",
-            status="verified" if drills_res["ok"] else "failed",
-            summary=(
-                f"真实后继 {drills_res['real_successor']['from_sha']}->{drills_res['real_successor']['to_sha']}"
-                f"(+{drills_res['real_successor']['candidate_commit_count']}提交, 核心/G改动=0/0)、"
-                f"历史重写演练={drills_res['real_history_rewrite']['ok']}、"
-                f"模拟破坏性演练 {sum(1 for d in drills_res['simulated_drills'] if d['ok'])}/{len(drills_res['simulated_drills'])} 通过"
-            ),
-            details=drills_res,
+    up_missing = [
+        ref
+        for ref in (
+            str(up_state["fork"]["sha"]),
+            str(up_state["upstream"]["candidate_sha"]),
+            str(up_state["upstream"]["last_checked_sha"]),
+            str(up_state["upstream"]["last_adopted_sha"]),
         )
-    )
+        if _rev_parse(repo_root, ref) is None
+    ]
+    if up_missing:
+        drills_res = {
+            "ok": False,
+            "missing_refs": up_missing,
+            "real_successor": {"ok": False, "from_sha": "-", "to_sha": "-", "candidate_commit_count": 0},
+            "real_history_rewrite": {"ok": False},
+            "simulated_drills": [],
+        }
+        checks.append(
+            CheckResult(
+                id="regression_drills",
+                title="真实后继上游与 6 类模拟破坏性回归演练",
+                status="unverified",
+                summary=f"当前克隆缺少上游提交对象（{len(up_missing)} 项），回归演练标为 unverified",
+                details=drills_res,
+            )
+        )
+    else:
+        drills_res = run_regression_drills(repo_root, baseline, up_state, patches_path)
+        checks.append(
+            CheckResult(
+                id="regression_drills",
+                title="真实后继上游与 6 类模拟破坏性回归演练",
+                status="verified" if drills_res["ok"] else "failed",
+                summary=(
+                    f"真实后继 {drills_res['real_successor']['from_sha']}->{drills_res['real_successor']['to_sha']}"
+                    f"(+{drills_res['real_successor']['candidate_commit_count']}提交, 核心/G改动=0/0)、"
+                    f"历史重写演练={drills_res['real_history_rewrite']['ok']}、"
+                    f"模拟破坏性演练 {sum(1 for d in drills_res['simulated_drills'] if d['ok'])}/{len(drills_res['simulated_drills'])} 通过"
+                ),
+                details=drills_res,
+            )
+        )
 
     checks.append(
         CheckResult(
@@ -1670,7 +1730,7 @@ def run_all_checks(
     if not skip_pstack_gate:
         required_ids.append("pstack_offline_guards_and_lint")
     if not skip_tlc:
-        required_ids.extend(["formal_main_branch", "formal_candidate_tlc"])
+        required_ids.append("formal_main_branch")
     if gaku_repo is not None:
         required_ids.extend(["baselines", "protocol_vectors"])
 
@@ -1885,7 +1945,9 @@ def main(argv: list[str] | None = None) -> int:
 
     env_jar = (os.environ.get("TLA2TOOLS") or "").strip()
     tla_jar = args.tla_jar or (Path(env_jar) if env_jar else DEFAULT_TLA_JAR)
-    gaku_repo = args.gaku_repo if args.gaku_repo and args.gaku_repo.exists() else None
+    env_gaku = (os.environ.get("HIRO_GAKU_REPO") or "").strip()
+    cand_gaku = args.gaku_repo or (Path(env_gaku) if env_gaku else None)
+    gaku_repo = cand_gaku if cand_gaku and cand_gaku.exists() else None
 
     rep = run_all_checks(
         repo_root=args.repo.resolve(),

@@ -13,6 +13,8 @@ from hiro.devices.exam_direct import (
 
 import pytest
 
+pytestmark = [pytest.mark.synthetic, pytest.mark.play_free]
+
 
 def _snap(**overrides) -> DirectExamSnapshot:
     base = {

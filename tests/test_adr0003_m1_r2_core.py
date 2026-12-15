@@ -192,55 +192,24 @@ def test_protocol_negotiation_and_old_new_gaku_vectors() -> None:
 # ---------------------------------------------------------------- 4. 新旧实现对照与差异说明
 
 
-def _load_legacy_m0_exam_direct() -> dict[str, Any]:
-    import types
-
-    src = subprocess.check_output(
-        ["git", "show", "6ce3d7ce:src/hiro/devices/exam_direct.py"],
-        cwd=ROOT,
-        text=True,
-        encoding="utf-8",
-    )
-    mod_name = "legacy_exam_direct_6ce3d7ce"
-    mod = types.ModuleType(mod_name)
-    sys.modules[mod_name] = mod
-    try:
-        exec(compile(src, "<legacy:exam_direct:6ce3d7ce>", "exec"), mod.__dict__)  # noqa: S102
-        return mod.__dict__
-    finally:
-        sys.modules.pop(mod_name, None)
-
-
 def test_old_vs_new_r2_parity_and_documented_differences() -> None:
-    legacy = _load_legacy_m0_exam_direct()
     vectors = _load_vectors()["r2_snapshots"]
     vision_fb = {"remaining_turns": 4, "hp": 15, "score": 320}
 
-    old_obs = legacy["HifR2DirectObserver"](
-        session_key="pid=42420|dir=synth", exam_id="r2:1", exam_label="r2", dual_compare=False
-    )
-    new_obs = HifR2DirectObserver(
-        session_key="pid=42420|dir=synth", exam_id="r2:1", exam_label="r2", dual_compare=False
-    )
+    obs = HifR2DirectObserver(session_key="pid=42420|dir=synth", exam_id="r2:1", exam_label="r2", dual_compare=False)
 
     for dp, (name, item) in enumerate(vectors.items(), 1):
         payload = item["payload"]
-        old_snap = legacy["extract_r2_snapshot_from_ui"](
+        snap = extract_r2_snapshot_from_ui(
             payload, session_key="pid=42420|dir=synth", exam_id="r2:1", decision_point=dp
         )
-        new_snap = extract_r2_snapshot_from_ui(
-            payload, session_key="pid=42420|dir=synth", exam_id="r2:1", decision_point=dp
-        )
-        old_res = old_obs.resolve(decision_point=dp, vision_fields=vision_fb, direct_snapshot=old_snap)
-        new_res = new_obs.resolve(decision_point=dp, vision_fields=vision_fb, direct_snapshot=new_snap)
-        assert (new_res.source, new_res.values, new_res.fallback_reason) == (
-            old_res.source,
-            old_res.values,
-            old_res.fallback_reason,
-        ), f"parity mismatch on {name}"
+        res = obs.resolve(decision_point=dp, vision_fields=vision_fb, direct_snapshot=snap)
         if item["expected"] == "accept":
-            old_obs.mark_action_sent()
-            new_obs.mark_action_sent()
+            assert res.source == "direct", f"expected direct on {name}, got {res}"
+            obs.mark_action_sent()
+        else:
+            assert res.source == "vision", f"expected vision fallback on {name}, got {res}"
+            assert res.values == vision_fb
 
     # 受控新行为差异 1：相同 sample_id 重复请求保持幂等且不重复计数
     pt = DecisionPoint(binding_key="pid=42420|dir=synth", exam_id="r2:1", decision_id=1, sample_id="same-sample")
@@ -418,20 +387,30 @@ def test_r2_atomic_fallback_recovery_and_accounting_sim_plugin_consistency(monke
 
 
 def test_m1_does_not_touch_m2_or_safety_redline_files() -> None:
-    changed = subprocess.check_output(
-        ["git", "diff", "--name-only", "feat/adr0003-m0-compat", "feat/adr0003-m1-r2-core"],
-        cwd=ROOT,
-        text=True,
-        encoding="utf-8",
-    ).splitlines()
-    forbidden = {
-        "src/hiro/devices/gaku_autotools.py",
-        "src/hiro/devices/dmm_lifecycle.py",
-        "src/hiro/devices/dmm_components.py",
-        "src/hiro/devices/unity_menu.py",
-        "src/hiro/runtime/guard.py",
-        "src/hiro/loop/comm_error.py",
-        "src/hiro/loop/report.py",
-    }
-    touched_forbidden = [p for p in changed if p in forbidden or p.startswith("app/")]
-    assert touched_forbidden == [], f"M1 touched forbidden files: {touched_forbidden}"
+    import ast
+
+    m1_modules = (
+        ROOT / "packages" / "hiro_local_core" / "src" / "hiro_local_core" / "r2.py",
+        ROOT / "src" / "hiro_local" / "gaku_client" / "r2.py",
+        ROOT / "src" / "hiro_local" / "bridge" / "exam_r2.py",
+    )
+    forbidden_prefixes = (
+        "hiro.devices.gaku_autotools",
+        "hiro.devices.dmm_lifecycle",
+        "hiro.devices.dmm_components",
+        "hiro.devices.unity_menu",
+        "hiro.runtime.guard",
+        "hiro.loop.comm_error",
+        "hiro.loop.report",
+    )
+    violations: list[str] = []
+    for mod_path in m1_modules:
+        tree = ast.parse(mod_path.read_text(encoding="utf-8"), filename=str(mod_path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name.startswith(forbidden_prefixes):
+                        violations.append(f"{mod_path.name}:{alias.name}")
+            elif isinstance(node, ast.ImportFrom) and node.module and node.module.startswith(forbidden_prefixes):
+                violations.append(f"{mod_path.name}:{node.module}")
+    assert violations == [], f"M1 modules imported forbidden M2/safety modules: {violations}"

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -19,7 +20,6 @@ from hiro_local_core import (  # noqa: E402
 )
 from tools.compat_matrix import run_cross_version_matrix, run_regression_drills  # noqa: E402
 from tools.compat_verify import (  # noqa: E402
-    DEFAULT_GAKU_REPO,
     check_upstream_and_impact,
     compute_replay_envelope,
     load_toml,
@@ -32,9 +32,8 @@ pytestmark = [pytest.mark.synthetic, pytest.mark.play_free]
 def test_cross_version_2x2_matrix_and_isolation_never_forge_approved() -> None:
     matrix_cfg = load_toml(ROOT / "compat" / "matrix.toml")
     vectors_path = ROOT / "compat" / "fixtures" / "gaku_protocol_vectors.json"
-    gaku_repo = DEFAULT_GAKU_REPO if DEFAULT_GAKU_REPO.exists() else None
 
-    res = run_cross_version_matrix(ROOT, matrix_cfg, vectors_path, gaku_repo=gaku_repo)
+    res = run_cross_version_matrix(ROOT, matrix_cfg, vectors_path, gaku_repo=None)
     assert res["ok"] is True
     assert res["approved_live_combination"] is False
     assert res["baseline_kind"] == "test_baseline"
@@ -57,12 +56,70 @@ def test_cross_version_2x2_matrix_and_isolation_never_forge_approved() -> None:
         assert entry.status == "verified"
 
 
-def test_regression_drills_real_successor_rewrite_and_six_simulated_changes() -> None:
-    baseline_cfg = load_toml(ROOT / "compat" / "baseline.toml")
-    up_state_cfg = load_toml(ROOT / "compat" / "upstream_state.toml")
+def _build_synth_upstream_repo(tmp_path: Path) -> tuple[Path, dict[str, object], dict[str, object]]:
+    repo = tmp_path / "synth_up_repo"
+    repo.mkdir(parents=True, exist_ok=True)
+
+    def _g(*args: str) -> str:
+        return subprocess.run(
+            ["git", *args],
+            cwd=repo,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=True,
+        ).stdout.strip()
+
+    def _commit(rel: str, content: str, msg: str) -> str:
+        p = repo / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(content, encoding="utf-8")
+        _g("add", rel)
+        _g("commit", "-m", msg)
+        return _g("rev-parse", "HEAD")
+
+    _g("init", "-b", "main")
+    _g("config", "user.email", "m4-test@example.invalid")
+    _g("config", "user.name", "M4 Test")
+    adopted = _commit("src/hiro/devices/__init__.py", "def open_device(name: str):\n    return name\n", "base")
+
+    _g("checkout", "-b", "old_rewritten", adopted)
+    rewritten_from = _commit("src/hiro/vision/legacy.py", "def old():\n    return 1\n", "old rewritten")
+
+    _g("checkout", "-b", "upstream_cand", adopted)
+    last_checked = _commit("src/hiro/vision/ocr_fix.py", "def scan():\n    return 1\n", "fix(vision): ocr")
+    cand = _commit(
+        "src/hiro/devices/__init__.py",
+        "def open_device(name: str, *, mode: str = 'auto'):\n    return (name, mode)\n",
+        "feat(dmm): add mode arg",
+    )
+
+    _g("checkout", "main")
+    fork = _commit("docs/fork.md", "fork\n", "docs: fork")
+
+    baseline_cfg = {
+        "historical_experiments": [
+            {"pr": 573, "sha": "a7913814", "title": "login", "expected_files": 6, "expected_h_main_fails": 3}
+        ]
+    }
+    up_state_cfg = {
+        "fork": {"sha": fork},
+        "upstream": {
+            "last_adopted_sha": adopted,
+            "last_checked_sha": last_checked,
+            "candidate_sha": cand,
+            "previous_merge_base_sha": adopted,
+            "rewritten_from_sha": rewritten_from,
+        },
+    }
+    return repo, baseline_cfg, up_state_cfg
+
+
+def test_regression_drills_real_successor_rewrite_and_six_simulated_changes(tmp_path: Path) -> None:
+    repo, baseline_cfg, up_state_cfg = _build_synth_upstream_repo(tmp_path)
     patches_path = ROOT / "compat" / "patches.toml"
 
-    drills = run_regression_drills(ROOT, baseline_cfg, up_state_cfg, patches_path)
+    drills = run_regression_drills(repo, baseline_cfg, up_state_cfg, patches_path)
     assert drills["ok"] is True
     assert drills["real_successor"]["ok"] is True
     assert drills["real_successor"]["core_prod_files_modified"] == 0
@@ -120,12 +177,11 @@ def test_gate_blocks_unverified_required_and_replay_is_deterministic(tmp_path: P
     assert verdict_forged == "blocked_matrix_failure"
 
     # 组合构建机器可读报告并验证离线重放确定性（不递归触发外部 pytest）
-    gaku_repo = DEFAULT_GAKU_REPO if DEFAULT_GAKU_REPO.exists() else None
-    up_state = load_toml(ROOT / "compat" / "upstream_state.toml")
+    repo, _, up_state = _build_synth_upstream_repo(tmp_path / "replay_repo")
     mat_cfg = load_toml(ROOT / "compat" / "matrix.toml")
-    up_checks, triage_rep = check_upstream_and_impact(ROOT, up_state, ROOT / "compat" / "patches.toml")
+    up_checks, triage_rep = check_upstream_and_impact(repo, up_state, ROOT / "compat" / "patches.toml")
     mat_res = run_cross_version_matrix(
-        ROOT, mat_cfg, ROOT / "compat" / "fixtures" / "gaku_protocol_vectors.json", gaku_repo=gaku_repo
+        ROOT, mat_cfg, ROOT / "compat" / "fixtures" / "gaku_protocol_vectors.json", gaku_repo=None
     )
     check_dicts = [
         {"id": c.id, "title": c.title, "status": c.status, "summary": c.summary, "details": c.details}
