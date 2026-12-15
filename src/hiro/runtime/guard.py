@@ -104,6 +104,8 @@ class GuardedDevice:
             "session_identity",
             "last_frame_meta",
             "last_input_outcome",
+            "safety_state",
+            "pending_action_record",
         }
     )
 
@@ -121,12 +123,20 @@ class GuardedDevice:
     def tap(self, x: int, y: int) -> None:
         check_tap(self._screen, x, y, self._dialog_words)
         self._notify(x, y)
-        self._device.tap(x, y)
+        if hasattr(self._device, "begin_guarded_intent"):
+            with self._device.begin_guarded_intent():
+                self._device.tap(x, y)
+        else:
+            self._device.tap(x, y)
 
     def _real_tap(self, x: int, y: int) -> None:
         check_tap(self._screen, x, y, self._dialog_words)
         self._notify(x, y)
-        self._device.real_tap(x, y)
+        if hasattr(self._device, "begin_guarded_intent"):
+            with self._device.begin_guarded_intent():
+                self._device.real_tap(x, y)
+        else:
+            self._device.real_tap(x, y)
 
     def _notify(self, x: int, y: int) -> None:
         if self.on_tap is not None:

@@ -274,3 +274,71 @@ def test_launch_official_dmm_uses_lnk_shortcut(tmp_path: Path, monkeypatch: pyte
     seen: list[str] = []
     assert launch_official_dmm(opener=seen.append) == str(lnk)
     assert seen == [str(lnk)]
+
+
+def test_operation_lease_out_of_order_reentry_release_does_not_leak_lock(tmp_path: Path) -> None:
+    game_dir = r"E:\game\gakumas"
+    l1 = DmmOperationLease(game_dir, owner_token="job-1", lock_root=tmp_path)
+    l2 = DmmOperationLease(game_dir, owner_token="job-1", lock_root=tmp_path)
+    assert l1.acquire() is True
+    assert l2.acquire() is True
+
+    # 乱序先释放外层再释放内层，引用归零时必须释放底层文件锁
+    l1.release()
+    l2.release()
+
+    l3 = DmmOperationLease(game_dir, owner_token="job-2", lock_root=tmp_path)
+    assert l3.acquire(blocking=False) is True
+    l3.release()
+
+
+def test_operation_lease_blocking_respects_in_process_owner_exclusivity(tmp_path: Path) -> None:
+    game_dir = r"E:\game\gakumas"
+    l1 = DmmOperationLease(game_dir, owner_token="job-1", lock_root=tmp_path)
+    l2 = DmmOperationLease(game_dir, owner_token="job-2", lock_root=tmp_path)
+    assert l1.acquire() is True
+    assert l2.acquire(blocking=True, timeout=0.05) is False
+    l1.release()
+    assert l2.acquire(blocking=False) is True
+    l2.release()
+
+
+def test_operation_lease_same_instance_reentry_and_cross_dir_nonblocking(tmp_path: Path) -> None:
+    import threading
+    import time
+
+    from hiro.cli.lock import FileLock
+    from hiro.devices.dmm_lifecycle import lease_lock_path
+
+    # 1) 同一实例多次 acquire() 后配对 release() 不得泄漏锁
+    g1 = r"E:\game\gakumas1"
+    g2 = r"E:\game\gakumas2"
+    l1 = DmmOperationLease(g1, owner_token="job-1", lock_root=tmp_path)
+    assert l1.acquire() is True
+    assert l1.acquire() is True
+    l1.release()
+    l1.release()
+
+    l_other = DmmOperationLease(g1, owner_token="job-2", lock_root=tmp_path)
+    assert l_other.acquire(blocking=False) is True
+    l_other.release()
+
+    # 2) 目录 g1 跨进程阻塞等待期间，无关目录 g2 的 acquire/release 不被阻塞
+    ext = FileLock(lease_lock_path(g1, lock_root=tmp_path))
+    assert ext.acquire(blocking=False) is True
+    t = threading.Thread(
+        target=lambda: DmmOperationLease(g1, owner_token="job-1", lock_root=tmp_path).acquire(
+            blocking=True, timeout=0.5
+        )
+    )
+    t.start()
+    time.sleep(0.05)
+
+    t0 = time.monotonic()
+    l2 = DmmOperationLease(g2, owner_token="job-2", lock_root=tmp_path)
+    assert l2.acquire(blocking=False) is True
+    elapsed = time.monotonic() - t0
+    l2.release()
+    t.join()
+    ext.release()
+    assert elapsed < 0.2

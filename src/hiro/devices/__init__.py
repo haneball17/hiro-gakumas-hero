@@ -72,9 +72,9 @@ def open_device(name: str | None = None) -> Device:
 
         return MaaToolsDevice()
     if impl == "gaku-autotools" or (impl == "dmm" and dmm_backend_name() == "gaku-autotools"):
-        from .gaku_autotools import GakuAutoToolsDevice, resolve_local_port_identity
+        from hiro_local.bridge.device_bridge import create_gaku_device
 
-        return GakuAutoToolsDevice(identity_resolver=resolve_local_port_identity)
+        return create_gaku_device()
     if impl in ("dmm-win32", "dmm"):
         from .dmm_win32 import DmmWin32Device
 

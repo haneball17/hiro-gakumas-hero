@@ -12,14 +12,13 @@
 
 from __future__ import annotations
 
-import hashlib
 import logging
 import os
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import Any
 
 from hiro.cli.lock import FileLock
 from hiro.devices.gaku_autotools import (
@@ -31,6 +30,7 @@ from hiro.devices.gaku_autotools import (
     normalize_install_dir,
 )
 from hiro.loop.errors import ResumeBlocked
+from hiro_local.store.file_lease import FileOperationLease, lease_lock_path  # noqa: F401
 
 logger = logging.getLogger(__name__)
 
@@ -114,18 +114,21 @@ class GracefulExitTimeoutError(GakuDeviceError):
         )
 
 
-def lease_lock_path(install_dir: str | Path, lock_root: Path | None = None) -> Path:
-    """按规范化游戏安装目录计算跨进程操作权锁文件路径。"""
-    norm = normalize_install_dir(install_dir)
-    digest = hashlib.sha256(norm.encode("utf-8")).hexdigest()[:16]
-    root = lock_root or (Path(os.environ.get("HIRO_HOME") or (Path.home() / ".hiro")) / "locks")
-    return root / f"dmm-op-{digest}.lock"
+class _CliFileLockAdapter:
+    """将 hiro.cli.lock.FileLock 适配为 OsLockPort，保持与现有外部 FileLock 测试兼容。"""
+
+    def __init__(self, path: Path) -> None:
+        self._lock = FileLock(path)
+
+    def try_acquire(self) -> bool:
+        return self._lock.acquire(blocking=False)
+
+    def release(self) -> None:
+        self._lock.release()
 
 
-class DmmOperationLease:
+class DmmOperationLease(FileOperationLease):
     """跨进程 DMM 操作权租约，支持同一任务内按 owner_token 重入。"""
-
-    _ACTIVE_IN_PROCESS: ClassVar[dict[str, tuple[str, int]]] = {}
 
     def __init__(
         self,
@@ -134,48 +137,12 @@ class DmmOperationLease:
         owner_token: str,
         lock_root: Path | None = None,
     ) -> None:
-        self.install_dir = normalize_install_dir(install_dir)
-        self.owner_token = owner_token
-        self.lock_path = lease_lock_path(self.install_dir, lock_root=lock_root)
-        self._file_lock = FileLock(self.lock_path)
-        self._acquired = False
-        self._reentrant = False
-
-    def acquire(self, *, blocking: bool = False, timeout: float = 0.0) -> bool:
-        key = str(self.lock_path)
-        active = self._ACTIVE_IN_PROCESS.get(key)
-        if active is not None:
-            owner, depth = active
-            if owner == self.owner_token:
-                self._ACTIVE_IN_PROCESS[key] = (owner, depth + 1)
-                self._acquired = True
-                self._reentrant = True
-                return True
-            if not blocking:
-                return False
-
-        if not self._file_lock.acquire(blocking=blocking, timeout=timeout):
-            return False
-        self._ACTIVE_IN_PROCESS[key] = (self.owner_token, 1)
-        self._acquired = True
-        self._reentrant = False
-        return True
-
-    def release(self) -> None:
-        if not self._acquired:
-            return
-        key = str(self.lock_path)
-        active = self._ACTIVE_IN_PROCESS.get(key)
-        if active is not None:
-            owner, depth = active
-            if depth > 1:
-                self._ACTIVE_IN_PROCESS[key] = (owner, depth - 1)
-                self._acquired = False
-                return
-            self._ACTIVE_IN_PROCESS.pop(key, None)
-        if not self._reentrant:
-            self._file_lock.release()
-        self._acquired = False
+        super().__init__(
+            normalize_install_dir(install_dir),
+            owner_token=owner_token,
+            lock_root=lock_root,
+            lock_factory=_CliFileLockAdapter,
+        )
 
     def __enter__(self) -> DmmOperationLease:
         if not self.acquire(blocking=False):

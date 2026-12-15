@@ -16,12 +16,12 @@ id = "local_mod_gaku_autotools"
 area = "local_module"
 language = "python"
 host_file = "src/hiro/devices/gaku_autotools.py"
-host_symbols = ["GakuAutoToolsDevice", "SessionIdentity", "InputOutcome", "InputFrozenError", "resolve_local_port_identity"]
-local_imports = []
-reason = "Local GakuAutoTools HTTP client, session binding, input freeze, and frame validation."
-expected_call_order = "Open via devices/__init__.py:open_device; bind pid/processStartTime before any input."
-tests = ["tests/test_gaku_autotools_device.py", "tests/test_dmm_boundary_acceptance.py", "tests/test_adr0003_m0_compat.py"]
-removal_condition = "M2 splits protocol client into hiro_local.gaku_client and freeze state into hiro_local_core."
+host_symbols = ["GakuAutoToolsDevice", "InputOutcome", "InputFrozenError", "resolve_local_port_identity"]
+local_imports = ["hiro_local_core", "hiro_local.gaku_client.transport", "hiro_local.store.pending_store"]
+reason = "Thin host facade delegating session binding, permit dispatch, and freeze recovery to hiro_local_core."
+expected_call_order = "Open via devices/__init__.py:open_device; bind pid/processStartTime; dispatch via InputSafetyController."
+tests = ["tests/test_gaku_autotools_device.py", "tests/test_dmm_boundary_acceptance.py", "tests/test_adr0003_m0_compat.py", "tests/test_adr0003_m2_input_core.py"]
+removal_condition = "M2 extracted protocol client into hiro_local.gaku_client and freeze/session state into hiro_local_core."
 migration_phase = "M2"
 
 [[coupling]]
@@ -30,11 +30,102 @@ area = "local_module"
 language = "python"
 host_file = "src/hiro/devices/dmm_lifecycle.py"
 host_symbols = ["DmmOperationLease", "DmmLifecycleManager", "prepare_gaku_task_device", "send_windows_graceful_close"]
-local_imports = ["hiro.devices.gaku_autotools", "hiro.devices.dmm_components"]
-reason = "Local DMM operation lease, official launcher flow, and bound graceful exit."
+local_imports = ["hiro.devices.gaku_autotools", "hiro.devices.dmm_components", "hiro_local.store.file_lease"]
+reason = "Local DMM operation lease (delegated to FileOperationLease/LeaseRegistry), launcher flow, and bound graceful exit."
 expected_call_order = "Acquire DmmOperationLease -> assert_dmm_tasks_allowed -> prepare_gaku_task_device -> graceful exit."
-tests = ["tests/test_dmm_lifecycle.py", "tests/test_dmm_boundary_acceptance.py", "tests/test_adr0003_m0_compat.py"]
-removal_condition = "M2/M3 extracts lease and binding state machines into hiro_local_core."
+tests = ["tests/test_dmm_lifecycle.py", "tests/test_dmm_boundary_acceptance.py", "tests/test_adr0003_m0_compat.py", "tests/test_adr0003_m2_input_core.py"]
+removal_condition = "M2 extracted lease state machine into hiro_local_core.lease; M3 moves component lifecycle."
+migration_phase = "M2"
+
+[[coupling]]
+id = "m2_core_session"
+area = "local_core"
+language = "python"
+host_file = "packages/hiro_local_core/src/hiro_local_core/session.py"
+host_symbols = ["SessionIdentity", "SessionBinder", "SessionBindingError", "compute_instance_ref", "normalize_scope_key"]
+local_imports = []
+reason = "Standalone pure-Python session binding, monotone refinement, and anonymous instance hashing."
+expected_call_order = "verify_and_bind -> to_binding."
+tests = ["packages/hiro_local_core/tests/test_input_safety_core.py", "tests/test_adr0003_m2_input_core.py"]
+removal_condition = "Permanent ADR-0003 independent core."
+migration_phase = "M2"
+
+[[coupling]]
+id = "m2_core_lease"
+area = "local_core"
+language = "python"
+host_file = "packages/hiro_local_core/src/hiro_local_core/lease.py"
+host_symbols = ["LeaseRegistry"]
+local_imports = []
+reason = "Standalone deterministic reentrant lease registry and epoch counter."
+expected_call_order = "try_acquire -> release."
+tests = ["packages/hiro_local_core/tests/test_input_safety_core.py", "tests/test_adr0003_m2_input_core.py"]
+removal_condition = "Permanent ADR-0003 independent core."
+migration_phase = "M2"
+
+[[coupling]]
+id = "m2_core_input_safety"
+area = "local_core"
+language = "python"
+host_file = "packages/hiro_local_core/src/hiro_local_core/input_safety.py"
+host_symbols = ["InputSafetyController"]
+local_imports = []
+reason = "Standalone single-use input permit, write-ahead pending state machine, and manual-only recovery."
+expected_call_order = "bind -> record_observation -> issue_permit -> dispatch -> confirm_recovery."
+tests = ["packages/hiro_local_core/tests/test_input_safety_core.py", "tests/test_adr0003_m2_input_core.py"]
+removal_condition = "Permanent ADR-0003 independent core."
+migration_phase = "M2"
+
+[[coupling]]
+id = "m2_gaku_client_transport"
+area = "gaku_client"
+language = "python"
+host_file = "src/hiro_local/gaku_client/transport.py"
+host_symbols = ["LocalHttpTransport", "parse_identity_from_status", "classify_write_http_response"]
+local_imports = ["hiro_local_core"]
+reason = "Loopback HTTP transport and write classification for GakuAutoTools (zero hiro imports)."
+expected_call_order = "LocalHttpTransport.request -> classify_write_http_response."
+tests = ["tests/test_adr0003_m2_input_core.py", "tests/test_gaku_autotools_device.py"]
+removal_condition = "Permanent ADR-0003 protocol transport."
+migration_phase = "M2"
+
+[[coupling]]
+id = "m2_store_pending"
+area = "local_store"
+language = "python"
+host_file = "src/hiro_local/store/pending_store.py"
+host_symbols = ["FilePendingRecordStore", "InMemoryPendingRecordStore"]
+local_imports = ["hiro_local_core"]
+reason = "Atomic fsync pending-action persistence and fail-closed corruption detection (zero hiro imports)."
+expected_call_order = "load -> save_atomic -> clear_atomic."
+tests = ["tests/test_adr0003_m2_input_core.py"]
+removal_condition = "Permanent ADR-0003 local store."
+migration_phase = "M2"
+
+[[coupling]]
+id = "m2_store_file_lease"
+area = "local_store"
+language = "python"
+host_file = "src/hiro_local/store/file_lease.py"
+host_symbols = ["OsFileLock", "FileOperationLease", "lease_lock_path"]
+local_imports = ["hiro_local_core"]
+reason = "Two-level OS file lock and reentrant lease wrapper backed by LeaseRegistry (zero hiro imports)."
+expected_call_order = "acquire -> is_held -> release."
+tests = ["tests/test_adr0003_m2_input_core.py", "tests/test_dmm_lifecycle.py"]
+removal_condition = "Permanent ADR-0003 local store."
+migration_phase = "M2"
+
+[[coupling]]
+id = "m2_bridge_device"
+area = "host_bridge"
+language = "python"
+host_file = "src/hiro_local/bridge/device_bridge.py"
+host_symbols = ["HostDeviceMethodMap", "GakuDeviceBridge", "create_gaku_device"]
+local_imports = ["hiro.devices.gaku_autotools"]
+reason = "Host bridge isolating upstream Device method names and factory wiring."
+expected_call_order = "create_gaku_device / GakuDeviceBridge."
+tests = ["tests/test_adr0003_m2_input_core.py"]
+removal_condition = "Permanent ADR-0003 host bridge."
 migration_phase = "M2"
 
 [[coupling]]
@@ -123,11 +214,11 @@ area = "device_factory"
 language = "python"
 host_file = "src/hiro/devices/__init__.py"
 host_symbols = ["dmm_backend_name", "is_gaku_autotools_device", "open_device"]
-local_imports = ["hiro.devices.gaku_autotools"]
-reason = "DMM factory entry defaults to GakuAutoToolsDevice and exposes identity probe."
-expected_call_order = "open_device -> GakuAutoToolsDevice when HIRO_DEVICE=dmm."
-tests = ["tests/test_gaku_autotools_device.py", "tests/test_adr0003_m0_compat.py"]
-removal_condition = "Keep minimal factory hook in M2 behind hiro_local.bridge."
+local_imports = ["hiro_local.bridge.device_bridge"]
+reason = "DMM factory entry defaults to GakuAutoToolsDevice via hiro_local.bridge and exposes identity probe."
+expected_call_order = "open_device -> create_gaku_device when HIRO_DEVICE=dmm."
+tests = ["tests/test_gaku_autotools_device.py", "tests/test_adr0003_m0_compat.py", "tests/test_adr0003_m2_input_core.py"]
+removal_condition = "Keep minimal factory hook behind hiro_local.bridge."
 migration_phase = "M2"
 
 [[coupling]]

@@ -419,7 +419,7 @@ def test_r2_atomic_fallback_recovery_and_accounting_sim_plugin_consistency(monke
 
 def test_m1_does_not_touch_m2_or_safety_redline_files() -> None:
     changed = subprocess.check_output(
-        ["git", "diff", "--name-only", "feat/adr0003-m0-compat"],
+        ["git", "diff", "--name-only", "feat/adr0003-m0-compat", "feat/adr0003-m1-r2-core"],
         cwd=ROOT,
         text=True,
         encoding="utf-8",

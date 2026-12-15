@@ -31,6 +31,7 @@ LOCAL_DMM_SHORT_NAMES = ("gaku_autotools", "dmm_lifecycle", "dmm_components", "e
 CORE_COMPAT_PYTEST_FILES = (
     "tests/test_adr0003_m0_compat.py",
     "tests/test_adr0003_m1_r2_core.py",
+    "tests/test_adr0003_m2_input_core.py",
     "tests/test_dmm_boundary_acceptance.py",
     "tests/test_gaku_autotools_device.py",
     "tests/test_dmm_components.py",
@@ -931,11 +932,13 @@ def _run_tlc_dir(spec_dir: Path, spec_name: str, cfg_name: str, jar_path: Path, 
         )
         text = proc.stdout + "\n" + proc.stderr
         states_m = re.search(r"(\d+)\s+states generated,\s+(\d+)\s+distinct states found", text)
+        inv_m = re.search(r"Error:\s+Invariant\s+(\w+)\s+is violated\.", text)
         return {
             "returncode": proc.returncode,
             "ok": proc.returncode == 0 and "Model checking completed. No error has been found." in text,
             "states_generated": int(states_m.group(1)) if states_m else None,
             "distinct_states": int(states_m.group(2)) if states_m else None,
+            "violated_invariant": inv_m.group(1) if inv_m else None,
             "tail": "\n".join(text.splitlines()[-12:]),
         }
 
@@ -943,19 +946,69 @@ def _run_tlc_dir(spec_dir: Path, spec_name: str, cfg_name: str, jar_path: Path, 
 def check_formal_tlc(repo_root: Path, tla_jar: Path | None) -> list[CheckResult]:
     """审计主线与已提交候选分支的 TLA+ 形式化规约。"""
     results: list[CheckResult] = []
+    java_bin = shutil.which("java") or (os.environ.get("JAVA") or "").strip()
     has_main_formal = (repo_root / "formal").is_dir()
+
     if not has_main_formal:
         results.append(
             CheckResult(
                 id="formal_main_branch",
                 title="H main 形式化规约覆盖状态",
                 status="unverified",
-                summary="H main 当前未合入 formal/ 规约（input_freeze/lifecycle/components 位于候选分支，Legacy* 负向配置位于脏工作区）",
+                summary="H main 当前未合入 formal/ 规约（input_freeze/lifecycle/components 位于候选分支）",
                 details={"reason": "not_merged_to_main"},
             )
         )
-
-    java_bin = shutil.which("java") or (os.environ.get("JAVA") or "").strip()
+    elif tla_jar is None or not tla_jar.is_file() or not java_bin:
+        results.append(
+            CheckResult(
+                id="formal_main_branch",
+                title="工作树形式化规约正/负向 TLC 验证",
+                status="unverified",
+                summary="缺少 Java 或本地 tla2tools.jar，跳过离线 TLC 模型检验",
+                details={"tla_jar": str(tla_jar) if tla_jar else None, "java": java_bin},
+            )
+        )
+    else:
+        positive_specs = (
+            ("formal/dmm_input_freeze", "GakuInputFreeze.tla", "GakuInputFreeze.cfg"),
+            ("formal/dmm_lifecycle", "DmmLifecycle.tla", "DmmLifecycle.cfg"),
+        )
+        negative_specs = (
+            ("formal/dmm_input_freeze", "GakuInputFreeze.tla", "LegacyProvider.cfg", "VerifyRequiresFreshFrame"),
+            ("formal/dmm_input_freeze", "GakuInputFreeze.tla", "LegacyPresent.cfg", "VerifyRequiresFreshFrame"),
+            ("formal/dmm_input_freeze", "GakuInputFreeze.tla", "LegacyMemoryOnly.cfg", "UnknownRemainsFrozen"),
+        )
+        main_runs: list[dict[str, Any]] = []
+        main_failed = False
+        for rel_dir, tla_name, cfg_name in positive_specs:
+            tlc_res = _run_tlc_dir(repo_root / rel_dir, tla_name, cfg_name, tla_jar, java_bin)
+            if not tlc_res["ok"]:
+                main_failed = True
+            main_runs.append({"kind": "positive", "spec": f"{rel_dir}/{cfg_name}", **tlc_res})
+        for rel_dir, tla_name, cfg_name, expected_inv in negative_specs:
+            tlc_res = _run_tlc_dir(repo_root / rel_dir, tla_name, cfg_name, tla_jar, java_bin)
+            expected_hit = tlc_res["returncode"] == 12 and tlc_res.get("violated_invariant") == expected_inv
+            if not expected_hit:
+                main_failed = True
+            main_runs.append(
+                {
+                    "kind": "negative",
+                    "spec": f"{rel_dir}/{cfg_name}",
+                    "expected_invariant": expected_inv,
+                    "expected_hit": expected_hit,
+                    **tlc_res,
+                }
+            )
+        results.append(
+            CheckResult(
+                id="formal_main_branch",
+                title="工作树形式化规约正/负向 TLC 验证",
+                status="failed" if main_failed else "verified",
+                summary=f"正向 {len(positive_specs)} 项通过、负向 {len(negative_specs)} 项触发预期反例",
+                details={"runs": main_runs},
+            )
+        )
     if tla_jar is None or not tla_jar.is_file() or not java_bin:
         results.append(
             CheckResult(
@@ -1018,9 +1071,11 @@ def audit_core_isolation(repo_root: Path, *, extra_core_files: dict[str, str] | 
     """AST 审计：hiro_local_core 零反向依赖及 zero-I/O，gaku_client 零导入 hiro。"""
     core_root = repo_root / "packages" / "hiro_local_core" / "src"
     client_root = repo_root / "src" / "hiro_local" / "gaku_client"
+    store_root = repo_root / "src" / "hiro_local" / "store"
     violations: list[str] = []
     scanned_core = 0
     scanned_client = 0
+    scanned_store = 0
 
     def _scan_file(path: Path, rel: str, forbidden: tuple[str, ...]) -> None:
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
@@ -1058,10 +1113,18 @@ def audit_core_isolation(repo_root: Path, *, extra_core_files: dict[str, str] | 
             scanned_client += 1
             _scan_file(p, p.relative_to(repo_root).as_posix(), ("hiro",))
 
+    if store_root.is_dir():
+        for p in sorted(store_root.rglob("*.py")):
+            if "__pycache__" in p.parts:
+                continue
+            scanned_store += 1
+            _scan_file(p, p.relative_to(repo_root).as_posix(), ("hiro",))
+
     return {
         "ok": not violations and scanned_core > 0,
         "scanned_core": scanned_core,
         "scanned_client": scanned_client,
+        "scanned_store": scanned_store,
         "violations": violations,
     }
 
@@ -1072,7 +1135,10 @@ def check_core_isolation(repo_root: Path) -> CheckResult:
         id="core_isolation",
         title="独立核心与协议客户端导入边界审计",
         status="verified" if audit["ok"] else "failed",
-        summary=f"扫描 core {audit['scanned_core']} 文件、gaku_client {audit['scanned_client']} 文件，越界导入 {len(audit['violations'])}",
+        summary=(
+            f"扫描 core {audit['scanned_core']} 文件、gaku_client {audit['scanned_client']} 文件、"
+            f"store {audit['scanned_store']} 文件，越界导入 {len(audit['violations'])}"
+        ),
         details=audit,
     )
 

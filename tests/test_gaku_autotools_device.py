@@ -310,7 +310,60 @@ def test_geometry_change_and_session_switch_invalidate_coordinates(server: _Fake
     assert dev.last_frame_meta is None
 
 
-def test_ambiguous_input_freezes_session_and_unfreezes_on_verified_change(server: _FakeGakuServer) -> None:
+@pytest.mark.parametrize("evidence", ["provider", "present", "hash", "sequence_only"])
+def test_pre_send_change_cannot_clear_freeze(server: _FakeGakuServer, evidence: str) -> None:
+    if evidence == "hash":
+        server.unity_frame = None
+    if evidence == "provider":
+        server.frame_source = "external"
+    dev = GakuAutoToolsDevice(host="127.0.0.1", port=server.port, token=server.token)
+    dev.connect()
+    dev.screenshot()
+
+    if evidence != "sequence_only":
+        server.frame_bytes = _solid_bgr(540, 960, (120, 180, 220))
+    if evidence == "provider":
+        server.unity_frame = 101
+    server.drop_next_input_response = True
+    with pytest.raises(InputFrozenError):
+        dev.tap(360, 640)
+    if evidence in ("present", "sequence_only"):
+        server.unity_frame = 101
+
+    with pytest.raises(InputFrozenError) as exc:
+        dev.verify_frozen_outcome(
+            lambda img, _: evidence == "sequence_only" or int(img[0, 0, 0]) > 100,
+            timeout_s=0,
+        )
+    assert exc.value.outcome is InputOutcome.OUTCOME_UNKNOWN
+    assert dev.is_input_frozen
+    with pytest.raises(InputFrozenError):
+        dev.tap(360, 640)
+    assert len(server.received_inputs) == 1
+
+
+def test_normal_input_request_budget(server: _FakeGakuServer) -> None:
+    server.support_text_input = True
+    dev = GakuAutoToolsDevice(host="127.0.0.1", port=server.port, token=server.token)
+    dev.connect()
+    dev.screenshot()
+    server.request_log.clear()
+    dev.tap(360, 640)
+    dev.swipe(360, 900, 360, 300)
+    dev.type_text("A")
+    dev.backspace()
+    assert server.request_log == [
+        ("GET", "/status"),
+        ("POST", "/input/tap"),
+        ("GET", "/status"),
+        ("GET", "/status"),
+        ("POST", "/input/swipe"),
+        ("POST", "/input/text"),
+        ("POST", "/input/backspace"),
+    ]
+
+
+def test_ambiguous_input_freezes_session_until_manual_recovery(server: _FakeGakuServer) -> None:
     dev = GakuAutoToolsDevice(host="127.0.0.1", port=server.port, token=server.token)
     dev.connect()
     dev.screenshot()
@@ -349,39 +402,29 @@ def test_ambiguous_input_freezes_session_and_unfreezes_on_verified_change(server
     assert preview_meta.frame_source == "present"
     assert reconnected.is_input_frozen is True
 
-    # 模拟服务端渲染出新帧（帧号递增且画面变化）-> 核验通过并解冻
     server.unity_frame = 101
     server.frame_bytes = _solid_bgr(540, 960, (120, 180, 220))
-    verified_img, verified_meta = dev.verify_frozen_outcome(
-        lambda img, _m: int(img[0, 0, 0]) > 100,
-        timeout_s=1.0,
-        poll_s=0.05,
-    )
+    with pytest.raises(InputFrozenError) as refused:
+        dev.verify_frozen_outcome(lambda img, _: int(img[0, 0, 0]) > 100)
+    assert refused.value.frozen_action == exc_info.value.frozen_action
+    assert reconnected.is_input_frozen
+    with pytest.raises(InputFrozenError):
+        reconnected.backspace()
+    assert len(server.received_inputs) == 1
+
+    dev.confirm_manual_recovery()
+    assert not reconnected.is_input_frozen
+    with pytest.raises(GeometryChangedError):
+        dev.tap(180, 320)
+    verified_img, verified_meta = dev.verify_frozen_outcome(lambda *_: False)
     assert verified_meta.unity_frame == 101
     assert int(verified_img[0, 0, 0]) > 100
-    assert dev.is_input_frozen is False
-
-    # 解冻后可从当前状态继续正常发送新输入
     dev.tap(180, 320)
     assert len(server.received_inputs) == 2
 
 
-def test_ambiguous_input_with_repeated_stale_frames_times_out_and_stays_frozen(server: _FakeGakuServer) -> None:
-    fake_now = [0.0]
-
-    def clock() -> float:
-        return fake_now[0]
-
-    def sleep(dt: float) -> None:
-        fake_now[0] += dt
-
-    dev = GakuAutoToolsDevice(
-        host="127.0.0.1",
-        port=server.port,
-        token=server.token,
-        clock=clock,
-        sleep=sleep,
-    )
+def test_ambiguous_input_rejects_verification_without_polling(server: _FakeGakuServer) -> None:
+    dev = GakuAutoToolsDevice(host="127.0.0.1", port=server.port, token=server.token)
     dev.connect()
     dev.screenshot()
 
@@ -391,10 +434,11 @@ def test_ambiguous_input_with_repeated_stale_frames_times_out_and_stays_frozen(s
         dev.tap(360, 640)
     assert len(server.received_inputs) == 1
 
-    # 一直返回重复旧帧（unity_frame 未变）-> 即使 predicate 返回 True 也不采信，最终超时并保持冻结
-    with pytest.raises(InputFrozenError) as timeout_exc:
-        dev.verify_frozen_outcome(lambda _img, _m: True, timeout_s=0.5, poll_s=0.1)
-    assert "重复旧帧" in str(timeout_exc.value)
+    server.request_log.clear()
+    with pytest.raises(InputFrozenError) as refused:
+        dev.verify_frozen_outcome(lambda *_: pytest.fail("unexpected callback"), timeout_s=0.5, poll_s=0.1)
+    assert refused.value.outcome is InputOutcome.OUTCOME_UNKNOWN
+    assert server.request_log == []
     assert dev.is_input_frozen is True
     assert len(server.received_inputs) == 1
 
@@ -799,3 +843,71 @@ def test_non_live_transient_black_frame_recovers_and_persistent_fails(server: _F
         dev.screenshot()
     assert exc.value.details.get("kind") == "black_frame_outside_live"
     server.frame_bytes = orig_frame
+
+
+def test_freeze_survives_pid_upgrade_and_reconnect_when_status_initially_omits_pid(server: _FakeGakuServer) -> None:
+    real_pid = server.pid
+    server.pid = 0
+    server.start_time = ""
+
+    dev = GakuAutoToolsDevice(host="127.0.0.1", port=server.port, token=server.token)
+    dev.connect()
+    dev.screenshot()
+    assert dev.session_identity is not None and dev.session_identity.pid is None
+
+    server.drop_next_input_response = True
+    with pytest.raises(InputFrozenError):
+        dev.tap(360, 640)
+    assert dev.is_input_frozen is True
+    assert len(server.received_inputs) == 1
+
+    # /status 随后补全真实 PID -> 冻结必须被单调迁移并持续阻断输入
+    server.pid = real_pid
+    server.start_time = "2026-12-11T00:00:00Z"
+    dev.fetch_status()
+    assert dev.session_identity is not None and dev.session_identity.pid == real_pid
+    assert dev.is_input_frozen is True
+    with pytest.raises(InputFrozenError):
+        dev.tap(360, 640)
+    assert len(server.received_inputs) == 1
+
+    # 新连接实例以完整 PID 连入 -> 同样继承冻结
+    reconnected = GakuAutoToolsDevice(host="127.0.0.1", port=server.port, token=server.token)
+    reconnected.connect()
+    assert reconnected.is_input_frozen is True
+    with pytest.raises(InputFrozenError):
+        reconnected.tap(360, 640)
+    assert len(server.received_inputs) == 1
+
+    reconnected.confirm_manual_recovery()
+    assert dev.is_input_frozen is False
+    reconnected.screenshot()
+    reconnected.tap(360, 640)
+    assert len(server.received_inputs) == 2
+
+
+def test_text_without_baseline_requires_manual_recovery(server: _FakeGakuServer) -> None:
+    server.support_text_input = True
+    dev = GakuAutoToolsDevice(host="127.0.0.1", port=server.port, token=server.token)
+    dev.connect()
+    assert dev.last_frame_meta is None
+
+    server.drop_next_input_response = True
+    with pytest.raises(InputFrozenError):
+        dev.type_text("A")
+    assert dev.is_input_frozen is True
+
+    with pytest.raises(InputFrozenError) as verify_same:
+        dev.verify_frozen_outcome(lambda *_: True, timeout_s=0.1, poll_s=0.05)
+    assert verify_same.value.outcome is InputOutcome.OUTCOME_UNKNOWN
+    assert dev.is_input_frozen is True
+
+    server.unity_frame = 101
+    server.frame_bytes = _solid_bgr(540, 960, (120, 180, 220))
+    with pytest.raises(InputFrozenError) as verify_later:
+        dev.verify_frozen_outcome(lambda *_: True, timeout_s=0.1, poll_s=0.05)
+    assert verify_later.value.outcome is InputOutcome.OUTCOME_UNKNOWN
+    assert dev.is_input_frozen is True
+
+    dev.confirm_manual_recovery()
+    assert dev.is_input_frozen is False

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal, Protocol, runtime_checkable
 
 CORE_SCHEMA_VERSION = "1.0"
 
@@ -230,3 +232,128 @@ class R2Choice:
     point: DecisionPoint | None = None
     compare_diff: DualCompareDiff | None = None
     from_cache: bool = False
+
+
+PENDING_RECORD_SCHEMA_VERSION = 1
+CORRUPT_PENDING_ACTION_ID = "corrupt-pending-record"
+
+InputKind = Literal["tap", "swipe", "type_text", "backspace"]
+OutcomeKind = Literal["accepted", "not_sent", "rejected", "unknown"]
+SafetyState = Literal["blocked", "ready", "pending", "observe", "frozen"]
+
+
+def compute_input_digest(kind: str, payload: Mapping[str, Any]) -> str:
+    """Compute a deterministic SHA-256 digest of an input kind and payload without storing raw text."""
+    canonical = ";".join(f"{k}={payload[k]!r}" for k in sorted(payload))
+    raw = f"{kind}|{canonical}".encode()
+    return hashlib.sha256(raw).hexdigest()
+
+
+@dataclass(frozen=True)
+class InputIntent:
+    """Semantic intent for an automated input action, evaluated before device dispatch."""
+
+    kind: InputKind
+    guard_approved: bool
+    policy_revision: str = "v1"
+    description: str = ""
+
+
+@dataclass(frozen=True)
+class InputPermit:
+    """Single-use input permit bound to session, task epoch, input digest, frame, and geometry."""
+
+    binding: Binding
+    action_id: str
+    intent: InputIntent
+    input_digest: str
+    frame_id: str | None
+    geometry_epoch: int
+    expiry: float | None
+    policy_revision: str
+
+
+@dataclass(frozen=True)
+class InputDispatchOutcome:
+    """Classified outcome of dispatching an input permit."""
+
+    kind: OutcomeKind
+    reason: str = ""
+    action_id: str = ""
+    http_status: int | None = None
+    payload: Mapping[str, Any] | None = None
+
+
+@dataclass(frozen=True)
+class PendingActionRecord:
+    """Minimal, secret-free persisted record for write-ahead pending and frozen input actions."""
+
+    schema_version: int
+    action_id: str
+    kind: str
+    state: Literal["pending", "frozen"]
+    instance_ref: str
+    pid: int | None
+    process_start: str | None
+    task_epoch: int
+    geometry_epoch: int
+    input_digest: str
+    pre_frame_seq: int | None
+    pre_frame_hash: str | None
+    reason: str
+    sent_at: float
+
+
+@dataclass(frozen=True)
+class PendingLoadResult:
+    """Result of loading persisted pending action state."""
+
+    status: Literal["empty", "record", "corrupt"]
+    record: PendingActionRecord | None = None
+    error: str = ""
+
+
+@dataclass(frozen=True)
+class ManualRecoveryConfirmation:
+    """Explicit human confirmation required to clear a frozen/pending action."""
+
+    action_id: str
+    confirmed_by: str
+    confirmed: bool = True
+    allow_instance_mismatch: bool = False
+
+
+@dataclass(frozen=True)
+class RecoveryOutcome:
+    """Outcome of attempting manual recovery on a frozen session."""
+
+    cleared: bool
+    require_fresh_observation: bool
+    reason: str = ""
+
+
+@runtime_checkable
+class PendingStorePort(Protocol):
+    """Port for atomic persistence of PendingActionRecord."""
+
+    def load(self) -> PendingLoadResult: ...
+
+    def save_atomic(self, record: PendingActionRecord) -> None: ...
+
+    def clear_atomic(self, action_id: str) -> None: ...
+
+
+@runtime_checkable
+class OsLockPort(Protocol):
+    """Port for an underlying OS-level exclusive lock handle."""
+
+    def try_acquire(self) -> bool: ...
+
+    def release(self) -> None: ...
+
+
+@runtime_checkable
+class InputTransportPort(Protocol):
+    """Port for sending a single permitted input request without retries."""
+
+    def send(self, permit: InputPermit, payload: Mapping[str, Any]) -> InputDispatchOutcome: ...

@@ -6,7 +6,7 @@
 - 点击与滑动反算时核对实际客户区与抓帧尺寸，尺寸/DPI/裁切变化或进程切换时废弃旧截图与坐标；
 - 严格区分输入发送前被拒绝（PRE_SEND_REJECTED）、已提交（SUBMITTED）与结果不明（OUTCOME_UNKNOWN）；
 - 当输入可能已发出但结果不明时，冻结该会话全部自动输入（跨重试/补点/改名取消/救援/日常/重连均生效），
-  仅允许限时只读核验；确认预期变化后解冻续跑，核验超时则保持冻结并停机交由玩家确认；
+  当前协议无法证明输入执行结果，保持冻结，直到玩家确认恢复；
 - 只读预览（preview_screenshot）只查询现有会话，不激活窗口、不抢占输入、不解除冻结。
 """
 
@@ -14,18 +14,51 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
-import http.client
 import json
 import logging
 import os
-import socket
 import time
-from collections.abc import Callable
-from dataclasses import dataclass, field
+from collections.abc import Callable, Iterator, Mapping
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from pathlib import Path
 from typing import Any, ClassVar
 from urllib.parse import urlencode
+
+from hiro_local.gaku_client.transport import (
+    ALLOWED_HOSTS,  # noqa: F401
+    DEFAULT_HOST,
+    DEFAULT_PORT,
+    DEFAULT_READ_TIMEOUT_S,
+    DEFAULT_WRITE_TIMEOUT_S,
+    InvalidHostError,
+    LocalHttpTransport,
+    PostSendTransportError,
+    PreSendTransportError,
+    classify_write_http_response,
+    parse_identity_from_status,
+    parse_optional_int,
+    redact_token,  # noqa: F401
+)
+from hiro_local.store.pending_store import FilePendingRecordStore
+from hiro_local_core import (
+    Binding,
+    InputDispatchOutcome,
+    InputIntent,
+    InputPermit,
+    InputSafetyController,
+    ManualRecoveryConfirmation,
+    PendingActionRecord,
+    PendingLoadResult,
+    PendingStorePort,
+    SafetyState,
+    SessionBinder,
+    SessionBindingError,
+    SessionIdentity,
+    compute_instance_ref,
+    normalize_scope_key,
+    parse_session_key_identity,
+)
 
 import numpy as np
 
@@ -33,12 +66,6 @@ from .base import DeviceGone, DeviceUnavailable, LogicalScreen, settled_frame
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_HOST = "127.0.0.1"
-DEFAULT_PORT = 17170
-ALLOWED_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
-
-DEFAULT_READ_TIMEOUT_S = 3.0
-DEFAULT_WRITE_TIMEOUT_S = 4.0
 DEFAULT_READ_RETRIES = 2
 DEFAULT_READ_RETRY_DELAY_S = 0.15
 DEFAULT_VERIFY_TIMEOUT_S = 5.0
@@ -76,13 +103,6 @@ class InputOutcome(str, Enum):
     OUTCOME_UNKNOWN = "outcome_unknown"
 
 
-def redact_token(text: str, token: str | None) -> str:
-    """从日志与错误消息中移除令牌明文。"""
-    if not token:
-        return text
-    return text.replace(token, "<redacted>")
-
-
 def normalize_install_dir(path: str | Path | None) -> str:
     """规范化游戏安装目录路径，用于跨进程与会话归属比对。"""
     if not path:
@@ -91,7 +111,7 @@ def normalize_install_dir(path: str | Path | None) -> str:
     if not raw:
         return ""
     norm = os.path.normpath(os.path.abspath(raw))
-    return norm.lower() if os.name == "nt" else norm
+    return normalize_scope_key(norm)
 
 
 class GakuDeviceError(DeviceUnavailable):
@@ -168,33 +188,6 @@ class InputFrozenError(GakuDeviceError):
 
 
 @dataclass(frozen=True)
-class SessionIdentity:
-    """与当前 DMM 游戏会话绑定的进程归属标识。"""
-
-    pid: int | None = None
-    start_time: str | None = None
-    install_dir: str = ""
-
-    @property
-    def session_key(self) -> str:
-        norm = normalize_install_dir(self.install_dir)
-        return f"pid={self.pid or 0}|start={self.start_time or ''}|dir={norm}"
-
-    def is_bound(self) -> bool:
-        return self.pid is not None and self.pid > 0
-
-    def matches(self, other: SessionIdentity) -> bool:
-        """校验另一份状态是否归属于同一个已绑定游戏实例。"""
-        if self.pid is not None and other.pid is not None and self.pid != other.pid:
-            return False
-        if self.start_time and other.start_time and self.start_time != other.start_time:
-            return False
-        self_dir = normalize_install_dir(self.install_dir)
-        other_dir = normalize_install_dir(other.install_dir)
-        return not (self_dir and other_dir and self_dir != other_dir)
-
-
-@dataclass(frozen=True)
 class FrameMeta:
     """一次 BGR24 抓帧的元数据与归属信息。"""
 
@@ -255,23 +248,15 @@ def _frame_digest(raw: bytes) -> str:
     return hashlib.blake2b(raw, digest_size=16).hexdigest()
 
 
-def _parse_optional_int(val: Any) -> int | None:
-    if val is None or val == "":
-        return None
-    try:
-        return int(val)
-    except (TypeError, ValueError):
-        return None
+_parse_optional_int = parse_optional_int
 
 
 def _identity_from_status(payload: dict[str, Any], fallback_dir: str = "") -> SessionIdentity:
-    pid = _parse_optional_int(payload.get("pid") or payload.get("processId") or payload.get("gamePid"))
-    start_time = payload.get("processStartTime") or payload.get("startTime") or payload.get("sessionStartTime")
-    start_str = str(start_time) if start_time is not None and str(start_time) != "" else None
-    install_dir = str(
-        payload.get("gameRoot") or payload.get("installDir") or payload.get("gameDir") or fallback_dir or ""
-    )
-    return SessionIdentity(pid=pid, start_time=start_str, install_dir=normalize_install_dir(install_dir))
+    return parse_identity_from_status(payload, fallback_dir=normalize_install_dir(fallback_dir))
+
+
+def _parse_session_key_identity(key: str) -> SessionIdentity | None:
+    return parse_session_key_identity(key)
 
 
 def resolve_local_port_identity(port: int) -> SessionIdentity | None:
@@ -279,6 +264,7 @@ def resolve_local_port_identity(port: int) -> SessionIdentity | None:
     if os.name != "nt":
         return None
     import ctypes
+    import socket
     from ctypes import wintypes
 
     AF_INET = 2
@@ -347,73 +333,66 @@ def resolve_local_port_identity(port: int) -> SessionIdentity | None:
     return SessionIdentity(pid=pid, start_time=start_str, install_dir=install_dir)
 
 
-class _LocalHttpTransport:
-    """纯标准库本机 HTTP 客户端，严格限制本机地址、携带令牌并区分发送前/发送中错误。"""
+_PreSendTransportError = PreSendTransportError
+_PostSendTransportError = PostSendTransportError
+
+
+class _LocalHttpTransport(LocalHttpTransport):
+    """兼容包装：将 InvalidHostError 转为 GakuDeviceError(ErrorCode.INVALID_HOST)。"""
 
     def __init__(self, host: str, port: int, token: str | None = None):
-        host_clean = (host or "").strip().lower()
-        if host_clean not in ALLOWED_HOSTS:
-            raise GakuDeviceError(
-                ErrorCode.INVALID_HOST,
-                f"GakuAutoTools 仅允许连接本机地址，拒绝 {host!r}",
-            )
-        self.host = host_clean
-        self.port = int(port)
-        self.token = token or ""
-
-    def request(
-        self,
-        method: str,
-        path: str,
-        *,
-        body: dict[str, Any] | None = None,
-        timeout: float = DEFAULT_READ_TIMEOUT_S,
-    ) -> tuple[int, dict[str, str], bytes]:
-        """发送一次 HTTP 请求。返回 (status, lowercased_headers, body_bytes)。
-
-        调用方根据 sent 标记区分连接前失败与发送后失败：
-        - 连接阶段失败（ConnectionRefusedError 等）抛 _PreSendTransportError
-        - 请求已发出后超时/断连抛 _PostSendTransportError
-        """
-        headers: dict[str, str] = {"Accept": "*/*"}
-        if self.token:
-            headers["X-Gaku-Token"] = self.token
-        payload: bytes | None = None
-        if body is not None:
-            payload = json.dumps(body, ensure_ascii=False).encode("utf-8")
-            headers["Content-Type"] = "application/json"
-            headers["Content-Length"] = str(len(payload))
-
-        conn = http.client.HTTPConnection(self.host, self.port, timeout=timeout)
-        sent = False
         try:
-            try:
-                conn.connect()
-            except (ConnectionRefusedError, TimeoutError, OSError) as exc:
-                raise _PreSendTransportError(redact_token(str(exc), self.token)) from exc
-            sent = True
-            conn.request(method, path, body=payload, headers=headers)
-            resp = conn.getresponse()
-            raw = resp.read()
-            resp_headers = {k.lower(): v for k, v in resp.getheaders()}
-            return resp.status, resp_headers, raw
-        except _PreSendTransportError:
-            raise
-        except (http.client.HTTPException, TimeoutError, OSError) as exc:
-            msg = redact_token(str(exc), self.token)
-            if sent:
-                raise _PostSendTransportError(msg) from exc
-            raise _PreSendTransportError(msg) from exc
-        finally:
-            conn.close()
+            super().__init__(host, port, token=token)
+        except InvalidHostError as exc:
+            raise GakuDeviceError(ErrorCode.INVALID_HOST, str(exc)) from exc
 
 
-class _PreSendTransportError(OSError):
-    """连接尚未建立或请求未发出即失败。"""
+class _InMemoryFreezePendingStore:
+    """将 GakuAutoToolsDevice._SESSION_FREEZES 与 InputSafetyController 双向同步的内存存储适配器。"""
 
+    def __init__(self, device: GakuAutoToolsDevice) -> None:
+        self._dev = device
 
-class _PostSendTransportError(OSError):
-    """请求已发出但响应丢失、超时或连接中断。"""
+    def load(self) -> PendingLoadResult:
+        frozen = self._dev.frozen_action
+        if frozen is None:
+            return PendingLoadResult(status="empty")
+        ident = self._dev._binder.bound
+        action_id = self._dev._FREEZE_ACTION_IDS.get(frozen.session_key) or f"frozen-{frozen.session_key}"
+        rec = PendingActionRecord(
+            schema_version=1,
+            action_id=action_id,
+            kind=frozen.kind,
+            state="frozen",
+            instance_ref=compute_instance_ref(self._dev._scope_key()),
+            pid=ident.pid if ident else None,
+            process_start=ident.start_time if ident else None,
+            task_epoch=self._dev._binder.task_epoch,
+            geometry_epoch=self._dev._safety.geometry_epoch,
+            input_digest="",
+            pre_frame_seq=frozen.pre_unity_frame,
+            pre_frame_hash=frozen.pre_frame_hash,
+            reason=frozen.reason,
+            sent_at=frozen.sent_at,
+        )
+        return PendingLoadResult(status="record", record=rec)
+
+    def save_atomic(self, record: PendingActionRecord) -> None:
+        self._dev._FREEZE_ACTION_IDS[self._dev.session_key] = record.action_id
+        if record.state == "frozen":
+            self._dev._SESSION_FREEZES[self._dev.session_key] = FrozenAction(
+                kind=record.kind,
+                params={},
+                session_key=self._dev.session_key,
+                sent_at=record.sent_at,
+                pre_unity_frame=record.pre_frame_seq,
+                pre_frame_hash=record.pre_frame_hash,
+                reason=record.reason,
+            )
+
+    def clear_atomic(self, action_id: str) -> None:
+        del action_id
+        self._dev._clear_matching_freezes()
 
 
 class GakuAutoToolsDevice:
@@ -424,6 +403,7 @@ class GakuAutoToolsDevice:
 
     # 按 session_key 持久化冻结状态，确保同一会话即使重连也受同一冻结约束
     _SESSION_FREEZES: ClassVar[dict[str, FrozenAction]] = {}
+    _FREEZE_ACTION_IDS: ClassVar[dict[str, str]] = {}
 
     def __init__(
         self,
@@ -445,6 +425,10 @@ class GakuAutoToolsDevice:
         live_black_wait_s: float | None = None,
         non_live_black_wait_s: float | None = None,
         capture_503_retries: int = DEFAULT_CAPTURE_503_RETRIES,
+        pending_dir: str | Path | None = None,
+        pending_store: PendingStorePort | None = None,
+        lease_check: Callable[[], bool] | None = None,
+        require_guard_approval: bool = False,
     ) -> None:
         self.name = "dmm-gakuautotools"
         self.host = host or os.environ.get("HIRO_GAKU_HOST") or DEFAULT_HOST
@@ -468,7 +452,35 @@ class GakuAutoToolsDevice:
         self._http = _LocalHttpTransport(self.host, self.port, self._token)
         self._screen = LogicalScreen()
         self._connected = False
-        self._bound_identity: SessionIdentity | None = expected_identity
+        self._binder = SessionBinder(expected_identity=expected_identity, require_identity=require_identity)
+        self._guard_active = False
+        self._guard_policy_revision = "v1"
+        self._frame_seq = 0
+        self._uses_external_store = False
+
+        if pending_store is not None:
+            self._pending_store: PendingStorePort = pending_store
+            self._uses_external_store = True
+        else:
+            env_pending_dir = (os.environ.get("HIRO_DMM_PENDING_DIR") or "").strip()
+            resolved_pending_dir = pending_dir or (env_pending_dir if env_pending_dir else None)
+            if resolved_pending_dir is not None:
+                self._pending_store = FilePendingRecordStore(
+                    Path(resolved_pending_dir),
+                    compute_instance_ref(self._scope_key()),
+                )
+                self._uses_external_store = True
+            else:
+                self._pending_store = _InMemoryFreezePendingStore(self)
+
+        self._safety = InputSafetyController(
+            self._pending_store,
+            require_guard_approval=require_guard_approval,
+            lease_check=lease_check,
+            clock=self._clock,
+        )
+        self._safety.bind(self._current_binding())
+
         self._last_status: dict[str, Any] | None = None
         self._last_frame_meta: FrameMeta | None = None
         self._last_frame_img: np.ndarray | None = None
@@ -509,17 +521,35 @@ class GakuAutoToolsDevice:
         self.input_send_history: list[dict[str, Any]] = []
 
     @property
+    def _bound_identity(self) -> SessionIdentity | None:
+        return self._binder.bound
+
+    @_bound_identity.setter
+    def _bound_identity(self, value: SessionIdentity | None) -> None:
+        self._binder.bound = value
+
+    def _scope_key(self) -> str:
+        if self.install_dir:
+            return self.install_dir
+        if self._binder.bound is not None and self._binder.bound.install_dir:
+            return self._binder.bound.install_dir
+        return f"host={self.host}:{self.port}"
+
+    def _current_binding(self) -> Binding:
+        return self._binder.to_binding(self._scope_key())
+
+    @property
     def orientation(self) -> str:
         return self._screen.orientation
 
     @property
     def session_identity(self) -> SessionIdentity | None:
-        return self._bound_identity
+        return self._binder.bound
 
     @property
     def session_key(self) -> str:
-        if self._bound_identity is not None:
-            return self._bound_identity.session_key
+        if self._binder.bound is not None:
+            return self._binder.bound.session_key
         return f"host={self.host}:{self.port}|dir={self.install_dir}"
 
     @property
@@ -531,12 +561,67 @@ class GakuAutoToolsDevice:
         return self._last_outcome
 
     @property
+    def safety_state(self) -> SafetyState:
+        self._safety.refresh_pending()
+        return self._safety.state
+
+    @property
+    def pending_action_record(self) -> PendingActionRecord | None:
+        return self._safety.refresh_pending()
+
+    def _matching_freeze_keys(self) -> list[str]:
+        keys: list[str] = []
+        if self.session_key in self._SESSION_FREEZES:
+            keys.append(self.session_key)
+        if self._binder.bound is not None:
+            for key in self._SESSION_FREEZES:
+                if key in keys:
+                    continue
+                entry_id = _parse_session_key_identity(key)
+                if entry_id is not None and self._binder.bound.matches(entry_id):
+                    keys.append(key)
+        return keys
+
+    def _clear_matching_freezes(self) -> None:
+        for key in self._matching_freeze_keys():
+            self._SESSION_FREEZES.pop(key, None)
+            self._FREEZE_ACTION_IDS.pop(key, None)
+        self._SESSION_FREEZES.pop(self.session_key, None)
+        self._FREEZE_ACTION_IDS.pop(self.session_key, None)
+
+    @property
     def frozen_action(self) -> FrozenAction | None:
-        return self._SESSION_FREEZES.get(self.session_key)
+        if self._uses_external_store:
+            rec = self._safety.refresh_pending()
+            if rec is not None:
+                return FrozenAction(
+                    kind=rec.kind,
+                    params={},
+                    session_key=self.session_key,
+                    sent_at=rec.sent_at,
+                    pre_unity_frame=rec.pre_frame_seq,
+                    pre_frame_hash=rec.pre_frame_hash,
+                    reason=rec.reason,
+                )
+        keys = self._matching_freeze_keys()
+        return self._SESSION_FREEZES[keys[0]] if keys else None
 
     @property
     def is_input_frozen(self) -> bool:
         return self.frozen_action is not None
+
+    @contextlib.contextmanager
+    def begin_guarded_intent(self, policy_revision: str = "guard-v1") -> Iterator[None]:
+        """标记当前调用链已通过 GuardedDevice 危险词/弹窗审核。"""
+        prev_active = self._guard_active
+        prev_rev = self._guard_policy_revision
+        self._guard_active = True
+        self._guard_policy_revision = policy_revision
+        try:
+            yield
+        finally:
+            self._guard_active = prev_active
+            self._guard_policy_revision = prev_rev
 
     # ------------------------------------------------------------------ 会话与状态
     def _invalidate_cached_frame(self) -> None:
@@ -545,6 +630,7 @@ class GakuAutoToolsDevice:
         self._screen.crop = None
         self._last_frame_meta = None
         self._last_frame_img = None
+        self._safety.invalidate_observation()
 
     def _read_request(self, path: str, *, allow_retry: bool = True) -> tuple[int, dict[str, str], bytes]:
         attempts = 1 + (self.read_retries if allow_retry else 0)
@@ -599,6 +685,31 @@ class GakuAutoToolsDevice:
             raise PluginNotReadyError(f"GakuAutoTools {path} 返回非对象 JSON")
         return data
 
+    def _migrate_session_freeze(self, old_key: str, new_identity: SessionIdentity) -> None:
+        """身份单调补齐（如补齐 pid、start_time 或 install_dir）时迁移兼容的会话冻结键。"""
+        new_key = new_identity.session_key
+        if old_key != new_key:
+            frozen = self._SESSION_FREEZES.pop(old_key, None)
+            aid = self._FREEZE_ACTION_IDS.pop(old_key, None)
+            if frozen is not None and new_key not in self._SESSION_FREEZES:
+                self._SESSION_FREEZES[new_key] = replace(frozen, session_key=new_key)
+                if aid is not None:
+                    self._FREEZE_ACTION_IDS[new_key] = aid
+            if self._last_frame_meta is not None and self._last_frame_meta.session_key == old_key:
+                self._last_frame_meta = replace(self._last_frame_meta, session_key=new_key)
+
+        for key in list(self._SESSION_FREEZES):
+            if key == new_key:
+                continue
+            entry_id = _parse_session_key_identity(key)
+            if entry_id is not None and new_identity.refines(entry_id):
+                frozen = self._SESSION_FREEZES.pop(key)
+                aid = self._FREEZE_ACTION_IDS.pop(key, None)
+                if new_key not in self._SESSION_FREEZES:
+                    self._SESSION_FREEZES[new_key] = replace(frozen, session_key=new_key)
+                    if aid is not None:
+                        self._FREEZE_ACTION_IDS[new_key] = aid
+
     def _verify_and_bind_identity(self, status_payload: dict[str, Any]) -> SessionIdentity:
         observed = _identity_from_status(status_payload, fallback_dir=self.install_dir)
         if self._identity_resolver is not None and (
@@ -611,26 +722,18 @@ class GakuAutoToolsDevice:
                     start_time=observed.start_time or resolved.start_time,
                     install_dir=observed.install_dir or resolved.install_dir,
                 )
-        if self._require_identity and not observed.is_bound():
+        try:
+            merged, old_key, changed = self._binder.verify_and_bind(observed)
+        except SessionBindingError as exc:
             self._invalidate_cached_frame()
             raise SessionMismatchError(
-                "端口有响应但无法确认游戏进程归属（缺少 pid）",
-                details={"observed": observed.session_key},
-            )
-        if self._bound_identity is None:
-            self._bound_identity = observed
-            return observed
-        if not self._bound_identity.matches(observed):
-            old_key = self._bound_identity.session_key
-            self._invalidate_cached_frame()
-            raise SessionMismatchError(
-                f"游戏会话已切换或归属不匹配：期望 {old_key}，实际 {observed.session_key}",
-                details={"expected": old_key, "observed": observed.session_key},
-            )
-        # 若之前只绑定了部分字段（如 install_dir），补全 pid/start_time
-        if not self._bound_identity.is_bound() and observed.is_bound():
-            self._bound_identity = observed
-        return self._bound_identity
+                f"游戏会话已切换或归属不匹配：{exc}",
+                details={"expected": exc.expected, "observed": exc.observed},
+            ) from exc
+        if changed:
+            self._migrate_session_freeze(old_key, merged)
+        self._safety.bind(self._current_binding())
+        return merged
 
     def fetch_health(self) -> dict[str, Any]:
         return self._get_json("/health")
@@ -896,6 +999,13 @@ class GakuAutoToolsDevice:
             if w > h:
                 self._last_live_seen_at = meta.captured_at
             self._was_minimized = False
+            self._frame_seq += 1
+            self._safety.record_observation(
+                f"frame-{self._frame_seq}",
+                frame_seq=unity_frame,
+                frame_hash=frame_hash,
+                geometry_changed=geometry_changed,
+            )
         return img, meta
 
     def screenshot(self) -> np.ndarray:
@@ -1022,7 +1132,7 @@ class GakuAutoToolsDevice:
         if frozen is not None:
             self._last_outcome = InputOutcome.PRE_SEND_REJECTED
             raise InputFrozenError(
-                f"会话自动输入已冻结（因 {frozen.kind} 结果不明：{frozen.reason}），拦截 {action_kind}；请先核验或由玩家确认恢复",
+                f"会话自动输入已冻结（因 {frozen.kind} 结果不明：{frozen.reason}），拦截 {action_kind}，请玩家确认后恢复",
                 outcome=InputOutcome.PRE_SEND_REJECTED,
                 frozen_action=frozen,
             )
@@ -1044,65 +1154,102 @@ class GakuAutoToolsDevice:
         return frozen
 
     def _post_input(self, path: str, action_kind: str, body: dict[str, Any]) -> dict[str, Any]:
-        """发送写输入请求。绝不自动重试；区分发送前拒绝、已提交、结果不明。"""
+        """经 InputSafetyController 统一许可与写前持久化后发送输入请求；绝不自动重试。"""
         if not self._connected:
             self._last_outcome = InputOutcome.PRE_SEND_REJECTED
             raise PluginNotReadyError("设备未连接，拒绝发送输入")
         self._ensure_not_frozen(action_kind)
 
-        self.input_send_count += 1
-        try:
-            status, _headers, raw = self._http.request("POST", path, body=body, timeout=self.write_timeout)
-        except _PreSendTransportError as exc:
+        intent = InputIntent(
+            kind=action_kind,  # type: ignore[arg-type]
+            guard_approved=self._guard_active,
+            policy_revision=self._guard_policy_revision,
+        )
+        self._safety.bind(self._current_binding())
+        permit = self._safety.issue_permit(intent, body)
+
+        pre_send_exc: _PreSendTransportError | None = None
+        device_ref = self
+
+        class _SingleWriteTransport:
+            def send(self, permit: InputPermit, payload: Mapping[str, Any]) -> InputDispatchOutcome:
+                nonlocal pre_send_exc
+                device_ref.input_send_count += 1
+                try:
+                    status, _headers, raw = device_ref._http.request(
+                        "POST", path, body=dict(payload), timeout=device_ref.write_timeout
+                    )
+                except _PreSendTransportError as exc:
+                    pre_send_exc = exc
+                    return InputDispatchOutcome(
+                        kind="not_sent",
+                        reason=f"pre_send_transport:{exc}",
+                        action_id=permit.action_id,
+                    )
+                except _PostSendTransportError as exc:
+                    return InputDispatchOutcome(
+                        kind="unknown",
+                        reason=f"请求已发出但响应丢失/超时：{exc}",
+                        action_id=permit.action_id,
+                    )
+                return classify_write_http_response(status, raw, action_id=permit.action_id, action_kind=action_kind)
+
+        outcome = self._safety.dispatch(permit, body, _SingleWriteTransport())
+
+        if pre_send_exc is not None:
             self._last_outcome = InputOutcome.PRE_SEND_REJECTED
             self.input_send_history.append({"kind": action_kind, "outcome": InputOutcome.PRE_SEND_REJECTED.value})
             raise GakuConnectionLost(
                 ErrorCode.CONNECTION_LOST,
-                f"输入 {action_kind} 发送前连接失败（未发出）：{exc}",
-            ) from exc
-        except _PostSendTransportError as exc:
-            frozen = self._freeze_session(action_kind, body, f"请求已发出但响应丢失/超时：{exc}")
-            self.input_send_history.append({"kind": action_kind, "outcome": InputOutcome.OUTCOME_UNKNOWN.value})
-            raise InputFrozenError(
-                f"输入 {action_kind} 可能已发出但结果不明，已冻结该会话全部自动输入：{exc}",
-                outcome=InputOutcome.OUTCOME_UNKNOWN,
-                frozen_action=frozen,
-            ) from exc
+                f"输入 {action_kind} 发送前连接失败（未发出）：{pre_send_exc}",
+            ) from pre_send_exc
 
-        if status in (401, 403):
+        if outcome.kind == "not_sent":
             self._last_outcome = InputOutcome.PRE_SEND_REJECTED
-            raise TokenRejectedError(f"输入 {action_kind} 发送前被拒绝（HTTP {status}）")
-        if status == 404:
+            if outcome.reason == "input_frozen":
+                frozen = self.frozen_action
+                raise InputFrozenError(
+                    f"会话自动输入已冻结，拦截 {action_kind}，请玩家确认后恢复",
+                    outcome=InputOutcome.PRE_SEND_REJECTED,
+                    frozen_action=frozen,
+                )
+            if outcome.reason in ("geometry_changed", "fresh_observation_required", "stale_frame"):
+                raise GeometryChangedError(
+                    f"输入 {action_kind} 观测依据已失效（{outcome.reason}），请重新抓帧后再执行",
+                    details={"reason": outcome.reason},
+                )
+            raise PluginNotReadyError(
+                f"输入 {action_kind} 被本地安全门控拒绝（{outcome.reason}）",
+                details={"reason": outcome.reason},
+            )
+
+        if outcome.kind == "rejected":
             self._last_outcome = InputOutcome.PRE_SEND_REJECTED
-            raise CapabilityMissingError(path, f"插件不支持输入接口 {path}（HTTP 404）")
-        if status == 400 or status == 422:
-            self._last_outcome = InputOutcome.PRE_SEND_REJECTED
-            raise GakuDeviceError(ErrorCode.PLUGIN_NOT_READY, f"输入 {action_kind} 参数被拒绝（HTTP {status}）")
-        if status >= 500:
-            frozen = self._freeze_session(action_kind, body, f"服务端返回非确定状态 HTTP {status}")
+            status = outcome.http_status or 0
+            if status in (401, 403):
+                raise TokenRejectedError(f"输入 {action_kind} 发送前被拒绝（HTTP {status}）")
+            if status == 404:
+                raise CapabilityMissingError(path, f"插件不支持输入接口 {path}（HTTP 404）")
+            if status in (400, 422):
+                raise GakuDeviceError(ErrorCode.PLUGIN_NOT_READY, f"输入 {action_kind} 参数被拒绝（HTTP {status}）")
+            raise PluginNotReadyError(f"插件在执行前拒绝了 {action_kind}：{outcome.reason}")
+
+        if outcome.kind == "unknown":
+            self._last_outcome = InputOutcome.OUTCOME_UNKNOWN
+            self.input_send_history.append({"kind": action_kind, "outcome": InputOutcome.OUTCOME_UNKNOWN.value})
+            frozen = self.frozen_action or self._freeze_session(action_kind, body, outcome.reason)
+            logger.error(
+                "会话 %s 输入结果不明，冻结全部自动输入：%s（%s）", self.session_key, action_kind, outcome.reason
+            )
             raise InputFrozenError(
-                f"输入 {action_kind} 返回 HTTP {status}，结果不明，已冻结该会话全部自动输入",
+                f"输入 {action_kind} 可能已发出但结果不明，已冻结该会话全部自动输入：{outcome.reason}",
                 outcome=InputOutcome.OUTCOME_UNKNOWN,
                 frozen_action=frozen,
             )
 
-        try:
-            parsed = json.loads(raw.decode("utf-8")) if raw else {}
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-            frozen = self._freeze_session(action_kind, body, f"响应体截断或非合法 JSON：{exc}")
-            raise InputFrozenError(
-                f"输入 {action_kind} 响应损坏，结果不明，已冻结该会话全部自动输入",
-                outcome=InputOutcome.OUTCOME_UNKNOWN,
-                frozen_action=frozen,
-            ) from exc
-
-        if isinstance(parsed, dict) and parsed.get("ok") is False and parsed.get("executed") is False:
-            self._last_outcome = InputOutcome.PRE_SEND_REJECTED
-            raise PluginNotReadyError(f"插件在执行前拒绝了 {action_kind}：{parsed.get('error') or parsed}")
-
         self._last_outcome = InputOutcome.SUBMITTED
         self.input_send_history.append({"kind": action_kind, "outcome": InputOutcome.SUBMITTED.value})
-        return parsed if isinstance(parsed, dict) else {}
+        return dict(outcome.payload) if isinstance(outcome.payload, Mapping) else {}
 
     def verify_frozen_outcome(
         self,
@@ -1111,57 +1258,57 @@ class GakuAutoToolsDevice:
         timeout_s: float = DEFAULT_VERIFY_TIMEOUT_S,
         poll_s: float = DEFAULT_VERIFY_POLL_S,
     ) -> tuple[np.ndarray, FrameMeta]:
-        """限时只读核验被冻结会话的预期变化。
+        """未冻结时返回当前截图。冻结时立即抛出 InputFrozenError，等待玩家确认恢复。
 
-        - 重复旧帧（相同 unity_frame 或相同像素哈希）、仅本地时间推进或等待超时均不足以证明输入未生效；
-        - 仅当读到非重复新帧且 check_changed 返回 True 时解冻会话并返回最新画面；
-        - 核验超时则保持冻结状态并抛 InputFrozenError 停机交由玩家确认。
+        画面可能在缓存截图与发送输入之间变化，抓帧序号也可独立递增。
+        保留回调和轮询参数以兼容已有调用，当前协议下不调用回调或轮询。
         """
+        del check_changed, timeout_s, poll_s
         frozen = self.frozen_action
-        if frozen is None:
-            img = self.screenshot()
-            assert self._last_frame_meta is not None
-            return img, self._last_frame_meta
+        if frozen is not None:
+            raise InputFrozenError(
+                f"当前协议无法确认 {frozen.kind} 的执行结果，保持冻结，请玩家确认当前画面后恢复",
+                outcome=InputOutcome.OUTCOME_UNKNOWN,
+                frozen_action=frozen,
+            )
+        img = self.screenshot()
+        assert self._last_frame_meta is not None
+        return img, self._last_frame_meta
 
-        deadline = self._clock() + max(0.0, float(timeout_s))
-        saw_fresh_frame = False
-        while True:
-            raw_img, meta = self._grab_raw_bgr(update_screen=True)
-            logical = self._screen.frame(raw_img)
-            self._last_frame_img = logical
-
-            # 判断是否为区别于冻结前的新鲜帧
-            is_stale = False
-            if frozen.pre_unity_frame is not None and meta.unity_frame is not None:
-                is_stale = meta.unity_frame <= frozen.pre_unity_frame
-            elif frozen.pre_frame_hash is not None:
-                is_stale = meta.frame_hash == frozen.pre_frame_hash
-
-            if not is_stale:
-                saw_fresh_frame = True
-                if check_changed(logical, meta):
-                    self._SESSION_FREEZES.pop(self.session_key, None)
-                    logger.info("会话 %s 核验到预期变化（%s），解除输入冻结并继续", self.session_key, frozen.kind)
-                    return logical, meta
-
-            if self._clock() >= deadline:
-                detail = "一直返回重复旧帧" if not saw_fresh_frame else "未观察到预期状态变化"
-                raise InputFrozenError(
-                    f"会话输入核验超时（{detail}），保持冻结状态并停机，请玩家确认当前画面后恢复",
-                    outcome=InputOutcome.OUTCOME_UNKNOWN,
-                    frozen_action=frozen,
-                )
-            self._sleep(poll_s)
-
-    def confirm_manual_recovery(self) -> None:
+    def confirm_manual_recovery(
+        self,
+        action_id: str | None = None,
+        *,
+        confirmed_by: str = "player",
+        allow_instance_mismatch: bool = False,
+    ) -> None:
         """玩家确认恢复后解除冻结，并作废旧截图与坐标，要求重新读取当前状态。"""
-        self._SESSION_FREEZES.pop(self.session_key, None)
+        rec = self._safety.refresh_pending()
+        if rec is not None:
+            target_id = action_id if action_id is not None else rec.action_id
+            outcome = self._safety.confirm_recovery(
+                self._current_binding(),
+                ManualRecoveryConfirmation(
+                    action_id=target_id,
+                    confirmed_by=confirmed_by,
+                    confirmed=True,
+                    allow_instance_mismatch=allow_instance_mismatch,
+                ),
+            )
+            if not outcome.cleared:
+                raise InputFrozenError(
+                    f"人工恢复确认未通过（{outcome.reason}），保持冻结状态",
+                    outcome=InputOutcome.OUTCOME_UNKNOWN,
+                    frozen_action=self.frozen_action,
+                )
+        self._clear_matching_freezes()
         self._invalidate_cached_frame()
 
     @classmethod
     def clear_all_freezes(cls) -> None:
         """测试清理用：清空所有会话冻结记录。"""
         cls._SESSION_FREEZES.clear()
+        cls._FREEZE_ACTION_IDS.clear()
 
     # ------------------------------------------------------------------ 统一输入方法
     def tap(self, x: int, y: int, *, hold_ms: int = DEFAULT_TAP_HOLD_MS) -> None:
