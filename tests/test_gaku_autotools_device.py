@@ -358,7 +358,9 @@ def test_normal_input_request_budget(server: _FakeGakuServer) -> None:
         ("GET", "/status"),
         ("GET", "/status"),
         ("POST", "/input/swipe"),
+        ("GET", "/status"),
         ("POST", "/input/text"),
+        ("GET", "/status"),
         ("POST", "/input/backspace"),
     ]
 

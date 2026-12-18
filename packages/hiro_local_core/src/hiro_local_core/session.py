@@ -134,6 +134,12 @@ class SessionBinder:
             self.bound = observed
             return observed, observed.session_key, True
         old_key = self.bound.session_key
+        if self.bound.is_bound() and not observed.is_bound():
+            raise SessionBindingError(
+                f"Bound session lost required pid: expected {old_key}, observed {observed.session_key}",
+                expected=old_key,
+                observed=observed.session_key,
+            )
         if not self.bound.matches(observed):
             raise SessionBindingError(
                 f"Session mismatch: expected {old_key}, observed {observed.session_key}",

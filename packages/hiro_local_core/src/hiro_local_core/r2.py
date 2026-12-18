@@ -10,7 +10,9 @@ from .contracts import DecisionPoint, DualCompareDiff, R2Choice, R2Sample, R2Val
 
 R2_FIELDS = ("remaining_turns", "hp", "score")
 TRUSTED_R2_SOURCE_KINDS = frozenset({"runtime_model", "committed_state"})
-IDENTITY_STOP_REASONS = frozenset({"session_mismatch", "exam_instance_mismatch"})
+IDENTITY_STOP_REASONS = frozenset(
+    {"session_mismatch", "exam_instance_mismatch", "exam_mismatch", "process_identity_mismatch"}
+)
 
 
 def is_hif_r2(exam_label: str | None) -> bool:
@@ -118,7 +120,7 @@ class R2Selector:
         exam_id: str,
         exam_label: str = "r2",
         dual_compare: bool = False,
-        strict_identity_stop: bool = False,
+        strict_identity_stop: bool = True,
     ) -> None:
         self.binding_key = binding_key
         self.exam_id = exam_id
@@ -244,6 +246,16 @@ class R2Selector:
         key = self._cache_key(point)
 
         fallback_reason = self.validate(point, sample)
+        if self.strict_identity_stop and fallback_reason in IDENTITY_STOP_REASONS:
+            stop_choice = R2Choice(
+                kind="stop",
+                values=None,
+                raw_values=dict.fromkeys(R2_FIELDS),
+                reason=fallback_reason,
+                point=point,
+            )
+            return self._record_choice(stop_choice, cache_key=key, sample_id=point.sample_id)
+
         if fallback_reason is None and sample is not None:
             self._commit_snapshot(sample)
             direct_raw = sample.raw_values()
@@ -263,16 +275,6 @@ class R2Selector:
                 return self._record_choice(choice, cache_key=key, sample_id=point.sample_id)
         else:
             direct_raw = sample.raw_values() if sample is not None else None
-
-        if self.strict_identity_stop and fallback_reason in IDENTITY_STOP_REASONS:
-            stop_choice = R2Choice(
-                kind="stop",
-                values=None,
-                raw_values=dict.fromkeys(R2_FIELDS),
-                reason=fallback_reason,
-                point=point,
-            )
-            return self._record_choice(stop_choice, cache_key=key, sample_id=point.sample_id)
 
         vision_map = read_vision_once()
         vision_raw, vision_vals, missing = _extract_vision_triple(vision_map)

@@ -280,14 +280,43 @@ class ScreenExamStateSource:
                 return None
         return None
 
+    def _check_provider_identity(self, obs: Any) -> None:
+        from hiro.devices.gaku_autotools import SessionMismatchError
+        from hiro_local_core import parse_session_key_identity
+
+        provider = self._r2_provider
+        prov_key = getattr(provider, "session_key", None)
+        if not prov_key or not obs.session_key:
+            return
+        cur_id = parse_session_key_identity(str(prov_key))
+        bound_id = parse_session_key_identity(str(obs.session_key))
+        if cur_id is not None and bound_id is not None:
+            if not bound_id.matches(cur_id):
+                raise SessionMismatchError(
+                    f"R2 会话归属切换：期望 {obs.session_key}，当前 {prov_key}",
+                    details={"expected": obs.session_key, "observed": str(prov_key)},
+                )
+            merged = bound_id.merge(cur_id)
+            if merged.session_key != obs.session_key:
+                obs.session_key = merged.session_key
+                obs._selector.binding_key = merged.session_key
+        elif str(prov_key) != str(obs.session_key):
+            raise SessionMismatchError(
+                f"R2 会话键不一致：期望 {obs.session_key}，当前 {prov_key}",
+                details={"expected": obs.session_key, "observed": str(prov_key)},
+            )
+
     def _raw_r2_fetch(self, decision_point: int) -> Any:
         from hiro.devices.base import DeviceGone
         from hiro.devices.exam_direct import DirectExamSnapshot
-        from hiro.devices.gaku_autotools import InputFrozenError
+        from hiro.devices.gaku_autotools import InputFrozenError, SessionMismatchError
+        from hiro_local.gaku_client.transport import parse_identity_from_status
+        from hiro_local_core import parse_session_key_identity
 
         provider = self._r2_provider
         if provider is None or self._r2_observer is None:
             return None
+        self._check_provider_identity(self._r2_observer)
         try:
             if callable(provider):
                 got = provider(decision_point)
@@ -299,6 +328,16 @@ class ScreenExamStateSource:
             raise
         except Exception:  # noqa: BLE001
             return None
+        self._check_provider_identity(self._r2_observer)
+        if isinstance(got, dict) and any(
+            k in got for k in ("pid", "processId", "gamePid", "processStartTime", "startTime", "gameRoot", "installDir")
+        ):
+            bound_id = parse_session_key_identity(str(self._r2_observer.session_key))
+            obs_id = parse_identity_from_status(got)
+            if bound_id is not None and not bound_id.matches(obs_id):
+                raise SessionMismatchError(
+                    f"R2 快照进程身份不匹配：期望 {bound_id.session_key}，收到 {obs_id.session_key}"
+                )
         if isinstance(got, DirectExamSnapshot):
             from hiro_local_core.contracts import DecisionPoint
 
@@ -379,6 +418,12 @@ class ScreenExamStateSource:
             fault_hook=self._apply_fault_hook,
             allow_retry=allow_retry,
         )
+        from hiro_local_core.r2 import IDENTITY_STOP_REASONS
+
+        if obs._selector.strict_identity_stop and prep.get("pre_reason") in IDENTITY_STOP_REASONS:
+            from hiro.devices.gaku_autotools import SessionMismatchError
+
+            raise SessionMismatchError(f"R2 身份或考试实例不匹配，强制停机：{prep['pre_reason']}")
         sample = prep["sample"]
         direct_snap = None
         if sample is not None:
@@ -502,6 +547,10 @@ class ScreenExamStateSource:
                             f"H.I.F R2 数值来源=vision（回退原因={res.fallback_reason or 'dual_compare'}，"
                             f"turns={res.values['remaining_turns']}、hp={res.values['hp']}、score={res.values['score']}）"
                         )
+            if res.source == "stop":
+                from hiro.devices.gaku_autotools import SessionMismatchError
+
+                raise SessionMismatchError(f"R2 身份或考试实例不匹配，强制停机：{res.fallback_reason}")
             if res.source == "vision":
                 missing = [k for k in R2_FIELDS if res.values.get(k) is None]
                 if missing:

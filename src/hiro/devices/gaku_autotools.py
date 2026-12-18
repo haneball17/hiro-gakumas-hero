@@ -717,11 +717,13 @@ class GakuAutoToolsDevice:
         ):
             resolved = self._identity_resolver(self.port)
             if resolved is not None:
-                observed = SessionIdentity(
-                    pid=observed.pid if observed.pid is not None else resolved.pid,
-                    start_time=observed.start_time or resolved.start_time,
-                    install_dir=observed.install_dir or resolved.install_dir,
-                )
+                if not observed.matches(resolved):
+                    self._invalidate_cached_frame()
+                    raise SessionMismatchError(
+                        f"/status 与本机端口进程身份冲突：status={observed.session_key}, resolver={resolved.session_key}",
+                        details={"expected": observed.session_key, "observed": resolved.session_key},
+                    )
+                observed = observed.merge(resolved)
         try:
             merged, old_key, changed = self._binder.verify_and_bind(observed)
         except SessionBindingError as exc:
@@ -938,16 +940,17 @@ class GakuAutoToolsDevice:
                 details={"got": len(raw), "expected": expected_bytes, "width": w, "height": h, "kind": "corrupt_frame"},
             )
 
-        # 校验帧响应头中的可选会话 PID（防止状态与帧跨进程错配）
+        # 校验帧响应头中的可选会话身份（防止状态与帧跨进程错配或 PID 复用）
         hdr_pid = _parse_optional_int(headers.get("x-game-pid") or headers.get("x-process-id"))
-        if (
-            hdr_pid is not None
-            and self._bound_identity is not None
-            and self._bound_identity.pid is not None
-            and hdr_pid != self._bound_identity.pid
-        ):
-            self._invalidate_cached_frame()
-            raise SessionMismatchError(f"帧响应归属进程不匹配：绑定 PID={self._bound_identity.pid}，帧 PID={hdr_pid}")
+        hdr_start = (headers.get("x-process-start-time") or headers.get("x-start-time") or "").strip() or None
+        hdr_root = normalize_install_dir(headers.get("x-game-root") or headers.get("x-install-dir"))
+        if hdr_pid is not None or hdr_start is not None or hdr_root:
+            hdr_ident = SessionIdentity(pid=hdr_pid, start_time=hdr_start, install_dir=hdr_root)
+            if self._bound_identity is not None and not self._bound_identity.matches(hdr_ident):
+                self._invalidate_cached_frame()
+                raise SessionMismatchError(
+                    f"帧响应归属进程不匹配：绑定 {self._bound_identity.session_key}，帧 {hdr_ident.session_key}"
+                )
 
         # 校验客户区尺寸与抓帧尺寸是否一致（DPI / 全屏裁切变化）
         hdr_cw = _parse_optional_int(headers.get("x-client-width"))
@@ -1084,6 +1087,26 @@ class GakuAutoToolsDevice:
         )
         snap = self._get_json(f"/ui/snapshot?{query}")
         if isinstance(snap, dict):
+            if self._bound_identity is not None and any(
+                k in snap
+                for k in (
+                    "pid",
+                    "processId",
+                    "gamePid",
+                    "processStartTime",
+                    "startTime",
+                    "sessionStartTime",
+                    "gameRoot",
+                    "installDir",
+                    "gameDir",
+                )
+            ):
+                snap_ident = _identity_from_status(snap)
+                if not self._bound_identity.matches(snap_ident):
+                    self._invalidate_cached_frame()
+                    raise SessionMismatchError(
+                        f"UI 快照归属不匹配：绑定 {self._bound_identity.session_key}，快照 {snap_ident.session_key}"
+                    )
             active_scene = str(snap.get("activeScene") or "")
             if active_scene:
                 self._last_active_scene = active_scene
@@ -1346,6 +1369,10 @@ class GakuAutoToolsDevice:
             return
         if not all(ch.isascii() and (ch.isalnum() or ch == " ") for ch in text):
             raise ValueError(f"编成名称只允许 ASCII 字母、数字和空格：{text!r}")
+        if not self._connected:
+            self._last_outcome = InputOutcome.PRE_SEND_REJECTED
+            raise PluginNotReadyError("设备未连接，拒绝发送输入")
+        self.fetch_status()
         self._post_input("/input/text", "type_text", {"text": text, "activate": False})
 
     def backspace(self, n: int = 1) -> None:
@@ -1354,6 +1381,10 @@ class GakuAutoToolsDevice:
         count = max(0, int(n))
         if count == 0:
             return
+        if not self._connected:
+            self._last_outcome = InputOutcome.PRE_SEND_REJECTED
+            raise PluginNotReadyError("设备未连接，拒绝发送输入")
+        self.fetch_status()
         self._post_input("/input/backspace", "backspace", {"count": count, "activate": False})
 
     def set_keep_bottom(self, enabled: bool) -> dict[str, Any]:

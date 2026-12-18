@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -365,3 +366,211 @@ def test_d07_dmm_r2_wrapper_and_sim_share_zero_hp_without_rereading_vision(
     monkeypatch.setattr(rv, "setup_for", _fake_setup_for)
     assert sim_src._build(state, memory) is True
     assert captured_hp == [0]
+
+
+# ==============================================================================
+# D-08 身份绑定：会话/进程/考试实例不匹配强制停止，禁止视觉回退绕过
+# ==============================================================================
+
+
+def test_d08_identity_mismatch_stops_hard_without_vision_fallback(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from hiro.devices.gaku_autotools import SessionMismatchError
+    from hiro_local_core import DecisionPoint, R2Selector
+    from hiro_local_core.contracts import R2Sample
+
+    vision_called = {"n": 0}
+
+    def _vision_once():
+        vision_called["n"] += 1
+        return {"remaining_turns": 8, "hp": 22, "score": 1000}
+
+    # 1. R2Selector 默认 strict_identity_stop=True，即使 dual_compare=True 也不回退视觉
+    for dual in (False, True):
+        sel = R2Selector(binding_key="pid=100|dir=e:/game/gakumas", exam_id="r2:1", dual_compare=dual)
+        assert sel.strict_identity_stop is True
+        pt = DecisionPoint(binding_key="pid=999|dir=e:/game/gakumas", exam_id="r2:1", decision_id=1, sample_id="s1")
+        sample = R2Sample(
+            point=pt,
+            source_kind="runtime_model",
+            available=True,
+            exam_instance_id="inst-1",
+            state_seq=1,
+            snapshot_seq=1,
+            remaining_turns=8,
+            hp=22,
+            score=1000,
+        )
+        choice = sel.select(pt, sample, _vision_once)
+        assert choice.kind == "stop"
+        assert choice.reason == "session_mismatch"
+    assert vision_called["n"] == 0
+
+    # 2. ScreenExamStateSource 在 exam_instance_id 切换时必须直接抛 SessionMismatchError，绝不回退视觉
+    monkeypatch.setattr(
+        exam_state,
+        "read_screen",
+        lambda *_a, **_kw: {"hand": [], "drinks": []},
+    )
+    session = _make_session(tmp_path, "d08_exam_inst")
+    snaps = iter(
+        [
+            _r2_payload(exam_instance_id="exam-A", state_seq=1, snapshot_seq=1),
+            _r2_payload(exam_instance_id="exam-B", state_seq=2, snapshot_seq=2),
+        ]
+    )
+    provider = SimpleNamespace(
+        session_key="pid=4242|dir=e:/game/gakumas",
+        _capabilities={"r2_exam_direct"},
+        ui_snapshot=lambda **_: next(snaps),
+    )
+    src = ScreenExamStateSource()
+    src.begin({"profile": CAMPUS_HIRO, "exam": "r2", "session": session, "direct_provider": provider})
+    memory = ExamMemory("r2", max_hp=33)
+    st1, _ = src.read(_make_frame(), memory)
+    assert st1 is not None
+    monkeypatch.setattr(
+        exam_state,
+        "read_screen",
+        lambda *_a, **_kw: pytest.fail("身份异常禁止回退视觉 read_screen"),
+    )
+    with pytest.raises(SessionMismatchError, match="exam_instance_mismatch"):
+        src.read(_make_frame(), memory)
+
+    # 3. DmmR2ExamStateSource 遇到 session_mismatch 同样必须抛 SessionMismatchError
+    inner = ScreenExamStateSource()
+    obs = HifR2DirectObserver(session_key="pid=4242|dir=e:/game/gakumas", exam_id="r2:1", exam_label="r2")
+    bad_snap = DirectExamSnapshot(
+        session_key="pid=9999|dir=e:/game/gakumas",
+        exam_id="r2:1",
+        decision_point=1,
+        snapshot_seq=1,
+        state_seq=1,
+        exam_instance_id="exam-A",
+        remaining_turns=8,
+        hp=22,
+        score=1000,
+    )
+    wrapper = DmmR2ExamStateSource(inner, observer=obs, fetch_snapshot=lambda _dp: bad_snap)
+    wrapper.begin({"profile": CAMPUS_HIRO, "exam": "r2", "session": session})
+    with pytest.raises(SessionMismatchError, match="session_mismatch"):
+        wrapper.read(_make_frame(), memory)
+
+
+def test_d08_pid_reuse_identity_loss_refinement_and_instance_switch_via_device(tmp_path: Path) -> None:
+    from hiro.devices.gaku_autotools import (
+        GakuAutoToolsDevice,
+        SessionIdentity,
+        SessionMismatchError,
+        _PreSendTransportError,
+    )
+
+    class _IdentityTransport:
+        def __init__(self) -> None:
+            self.pid: int | None = 5000
+            self.start_time: str | None = None
+            self.install_dir: str = "E:/game/gakumas"
+            self.ui_extra: dict[str, Any] = {}
+            self.frame_extra_headers: dict[str, str] = {}
+            self.post_calls: list[str] = []
+
+        def request(self, method: str, path: str, *, body=None, timeout=3.0):
+            del body, timeout
+            if method == "GET" and path == "/health":
+                return 200, {}, b'{"ok": true}'
+            if method == "GET" and path == "/status":
+                payload: dict[str, Any] = {"runtimeReady": True, "windowFound": True, "gameRoot": self.install_dir}
+                if self.pid is not None:
+                    payload["pid"] = self.pid
+                if self.start_time is not None:
+                    payload["processStartTime"] = self.start_time
+                payload.update({"clientWidth": 720, "clientHeight": 1280, "textInputReady": True})
+                return 200, {}, json.dumps(payload).encode("utf-8")
+            if method == "GET" and path == "/tools":
+                return 200, {}, b'{"tools": [{"name": "input.text"}, {"name": "input.backspace"}]}'
+            if method == "GET" and path.startswith("/ui/snapshot"):
+                return 200, {}, json.dumps({"activeScene": "Home", "nodes": [], **self.ui_extra}).encode("utf-8")
+            if method == "GET" and path == "/frame.raw":
+                raw = np.full((1280, 720, 3), 80, dtype=np.uint8).tobytes()
+                hdrs = {
+                    "x-frame-format": "bgr24",
+                    "x-frame-width": "720",
+                    "x-frame-height": "1280",
+                    "x-client-width": "720",
+                    "x-client-height": "1280",
+                    "x-frame-source": "present",
+                    "x-unity-frame": "1",
+                    **self.frame_extra_headers,
+                }
+                return 200, hdrs, raw
+            if method == "POST":
+                self.post_calls.append(path)
+                return 200, {}, b'{"ok": true}'
+            raise _PreSendTransportError("unexpected")
+
+    t = _IdentityTransport()
+    resolver_identity = [SessionIdentity(pid=5000, start_time=None, install_dir="e:/game/gakumas")]
+    dev = GakuAutoToolsDevice(
+        install_dir="E:/game/gakumas",
+        pending_dir=tmp_path / "pending",
+        require_guard_approval=False,
+        identity_resolver=lambda _port: resolver_identity[0],
+        sleep=lambda _s: None,
+    )
+    dev._http = t  # type: ignore[assignment]
+    dev.connect()
+
+    # 1. 合法单调身份补全（partial -> full）：补齐 processStartTime 应放行
+    t.start_time = "2026-12-18T10:00:00Z"
+    resolver_identity[0] = SessionIdentity(pid=5000, start_time="2026-12-18T10:00:00Z", install_dir="e:/game/gakumas")
+    dev.fetch_status()
+    assert dev.session_identity is not None
+    assert dev.session_identity.start_time == "2026-12-18T10:00:00Z"
+
+    # 2. /status 缺字段需由 resolver 补齐且二者冲突时禁止混拼，必须抛 SessionMismatchError
+    t.start_time = None
+    resolver_identity[0] = SessionIdentity(pid=9999, start_time="2026-12-18T10:00:00Z", install_dir="e:/game/gakumas")
+    with pytest.raises(SessionMismatchError):
+        dev.fetch_status()
+    t.start_time = "2026-12-18T10:00:00Z"
+    resolver_identity[0] = SessionIdentity(pid=5000, start_time="2026-12-18T10:00:00Z", install_dir="e:/game/gakumas")
+
+    # 3. 已绑定 PID 后 /status 与 resolver 都丢失 PID -> 必须抛 SessionMismatchError
+    t.pid = None
+    resolver_identity[0] = SessionIdentity(pid=None, start_time=None, install_dir="e:/game/gakumas")
+    with pytest.raises(SessionMismatchError):
+        dev.fetch_status()
+    t.pid = 5000
+    resolver_identity[0] = SessionIdentity(pid=5000, start_time="2026-12-18T10:00:00Z", install_dir="e:/game/gakumas")
+
+    # 4. ui_snapshot 携带冲突 pid / processStartTime -> 必须抛 SessionMismatchError
+    t.ui_extra = {"pid": 5000, "processStartTime": "2026-12-18T99:99:99Z"}
+    with pytest.raises(SessionMismatchError):
+        dev.ui_snapshot()
+    t.ui_extra = {}
+
+    # 5. _grab_raw_bgr 响应头携带冲突 x-process-start-time -> 必须抛 SessionMismatchError
+    t.frame_extra_headers = {"x-game-pid": "5000", "x-process-start-time": "2026-12-18T99:99:99Z"}
+    with pytest.raises(SessionMismatchError):
+        dev.screenshot()
+    t.frame_extra_headers = {}
+
+    # 6. type_text 发送前 PID 复用（同 PID 5000 但 start_time 变化）-> 0 POST 并抛 SessionMismatchError
+    t.start_time = "2026-12-18T11:00:00Z"
+    resolver_identity[0] = SessionIdentity(pid=5000, start_time="2026-12-18T11:00:00Z", install_dir="e:/game/gakumas")
+    with pytest.raises(SessionMismatchError):
+        dev.type_text("DeckA")
+    assert t.post_calls == []
+
+    # 7. 重连遇到 PID 复用（expected_identity 绑定旧 start_time，但新进程 start_time 不同）-> 抛 SessionMismatchError
+    reconnected = GakuAutoToolsDevice(
+        install_dir="E:/game/gakumas",
+        expected_identity=SessionIdentity(pid=5000, start_time="2026-12-18T10:00:00Z", install_dir="e:/game/gakumas"),
+        pending_dir=tmp_path / "pending",
+        require_guard_approval=False,
+        sleep=lambda _s: None,
+    )
+    reconnected._http = t  # type: ignore[assignment]
+    with pytest.raises(SessionMismatchError):
+        reconnected.connect()

@@ -207,6 +207,8 @@ def test_old_vs_new_r2_parity_and_documented_differences() -> None:
         if item["expected"] == "accept":
             assert res.source == "direct", f"expected direct on {name}, got {res}"
             obs.mark_action_sent()
+        elif name == "reject_wrong_instance":
+            assert res.source == "stop" and res.fallback_reason == "exam_instance_mismatch"
         else:
             assert res.source == "vision", f"expected vision fallback on {name}, got {res}"
             assert res.values == vision_fb

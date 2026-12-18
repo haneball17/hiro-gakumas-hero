@@ -105,13 +105,13 @@ def test_missing_field_popup_unstable_or_stale_triggers_all_or_nothing_fallback(
     assert fresh_res.source == "direct"
     assert (merged["remaining_turns"], merged["hp"], merged["score"]) == (11, 24, 61000)
 
-    # 6. 会话或考试实例不匹配 -> 整组回退
+    # 6. 会话或考试实例不匹配 -> 强制停止，禁止视觉回退（D-08）
     _, wrong_sess = obs.apply_to_exam_fields(
         vision,
         decision_point=3,
         direct_snapshot=_snap(decision_point=3, snapshot_seq=13, state_seq=12, session_key="pid=9999"),
     )
-    assert wrong_sess.source == "vision"
+    assert wrong_sess.source == "stop"
     assert wrong_sess.fallback_reason == "session_mismatch"
 
 
@@ -856,7 +856,7 @@ def test_t1_explicit_exam_state_conditions_and_sim_conservative_fallback(monkeyp
     res_wrong = obs_inst.apply_to_exam_fields(
         {"remaining_turns": 9, "hp": 28, "score": 1000}, decision_point=2, direct_snapshot=s2
     )[1]
-    assert res_wrong.source == "vision" and res_wrong.fallback_reason == "exam_instance_mismatch"
+    assert res_wrong.source == "stop" and res_wrong.fallback_reason == "exam_instance_mismatch"
 
     # 3. 沿真实 SimScreenExamStateSource：直读被拒且视觉也缺字段时返回 None，不推进 ExamMemory 与模拟器
     monkeypatch.setattr(

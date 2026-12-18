@@ -25,8 +25,8 @@ from typing import Any
 
 from hiro_local.gaku_client.r2 import decode_r2_ui_snapshot
 from hiro_local_core.contracts import DecisionPoint, DualCompareDiff, R2Choice, R2Sample
+from hiro_local_core.r2 import IDENTITY_STOP_REASONS, R2Selector
 from hiro_local_core.r2 import R2_FIELDS as CORE_R2_FIELDS
-from hiro_local_core.r2 import R2Selector
 from hiro_local_core.r2 import is_hif_r2 as _core_is_hif_r2
 
 logger = logging.getLogger(__name__)
@@ -265,7 +265,7 @@ class HifR2DirectObserver:
         exam_id: str,
         exam_label: str = "r2",
         dual_compare: bool | None = None,
-        strict_identity_stop: bool = False,
+        strict_identity_stop: bool = True,
     ) -> None:
         self.session_key = session_key
         self.exam_id = exam_id
@@ -343,7 +343,7 @@ class HifR2DirectObserver:
         )
 
     def _to_resolution(self, choice: R2Choice) -> R2Resolution:
-        source = "direct" if choice.kind == "direct" else "vision"
+        source = "stop" if choice.kind == "stop" else ("direct" if choice.kind == "direct" else "vision")
         rec = self._to_compare_record(choice.compare_diff) if choice.compare_diff is not None else None
         res = R2Resolution(
             values=dict(choice.raw_values),
@@ -808,6 +808,15 @@ class DmmR2ExamStateSource:
                 memory.last_remaining = direct_res.values["remaining_turns"]
             return state, "dmm_r2_direct"
 
+        if self.observer._selector.strict_identity_stop:
+            pre_reason = prepared.get("pre_reason") if isinstance(prepared, dict) else None
+            if pre_reason is None:
+                pre_reason = self.observer._validate_snapshot(snap, expected_decision_point=dp)
+            if pre_reason in IDENTITY_STOP_REASONS:
+                from hiro.devices.gaku_autotools import SessionMismatchError
+
+                raise SessionMismatchError(f"R2 身份或考试实例不匹配，强制停机：{pre_reason}")
+
         # 2. 整组回退到同一会话的视觉识别（或双路对照模式）：
         # 必须在调用 inner.read（会推进 ExamMemory 记账与模拟器状态）前完成视觉三项完整性校验。
         frame_for_inner = frame
@@ -842,6 +851,10 @@ class DmmR2ExamStateSource:
             direct_snapshot=snap,
         )
         self.last_resolution = res
+        if res.source == "stop":
+            from hiro.devices.gaku_autotools import SessionMismatchError
+
+            raise SessionMismatchError(f"R2 身份或考试实例不匹配，强制停机：{res.fallback_reason}")
         if res.source == "vision":
             missing = [k for k in R2_FIELDS if res.values.get(k) is None]
             if missing:
