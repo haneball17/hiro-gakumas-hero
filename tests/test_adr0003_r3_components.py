@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import locale
 import os
 import subprocess
 import sys
 import time
+from collections.abc import Mapping
 from pathlib import Path
 
 from hiro.devices.dmm_components import (
@@ -33,6 +35,35 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 
 pytestmark = [pytest.mark.synthetic, pytest.mark.play_free]
+
+
+def _decode_subprocess_output(raw: bytes | None, env: Mapping[str, str] | None = None) -> str:
+    if not raw:
+        return ""
+    env_map = env if env is not None else os.environ
+    py_io = (env_map.get("PYTHONIOENCODING") or "").lower()
+    if "utf" in py_io or env_map.get("PYTHONUTF8") == "1":
+        return raw.decode("utf-8", errors="replace")
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return raw.decode(locale.getpreferredencoding(False) or "utf-8", errors="replace")
+
+
+def _run_dmm_cli(argv: list[str], *, env: Mapping[str, str] | None = None) -> tuple[int, str, str]:
+    proc = subprocess.run(
+        [sys.executable, "-m", "hiro.devices.dmm_components", *argv],
+        cwd=str(ROOT),
+        env=dict(env) if env is not None else None,
+        capture_output=True,
+        text=False,
+        check=False,
+    )
+    return (
+        proc.returncode,
+        _decode_subprocess_output(proc.stdout, env),
+        _decode_subprocess_output(proc.stderr, env),
+    )
 
 
 def _sha(data: bytes) -> str:
@@ -174,20 +205,17 @@ def test_d14_cross_process_task_lease_blocks_component_cli_mutation(tmp_path: Pa
         cwd=str(ROOT),
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        text=True,
+        text=False,
     )
     try:
         deadline = time.monotonic() + 10.0
         while not ready_flag.exists() and time.monotonic() < deadline:
-            assert proc.poll() is None, proc.stderr.read()
+            assert proc.poll() is None, _decode_subprocess_output(proc.stderr.read(), env)
             time.sleep(0.05)
         assert ready_flag.exists()
 
-        cli_proc = subprocess.run(
+        cli_rc, cli_out, cli_err = _run_dmm_cli(
             [
-                sys.executable,
-                "-m",
-                "hiro.devices.dmm_components",
                 "rollback",
                 "--game-dir",
                 str(game_dir),
@@ -196,23 +224,16 @@ def test_d14_cross_process_task_lease_blocks_component_cli_mutation(tmp_path: Pa
                 "--json",
             ],
             env=env,
-            cwd=str(ROOT),
-            capture_output=True,
-            text=True,
-            check=False,
         )
-        assert cli_proc.returncode != 0
-        assert "OperationLeaseBusyError" in cli_proc.stdout + cli_proc.stderr
+        assert cli_rc != 0
+        assert "OperationLeaseBusyError" in cli_out + cli_err
     finally:
         release_flag.write_text("go", encoding="utf-8")
         proc.wait(timeout=10)
 
     # 释放后同一命令可正常执行
-    cli_ok = subprocess.run(
+    cli_ok_rc, cli_ok_out, cli_ok_err = _run_dmm_cli(
         [
-            sys.executable,
-            "-m",
-            "hiro.devices.dmm_components",
             "rollback",
             "--game-dir",
             str(game_dir),
@@ -221,13 +242,9 @@ def test_d14_cross_process_task_lease_blocks_component_cli_mutation(tmp_path: Pa
             "--json",
         ],
         env=env,
-        cwd=str(ROOT),
-        capture_output=True,
-        text=True,
-        check=False,
     )
-    assert cli_ok.returncode == 0, cli_ok.stdout + cli_ok.stderr
-    payload = json.loads(cli_ok.stdout)
+    assert cli_ok_rc == 0, cli_ok_out + cli_ok_err
+    payload = json.loads(cli_ok_out)
     assert payload["ok"] is True
     assert payload["status"] == "rolled_back"
 
@@ -430,25 +447,18 @@ def test_d16_corrupt_or_unknown_ledger_fails_closed_across_all_entrypoints(
         mgr.rollback_to_previous(is_game_or_task_running=lambda: False)
 
     for action in ("preflight", "install", "verify", "recover", "rollback"):
-        proc = subprocess.run(
+        rc, out, err = _run_dmm_cli(
             [
-                sys.executable,
-                "-m",
-                "hiro.devices.dmm_components",
                 action,
                 "--game-dir",
                 str(game_dir),
                 "--ledger-dir",
                 str(state_dir),
                 "--json",
-            ],
-            cwd=str(ROOT),
-            capture_output=True,
-            text=True,
-            check=False,
+            ]
         )
-        assert proc.returncode == 1, f"{action}: {proc.stdout} {proc.stderr}"
-        payload = json.loads(proc.stdout)
+        assert rc == 1, f"{action}: {out} {err}"
+        payload = json.loads(out)
         assert payload["ok"] is False
         assert payload["tasks_allowed"] is False
         assert payload["recovery_required"] is True
@@ -464,25 +474,18 @@ def test_d16_cli_install_enforces_combination_compatibility_and_blocks_baseline(
     assets_dir.mkdir()
 
     # 1. 不传 --manifest 时，BASELINE_MANIFEST_V0_1_0 因缺失 4 项必需能力被组合校验拦截（零下载、零写盘）
-    proc_base = subprocess.run(
+    rc_base, out_base, err_base = _run_dmm_cli(
         [
-            sys.executable,
-            "-m",
-            "hiro.devices.dmm_components",
             "install",
             "--game-dir",
             str(game_dir),
             "--ledger-dir",
             str(state_dir),
             "--json",
-        ],
-        cwd=str(ROOT),
-        capture_output=True,
-        text=True,
-        check=False,
+        ]
     )
-    assert proc_base.returncode == 1
-    res_base = json.loads(proc_base.stdout)
+    assert rc_base == 1, out_base + err_base
+    res_base = json.loads(out_base)
     assert res_base["ok"] is False
     assert res_base["error_type"] == "CombinationIncompatibleError"
     assert "r2_exam_direct" in res_base["missing_capabilities"]
@@ -523,11 +526,8 @@ def test_d16_cli_install_enforces_combination_compatibility_and_blocks_baseline(
     }
     manifest_path.write_text(json.dumps(manifest_doc), encoding="utf-8")
 
-    proc_cand = subprocess.run(
+    rc_cand, out_cand, err_cand = _run_dmm_cli(
         [
-            sys.executable,
-            "-m",
-            "hiro.devices.dmm_components",
             "install",
             "--game-dir",
             str(game_dir),
@@ -538,22 +538,15 @@ def test_d16_cli_install_enforces_combination_compatibility_and_blocks_baseline(
             "--game-version",
             "1.8.3",
             "--json",
-        ],
-        cwd=str(ROOT),
-        capture_output=True,
-        text=True,
-        check=False,
+        ]
     )
-    assert proc_cand.returncode == 1
-    assert json.loads(proc_cand.stdout)["error_type"] == "CombinationIncompatibleError"
+    assert rc_cand == 1, out_cand + err_cand
+    assert json.loads(out_cand)["error_type"] == "CombinationIncompatibleError"
     assert not (game_dir / "version.dll").exists()
 
     # 3. 传 --allow-candidate 且版本匹配 -> 通过组合兼容性校验并落地 pending_verify
-    proc_ok = subprocess.run(
+    rc_ok, out_ok, err_ok = _run_dmm_cli(
         [
-            sys.executable,
-            "-m",
-            "hiro.devices.dmm_components",
             "install",
             "--game-dir",
             str(game_dir),
@@ -565,14 +558,60 @@ def test_d16_cli_install_enforces_combination_compatibility_and_blocks_baseline(
             "1.8.3",
             "--allow-candidate",
             "--json",
-        ],
-        cwd=str(ROOT),
-        capture_output=True,
-        text=True,
-        check=False,
+        ]
     )
-    assert proc_ok.returncode == 0, proc_ok.stdout + proc_ok.stderr
-    res_ok = json.loads(proc_ok.stdout)
+    assert rc_ok == 0, out_ok + err_ok
+    res_ok = json.loads(out_ok)
     assert res_ok["ok"] is True
     assert res_ok["status"] == "pending_verify"
     assert (game_dir / "version.dll").read_bytes() == b"cand-loader"
+
+
+def test_r3_registered_in_compat_verify_core_suite() -> None:
+    """R3 补充门禁：compat_verify.CORE_COMPAT_PYTEST_FILES 必须包含 tests/test_adr0003_r3_components.py。"""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("compat_verify", ROOT / "tools" / "compat_verify.py")
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["compat_verify"] = mod
+    spec.loader.exec_module(mod)
+    assert "tests/test_adr0003_r3_components.py" in mod.CORE_COMPAT_PYTEST_FILES
+
+
+@pytest.mark.parametrize(
+    "env_mode",
+    ["default_windows", "pythonioencoding_utf8", "pythonutf8_1"],
+)
+def test_r3_cli_subprocess_encoding_under_default_windows_and_utf8_env(tmp_path: Path, env_mode: str) -> None:
+    """R3 补充回归：默认 Windows 编码、PYTHONIOENCODING=utf-8 与 PYTHONUTF8=1 下 CLI JSON 输出均无编码/解码错误。"""
+    game_dir = tmp_path / "game"
+    state_dir = tmp_path / "state"
+    game_dir.mkdir()
+    state_dir.mkdir()
+    (state_dir / "dmm-install-ledger.json").write_text("{broken json", encoding="utf-8")
+
+    env = {k: v for k, v in os.environ.items() if k not in ("PYTHONIOENCODING", "PYTHONUTF8")}
+    if env_mode == "pythonioencoding_utf8":
+        env["PYTHONIOENCODING"] = "utf-8"
+    elif env_mode == "pythonutf8_1":
+        env["PYTHONUTF8"] = "1"
+
+    rc_preflight, out_preflight, err_preflight = _run_dmm_cli(
+        ["preflight", "--game-dir", str(game_dir), "--ledger-dir", str(state_dir), "--json"],
+        env=env,
+    )
+    assert rc_preflight == 1, out_preflight + err_preflight
+    payload_pre = json.loads(out_preflight)
+    assert payload_pre["error_type"] == "PendingVerificationBlockedError"
+    assert payload_pre["tasks_allowed"] is False
+
+    clean_state = tmp_path / "clean_state"
+    rc_install, out_install, err_install = _run_dmm_cli(
+        ["install", "--game-dir", str(game_dir), "--ledger-dir", str(clean_state), "--json"],
+        env=env,
+    )
+    assert rc_install == 1, out_install + err_install
+    payload_inst = json.loads(out_install)
+    assert payload_inst["error_type"] == "CombinationIncompatibleError"
+    assert "r2_exam_direct" in payload_inst["missing_capabilities"]

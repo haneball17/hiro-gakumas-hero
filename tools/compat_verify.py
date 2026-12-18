@@ -46,6 +46,7 @@ CORE_COMPAT_PYTEST_FILES = (
     "tests/test_adr0003_m4_compat.py",
     "tests/test_adr0003_r1_verification.py",
     "tests/test_adr0003_r2_runtime_safety.py",
+    "tests/test_adr0003_r3_components.py",
     "tests/test_upstream_triage.py",
     "tests/test_dmm_boundary_acceptance.py",
     "tests/test_gaku_autotools_device.py",

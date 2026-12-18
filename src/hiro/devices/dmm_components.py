@@ -8,6 +8,7 @@ import importlib.metadata
 import json
 import os
 import shutil
+import sys
 import tempfile
 import time
 from collections.abc import Callable, Mapping, Sequence
@@ -1118,6 +1119,12 @@ def _download_asset_http(asset: AssetSpec, work_dir: Path) -> Path:
     return dest
 
 
+def _json_dumps_for_stdout(payload: Mapping[str, Any]) -> str:
+    enc = (getattr(sys.stdout, "encoding", None) or "").lower()
+    ensure_ascii = "utf" not in enc
+    return json.dumps(dict(payload), ensure_ascii=ensure_ascii)
+
+
 def main(argv: list[str] | None = None) -> int:
     """供初星助手（Go 桌面端）与独立 CLI 调用的 DMM 组件管理入口（输出 Schema v1 JSON）。"""
     import argparse
@@ -1149,7 +1156,7 @@ def main(argv: list[str] | None = None) -> int:
             error="未能定位 DMM 游戏安装目录",
             error_type="GameDirNotFound",
         ).to_dict()
-        print(json.dumps(err_res, ensure_ascii=False) if args.as_json else f"ERROR: {err_res['error']}")
+        print(_json_dumps_for_stdout(err_res) if args.as_json else f"ERROR: {err_res['error']}")
         return 1
 
     ledger_dir = Path(args.ledger_dir) if args.ledger_dir else default_ledger_dir()
@@ -1158,7 +1165,7 @@ def main(argv: list[str] | None = None) -> int:
 
     def _emit(res_dict: dict[str, Any], code: int) -> int:
         if args.as_json:
-            print(json.dumps(res_dict, ensure_ascii=False))
+            print(_json_dumps_for_stdout(res_dict))
         else:
             print(res_dict if code == 0 else f"ERROR: {res_dict.get('error')}")
         return code
