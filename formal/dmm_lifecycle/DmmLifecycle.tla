@@ -1,20 +1,25 @@
 ---- MODULE DmmLifecycle ----
 (***************************************************************************
  * Formal model of DmmOperationLease and DmmLifecycleManager.graceful_exit
- * in src/hiro_local/store/file_lease.py & src/hiro/devices/dmm_lifecycle.py.
+ * in src/hiro_local/store/file_lease.py & src/hiro/devices/dmm_lifecycle.py,
+ * and shared lock_root mutual exclusion with DmmComponentManager (ADR-0003 R3).
  *
- * Sync commit: cef1e8a685a641b11992c5720495da8daff7b547 (extracted to M2)
+ * See skills/verify-dmm-lifecycle/SKILL.md for coverage and controls.
  ***************************************************************************)
 
 EXTENDS Integers
 
+CONSTANT Policy
+ASSUME Policy \in {"Safe", "LegacySplitLockRoot"}
+
 VARIABLES
     activeOwner,            \* _REGISTRY._slots[key].owner_token: "none" | "o1" | "o2"
     activeDepth,            \* _REGISTRY._slots[key].depth: 0..2
-    fileLockHeld,           \* underlying OS FileLock acquired by holder
+    fileLockHeld,           \* underlying OS FileLock acquired by task/shared lock_root
+    compFileLockHeld,       \* legacy bug: separate OS FileLock in state_dir/locks
     h1aHeld,                \* owner o1 handle A _acquired
     h1bHeld,                \* owner o1 handle B _acquired
-    h2Held,                 \* owner o2 handle _acquired
+    h2Held,                 \* owner o2 (component manager) handle _acquired
     pidAlive,               \* bound game PID still alive
     identityMatch,          \* verify_process(bound) result
     closeSent,              \* graceful close was sent
@@ -22,7 +27,7 @@ VARIABLES
     exitReturnedWhileAlive  \* ghost: graceful_exit returned exited=True while pidAlive
 
 vars == <<
-    activeOwner, activeDepth, fileLockHeld,
+    activeOwner, activeDepth, fileLockHeld, compFileLockHeld,
     h1aHeld, h1bHeld, h2Held,
     pidAlive, identityMatch, closeSent, closeSentUnverified, exitReturnedWhileAlive
 >>
@@ -31,6 +36,7 @@ TypeOK ==
     /\ activeOwner \in {"none", "o1", "o2"}
     /\ activeDepth \in 0..2
     /\ fileLockHeld \in BOOLEAN
+    /\ compFileLockHeld \in BOOLEAN
     /\ h1aHeld \in BOOLEAN
     /\ h1bHeld \in BOOLEAN
     /\ h2Held \in BOOLEAN
@@ -44,6 +50,7 @@ Init ==
     /\ activeOwner = "none"
     /\ activeDepth = 0
     /\ fileLockHeld = FALSE
+    /\ compFileLockHeld = FALSE
     /\ h1aHeld = FALSE
     /\ h1bHeld = FALSE
     /\ h2Held = FALSE
@@ -66,7 +73,7 @@ AcquireH1a ==
                /\ fileLockHeld' = TRUE
                /\ h1aHeld' = TRUE
        ELSE FALSE
-    /\ UNCHANGED <<h1bHeld, h2Held, pidAlive, identityMatch, closeSent, closeSentUnverified, exitReturnedWhileAlive>>
+    /\ UNCHANGED <<compFileLockHeld, h1bHeld, h2Held, pidAlive, identityMatch, closeSent, closeSentUnverified, exitReturnedWhileAlive>>
 
 AcquireH1b ==
     /\ ~h1bHeld
@@ -80,17 +87,23 @@ AcquireH1b ==
                /\ fileLockHeld' = TRUE
                /\ h1bHeld' = TRUE
        ELSE FALSE
-    /\ UNCHANGED <<h1aHeld, h2Held, pidAlive, identityMatch, closeSent, closeSentUnverified, exitReturnedWhileAlive>>
+    /\ UNCHANGED <<compFileLockHeld, h1aHeld, h2Held, pidAlive, identityMatch, closeSent, closeSentUnverified, exitReturnedWhileAlive>>
 
-\* Different owner only acquires when activeOwner = "none" /\ ~fileLockHeld (blocking waits)
+\* Component manager (o2): Safe shares fileLockHeld; LegacySplitLockRoot locks separate compFileLockHeld
 AcquireH2 ==
     /\ ~h2Held
-    /\ activeOwner = "none"
-    /\ ~fileLockHeld
-    /\ activeOwner' = "o2"
-    /\ activeDepth' = 1
-    /\ fileLockHeld' = TRUE
-    /\ h2Held' = TRUE
+    /\ IF Policy = "LegacySplitLockRoot"
+          THEN /\ ~compFileLockHeld
+               /\ compFileLockHeld' = TRUE
+               /\ h2Held' = TRUE
+               /\ UNCHANGED <<activeOwner, activeDepth, fileLockHeld>>
+          ELSE /\ activeOwner = "none"
+               /\ ~fileLockHeld
+               /\ activeOwner' = "o2"
+               /\ activeDepth' = 1
+               /\ fileLockHeld' = TRUE
+               /\ h2Held' = TRUE
+               /\ UNCHANGED <<compFileLockHeld>>
     /\ UNCHANGED <<h1aHeld, h1bHeld, pidAlive, identityMatch, closeSent, closeSentUnverified, exitReturnedWhileAlive>>
 
 \* release() releases holder_file_lock when depth drops to 0 regardless of handle order
@@ -103,7 +116,7 @@ ReleaseH1a ==
           ELSE /\ activeOwner' = "none"
                /\ activeDepth' = 0
                /\ fileLockHeld' = FALSE
-    /\ UNCHANGED <<h1bHeld, h2Held, pidAlive, identityMatch, closeSent, closeSentUnverified, exitReturnedWhileAlive>>
+    /\ UNCHANGED <<compFileLockHeld, h1bHeld, h2Held, pidAlive, identityMatch, closeSent, closeSentUnverified, exitReturnedWhileAlive>>
 
 ReleaseH1b ==
     /\ h1bHeld
@@ -114,21 +127,25 @@ ReleaseH1b ==
           ELSE /\ activeOwner' = "none"
                /\ activeDepth' = 0
                /\ fileLockHeld' = FALSE
-    /\ UNCHANGED <<h1aHeld, h2Held, pidAlive, identityMatch, closeSent, closeSentUnverified, exitReturnedWhileAlive>>
+    /\ UNCHANGED <<compFileLockHeld, h1aHeld, h2Held, pidAlive, identityMatch, closeSent, closeSentUnverified, exitReturnedWhileAlive>>
 
 ReleaseH2 ==
     /\ h2Held
     /\ h2Held' = FALSE
-    /\ activeOwner' = "none"
-    /\ activeDepth' = 0
-    /\ fileLockHeld' = FALSE
+    /\ IF Policy = "LegacySplitLockRoot"
+          THEN /\ compFileLockHeld' = FALSE
+               /\ UNCHANGED <<activeOwner, activeDepth, fileLockHeld>>
+          ELSE /\ activeOwner' = "none"
+               /\ activeDepth' = 0
+               /\ fileLockHeld' = FALSE
+               /\ UNCHANGED <<compFileLockHeld>>
     /\ UNCHANGED <<h1aHeld, h1bHeld, pidAlive, identityMatch, closeSent, closeSentUnverified, exitReturnedWhileAlive>>
 
 IdentityDrifts ==
     /\ identityMatch
     /\ ~closeSent
     /\ identityMatch' = FALSE
-    /\ UNCHANGED <<activeOwner, activeDepth, fileLockHeld,
+    /\ UNCHANGED <<activeOwner, activeDepth, fileLockHeld, compFileLockHeld,
                    h1aHeld, h1bHeld, h2Held, pidAlive, closeSent, closeSentUnverified, exitReturnedWhileAlive>>
 
 SendGracefulClose ==
@@ -138,21 +155,21 @@ SendGracefulClose ==
     /\ ~closeSent
     /\ closeSent' = TRUE
     /\ closeSentUnverified' = (closeSentUnverified \/ ~identityMatch)
-    /\ UNCHANGED <<activeOwner, activeDepth, fileLockHeld,
+    /\ UNCHANGED <<activeOwner, activeDepth, fileLockHeld, compFileLockHeld,
                    h1aHeld, h1bHeld, h2Held, pidAlive, identityMatch, exitReturnedWhileAlive>>
 
 PidExits ==
     /\ pidAlive
     /\ closeSent
     /\ pidAlive' = FALSE
-    /\ UNCHANGED <<activeOwner, activeDepth, fileLockHeld,
+    /\ UNCHANGED <<activeOwner, activeDepth, fileLockHeld, compFileLockHeld,
                    h1aHeld, h1bHeld, h2Held, identityMatch, closeSent, closeSentUnverified, exitReturnedWhileAlive>>
 
 ReturnExitSuccess ==
     /\ activeOwner = "o1"
     /\ ~pidAlive
     /\ exitReturnedWhileAlive' = (exitReturnedWhileAlive \/ pidAlive)
-    /\ UNCHANGED <<activeOwner, activeDepth, fileLockHeld,
+    /\ UNCHANGED <<activeOwner, activeDepth, fileLockHeld, compFileLockHeld,
                    h1aHeld, h1bHeld, h2Held, pidAlive, identityMatch, closeSent, closeSentUnverified>>
 
 Next ==
@@ -168,7 +185,7 @@ Next ==
     \/ ReturnExitSuccess
 
 MutualExclusionAcrossOwners == ~((h1aHeld \/ h1bHeld) /\ h2Held)
-NoFileLockLeakWhenAllReleased == (~h1aHeld /\ ~h1bHeld /\ ~h2Held) => ~fileLockHeld
+NoFileLockLeakWhenAllReleased == (~h1aHeld /\ ~h1bHeld /\ ~h2Held) => (~fileLockHeld /\ ~compFileLockHeld)
 GracefulExitVerifiesIdentity == ~closeSentUnverified
 NoExitSuccessWhilePidAlive == ~exitReturnedWhileAlive
 

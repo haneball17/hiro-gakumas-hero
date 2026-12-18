@@ -1137,6 +1137,24 @@ def check_formal_tlc(repo_root: Path, tla_jar: Path | None) -> list[CheckResult]
                 "LegacyUnverifiedRollback.cfg",
                 "NoPartialRollbackCorruption",
             ),
+            (
+                "formal/dmm_components",
+                "DmmComponents.tla",
+                "LegacyVerifyBypassPending.cfg",
+                "NoMutationWhilePendingInput",
+            ),
+            (
+                "formal/dmm_components",
+                "DmmComponents.tla",
+                "LegacyDropActiveComb.cfg",
+                "RollbackPreservesCommittedComb",
+            ),
+            (
+                "formal/dmm_lifecycle",
+                "DmmLifecycle.tla",
+                "LegacySplitLockRoot.cfg",
+                "MutualExclusionAcrossOwners",
+            ),
         )
         main_runs: list[dict[str, Any]] = []
         main_failed = False

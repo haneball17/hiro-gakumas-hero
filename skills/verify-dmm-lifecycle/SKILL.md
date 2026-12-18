@@ -24,5 +24,6 @@ Formally model-checks the Windows DMM `LeaseRegistry`, `FileOperationLease`, `Dm
 
 ```powershell
 $env:TLA2TOOLS = "D:\code\hiro-gakumas-hero\cache\formal\tla2tools-1.7.4.jar"
-.venv\Scripts\python.exe tools\formal\run_tlc.py --spec formal\dmm_lifecycle\DmmLifecycle.tla
+.venv\Scripts\python.exe tools\formal\run_tlc.py --spec formal\dmm_lifecycle\DmmLifecycle.tla --config formal\dmm_lifecycle\DmmLifecycle.cfg
+.venv\Scripts\python.exe tools\formal\run_tlc.py --spec formal\dmm_lifecycle\DmmLifecycle.tla --config formal\dmm_lifecycle\LegacySplitLockRoot.cfg
 ```
