@@ -515,14 +515,18 @@ class ScreenExamStateSource:
             bridge._decision_point = max(bridge._decision_point, decision_point)
             vision_for_resolve: dict[str, Any] = {}
             if not use_direct_only:
-                raw_score = raw_for_observe["my_score"] if "my_score" in raw_for_observe else raw_for_observe.get("score")
+                raw_score = (
+                    raw_for_observe["my_score"] if "my_score" in raw_for_observe else raw_for_observe.get("score")
+                )
                 vision_for_resolve = {
                     "remaining_turns": (
                         raw_for_observe["remaining_turns"]
                         if raw_for_observe.get("remaining_turns") is not None
                         else getattr(frame, "remaining", None)
                     ),
-                    "hp": raw_for_observe["hp"] if raw_for_observe.get("hp") is not None else getattr(frame, "hp", None),
+                    "hp": raw_for_observe["hp"]
+                    if raw_for_observe.get("hp") is not None
+                    else getattr(frame, "hp", None),
                     "score": raw_score if raw_score is not None else getattr(frame, "score", None),
                 }
             already_decided = sample_id is not None and (decision_point, sample_id) in obs._selector._decided

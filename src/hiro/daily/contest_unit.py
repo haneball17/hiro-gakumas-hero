@@ -141,12 +141,17 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="[%(asctime)s] [%(levelname)s] [%(name)s] %(message)s")
 
     from hiro.daily import Popup, make_runtime
-    from hiro.devices import open_device
+    from hiro.devices import open_device, prepare_task_device
 
     dev = open_device()
-    dev.connect()
-    rt = make_runtime(dev, popup=Popup())
-    result = run(rt, apply=not args.read_only)
+    lease = prepare_task_device(dev, owner_prefix="contest-unit")
+    try:
+        rt = make_runtime(dev, popup=Popup())
+        result = run(rt, apply=not args.read_only)
+    finally:
+        dev.close()
+        if lease is not None:
+            lease.release()
     Path(args.out).write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
     print(f"竞赛编队：总合力 {result['before']} → {result['after']}")
     return 0

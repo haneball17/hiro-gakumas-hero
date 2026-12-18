@@ -75,12 +75,17 @@ def _go_home() -> None:
     尽力而为：退不回去只记警告，不盖掉停下的原因。"""
     try:
         from hiro.daily import Popup, make_runtime
-        from hiro.devices import open_device
+        from hiro.devices import open_device, prepare_task_device
         from hiro.runtime import nav
 
         dev = open_device()
-        dev.connect()
-        nav.goto_home(make_runtime(dev, popup=Popup()))
+        lease = prepare_task_device(dev, owner_prefix="prepare")
+        try:
+            nav.goto_home(make_runtime(dev, popup=Popup()))
+        finally:
+            dev.close()
+            if lease is not None:
+                lease.release()
     except Exception as e:  # noqa: BLE001
         logger.warning("停下前退回首页没成功：%s", e)
 
@@ -96,12 +101,17 @@ def _ensure_home() -> str | None:
 
     try:
         from hiro.daily import Popup, make_runtime
-        from hiro.devices import open_device
+        from hiro.devices import open_device, prepare_task_device
         from hiro.runtime import nav
 
         dev = open_device()
-        dev.connect()
-        nav.goto_home(make_runtime(dev, popup=Popup()))
+        lease = prepare_task_device(dev, owner_prefix="prepare")
+        try:
+            nav.goto_home(make_runtime(dev, popup=Popup()))
+        finally:
+            dev.close()
+            if lease is not None:
+                lease.release()
     except (DataLinkBlocked, DangerBlocked) as e:
         logger.warning("开局前准备：先回首页时遇到要玩家处理的界面（%s），不再往下", e)
         return f"回首页时遇到要玩家处理的界面（{e}），没有读 / 写编成，也没有开局"

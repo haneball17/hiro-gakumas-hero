@@ -14,7 +14,7 @@ from typing import Any
 
 from hiro_local_core import compute_instance_ref, normalize_scope_key
 
-from .pending_store import FilePendingRecordStore
+from .pending_store import FilePendingRecordStore, default_pending_dir
 
 LEDGER_FILENAME = "dmm-install-ledger.json"
 
@@ -74,11 +74,8 @@ def split_cfg_key(full_key: str) -> tuple[str, str]:
     return "GakuAutoTools", full_key.strip()
 
 
-def resolve_pending_dir(explicit: Path | None = None) -> Path | None:
-    if explicit is not None:
-        return Path(explicit)
-    raw = (os.environ.get("HIRO_DMM_PENDING_DIR") or "").strip()
-    return Path(raw) if raw else None
+def resolve_pending_dir(explicit: Path | None = None) -> Path:
+    return default_pending_dir(explicit)
 
 
 def has_active_pending_input(pending_dir: Path | None, game_dir: str | Path) -> tuple[bool, str | None]:

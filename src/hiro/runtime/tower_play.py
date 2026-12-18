@@ -833,7 +833,7 @@ def play_segment(rt, session, tp, *, start=None) -> None:
 def run(args) -> int:
     """跑一段偶像之路。返回退出码：0 打完设定的层数，3 停机交给人。"""
     from hiro.contracts import TraceWriter
-    from hiro.devices import active, open_device
+    from hiro.devices import active, open_device, prepare_task_device
     from hiro.loop.session import Session
     from hiro.produce.hif import HifCore
     from hiro.runtime import play
@@ -848,7 +848,7 @@ def run(args) -> int:
     tp = TowerPlay(core, TowerRun(tower_id=None, max_layer=None), idol_name=args.idol_name, layers=args.layers,
                    loadout_path=Path(session.trace.dir) / "tower-loadout.json")  # fmt: skip
     device = open_device()
-    device.connect()
+    lease = prepare_task_device(device, owner_prefix="tower")
     rt = Runtime(raw_device=device, classify=tower_classify, handlers=tp.handlers(), advance=play.advance, session=session,
                  dialog_words=DIALOG_WORDS, idle_stop_s=IDLE_STOP_S, rescue=not args.no_llm)  # fmt: skip
     active.use(rt)
@@ -866,6 +866,8 @@ def run(args) -> int:
     finally:
         active.use(None)
         device.close()
+        if lease is not None:
+            lease.release()
         logger.info("偶像之路这一段：%s", tp.run.summary())
         from hiro.bench_bridge.advisor import START_FAILURES
 

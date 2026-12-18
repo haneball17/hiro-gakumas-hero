@@ -82,3 +82,13 @@ def open_device(name: str | None = None) -> Device:
     from .adb import AdbDevice
 
     return AdbDevice()
+
+
+def prepare_task_device(device: Device, *, owner_prefix: str = "task"):
+    """统一的任务设备准备入口：GakuAutoTools 走组件准入与跨进程租约，其余设备直接 connect。"""
+    if is_gaku_autotools_device(device):
+        from .dmm_lifecycle import prepare_gaku_task_device
+
+        return prepare_gaku_task_device(device, owner_prefix=owner_prefix)
+    device.connect()
+    return None

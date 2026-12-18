@@ -164,12 +164,17 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="[%(asctime)s] [%(levelname)s] [%(name)s] %(message)s")
 
     from hiro.daily import Popup, make_runtime
-    from hiro.devices import open_device
+    from hiro.devices import open_device, prepare_task_device
 
     dev = open_device()
-    dev.connect()
-    rt = make_runtime(dev, popup=Popup())
-    result = run(rt)
+    lease = prepare_task_device(dev, owner_prefix="main-task")
+    try:
+        rt = make_runtime(dev, popup=Popup())
+        result = run(rt)
+    finally:
+        dev.close()
+        if lease is not None:
+            lease.release()
     Path(args.out).write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
     a = result["next"]
     done = "、".join(str(c["number"]) for c in result["cleared"]) or "无"

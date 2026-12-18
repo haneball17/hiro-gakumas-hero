@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import time
 
-from hiro.devices import open_device
+from hiro.devices import open_device, prepare_task_device
 from hiro.runtime.frame import Screen
 from hiro.runtime.guard import GuardedDevice
 
@@ -25,12 +25,23 @@ LIST_HOLD_S = 0.3  # 滚动列表时拖到终点停这么久再松手（不带�
 class ToolDevice(GuardedDevice):
     """GuardedDevice，截图顺带更新拦截用的最近一帧。"""
 
+    def __init__(self, device, screen: Screen, dialog_words: tuple[str, ...] = (), *, lease=None):
+        super().__init__(device, screen, dialog_words)
+        self._lease = lease
+
     def screenshot(self):
         return self._screen.shot().img
 
+    def close(self) -> None:
+        try:
+            self._device.close()
+        finally:
+            if self._lease is not None:
+                self._lease.release()
+
 
 def open_tool_device(name: str | None = None, *, clock=time.monotonic) -> ToolDevice:
-    """建设备、连接，包成 ToolDevice。name 缺省读 HIRO_DEVICE（见 hiro.devices.open_device）。"""
+    """建设备、获取租约并连接，包成 ToolDevice。name 缺省读 HIRO_DEVICE（见 hiro.devices.open_device）。"""
     dev = open_device(name)
-    dev.connect()
-    return ToolDevice(dev, Screen(dev, clock))
+    lease = prepare_task_device(dev, owner_prefix="tool")
+    return ToolDevice(dev, Screen(dev, clock), lease=lease)

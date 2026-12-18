@@ -18,6 +18,18 @@ from hiro_local_core import (
 )
 
 
+def default_pending_dir(explicit: str | Path | None = None) -> Path:
+    """Resolve the default durable pending-action directory (explicit -> HIRO_DMM_PENDING_DIR -> HIRO_HOME/dmm/pending)."""
+    if explicit is not None and str(explicit).strip():
+        return Path(explicit)
+    env_dir = (os.environ.get("HIRO_DMM_PENDING_DIR") or "").strip()
+    if env_dir:
+        return Path(env_dir)
+    hiro_home = (os.environ.get("HIRO_HOME") or "").strip()
+    root = Path(hiro_home) if hiro_home else (Path.home() / ".hiro")
+    return root / "dmm" / "pending"
+
+
 def _fsync_dir(directory: Path) -> None:
     if os.name == "nt":
         return

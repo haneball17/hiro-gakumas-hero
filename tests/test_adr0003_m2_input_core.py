@@ -164,6 +164,7 @@ def _new_device(
         pending_store=pending_store,
         require_guard_approval=require_guard_approval,
         lease_check=lease_check,
+        require_lease=(lease_check is not None),
         clock=clock,
         sleep=lambda _s: None,
     )

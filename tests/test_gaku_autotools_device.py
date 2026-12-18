@@ -205,7 +205,9 @@ class _FakeGakuServer:
 
 
 @pytest.fixture()
-def server():
+def server(tmp_path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("HIRO_HOME", str(tmp_path))
+    monkeypatch.delenv("HIRO_DMM_PENDING_DIR", raising=False)
     GakuAutoToolsDevice.clear_all_freezes()
     srv = _FakeGakuServer()
     try:
@@ -213,6 +215,13 @@ def server():
     finally:
         srv.close()
         GakuAutoToolsDevice.clear_all_freezes()
+
+
+def _raw_dev(server: _FakeGakuServer, **kwargs: Any) -> GakuAutoToolsDevice:
+    """Construct GakuAutoToolsDevice for low-level HTTP protocol tests without GuardedDevice/lease wrapper."""
+    kwargs.setdefault("require_guard_approval", False)
+    kwargs.setdefault("require_lease", False)
+    return GakuAutoToolsDevice(host="127.0.0.1", port=server.port, token=server.token, **kwargs)
 
 
 def test_rejects_non_localhost_and_redacts_token(server: _FakeGakuServer) -> None:
@@ -229,7 +238,7 @@ def test_rejects_non_localhost_and_redacts_token(server: _FakeGakuServer) -> Non
 
 
 def test_bgr_frame_validation_and_orientation_mapping(server: _FakeGakuServer) -> None:
-    dev = GakuAutoToolsDevice(host="127.0.0.1", port=server.port, token=server.token)
+    dev = _raw_dev(server)
     dev.connect()
 
     # 竖屏 540x960 -> 逻辑 720x1280
@@ -284,7 +293,7 @@ def test_bgr_frame_validation_and_orientation_mapping(server: _FakeGakuServer) -
 
 
 def test_geometry_change_and_session_switch_invalidate_coordinates(server: _FakeGakuServer) -> None:
-    dev = GakuAutoToolsDevice(host="127.0.0.1", port=server.port, token=server.token, require_identity=True)
+    dev = _raw_dev(server, require_identity=True)
     dev.connect()
     dev.screenshot()
 
@@ -317,7 +326,7 @@ def test_pre_send_change_cannot_clear_freeze(server: _FakeGakuServer, evidence: 
         server.unity_frame = None
     if evidence == "provider":
         server.frame_source = "external"
-    dev = GakuAutoToolsDevice(host="127.0.0.1", port=server.port, token=server.token)
+    dev = _raw_dev(server)
     dev.connect()
     dev.screenshot()
 
@@ -345,7 +354,7 @@ def test_pre_send_change_cannot_clear_freeze(server: _FakeGakuServer, evidence: 
 
 def test_normal_input_request_budget(server: _FakeGakuServer) -> None:
     server.support_text_input = True
-    dev = GakuAutoToolsDevice(host="127.0.0.1", port=server.port, token=server.token)
+    dev = _raw_dev(server)
     dev.connect()
     dev.screenshot()
     server.request_log.clear()
@@ -376,7 +385,7 @@ def test_normal_input_request_budget(server: _FakeGakuServer) -> None:
 
 
 def test_ambiguous_input_freezes_session_until_manual_recovery(server: _FakeGakuServer) -> None:
-    dev = GakuAutoToolsDevice(host="127.0.0.1", port=server.port, token=server.token)
+    dev = _raw_dev(server)
     dev.connect()
     dev.screenshot()
 
@@ -401,7 +410,7 @@ def test_ambiguous_input_freezes_session_until_manual_recovery(server: _FakeGaku
     assert len(server.received_inputs) == 1
 
     # 重连同一会话仍受同一冻结约束
-    reconnected = GakuAutoToolsDevice(host="127.0.0.1", port=server.port, token=server.token)
+    reconnected = _raw_dev(server)
     reconnected.connect()
     assert reconnected.is_input_frozen is True
     with pytest.raises(InputFrozenError):
@@ -436,7 +445,7 @@ def test_ambiguous_input_freezes_session_until_manual_recovery(server: _FakeGaku
 
 
 def test_ambiguous_input_rejects_verification_without_polling(server: _FakeGakuServer) -> None:
-    dev = GakuAutoToolsDevice(host="127.0.0.1", port=server.port, token=server.token)
+    dev = _raw_dev(server)
     dev.connect()
     dev.screenshot()
 
@@ -465,7 +474,7 @@ def test_ambiguous_input_rejects_verification_without_polling(server: _FakeGakuS
 
 
 def test_text_input_capability_gate_and_ascii_constraint(server: _FakeGakuServer) -> None:
-    dev = GakuAutoToolsDevice(host="127.0.0.1", port=server.port, token=server.token)
+    dev = _raw_dev(server)
     dev.connect()
     dev.screenshot()
 
@@ -488,7 +497,7 @@ def test_text_input_capability_gate_and_ascii_constraint(server: _FakeGakuServer
 
 def test_disconnect_and_not_ready_classification(server: _FakeGakuServer) -> None:
     server.runtime_ready = False
-    dev = GakuAutoToolsDevice(host="127.0.0.1", port=server.port, token=server.token, read_retries=0)
+    dev = _raw_dev(server, read_retries=0)
     with pytest.raises(PluginNotReadyError) as exc_info:
         dev.connect()
     assert exc_info.value.code is ErrorCode.PLUGIN_NOT_READY
@@ -511,10 +520,8 @@ def test_identity_resolver_binds_when_status_omits_pid(server: _FakeGakuServer) 
     def fake_resolver(_port: int) -> SessionIdentity:
         return SessionIdentity(pid=8888, start_time="133700000000", install_dir=r"E:\game\gakumas")
 
-    dev = GakuAutoToolsDevice(
-        host="127.0.0.1",
-        port=server.port,
-        token=server.token,
+    dev = _raw_dev(
+        server,
         require_identity=True,
         identity_resolver=fake_resolver,
     )
@@ -525,7 +532,7 @@ def test_identity_resolver_binds_when_status_omits_pid(server: _FakeGakuServer) 
 
 
 def test_fit_window_and_input_guard(server: _FakeGakuServer) -> None:
-    dev = GakuAutoToolsDevice(host="127.0.0.1", port=server.port, token=server.token)
+    dev = _raw_dev(server)
     dev.connect()
     dev.screenshot()
 
@@ -668,10 +675,8 @@ def test_p2_live_transition_short_black_frame_recovers_without_exposing_black_fr
     server.frame_queue = [black, black, black, valid_live, valid_live]
     server.frame_bytes = valid_live
 
-    dev = GakuAutoToolsDevice(
-        host="127.0.0.1",
-        port=server.port,
-        token=server.token,
+    dev = _raw_dev(
+        server,
         clock=clock,
         sleep=sleep,
         live_black_wait_s=5.0,
@@ -693,10 +698,8 @@ def test_p2_live_persistent_black_frame_and_non_live_black_frame_distinguished(s
     def sleep(dt: float) -> None:
         fake_now[0] += dt
 
-    dev = GakuAutoToolsDevice(
-        host="127.0.0.1",
-        port=server.port,
-        token=server.token,
+    dev = _raw_dev(
+        server,
         clock=clock,
         sleep=sleep,
         live_black_wait_s=1.0,
@@ -721,10 +724,8 @@ def test_p2_live_persistent_black_frame_and_non_live_black_frame_distinguished(s
 
 
 def test_p2_frame_503_readonly_retry_and_minimized_invalidates_coords_without_freezing(server: _FakeGakuServer) -> None:
-    dev = GakuAutoToolsDevice(
-        host="127.0.0.1",
-        port=server.port,
-        token=server.token,
+    dev = _raw_dev(
+        server,
         sleep=lambda _s: None,
         capture_503_retries=2,
     )
@@ -768,7 +769,7 @@ def test_p2_frame_503_readonly_retry_and_minimized_invalidates_coords_without_fr
 
 def test_p2_keep_bottom_config_and_never_unfreezes_unknown_input(server: _FakeGakuServer) -> None:
     # 1. keep_bottom=True / False 可作为候选配置切换
-    dev_true = GakuAutoToolsDevice(host="127.0.0.1", port=server.port, token=server.token, keep_bottom=True)
+    dev_true = _raw_dev(server, keep_bottom=True)
     dev_true.connect()
     assert server.keep_bottom is True
 
@@ -784,7 +785,7 @@ def test_p2_keep_bottom_config_and_never_unfreezes_unknown_input(server: _FakeGa
     assert dev_true.is_input_frozen is True
 
     before_reconnect = len(server.received_inputs)
-    dev_re = GakuAutoToolsDevice(host="127.0.0.1", port=server.port, token=server.token, keep_bottom=True)
+    dev_re = _raw_dev(server, keep_bottom=True)
     dev_re.connect()
     assert dev_re.is_input_frozen is True
     # connect 时冻结中不会主动发 /window/guard
@@ -804,10 +805,8 @@ def test_non_live_transient_black_frame_recovers_and_persistent_fails(server: _F
     def sleep(dt: float) -> None:
         fake_now[0] += dt
 
-    dev = GakuAutoToolsDevice(
-        host="127.0.0.1",
-        port=server.port,
-        token=server.token,
+    dev = _raw_dev(
+        server,
         clock=clock,
         sleep=sleep,
         non_live_black_wait_s=0.6,
@@ -864,7 +863,7 @@ def test_freeze_survives_pid_upgrade_and_reconnect_when_status_initially_omits_p
     server.pid = 0
     server.start_time = ""
 
-    dev = GakuAutoToolsDevice(host="127.0.0.1", port=server.port, token=server.token)
+    dev = _raw_dev(server)
     dev.connect()
     dev.screenshot()
     assert dev.session_identity is not None and dev.session_identity.pid is None
@@ -886,7 +885,7 @@ def test_freeze_survives_pid_upgrade_and_reconnect_when_status_initially_omits_p
     assert len(server.received_inputs) == 1
 
     # 新连接实例以完整 PID 连入 -> 同样继承冻结
-    reconnected = GakuAutoToolsDevice(host="127.0.0.1", port=server.port, token=server.token)
+    reconnected = _raw_dev(server)
     reconnected.connect()
     assert reconnected.is_input_frozen is True
     with pytest.raises(InputFrozenError):
@@ -902,7 +901,7 @@ def test_freeze_survives_pid_upgrade_and_reconnect_when_status_initially_omits_p
 
 def test_text_without_baseline_requires_manual_recovery(server: _FakeGakuServer) -> None:
     server.support_text_input = True
-    dev = GakuAutoToolsDevice(host="127.0.0.1", port=server.port, token=server.token)
+    dev = _raw_dev(server)
     dev.connect()
     dev.screenshot()
 

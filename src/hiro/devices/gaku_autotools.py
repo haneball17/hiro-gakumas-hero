@@ -40,7 +40,7 @@ from hiro_local.gaku_client.transport import (
     parse_optional_int,
     redact_token,  # noqa: F401
 )
-from hiro_local.store.pending_store import FilePendingRecordStore
+from hiro_local.store.pending_store import FilePendingRecordStore, default_pending_dir
 from hiro_local_core import (
     Binding,
     InputDispatchOutcome,
@@ -428,7 +428,8 @@ class GakuAutoToolsDevice:
         pending_dir: str | Path | None = None,
         pending_store: PendingStorePort | None = None,
         lease_check: Callable[[], bool] | None = None,
-        require_guard_approval: bool = False,
+        require_lease: bool = True,
+        require_guard_approval: bool = True,
     ) -> None:
         self.name = "dmm-gakuautotools"
         self.host = host or os.environ.get("HIRO_GAKU_HOST") or DEFAULT_HOST
@@ -454,29 +455,32 @@ class GakuAutoToolsDevice:
         self._connected = False
         self._binder = SessionBinder(expected_identity=expected_identity, require_identity=require_identity)
         self._guard_active = False
+        self._guard_allowed_kind: str | None = None
+        self._guard_consumed = False
         self._guard_policy_revision = "v1"
         self._frame_seq = 0
         self._uses_external_store = False
+        self._require_lease = bool(require_lease)
+        self._attached_lease: Any = None
 
         if pending_store is not None:
             self._pending_store: PendingStorePort = pending_store
             self._uses_external_store = True
         else:
-            env_pending_dir = (os.environ.get("HIRO_DMM_PENDING_DIR") or "").strip()
-            resolved_pending_dir = pending_dir or (env_pending_dir if env_pending_dir else None)
-            if resolved_pending_dir is not None:
-                self._pending_store = FilePendingRecordStore(
-                    Path(resolved_pending_dir),
-                    compute_instance_ref(self._scope_key()),
-                )
-                self._uses_external_store = True
-            else:
-                self._pending_store = _InMemoryFreezePendingStore(self)
+            resolved_pending_dir = default_pending_dir(pending_dir)
+            self._pending_store = FilePendingRecordStore(
+                resolved_pending_dir,
+                compute_instance_ref(self._scope_key()),
+            )
+            self._uses_external_store = True
 
+        effective_lease_check = (
+            lease_check if lease_check is not None else (self._default_lease_check if self._require_lease else None)
+        )
         self._safety = InputSafetyController(
             self._pending_store,
             require_guard_approval=require_guard_approval,
-            lease_check=lease_check,
+            lease_check=effective_lease_check,
             clock=self._clock,
         )
         self._safety.bind(self._current_binding())
@@ -614,17 +618,40 @@ class GakuAutoToolsDevice:
     def requires_fresh_observation(self) -> bool:
         return bool(self._safety.require_fresh_observation or self._last_frame_meta is None)
 
+    def attach_lease(self, lease: Any) -> None:
+        """绑定当前任务的跨进程操作权租约。"""
+        self._attached_lease = lease
+
+    @property
+    def lease(self) -> Any:
+        return self._attached_lease
+
+    def _default_lease_check(self) -> bool:
+        lease = self._attached_lease
+        if lease is None or not bool(getattr(lease, "is_held", False)):
+            return False
+        covers = getattr(lease, "covers_dir", None)
+        if callable(covers) and self.install_dir:
+            return bool(covers(self.install_dir))
+        return True
+
     @contextlib.contextmanager
-    def begin_guarded_intent(self, policy_revision: str = "guard-v1") -> Iterator[None]:
-        """标记当前调用链已通过 GuardedDevice 危险词/弹窗审核。"""
+    def begin_guarded_intent(self, kind: str | None = None, policy_revision: str = "guard-v1") -> Iterator[None]:
+        """标记当前调用链已通过 GuardedDevice 危险词/弹窗审核（按动作类型一次性消费）。"""
         prev_active = self._guard_active
+        prev_kind = self._guard_allowed_kind
+        prev_consumed = self._guard_consumed
         prev_rev = self._guard_policy_revision
         self._guard_active = True
+        self._guard_allowed_kind = kind
+        self._guard_consumed = False
         self._guard_policy_revision = policy_revision
         try:
             yield
         finally:
             self._guard_active = prev_active
+            self._guard_allowed_kind = prev_kind
+            self._guard_consumed = prev_consumed
             self._guard_policy_revision = prev_rev
 
     # ------------------------------------------------------------------ 会话与状态
@@ -1187,9 +1214,15 @@ class GakuAutoToolsDevice:
             raise PluginNotReadyError("设备未连接，拒绝发送输入")
         self._ensure_not_frozen(action_kind)
 
+        guard_ok = (
+            self._guard_active
+            and not self._guard_consumed
+            and (self._guard_allowed_kind is None or self._guard_allowed_kind == action_kind)
+        )
+        self._guard_consumed = True
         intent = InputIntent(
             kind=action_kind,  # type: ignore[arg-type]
-            guard_approved=self._guard_active,
+            guard_approved=guard_ok,
             policy_revision=self._guard_policy_revision,
         )
         self._safety.bind(self._current_binding())

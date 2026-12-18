@@ -144,6 +144,9 @@ class DmmOperationLease(FileOperationLease):
             lock_factory=_CliFileLockAdapter,
         )
 
+    def covers_dir(self, path: str | Path) -> bool:
+        return self.install_dir == normalize_install_dir(path)
+
     def __enter__(self) -> DmmOperationLease:
         if not self.acquire(blocking=False):
             raise OperationLeaseBusyError(self.install_dir)
@@ -151,6 +154,25 @@ class DmmOperationLease(FileOperationLease):
 
     def __exit__(self, *exc: Any) -> None:
         self.release()
+
+
+class _CompositeOperationLease:
+    """在发现真实游戏安装目录时，同时持有占位租约与真实目录租约并在退出时一并释放。"""
+
+    def __init__(self, primary: DmmOperationLease, secondary: DmmOperationLease) -> None:
+        self._leases = [primary, secondary]
+        self.install_dir = secondary.install_dir
+
+    @property
+    def is_held(self) -> bool:
+        return all(lease.is_held for lease in self._leases)
+
+    def covers_dir(self, path: str | Path) -> bool:
+        return any(lease.covers_dir(path) for lease in self._leases)
+
+    def release(self) -> None:
+        for lease in reversed(self._leases):
+            lease.release()
 
 
 @dataclass
@@ -467,6 +489,8 @@ def prepare_gaku_task_device(
     owner_token = os.environ.get("HIRO_DMM_OWNER_TOKEN") or f"{owner_prefix}-{os.getpid()}"
     lease = DmmOperationLease(install_dir, owner_token=owner_token)
     lease.__enter__()
+    if hasattr(device, "attach_lease"):
+        device.attach_lease(lease)
     auto_launch = (os.environ.get("HIRO_DMM_AUTO_LAUNCH", "0") == "1") if allow_launch is None else bool(allow_launch)
     try:
         try:
@@ -503,6 +527,14 @@ def prepare_gaku_task_device(
                 launch_official=_launch,
                 poll_launch_step=_poll,
             )
+        actual_dir = normalize_install_dir(getattr(device, "install_dir", ""))
+        if actual_dir and not lease.covers_dir(actual_dir):
+            real_lease = DmmOperationLease(actual_dir, owner_token=owner_token)
+            real_lease.__enter__()
+            composite = _CompositeOperationLease(lease, real_lease)
+            if hasattr(device, "attach_lease"):
+                device.attach_lease(composite)
+            return composite  # type: ignore[return-value]
         return lease
     except Exception:
         lease.release()

@@ -134,8 +134,11 @@ class ObservationExamStateSource:
                     or getattr(self.inner, "last_resolution", None) is not None
                 )
                 r2_triple = {"remaining_turns", "hp", "score"}
-                partial_r2 = r2_locked and rank > PRIORITY["screen"] and bool(r2_triple & set(fields)) and not (
-                    r2_triple <= set(fields)
+                partial_r2 = (
+                    r2_locked
+                    and rank > PRIORITY["screen"]
+                    and bool(r2_triple & set(fields))
+                    and not (r2_triple <= set(fields))
                 )
                 if partial_r2:
                     self.notes.append(f"数据来源 {lab} 仅提供部分 R2 三项，拒绝混源覆盖")

@@ -272,7 +272,11 @@ def test_d07_stale_state_seq_regression_occluded_recovery_and_duplicate_frame(
     assert src.last_r2_resolution.source == "vision"
     assert src.last_r2_resolution.fallback_reason == "stale_state_seq"
     assert (s2.remaining_turns, s2.hp, s2.score) == (6, 19, 3222)
-    assert (session.state.exam["remaining_turns"], session.state.exam["hp"], session.state.exam["score"]) == (6, 19, 3222)
+    assert (session.state.exam["remaining_turns"], session.state.exam["hp"], session.state.exam["score"]) == (
+        6,
+        19,
+        3222,
+    )
 
     # 3. 第 3 帧遮挡 -> 整组回退视觉
     f3 = _make_frame()
@@ -652,6 +656,7 @@ def test_d09_accepted_invalidates_frame_and_blocks_same_frame_reauthorization() 
 def test_d09_device_and_guarded_device_require_fresh_screenshot_after_accepted(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
+    from hiro.devices.dmm_lifecycle import DmmOperationLease
     from hiro.devices.gaku_autotools import GakuAutoToolsDevice, GeometryChangedError
     from hiro.runtime.frame import Screen
     from hiro.runtime.guard import GuardedDevice
@@ -684,7 +689,11 @@ def test_d09_device_and_guarded_device_require_fresh_screenshot_after_accepted(
                     ).encode("utf-8"),
                 )
             if method == "GET" and path == "/tools":
-                return 200, {}, b'{"tools": [{"name": "base.tap"}, {"name": "input.text"}, {"name": "input.backspace"}]}'
+                return (
+                    200,
+                    {},
+                    b'{"tools": [{"name": "base.tap"}, {"name": "input.text"}, {"name": "input.backspace"}]}',
+                )
             if method == "GET" and path == "/frame.raw":
                 self.unity_frame += 1
                 raw = np.full((1280, 720, 3), 90 + (self.unity_frame % 50), dtype=np.uint8).tobytes()
@@ -711,6 +720,8 @@ def test_d09_device_and_guarded_device_require_fresh_screenshot_after_accepted(
 
     monkeypatch.setattr("hiro.runtime.guard.word_at", lambda *_a, **_kw: None)
     t = _CountingTransport()
+    lease = DmmOperationLease("e:/game/gakumas", owner_token="d09-test", lock_root=tmp_path / "locks")
+    assert lease.acquire(blocking=False) is True
     dev = GakuAutoToolsDevice(
         install_dir="e:/game/gakumas",
         pending_dir=tmp_path / "pending",
@@ -718,30 +729,292 @@ def test_d09_device_and_guarded_device_require_fresh_screenshot_after_accepted(
         clock=_clock,
         sleep=lambda _s: None,
     )
+    dev.attach_lease(lease)
     dev._http = t  # type: ignore[assignment]
     dev.connect()
     screen = Screen(dev, _clock)
     guarded = GuardedDevice(dev, screen)
 
-    # 先观测一帧，允许 tap
-    screen.shot()
-    guarded.tap(360, 640)
-    assert t.posts == ["/input/tap"]
-    assert dev.requires_fresh_observation is True
-
-    # 即使超过 FRESH_S (0.5s)，GuardedDevice 也不允许静默复用旧决策直接继续第二次输入
-    now[0] += 5.0
-    with pytest.raises(GeometryChangedError):
+    try:
+        # 先观测一帧，允许 tap
+        screen.shot()
         guarded.tap(360, 640)
-    with pytest.raises(GeometryChangedError):
-        guarded.swipe(360, 800, 360, 400)
-    with pytest.raises(GeometryChangedError):
-        guarded.type_text("A")
-    with pytest.raises(GeometryChangedError):
-        guarded.backspace(1)
-    assert t.posts == ["/input/tap"]
+        assert t.posts == ["/input/tap"]
+        assert dev.requires_fresh_observation is True
 
-    # 重新观测一帧后，下一次输入方可正常执行
-    screen.shot()
-    guarded.tap(360, 640)
-    assert t.posts == ["/input/tap", "/input/tap"]
+        # 即使超过 FRESH_S (0.5s)，GuardedDevice 也不允许静默复用旧决策直接继续第二次输入
+        now[0] += 5.0
+        with pytest.raises(GeometryChangedError):
+            guarded.tap(360, 640)
+        with pytest.raises(GeometryChangedError):
+            guarded.swipe(360, 800, 360, 400)
+        with pytest.raises(GeometryChangedError):
+            guarded.type_text("A")
+        with pytest.raises(GeometryChangedError):
+            guarded.backspace(1)
+        assert t.posts == ["/input/tap"]
+
+        # 重新观测一帧后，下一次输入方可正常执行
+        screen.shot()
+        guarded.tap(360, 640)
+        assert t.posts == ["/input/tap", "/input/tap"]
+    finally:
+        lease.release()
+
+
+# ==============================================================================
+# D-10 & D-11 生产默认写前持久化、跨进程租约互斥、全输入真实守卫审批
+# ==============================================================================
+
+
+class _ProdLoopbackTransport:
+    """捕获真实生产路径下所有 HTTP 请求的模拟传输层。"""
+
+    def __init__(
+        self,
+        *,
+        pid: int = 4242,
+        start_time: str = "t-start-1",
+        install_dir: str = "E:/Game/Gakumas",
+    ) -> None:
+        self.pid = pid
+        self.start_time = start_time
+        self.install_dir = install_dir
+        self.unity_frame = 100
+        self.drop_next_post = False
+        self.posts: list[tuple[str, dict[str, Any]]] = []
+
+    def request(self, method: str, path: str, *, body=None, timeout=3.0):
+        del timeout
+        if method == "GET" and path == "/health":
+            return 200, {}, b'{"ok": true}'
+        if method == "GET" and path == "/status":
+            return (
+                200,
+                {},
+                json.dumps(
+                    {
+                        "runtimeReady": True,
+                        "windowFound": True,
+                        "pid": self.pid,
+                        "processStartTime": self.start_time,
+                        "gameRoot": self.install_dir,
+                        "clientWidth": 720,
+                        "clientHeight": 1280,
+                        "virtualInputReady": True,
+                        "textInputReady": True,
+                    }
+                ).encode("utf-8"),
+            )
+        if method == "GET" and path == "/tools":
+            return 200, {}, b'{"tools": [{"name": "base.tap"}, {"name": "input.text"}, {"name": "input.backspace"}]}'
+        if method == "GET" and path.startswith("/ui/snapshot"):
+            return 200, {}, b'{"activeScene": "Home", "nodes": []}'
+        if method == "GET" and path == "/frame.raw":
+            self.unity_frame += 1
+            raw = np.full((1280, 720, 3), 80 + (self.unity_frame % 40), dtype=np.uint8).tobytes()
+            hdrs = {
+                "x-frame-format": "bgr24",
+                "x-frame-width": "720",
+                "x-frame-height": "1280",
+                "x-client-width": "720",
+                "x-client-height": "1280",
+                "x-frame-source": "present",
+                "x-unity-frame": str(self.unity_frame),
+                "x-game-pid": str(self.pid),
+            }
+            return 200, hdrs, raw
+        if method == "POST":
+            from hiro.devices.gaku_autotools import _PostSendTransportError
+
+            self.posts.append((path, dict(body or {})))
+            if self.drop_next_post:
+                self.drop_next_post = False
+                raise _PostSendTransportError("simulated connection drop after send")
+            return 200, {}, b'{"ok": true}'
+        raise AssertionError((method, path))
+
+
+def test_d10_default_open_device_enables_write_ahead_persistence_across_restart(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from hiro.devices import open_device
+    from hiro.devices.dmm_lifecycle import prepare_gaku_task_device
+    from hiro.devices.gaku_autotools import GakuAutoToolsDevice, InputFrozenError
+    from hiro.runtime import UNKNOWN, Runtime
+    from hiro.runtime import guard as runtime_guard
+    from hiro_local.store.component_store import has_active_pending_input
+    from hiro_local.store.pending_store import FilePendingRecordStore
+
+    monkeypatch.setenv("HIRO_HOME", str(tmp_path))
+    monkeypatch.delenv("HIRO_DMM_PENDING_DIR", raising=False)
+    monkeypatch.setenv("HIRO_DEVICE", "dmm")
+    monkeypatch.setenv("HIRO_DMM_GAME_DIR", "E:/Game/Gakumas")
+    monkeypatch.delenv("HIRO_DMM_BACKEND", raising=False)
+    monkeypatch.setattr(runtime_guard, "word_at", lambda *_a, **_kw: None)
+
+    t1 = _ProdLoopbackTransport()
+    dev1 = open_device()
+    assert isinstance(dev1, GakuAutoToolsDevice)
+    assert isinstance(dev1._pending_store, FilePendingRecordStore)
+    dev1._http = t1  # type: ignore[assignment]
+
+    lease = prepare_gaku_task_device(dev1, owner_prefix="d10-test")
+    assert lease is not None
+    try:
+        rt = Runtime(dev1, lambda _img: UNKNOWN, sleep=lambda _s: None)
+        rt.screen.shot()
+        t1.drop_next_post = True
+        with pytest.raises(InputFrozenError):
+            rt.device.tap(360, 640)
+        assert len(t1.posts) == 1
+        assert dev1._pending_store.path.is_file()
+    finally:
+        dev1.close()
+        lease.release()
+
+    # 模拟进程崩溃重启：清空进程内内存冻结表，仅凭默认 open_device() 必须恢复冻结状态
+    GakuAutoToolsDevice.clear_all_freezes()
+    active_pending, detail = has_active_pending_input(None, "E:/Game/Gakumas")
+    assert active_pending is True
+    assert detail is not None
+
+    from hiro.devices.dmm_components import PendingVerificationBlockedError
+
+    t2 = _ProdLoopbackTransport(pid=9999, start_time="t-start-2")
+    dev2 = open_device()
+    assert isinstance(dev2, GakuAutoToolsDevice)
+    dev2._http = t2  # type: ignore[assignment]
+    # 1. 任务准入闸门直接阻断未决输入残留
+    with pytest.raises(PendingVerificationBlockedError, match="pending_input_active"):
+        prepare_gaku_task_device(dev2, owner_prefix="d10-restart")
+    assert t2.posts == []
+
+    # 2. 即使直接连接设备，设备级也必须保持冻结且拒绝输入（0 POST）
+    dev2.connect()
+    assert dev2.is_input_frozen is True
+    rt2 = Runtime(dev2, lambda _img: UNKNOWN, sleep=lambda _s: None)
+    rt2.screen.shot()
+    with pytest.raises(InputFrozenError):
+        rt2.device.tap(360, 640)
+    assert t2.posts == []
+    dev2.close()
+
+
+def test_d11_default_cross_process_lease_and_all_inputs_guard_approval(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import subprocess
+    import time
+
+    from hiro.devices import open_device
+    from hiro.devices.dmm_lifecycle import OperationLeaseBusyError, prepare_gaku_task_device
+    from hiro.devices.gaku_autotools import GakuAutoToolsDevice, PluginNotReadyError
+    from hiro.runtime import UNKNOWN, DangerBlocked, Frame, Runtime
+    from hiro.runtime import guard as runtime_guard
+    from hiro.vision.ocr import Box, Text
+
+    monkeypatch.setenv("HIRO_HOME", str(tmp_path))
+    monkeypatch.delenv("HIRO_DMM_PENDING_DIR", raising=False)
+    monkeypatch.setenv("HIRO_DEVICE", "dmm")
+    monkeypatch.setenv("HIRO_DMM_GAME_DIR", "E:/Game/Gakumas")
+    monkeypatch.delenv("HIRO_DMM_BACKEND", raising=False)
+
+    # 1. 真实子进程持有同目录锁 -> 主进程通过默认生产入口必须被 OperationLeaseBusyError 拒绝
+    ready = tmp_path / "lock_ready.txt"
+    done = tmp_path / "lock_done.txt"
+    child_code = (
+        "import os, sys, time\n"
+        "from pathlib import Path\n"
+        "os.environ['HIRO_HOME'] = sys.argv[1]\n"
+        "from hiro.devices.dmm_lifecycle import DmmOperationLease\n"
+        "lease = DmmOperationLease(sys.argv[2], owner_token='child-worker')\n"
+        "assert lease.acquire(blocking=False) is True\n"
+        "Path(sys.argv[3]).write_text('1', encoding='utf-8')\n"
+        "while not Path(sys.argv[4]).exists():\n"
+        "    time.sleep(0.02)\n"
+        "lease.release()\n"
+    )
+    proc = subprocess.Popen(
+        [sys.executable, "-c", child_code, str(tmp_path), "e:\\game\\gakumas\\", str(ready), str(done)],
+        cwd=str(ROOT),
+    )
+    try:
+        for _ in range(100):
+            if ready.exists():
+                break
+            time.sleep(0.02)
+        assert ready.exists()
+
+        t_busy = _ProdLoopbackTransport()
+        dev_busy = open_device()
+        dev_busy._http = t_busy  # type: ignore[assignment]
+        with pytest.raises(OperationLeaseBusyError):
+            prepare_gaku_task_device(dev_busy, owner_prefix="parent-busy")
+        assert t_busy.posts == []
+    finally:
+        done.write_text("1", encoding="utf-8")
+        proc.wait(timeout=10)
+
+    # 2. 未持有租约时，默认构造的设备必须以 lease_not_held 拒发所有写操作
+    t = _ProdLoopbackTransport()
+    dev = open_device()
+    assert isinstance(dev, GakuAutoToolsDevice)
+    dev._http = t  # type: ignore[assignment]
+    dev.connect()
+    dev.screenshot()
+    with pytest.raises(PluginNotReadyError, match="lease_not_held"):
+        dev.tap(360, 640)
+    assert t.posts == []
+
+    # 3. 持有租约后，绕过 GuardedDevice 直接调 tap/swipe/type_text/backspace 必须全部被 guard_not_approved 拒绝
+    lease = prepare_gaku_task_device(dev, owner_prefix="d11-guard")
+    assert lease is not None
+    try:
+        dev.screenshot()
+        for fn in (
+            lambda: dev.tap(360, 640),
+            lambda: dev.swipe(360, 900, 360, 300),
+            lambda: dev.type_text("A"),
+            lambda: dev.backspace(1),
+        ):
+            with pytest.raises(PluginNotReadyError, match="guard_not_approved"):
+                fn()
+        assert t.posts == []
+
+        # 4. 经 GuardedDevice 在危险弹窗下对 swipe / type_text / backspace 同样拦截
+        rt = Runtime(dev, lambda _img: UNKNOWN, sleep=lambda _s: None)
+        danger_frame = Frame(np.full((1280, 720, 3), 90, dtype=np.uint8), 0.0)
+        danger_frame.__dict__.update(
+            texts=[Text("リタイア", Box(200, 200, 400, 240))],
+            has_dialog=True,
+            dialog={"title": "リタイア確認", "body": "リタイアしますか？", "danger": True},
+        )
+        rt.screen.shot = lambda: setattr(rt.screen, "frame", danger_frame) or danger_frame  # type: ignore[method-assign]
+        monkeypatch.setattr(runtime_guard, "word_at", lambda *_a, **_kw: "決定")
+        for fn in (
+            lambda: rt.device.tap(360, 900),
+            lambda: rt.device.swipe(360, 900, 360, 300),
+            lambda: rt.device.type_text("A"),
+            lambda: rt.device.backspace(1),
+        ):
+            with pytest.raises(DangerBlocked):
+                fn()
+        assert t.posts == []
+
+        # 5. 合法画面下经 GuardedDevice 放行一次，且释放租约后立即拒发
+        safe_frame = Frame(np.full((1280, 720, 3), 90, dtype=np.uint8), 0.0)
+        safe_frame.__dict__.update(texts=[], has_dialog=False, dialog=None)
+        rt.screen.shot = lambda: setattr(rt.screen, "frame", safe_frame) or safe_frame  # type: ignore[method-assign]
+        dev.screenshot()
+        rt.device.type_text("Deck1")
+        assert [p for p, _ in t.posts] == ["/input/text"]
+
+        dev.screenshot()
+        lease.release()
+        with pytest.raises(PluginNotReadyError, match="lease_not_held"):
+            rt.device.type_text("Deck2")
+        assert [p for p, _ in t.posts] == ["/input/text"]
+    finally:
+        dev.close()
+        lease.release()

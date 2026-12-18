@@ -59,12 +59,7 @@ def word_at(frame: Frame, x: int, y: int) -> str | None:
     return None
 
 
-def check_tap(screen: Screen, x: int, y: int, dialog_words: tuple[str, ...] = ()) -> None:
-    """(x, y) 能不能点；不能就抛 DangerBlocked。dialog_words：模式自带的弹窗危险词（见模块说明第 3 条）。"""
-    f = screen.frame
-    if f is None or screen.clock() - f.t > FRESH_S:
-        f = screen.shot()
-    word = word_at(f, x, y)
+def _check_danger_dialog(f: Frame, x: int, y: int, word: str | None, dialog_words: tuple[str, ...]) -> None:
     if f.has_dialog and (d := f.dialog) is not None and not (word and any(s in word for s in SAFE_ON_DANGER)):
         if d["danger"]:
             raise DangerBlocked(
@@ -74,8 +69,37 @@ def check_tap(screen: Screen, x: int, y: int, dialog_words: tuple[str, ...] = ()
             raise DangerBlocked(
                 f"弹窗「{d['title']}」含「{hit}」，只能点キャンセル：拦下 ({x}, {y}) {word or '（空白处）'}"
             )
+
+
+def check_tap(screen: Screen, x: int, y: int, dialog_words: tuple[str, ...] = ()) -> None:
+    """(x, y) 能不能点；不能就抛 DangerBlocked。dialog_words：模式自带的弹窗危险词（见模块说明第 3 条）。"""
+    f = screen.frame
+    if f is None or screen.clock() - f.t > FRESH_S:
+        f = screen.shot()
+    word = word_at(f, x, y)
+    _check_danger_dialog(f, x, y, word, dialog_words)
     if word and (hit := next((w for w in HARD_WORDS if contains(word, w)), None)):
         raise DangerBlocked(f"要点的「{word}」含「{hit}」：拦下 ({x}, {y})")
+
+
+def check_swipe(screen: Screen, x1: int, y1: int, x2: int, y2: int, dialog_words: tuple[str, ...] = ()) -> None:
+    """滑动前检查危险弹窗与起点危险词。"""
+    del x2, y2
+    f = screen.frame
+    if f is None or screen.clock() - f.t > FRESH_S:
+        f = screen.shot()
+    word = word_at(f, x1, y1)
+    _check_danger_dialog(f, x1, y1, word, dialog_words)
+    if word and (hit := next((w for w in HARD_WORDS if contains(word, w)), None)):
+        raise DangerBlocked(f"滑动起点「{word}」含「{hit}」：拦下 ({x1}, {y1})")
+
+
+def check_text_input(screen: Screen, dialog_words: tuple[str, ...] = ()) -> None:
+    """文本/退格输入前检查危险弹窗。"""
+    f = screen.frame
+    if f is None or screen.clock() - f.t > FRESH_S:
+        f = screen.shot()
+    _check_danger_dialog(f, 0, 0, None, dialog_words)
 
 
 class GuardedDevice:
@@ -133,7 +157,7 @@ class GuardedDevice:
         self._notify(x, y)
         try:
             if hasattr(self._device, "begin_guarded_intent"):
-                with self._device.begin_guarded_intent():
+                with self._device.begin_guarded_intent("tap"):
                     self._device.tap(x, y)
             else:
                 self._device.tap(x, y)
@@ -146,7 +170,7 @@ class GuardedDevice:
         self._notify(x, y)
         try:
             if hasattr(self._device, "begin_guarded_intent"):
-                with self._device.begin_guarded_intent():
+                with self._device.begin_guarded_intent("tap"):
                     self._device.real_tap(x, y)
             else:
                 self._device.real_tap(x, y)
@@ -155,22 +179,37 @@ class GuardedDevice:
 
     def swipe(self, x1: int, y1: int, x2: int, y2: int, *, duration: float = 0.3, hold: float = 0.0) -> None:
         self._require_fresh_observation()
+        check_swipe(self._screen, x1, y1, x2, y2, self._dialog_words)
         try:
-            self._device.swipe(x1, y1, x2, y2, duration=duration, hold=hold)
+            if hasattr(self._device, "begin_guarded_intent"):
+                with self._device.begin_guarded_intent("swipe"):
+                    self._device.swipe(x1, y1, x2, y2, duration=duration, hold=hold)
+            else:
+                self._device.swipe(x1, y1, x2, y2, duration=duration, hold=hold)
         finally:
             self._screen.frame = None
 
     def type_text(self, text: str) -> None:
         self._require_fresh_observation()
+        check_text_input(self._screen, self._dialog_words)
         try:
-            self._device.type_text(text)
+            if hasattr(self._device, "begin_guarded_intent"):
+                with self._device.begin_guarded_intent("type_text"):
+                    self._device.type_text(text)
+            else:
+                self._device.type_text(text)
         finally:
             self._screen.frame = None
 
     def backspace(self, n: int = 1) -> None:
         self._require_fresh_observation()
+        check_text_input(self._screen, self._dialog_words)
         try:
-            self._device.backspace(n)
+            if hasattr(self._device, "begin_guarded_intent"):
+                with self._device.begin_guarded_intent("backspace"):
+                    self._device.backspace(n)
+            else:
+                self._device.backspace(n)
         finally:
             self._screen.frame = None
 

@@ -128,14 +128,19 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="[%(asctime)s] [%(levelname)s] [%(name)s] %(message)s")
 
     from hiro.daily import Popup, make_runtime
-    from hiro.devices import open_device
+    from hiro.devices import open_device, prepare_task_device
 
     dev = open_device()
-    dev.connect()
-    rt = make_runtime(dev, popup=Popup())
-    result = run(rt)
-    # 走 rt.device（带危险点击拦截，终审 Important 4），不用裸设备
-    result["unlocks"] = read_unlocks_safe(rt.device, go_home=lambda: nav.goto_home(rt))
+    lease = prepare_task_device(dev, owner_prefix="account-scan")
+    try:
+        rt = make_runtime(dev, popup=Popup())
+        result = run(rt)
+        # 走 rt.device（带危险点击拦截，终审 Important 4），不用裸设备
+        result["unlocks"] = read_unlocks_safe(rt.device, go_home=lambda: nav.goto_home(rt))
+    finally:
+        dev.close()
+        if lease is not None:
+            lease.release()
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     Path(args.out).write_text(
         json.dumps({"scanned_at": time.strftime("%Y-%m-%d %H:%M:%S"), **result}, ensure_ascii=False), encoding="utf-8"

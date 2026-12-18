@@ -299,7 +299,7 @@ id = "host_devices_init"
 area = "device_factory"
 language = "python"
 host_file = "src/hiro/devices/__init__.py"
-host_symbols = ["dmm_backend_name", "is_gaku_autotools_device", "open_device"]
+host_symbols = ["dmm_backend_name", "is_gaku_autotools_device", "open_device", "prepare_task_device"]
 local_imports = ["hiro_local.bridge.device_bridge"]
 reason = "DMM factory entry defaults to GakuAutoToolsDevice via hiro_local.bridge and exposes identity probe."
 expected_call_order = "open_device -> create_gaku_device when HIRO_DEVICE=dmm."
