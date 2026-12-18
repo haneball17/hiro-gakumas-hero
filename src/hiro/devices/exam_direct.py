@@ -650,20 +650,26 @@ class _RawCachedFrame:
 class _DirectOverrideFrame:
     """在直接读数通过校验时向底层 ExamStateSource 提供覆盖后的三项读数，避免三项视觉回退覆盖记账。"""
 
-    def __init__(self, frame: Any, values: dict[str, int | None]) -> None:
+    def __init__(self, frame: Any, values: dict[str, int | None], raw_override: dict[str, Any] | None = None) -> None:
         self._frame = frame
         self.remaining = values["remaining_turns"]
         self.hp = values["hp"]
         self.score = values["score"]
-        raw = getattr(frame, "raw", None)
+        raw = raw_override if raw_override is not None else getattr(frame, "raw", None)
         if isinstance(raw, dict):
             patched = dict(raw)
             patched["remaining_turns"] = values["remaining_turns"]
             patched["hp"] = values["hp"]
             patched["score"] = values["score"]
+            patched["my_score"] = values["score"]
             self.raw = patched
         else:
-            self.raw = None
+            self.raw = {
+                "remaining_turns": values["remaining_turns"],
+                "hp": values["hp"],
+                "score": values["score"],
+                "my_score": values["score"],
+            }
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._frame, name)
@@ -775,7 +781,14 @@ class DmmR2ExamStateSource:
 
         if direct_res is not None:
             self.last_resolution = direct_res
-            patched_frame = _DirectOverrideFrame(frame, direct_res.values)
+            raw_base = getattr(frame, "raw", None)
+            if raw_base is None and getattr(frame, "img", None) is not None:
+                from hiro.defaults.exam_state import read_screen
+
+                raw_base = read_screen(frame.img, skip_fields=frozenset(R2_FIELDS))
+            patched_frame = _DirectOverrideFrame(
+                frame, direct_res.values, raw_override=raw_base if isinstance(raw_base, dict) else {}
+            )
             state, why = self.inner.read(patched_frame, memory)
             if state is None:
                 return None, why

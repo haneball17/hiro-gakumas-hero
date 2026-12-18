@@ -75,6 +75,8 @@ class Session:
         self.advance_taps = 0  # 上一个决策步之后主循环点空白推进的次数（HiroController）
         self._buffer: list[Observation] = []  # 上一条 Step 之后并入状态的全部观测（重放用）
         self._decision_state: GameState | None = None  # 第一次执行校验开始时的状态 = 决策输入（Step.state）
+        self._last_sample_key: tuple[str, str] | None = None
+        self._last_sample_obs: Observation | None = None
         # 1.2 状态推算与互验（docs/state-events.md）
         import os
 
@@ -92,9 +94,18 @@ class Session:
     # ---------------------------------------------------------------- 观测
     def observe(self, *, scene: str | None = None, area: str = "produce", img=None, fields: bool | dict = True,
                 ready: bool = False, source: str = "screen", save_frame: bool = True, seq: int | None = None,
-                page_source: str | None = None) -> Observation:  # fmt: skip
+                page_source: str | None = None, lock_fields: frozenset[str] = frozenset(),
+                sample_id: str | None = None) -> Observation:  # fmt: skip
         """截图（或用给定的 img）→ 分类（或用给定的 scene）→ 提取字段（fields=True 走 extract，dict 为原始字段，ready=True 表示已是契约字段）→ reduce。"""
         from hiro.vision.observe import observation
+
+        if (
+            sample_id is not None
+            and scene is not None
+            and self._last_sample_key == (scene, sample_id)
+            and self._last_sample_obs is not None
+        ):
+            return self._last_sample_obs
 
         t0 = self.clock()
         timings: dict[str, float] = {}
@@ -129,7 +140,13 @@ class Session:
 
             RECORD.note_page(obs.page.name, obs.fields)  # 结算页读数攒下来，育成插件 end 时当结果给
         if fields is not False and source == "screen" and img is not None:
-            self._plugin_sources(obs, wall0)
+            self._plugin_sources(obs, wall0, lock_fields=lock_fields)
+        if sample_id is not None and scene is not None:
+            self._last_sample_key = (scene, sample_id)
+            self._last_sample_obs = obs
+        elif fields is not False and source == "screen":
+            self._last_sample_key = None
+            self._last_sample_obs = None
         from hiro.loop.repeat_guard import state_sig
 
         self.guard.seen(
@@ -140,7 +157,9 @@ class Session:
             self.img = img
         return obs
 
-    def _plugin_sources(self, screen_obs: Observation, frame_t: float) -> None:
+    def _plugin_sources(
+        self, screen_obs: Observation, frame_t: float, *, lock_fields: frozenset[str] = frozenset()
+    ) -> None:
         """2026-11-25 插件架构：真截图之后问数据来源插件（hiro.loop.sources），它们的观测同样走互验和 reduce。"""
         from hiro.loop.sources import read_sources
         from hiro.loop.transitions import is_transient
@@ -148,7 +167,14 @@ class Session:
         if is_transient(screen_obs.page.name):
             return
         try:
-            extra, notes = read_sources(screen_obs.page.name, frame_t, self.state, screen_obs, screen_obs.seq)
+            extra, notes = read_sources(
+                screen_obs.page.name,
+                frame_t,
+                self.state,
+                screen_obs,
+                screen_obs.seq,
+                locked_fields=lock_fields,
+            )
         except Exception as e:  # noqa: BLE001  数据来源不能拖垮主循环
             self.notes.append(f"数据来源出错：{type(e).__name__}: {e}")
             return

@@ -1,0 +1,367 @@
+"""ADR-0003 独立审计整改第二批（R2）D-07 ~ D-13 复现与回归测试。"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+from hiro import plugins, strategy
+from hiro.brain.state import CAMPUS_HIRO, ExamMemory
+from hiro.contracts import TraceWriter
+from hiro.defaults import exam_state
+from hiro.defaults.exam_state import ScreenExamStateSource
+from hiro.devices.exam_direct import (
+    DirectExamSnapshot,
+    DmmR2ExamStateSource,
+    HifR2DirectObserver,
+)
+from hiro.loop.session import Session
+from hiro.plugins import SourceRead
+from hiro.sim.screen_source import SimScreenExamStateSource
+
+import numpy as np
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+pytestmark = [pytest.mark.synthetic, pytest.mark.play_free]
+
+
+def _make_session(tmp_path: Path, name: str = "sess") -> Session:
+    trace_dir = tmp_path / name
+    trace_dir.mkdir(parents=True, exist_ok=True)
+    trace = TraceWriter(trace_dir)
+    return Session(trace, shoot=lambda: np.zeros((10, 10, 3), dtype=np.uint8), sleep=lambda _s: None)
+
+
+def _r2_payload(
+    *,
+    turns: int = 8,
+    hp: int = 22,
+    score: int = 12345,
+    state_seq: int = 10,
+    snapshot_seq: int = 10,
+    exam_instance_id: str = "exam-inst-r2",
+    stable: bool = True,
+    occluded: bool = False,
+    modal_open: bool = False,
+    action_reflected: bool = True,
+    source_kind: str = "runtime_model",
+    extra: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    data: dict[str, Any] = {
+        "snapshotSeq": snapshot_seq,
+        "modalOpen": modal_open,
+        "occluded": occluded,
+        "stable": stable,
+        "examState": {
+            "available": True,
+            "sourceKind": source_kind,
+            "examInstanceId": exam_instance_id,
+            "stateSeq": state_seq,
+            "stable": stable,
+            "occluded": occluded,
+            "modalOpen": modal_open,
+            "actionReflected": action_reflected,
+            "remainingTurns": turns,
+            "hp": hp,
+            "score": score,
+        },
+    }
+    if extra:
+        data.update(extra)
+    return data
+
+
+def _make_frame(*, rem: int | None = 99, hp: int | None = 99, score: int | None = 999, raw: dict | None = None):
+    img = np.zeros((10, 10, 3), dtype=np.uint8)
+    f = SimpleNamespace(
+        img=img,
+        wall_t=100.0,
+        remaining=rem,
+        hp=hp,
+        genki=5,
+        score=score,
+        cards=[],
+        drinks=[],
+        hand_views=list,
+    )
+    if raw is not None:
+        f.raw = raw
+    return f
+
+
+# ==============================================================================
+# D-07 数据一致性：R2 直读接入 Session.observe 与 reduce、零值、旧快照、遮挡、恢复、重复帧
+# ==============================================================================
+
+
+def test_d07_direct_read_updates_session_state_and_blocks_plugin_mixing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    session = _make_session(tmp_path, "d07_session_sync")
+    # 预先制造一个高分/高回合视觉状态（模拟上一帧），验证直读能正确写入 session.state.exam
+    monkeypatch.setattr(
+        exam_state,
+        "read_screen",
+        lambda img, skip_fields=frozenset(): {
+            "remaining_turns": None if "remaining_turns" in skip_fields else 11,
+            "hp": None if "hp" in skip_fields else 30,
+            "my_score": None if "score" in skip_fields else 100,
+            "genki": None,
+            "hand": [],
+            "drinks": [],
+        },
+    )
+
+    class _PartialPlugin:
+        id = "partial_r2_test"
+        version = "1.0"
+        contracts = "1"
+        pages = ("HIF_EXAM",)
+        trust = "save"
+
+        def start(self, ctx):
+            return None
+
+        def read(self, page, frame_t, state):
+            # 试图仅覆盖 hp=1、score=999999，制造混源
+            return SourceRead(t=frame_t, fields={"hp": 1, "score": 999999, "genki": 42})
+
+        def stop(self):
+            return None
+
+    plugins.register("observation_source", _PartialPlugin, id="partial_r2_test")
+    monkeypatch.setattr(
+        strategy,
+        "current",
+        lambda: strategy.Strategy(sources=["partial_r2_test"]),
+    )
+
+    provider = SimpleNamespace(
+        session_key="pid=4242|dir=e:/game/gakumas",
+        _capabilities={"r2_exam_direct"},
+        ui_snapshot=lambda **_: _r2_payload(turns=0, hp=0, score=0, state_seq=10, snapshot_seq=10),
+    )
+    src = ScreenExamStateSource()
+    src.begin({"profile": CAMPUS_HIRO, "exam": "r2", "session": session, "direct_provider": provider})
+    memory = ExamMemory("r2", max_hp=33)
+    frame = _make_frame(rem=9, hp=25, score=5000)
+
+    state, _why = src.read(frame, memory)
+    assert state is not None
+    # 1. BattleState、ExamMemory 与 Session.state.exam 必须完全使用同一份直读零值 (0, 0, 0)
+    assert (state.remaining_turns, state.hp, state.score) == (0, 0, 0)
+    assert memory.last_remaining == 0
+    assert memory.last_score == 0
+    assert session.state.exam["remaining_turns"] == 0
+    assert session.state.exam["hp"] == 0
+    assert session.state.exam["score"] == 0
+    assert session.state.exam_session.last_remaining == 0
+    # 2. 同档插件允许补充非 R2 字段 genki=42，但绝不能覆盖 R2 三项造成混源
+    assert session.state.exam["genki"] == 42
+
+
+def test_d07_incomplete_vision_fallback_does_not_pollute_session_observe_or_reduce(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    session = _make_session(tmp_path, "d07_hold_no_pollute")
+    # 预先写入一个合法状态
+    session.observe(
+        scene="HIF_EXAM",
+        area="produce",
+        img=np.zeros((10, 10, 3), dtype=np.uint8),
+        fields={"remaining_turns": 8, "hp": 20, "my_score": 1000, "hand": [], "drinks": []},
+    )
+    prev_seq = session.last.seq
+    prev_turn = session.state.exam_session.turn
+
+    monkeypatch.setattr(
+        exam_state,
+        "read_screen",
+        lambda img, skip_fields=frozenset(): {
+            "remaining_turns": 7,
+            "hp": None,  # 视觉缺失 hp -> 整组应 hold
+            "my_score": None,
+            "hand": [],
+            "drinks": [],
+        },
+    )
+    provider = SimpleNamespace(
+        session_key="pid=4242|dir=e:/game/gakumas",
+        _capabilities={"r2_exam_direct"},
+        ui_snapshot=lambda **_: _r2_payload(turns=7, hp=18, score=1500, occluded=True),
+    )
+    src = ScreenExamStateSource()
+    src.begin({"profile": CAMPUS_HIRO, "exam": "r2", "session": session, "direct_provider": provider})
+    memory = ExamMemory("r2", max_hp=33)
+    frame = _make_frame(rem=None, hp=None, score=None)
+
+    state, why = src.read(frame, memory)
+    assert state is None
+    assert "r2_vision_incomplete" in why
+    # 视觉三项不完整时，绝不能提前调 session.observe / reduce 污染状态
+    assert session.last.seq == prev_seq
+    assert session.state.exam_session.turn == prev_turn
+    assert session.state.exam["remaining_turns"] == 8
+    assert memory.turn == 0
+
+
+def test_d07_stale_state_seq_regression_occluded_recovery_and_duplicate_frame(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    session = _make_session(tmp_path, "d07_seq_dup")
+    monkeypatch.setattr(
+        exam_state,
+        "read_screen",
+        lambda img, skip_fields=frozenset(): {
+            "remaining_turns": None if "remaining_turns" in skip_fields else 6,
+            "hp": None if "hp" in skip_fields else 19,
+            "my_score": None if "score" in skip_fields else 3222,
+            "hand": [],
+            "drinks": [],
+        },
+    )
+
+    fetches = {"n": 0}
+    payloads = [
+        _r2_payload(turns=8, hp=25, score=3000, state_seq=10, snapshot_seq=10),
+        # 无 mark_action_sent 情况下的旧 state_seq 倒退 (9 < 10) -> 必须拒绝回退视觉
+        _r2_payload(turns=9, hp=28, score=1000, state_seq=9, snapshot_seq=11),
+        # 遮挡 -> 回退视觉
+        _r2_payload(turns=7, hp=24, score=3500, state_seq=11, snapshot_seq=12, occluded=True),
+        # 遮挡恢复 -> 重新切回直读
+        _r2_payload(turns=6, hp=21, score=4100, state_seq=12, snapshot_seq=13, occluded=False),
+    ]
+
+    def _fetch(**_kw):
+        idx = min(fetches["n"], len(payloads) - 1)
+        fetches["n"] += 1
+        return payloads[idx]
+
+    provider = SimpleNamespace(
+        session_key="pid=4242|dir=e:/game/gakumas",
+        _capabilities={"r2_exam_direct"},
+        ui_snapshot=_fetch,
+    )
+    src = ScreenExamStateSource()
+    src.begin({"profile": CAMPUS_HIRO, "exam": "r2", "session": session, "direct_provider": provider})
+    memory = ExamMemory("r2", max_hp=33)
+
+    # 1. 第 1 帧正常直读 + 同帧（经生产 prepare_frame 或带 frame_id）重复调用 read 不得重复 fetch / 重复 observe / 重复计数
+    f1 = _make_frame()
+    src.prepare_frame(f1)
+    s1, _ = src.read(f1, memory)
+    seq_after_1 = session.last.seq
+    s1_dup, _ = src.read(f1, memory)
+    assert s1 is not None and s1_dup is not None
+    assert (s1.remaining_turns, s1.hp, s1.score) == (8, 25, 3000)
+    assert fetches["n"] == 1
+    assert session.last.seq == seq_after_1
+    assert src.r2_stats.direct == 1
+
+    # 2. 第 2 帧 state_seq=9 < 10（旧快照倒退）-> 拒绝并整组回退视觉
+    f2 = _make_frame()
+    s2, _ = src.read(f2, memory)
+    assert s2 is not None
+    assert src.last_r2_resolution.source == "vision"
+    assert src.last_r2_resolution.fallback_reason == "stale_state_seq"
+    assert (s2.remaining_turns, s2.hp, s2.score) == (6, 19, 3222)
+    assert (session.state.exam["remaining_turns"], session.state.exam["hp"], session.state.exam["score"]) == (6, 19, 3222)
+
+    # 3. 第 3 帧遮挡 -> 整组回退视觉
+    f3 = _make_frame()
+    s3, _ = src.read(f3, memory)
+    assert s3 is not None
+    assert src.last_r2_resolution.source == "vision"
+    assert src.last_r2_resolution.fallback_reason == "popup_occluded"
+
+    # 4. 第 4 帧遮挡恢复 -> 切回直读
+    f4 = _make_frame()
+    s4, _ = src.read(f4, memory)
+    assert s4 is not None
+    assert src.last_r2_resolution.source == "direct"
+    assert (s4.remaining_turns, s4.hp, s4.score) == (6, 21, 4100)
+    assert session.state.exam["score"] == 4100
+
+
+def test_d07_dmm_r2_wrapper_and_sim_share_zero_hp_without_rereading_vision(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    session = _make_session(tmp_path, "d07_wrapper_sim")
+    vision_calls = {"n": 0}
+
+    def _read_screen(img, skip_fields=frozenset()):
+        if not {"remaining_turns", "hp", "score"}.issubset(skip_fields):
+            vision_calls["n"] += 1
+        return {
+            "remaining_turns": None if "remaining_turns" in skip_fields else 9,
+            "hp": None if "hp" in skip_fields else 29,
+            "my_score": None if "score" in skip_fields else 999,
+            "hand": [],
+            "drinks": [],
+        }
+
+    monkeypatch.setattr(exam_state, "read_screen", _read_screen)
+
+    inner = ScreenExamStateSource()
+    obs = HifR2DirectObserver(session_key="pid=4242|dir=e:/game/gakumas", exam_id="r2:1", exam_label="r2")
+    snap = DirectExamSnapshot(
+        session_key="pid=4242|dir=e:/game/gakumas",
+        exam_id="r2:1",
+        decision_point=1,
+        snapshot_seq=20,
+        state_seq=20,
+        exam_instance_id="exam-inst-wrap",
+        remaining_turns=0,
+        hp=0,
+        score=0,
+    )
+    wrapper = DmmR2ExamStateSource(inner, observer=obs, fetch_snapshot=lambda _dp: snap)
+    wrapper.begin({"profile": CAMPUS_HIRO, "exam": "r2", "session": session})
+    memory = ExamMemory("r2", max_hp=33)
+    frame = _make_frame(rem=9, hp=29, score=999)
+
+    state, why = wrapper.read(frame, memory)
+    assert why == "dmm_r2_direct"
+    assert state is not None
+    assert (state.remaining_turns, state.hp, state.score) == (0, 0, 0)
+    assert vision_calls["n"] == 0
+    assert (session.state.exam["remaining_turns"], session.state.exam["hp"], session.state.exam["score"]) == (0, 0, 0)
+
+    # 验证 SimScreenExamStateSource._build 保留 state.hp == 0 而非替换成 max_hp
+    captured_hp: list[int] = []
+    sim_src = SimScreenExamStateSource()
+    sim_src.begin({"profile": CAMPUS_HIRO, "exam": "r2", "session": session})
+    monkeypatch.setattr(sim_src, "_deck", lambda: [("p_card-02-men-1_031", 0)])
+    monkeypatch.setattr(sim_src, "_run_loadout", lambda: ({"items": ()}, []))
+    monkeypatch.setattr(sim_src, "_new_game", lambda setup, mem: SimpleNamespace(env=None, memory=mem))
+    import hiro.sim.resource as rv
+
+    def _fake_setup_for(label, **kw):
+        captured_hp.append(kw["hp"])
+        return (
+            SimpleNamespace(
+                fill=False,
+                deck=kw["deck"],
+                drinks=kw.get("drinks", ()),
+                hp=kw["hp"],
+                max_hp=kw["max_hp"],
+                permil=kw.get("permil", {}),
+                star=None,
+                template=label,
+                items=(),
+                supports=(),
+                skills=(),
+                ouenbou_pool=(),
+            ),
+            [],
+        )
+
+    monkeypatch.setattr(rv, "setup_for", _fake_setup_for)
+    assert sim_src._build(state, memory) is True
+    assert captured_hp == [0]

@@ -39,6 +39,7 @@ class HostFrameAdapter:
         with contextlib.suppress(Exception):
             setattr(frame, self.remaining_attr, choice.values.remaining_turns)
             setattr(frame, self.hp_attr, choice.values.hp)
+            setattr(frame, self.score_attr, choice.values.score)
 
 
 class R2ExamBridge:
@@ -56,6 +57,9 @@ class R2ExamBridge:
         self._frame_cache: dict[int, dict[str, Any]] = {}
 
     def _sample_id(self, frame: Any, decision_id: int) -> str:
+        explicit = getattr(frame, "sample_id", None) or getattr(frame, "frame_id", None)
+        if explicit:
+            return str(explicit)
         return f"frame:{id(frame)}:dp:{decision_id}"
 
     def _decode_or_reuse(

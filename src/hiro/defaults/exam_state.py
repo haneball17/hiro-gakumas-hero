@@ -35,13 +35,31 @@ def read_screen(img, *, skip_fields: frozenset[str] = frozenset()) -> dict:
         return {"error": repr(e)}
 
 
-def screen_fields(raw: dict, session=None, img=None) -> dict:
+def screen_fields(
+    raw: dict,
+    session=None,
+    img=None,
+    *,
+    lock_fields: frozenset[str] = frozenset(),
+    sample_id: str | None = None,
+) -> dict:
     """识别读数 → GameState.exam（契约字段）。有 session 时写进主循环状态，只取这一帧写进去的字段（旧值不冒充本帧读数）。"""
     if session is not None:
-        obs = session.observe(scene="HIF_EXAM", area="produce", img=img, fields=raw)
+        import inspect
+
+        params = inspect.signature(session.observe).parameters
+        extra_kw: dict[str, Any] = {}
+        if "lock_fields" in params:
+            extra_kw["lock_fields"] = lock_fields
+        if "sample_id" in params:
+            extra_kw["sample_id"] = sample_id
+        obs = session.observe(scene="HIF_EXAM", area="produce", img=img, fields=raw, **extra_kw)
         st = session.state
-        return {k: v for k, v in (st.exam or {}).items()
-                if (src := st.sources.get(f"exam.{k}")) is not None and src.seq == obs.seq and src.origin == "screen"}  # fmt: skip
+        return {
+            k: v
+            for k, v in (st.exam or {}).items()
+            if (src := st.sources.get(f"exam.{k}")) is not None and src.seq == obs.seq
+        }
     from hiro.contracts import GameState
     from hiro.loop.reduce import reduce
     from hiro.vision.observe import observation
@@ -104,6 +122,7 @@ class ScreenExamStateSource:
         self._r2_decision_point: int = 0
         self._r2_fault_run_id: str | None = None
         self._r2_fault_injected: bool = False
+        self._action_epoch: int = 0
         self.r2_stats: Any = None
         self.last_r2_resolution: Any = None
 
@@ -221,6 +240,7 @@ class ScreenExamStateSource:
         self._r2_observer = None
         self._r2_provider = None
         self._r2_decision_point = 0
+        self._action_epoch = 0
         self._r2_fault_run_id = r2_fault_run_id()
         self._r2_fault_injected = is_r2_fault_consumed(run_id=self._r2_fault_run_id, session=self.session)
         self.r2_stats = R2SourceStats()
@@ -398,10 +418,23 @@ class ScreenExamStateSource:
 
         obs = self._r2_observer
         bridge = self._r2_bridge
+        has_stable_id = bool(getattr(frame, "sample_id", None) or getattr(frame, "frame_id", None))
+        resolved = getattr(frame, "_resolved_r2", None)
+        if (
+            isinstance(resolved, dict)
+            and resolved.get("observer") is obs
+            and resolved.get("memory") is memory
+            and resolved.get("action_epoch") == self._action_epoch
+            and resolved.get("state") is not None
+            and (resolved.get("was_explicit_prep") or has_stable_id)
+        ):
+            return resolved["state"], resolved["why"]
+
         direct_snap = None
         use_direct_only = False
         decision_point = self._r2_decision_point + 1
         sample_id: str | None = None
+        was_explicit_prep = False
 
         if obs is not None and bridge is not None:
             cached_prep = getattr(frame, "_prepared_r2", None)
@@ -429,19 +462,26 @@ class ScreenExamStateSource:
         if isinstance(raw, dict) and raw.get("hand_layout") in OVERLAY_LAYOUTS:
             return None, "hand_overlay"
 
-        fields = screen_fields(raw, self.session, img=getattr(frame, "img", None))
+        raw_for_observe: dict[str, Any] = dict(raw) if isinstance(raw, dict) else {}
+        lock_fields: frozenset[str] = frozenset()
 
         if obs is not None and bridge is not None:
             self._r2_decision_point = max(self._r2_decision_point, decision_point)
             bridge._decision_point = max(bridge._decision_point, decision_point)
-            vision_for_resolve = dict(fields)
+            vision_for_resolve: dict[str, Any] = {}
             if not use_direct_only:
-                if vision_for_resolve.get("remaining_turns") is None:
-                    vision_for_resolve["remaining_turns"] = getattr(frame, "remaining", None)
-                if vision_for_resolve.get("hp") is None:
-                    vision_for_resolve["hp"] = getattr(frame, "hp", None)
+                raw_score = raw_for_observe["my_score"] if "my_score" in raw_for_observe else raw_for_observe.get("score")
+                vision_for_resolve = {
+                    "remaining_turns": (
+                        raw_for_observe["remaining_turns"]
+                        if raw_for_observe.get("remaining_turns") is not None
+                        else getattr(frame, "remaining", None)
+                    ),
+                    "hp": raw_for_observe["hp"] if raw_for_observe.get("hp") is not None else getattr(frame, "hp", None),
+                    "score": raw_score if raw_score is not None else getattr(frame, "score", None),
+                }
             already_decided = sample_id is not None and (decision_point, sample_id) in obs._selector._decided
-            fields, res = obs.apply_to_exam_fields(
+            resolved_fields, res = obs.apply_to_exam_fields(
                 vision_for_resolve,
                 decision_point=decision_point,
                 direct_snapshot=direct_snap,
@@ -466,9 +506,36 @@ class ScreenExamStateSource:
                 missing = [k for k in R2_FIELDS if res.values.get(k) is None]
                 if missing:
                     return None, f"r2_vision_incomplete:{','.join(missing)}"
+            # 在调用 Session.observe / reduce 之前完成原子三项写入，确保记账、状态与出牌共用同一组读数
+            raw_for_observe["remaining_turns"] = resolved_fields["remaining_turns"]
+            raw_for_observe["hp"] = resolved_fields["hp"]
+            raw_for_observe["my_score"] = resolved_fields["score"]
+            raw_for_observe["score"] = resolved_fields["score"]
+            with contextlib.suppress(Exception):
+                frame.remaining = resolved_fields["remaining_turns"]
+                frame.hp = resolved_fields["hp"]
+                frame.score = resolved_fields["score"]
+            lock_fields = frozenset(R2_FIELDS)
 
+        fields = screen_fields(
+            raw_for_observe,
+            self.session,
+            img=getattr(frame, "img", None),
+            lock_fields=lock_fields,
+            sample_id=sample_id,
+        )
         conflicts = self.session.state.conflicts if self.session is not None else None
         state = screen_state(memory, self.profile, fields, frame, target_score=self.target_score, conflicts=conflicts)
+        if was_explicit_prep or has_stable_id:
+            with contextlib.suppress(Exception):
+                frame._resolved_r2 = {
+                    "observer": obs,
+                    "memory": memory,
+                    "action_epoch": self._action_epoch,
+                    "was_explicit_prep": was_explicit_prep,
+                    "state": state,
+                    "why": "screen",
+                }
         return state, "screen"
 
     def confidence(self) -> str:
@@ -476,6 +543,7 @@ class ScreenExamStateSource:
 
     def executed(self, action, result) -> None:
         """出牌/喝饮料后通知 R2 直接读取器：下一次决策必须核验快照已跨过上一次动作。"""
+        self._action_epoch += 1
         if self._r2_bridge is not None:
             self._r2_bridge.mark_action_sent()
         if self._r2_observer is not None:

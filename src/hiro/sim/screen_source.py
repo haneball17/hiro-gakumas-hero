@@ -208,7 +208,12 @@ class SimScreenExamStateSource(ScreenExamStateSource):
             CONTEXT.get("permil") or {}
         )
         setup, notes = rv.setup_for(
-            self.template or self.label, deck=deck, drinks=drinks, hp=state.hp or max_hp, max_hp=max_hp, permil=permil
+            self.template or self.label,
+            deck=deck,
+            drinks=drinks,
+            hp=state.hp if state.hp is not None else max_hp,
+            max_hp=max_hp,
+            permil=permil,
         )
         # 任务 ②：P 道具 / 支援卡 / 回忆附魔换成这一局的（原来是模板那一局的，任务 ① 查到搜出来的未来是错的）
         run, run_notes = self._run_loadout()

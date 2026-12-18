@@ -70,8 +70,11 @@ def validate_r2_sample(
         return "missing_state_seq"
     if isinstance(sample.state_seq, bool) or not isinstance(sample.state_seq, int) or sample.state_seq <= 0:
         return "invalid_state_seq"
-    if requires_seq_advance and last_committed_state_seq is not None and sample.state_seq <= last_committed_state_seq:
-        return "stale_snapshot_after_action"
+    if last_committed_state_seq is not None:
+        if requires_seq_advance and sample.state_seq <= last_committed_state_seq:
+            return "stale_snapshot_after_action"
+        if sample.state_seq < last_committed_state_seq:
+            return "stale_state_seq"
 
     vals = sample.raw_values()
     for field_name in R2_FIELDS:
@@ -131,13 +134,28 @@ class R2Selector:
         self.fallback_counts: dict[str, int] = {}
         self.last_choice: R2Choice | None = None
         self._decided: dict[tuple[int, str], R2Choice] = {}
+        self._decided_samples: dict[str, R2Choice] = {}
 
     def _cache_key(self, point: DecisionPoint) -> tuple[int, str] | None:
         if point.sample_id is None:
             return None
         return (point.decision_id, point.sample_id)
 
-    def _record_choice(self, choice: R2Choice, *, cache_key: tuple[int, str] | None) -> R2Choice:
+    def _get_cached(self, point: DecisionPoint) -> R2Choice | None:
+        key = self._cache_key(point)
+        if key is not None and key in self._decided:
+            return replace(self._decided[key], from_cache=True)
+        if point.sample_id is not None and point.sample_id in self._decided_samples:
+            return replace(self._decided_samples[point.sample_id], from_cache=True)
+        return None
+
+    def _record_choice(
+        self,
+        choice: R2Choice,
+        *,
+        cache_key: tuple[int, str] | None,
+        sample_id: str | None = None,
+    ) -> R2Choice:
         if choice.kind == "direct":
             self.source_counts["direct"] = self.source_counts.get("direct", 0) + 1
         elif choice.kind in ("vision", "hold"):
@@ -149,6 +167,8 @@ class R2Selector:
         self.last_choice = choice
         if cache_key is not None:
             self._decided[cache_key] = choice
+        if sample_id is not None:
+            self._decided_samples[sample_id] = choice
         return choice
 
     def _commit_snapshot(self, sample: R2Sample) -> None:
@@ -184,9 +204,8 @@ class R2Selector:
 
     def try_direct_only(self, point: DecisionPoint, sample: R2Sample | None) -> tuple[R2Choice | None, str | None]:
         """Attempt direct-only resolution; caches and skips vision when valid."""
-        key = self._cache_key(point)
-        if key is not None and key in self._decided:
-            cached = replace(self._decided[key], from_cache=True)
+        cached = self._get_cached(point)
+        if cached is not None:
             if cached.kind == "direct":
                 return cached, None
             return None, cached.reason
@@ -197,9 +216,9 @@ class R2Selector:
         if reason is None and sample is not None:
             self._commit_snapshot(sample)
             vals = R2Values(
-                remaining_turns=int(sample.remaining_turns or 0),
-                hp=int(sample.hp or 0),
-                score=int(sample.score or 0),
+                remaining_turns=int(sample.remaining_turns),  # type: ignore[arg-type]
+                hp=int(sample.hp),  # type: ignore[arg-type]
+                score=int(sample.score),  # type: ignore[arg-type]
             )
             choice = R2Choice(
                 kind="direct",
@@ -208,7 +227,8 @@ class R2Selector:
                 reason=None,
                 point=point,
             )
-            return self._record_choice(choice, cache_key=key), None
+            key = self._cache_key(point)
+            return self._record_choice(choice, cache_key=key, sample_id=point.sample_id), None
         return None, reason
 
     def select(
@@ -218,18 +238,19 @@ class R2Selector:
         read_vision_once: Callable[[], Mapping[str, Any]],
     ) -> R2Choice:
         """Select one complete R2 source for (decision_id, sample_id), invoking read_vision_once at most once."""
+        cached = self._get_cached(point)
+        if cached is not None:
+            return cached
         key = self._cache_key(point)
-        if key is not None and key in self._decided:
-            return replace(self._decided[key], from_cache=True)
 
         fallback_reason = self.validate(point, sample)
         if fallback_reason is None and sample is not None:
             self._commit_snapshot(sample)
             direct_raw = sample.raw_values()
             direct_vals = R2Values(
-                remaining_turns=int(sample.remaining_turns or 0),
-                hp=int(sample.hp or 0),
-                score=int(sample.score or 0),
+                remaining_turns=int(sample.remaining_turns),  # type: ignore[arg-type]
+                hp=int(sample.hp),  # type: ignore[arg-type]
+                score=int(sample.score),  # type: ignore[arg-type]
             )
             if not self.dual_compare:
                 choice = R2Choice(
@@ -239,7 +260,7 @@ class R2Selector:
                     reason=None,
                     point=point,
                 )
-                return self._record_choice(choice, cache_key=key)
+                return self._record_choice(choice, cache_key=key, sample_id=point.sample_id)
         else:
             direct_raw = sample.raw_values() if sample is not None else None
 
@@ -251,7 +272,7 @@ class R2Selector:
                 reason=fallback_reason,
                 point=point,
             )
-            return self._record_choice(stop_choice, cache_key=key)
+            return self._record_choice(stop_choice, cache_key=key, sample_id=point.sample_id)
 
         vision_map = read_vision_once()
         vision_raw, vision_vals, missing = _extract_vision_triple(vision_map)
@@ -282,7 +303,7 @@ class R2Selector:
                 point=point,
                 compare_diff=diff_rec,
             )
-            return self._record_choice(choice, cache_key=key)
+            return self._record_choice(choice, cache_key=key, sample_id=point.sample_id)
 
         if vision_vals is None:
             hold_choice = R2Choice(
@@ -292,7 +313,7 @@ class R2Selector:
                 reason=fallback_reason or f"r2_vision_incomplete:{','.join(missing)}",
                 point=point,
             )
-            return self._record_choice(hold_choice, cache_key=key)
+            return self._record_choice(hold_choice, cache_key=key, sample_id=point.sample_id)
 
         vision_choice = R2Choice(
             kind="vision",
@@ -301,7 +322,7 @@ class R2Selector:
             reason=fallback_reason,
             point=point,
         )
-        return self._record_choice(vision_choice, cache_key=key)
+        return self._record_choice(vision_choice, cache_key=key, sample_id=point.sample_id)
 
     def summary(self) -> dict[str, Any]:
         return {

@@ -70,7 +70,13 @@ def _meta(raw: Any, key: str, lab: str) -> FieldMeta:
 
 
 def read_sources(
-    page: str, frame_t: float, state: Any, screen_obs: Observation, seq: int
+    page: str,
+    frame_t: float,
+    state: Any,
+    screen_obs: Observation,
+    seq: int,
+    *,
+    locked_fields: frozenset[str] = frozenset(),
 ) -> tuple[list[Observation], list[str]]:
     """问数据来源插件，返回 (要并入状态的观测, 给 trace 的说明)。没配数据来源时什么都不做。"""
     from hiro import plugins, strategy
@@ -131,13 +137,23 @@ def read_sources(
         trust = getattr(src, "trust", "screen")
         trust = trust if trust in PRIORITY else "screen"
         rank = PRIORITY[trust]
+        raw_fields = {k: v for k, v in (r.fields or {}).items() if v is not None}
+        skip_locked_for_partial = False
+        if locked_fields:
+            if rank <= PRIORITY["screen"]:
+                skip_locked_for_partial = True
+            else:
+                present_locked = locked_fields & set(raw_fields)
+                if present_locked and present_locked != locked_fields:
+                    skip_locked_for_partial = True
+                    notes.append(f"数据来源 {lab} 仅提供部分锁定字段 {sorted(present_locked)}，拒绝混源覆盖")
         fields: dict[str, Any] = {}
         dropped = []
-        for k, v in (r.fields or {}).items():
-            if v is None:
-                continue
+        for k, v in raw_fields.items():
             if k not in allowed:
                 dropped.append(k)
+                continue
+            if skip_locked_for_partial and k in locked_fields:
                 continue
             if k in taken and taken[k] >= rank:
                 continue  # 前面的来源同档位或更高，已经给了
