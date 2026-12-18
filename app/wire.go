@@ -311,12 +311,15 @@ func decodeDmmComponentStatus(out []byte, cmdErr error) (settings.DmmComponentSt
 			} `json:"ledger,omitempty"`
 		}
 		_ = json.Unmarshal(trimmed, &meta)
-		if st.SchemaVersion > 1 {
+		if st.SchemaVersion > 1 || st.SchemaVersion < 0 {
 			st.OK = false
 			st.Status = "unknown_schema"
 			st.Phase = "unknown_schema"
 			st.TasksAllowed = false
 			st.RecoveryRequired = true
+			if st.RecoveryAction == "" {
+				st.RecoveryAction = "manual_recovery_required"
+			}
 			if st.Error == "" {
 				st.Error = fmt.Sprintf("unsupported component schema_version: %d", st.SchemaVersion)
 			}
@@ -342,19 +345,47 @@ func decodeDmmComponentStatus(out []byte, cmdErr error) (settings.DmmComponentSt
 		if st.Status == "" {
 			st.Status = st.Phase
 		}
-		if meta.HasTasksAllowed == nil {
-			st.TasksAllowed = st.Status == "committed" || st.Status == "unmanaged" || st.Status == "rolled_back"
-		}
-		if meta.HasRecoveryRequired == nil {
-			st.RecoveryRequired = !st.TasksAllowed
-		}
-		if st.Status != "" && !isKnownDmmComponentPhase(st.Status) {
+		if st.Status == "" || st.Phase == "" {
+			st.OK = false
+			st.Status = "blocked_recovery"
+			st.Phase = "blocked_recovery"
+			st.TasksAllowed = false
+			st.RecoveryRequired = true
+			if st.RecoveryAction == "" {
+				st.RecoveryAction = "manual_recovery_required"
+			}
+			if st.Error == "" {
+				st.Error = "DMM 组件输出缺少状态字段"
+			}
+		} else if !isKnownDmmComponentPhase(st.Status) || !isKnownDmmComponentPhase(st.Phase) || st.Status != st.Phase {
 			st.OK = false
 			st.TasksAllowed = false
 			st.RecoveryRequired = true
+			if st.RecoveryAction == "" {
+				st.RecoveryAction = "manual_recovery_required"
+			}
+			if st.Error == "" {
+				st.Error = fmt.Sprintf("DMM 组件状态无效或不一致（status=%q, phase=%q）", st.Status, st.Phase)
+			}
+		} else {
+			safePhase := st.Status == "committed" || st.Status == "unmanaged" || st.Status == "rolled_back"
+			if meta.HasTasksAllowed == nil {
+				st.TasksAllowed = safePhase
+			}
+			if !safePhase {
+				st.TasksAllowed = false
+				st.RecoveryRequired = true
+			} else if meta.HasRecoveryRequired == nil {
+				st.RecoveryRequired = !st.TasksAllowed
+			}
 		}
-		if cmdErr != nil && st.Error == "" {
-			st.Error = cmdErr.Error()
+		if cmdErr != nil {
+			st.OK = false
+			st.TasksAllowed = false
+			st.RecoveryRequired = true
+			if st.Error == "" {
+				st.Error = cmdErr.Error()
+			}
 		}
 		return st, nil
 	}

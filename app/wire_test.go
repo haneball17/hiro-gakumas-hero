@@ -138,7 +138,65 @@ func TestDecodeDmmComponentStatusReadsNestedLedgerAndFailClosed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected err: %v", err)
 	}
-	if stIncompat.OK || len(stIncompat.MissingCapabilities) != 1 || stIncompat.MissingCapabilities[0] != "r2_exam_direct" {
-		t.Fatalf("expected missing_capabilities preserved, got %+v", stIncompat)
+	if stIncompat.OK || stIncompat.TasksAllowed || !stIncompat.RecoveryRequired || len(stIncompat.MissingCapabilities) != 1 || stIncompat.MissingCapabilities[0] != "r2_exam_direct" {
+		t.Fatalf("expected missing_capabilities preserved and fail-closed on cmdErr, got %+v", stIncompat)
+	}
+}
+
+func TestDecodeDmmComponentStatusFailClosedOnNonZeroUnknownPhaseAndMissingStatus(t *testing.T) {
+	cases := []struct {
+		name       string
+		raw        string
+		cmdErr     error
+		wantStatus string
+		allowOK    bool
+	}{
+		{
+			name:   "nonzero_cmd_err_overrides_ok_and_tasks_allowed",
+			raw:    `{"schema_version":1,"ok":true,"status":"committed","phase":"committed","tasks_allowed":true,"recovery_required":false}`,
+			cmdErr: errors.New("exit status 1"),
+		},
+		{
+			name: "unknown_phase_even_when_status_committed",
+			raw:  `{"schema_version":1,"ok":true,"status":"committed","phase":"alien_phase","tasks_allowed":true,"recovery_required":false}`,
+		},
+		{
+			name: "unknown_status_even_when_phase_committed",
+			raw:  `{"schema_version":1,"ok":true,"status":"alien_status","phase":"committed","tasks_allowed":true,"recovery_required":false}`,
+		},
+		{
+			name: "mismatched_status_and_phase",
+			raw:  `{"schema_version":1,"ok":true,"status":"committed","phase":"pending_verify","tasks_allowed":true,"recovery_required":false}`,
+		},
+		{
+			name:       "missing_status_and_phase",
+			raw:        `{"schema_version":1,"ok":true,"tasks_allowed":true}`,
+			wantStatus: "blocked_recovery",
+		},
+		{
+			name:    "unfinished_phase_claiming_tasks_allowed",
+			raw:     `{"schema_version":1,"ok":true,"status":"pending_verify","phase":"pending_verify","tasks_allowed":true,"recovery_required":false}`,
+			allowOK: true,
+		},
+		{
+			name:       "negative_schema_version",
+			raw:        `{"schema_version":-1,"ok":true,"status":"committed","phase":"committed","tasks_allowed":true,"recovery_required":false}`,
+			wantStatus: "unknown_schema",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			st, err := decodeDmmComponentStatus([]byte(tc.raw), tc.cmdErr)
+			if err != nil {
+				t.Fatalf("expected structured fail-closed status without decode err, got err=%v", err)
+			}
+			if (!tc.allowOK && st.OK) || st.TasksAllowed || !st.RecoveryRequired {
+				t.Fatalf("expected fail-closed status (allowOK=%v), got %+v", tc.allowOK, st)
+			}
+			if tc.wantStatus != "" && st.Status != tc.wantStatus {
+				t.Fatalf("expected status=%q, got %+v", tc.wantStatus, st)
+			}
+		})
 	}
 }
