@@ -574,3 +574,174 @@ def test_d08_pid_reuse_identity_loss_refinement_and_instance_switch_via_device(t
     reconnected._http = t  # type: ignore[assignment]
     with pytest.raises(SessionMismatchError):
         reconnected.connect()
+
+
+# ==============================================================================
+# D-09 操作后重新观测：accepted 后废弃旧许可与旧画面，禁止同画面重复授权
+# ==============================================================================
+
+
+def test_d09_accepted_invalidates_frame_and_blocks_same_frame_reauthorization() -> None:
+    from hiro_local_core import (
+        Binding,
+        InputDispatchOutcome,
+        InputIntent,
+        InputSafetyController,
+        PendingLoadResult,
+    )
+
+    class _MemPending:
+        def __init__(self) -> None:
+            self.rec = None
+
+        def load(self) -> PendingLoadResult:
+            if self.rec is None:
+                return PendingLoadResult(status="empty")
+            return PendingLoadResult(status="record", record=self.rec)
+
+        def save_atomic(self, record) -> None:
+            self.rec = record
+
+        def clear_atomic(self, action_id: str) -> None:
+            if self.rec is not None and self.rec.action_id == action_id:
+                self.rec = None
+
+    class _OkTransport:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def send(self, permit, payload):
+            del payload
+            self.calls += 1
+            return InputDispatchOutcome(kind="accepted", reason="ok", action_id=permit.action_id)
+
+    ctrl = InputSafetyController(_MemPending())
+    ctrl.bind(Binding(installation="e:/game/gakumas", pid=4242, process_start="t0", task_epoch=1, session_key="s1"))
+    ctrl.record_observation("frame-1", frame_seq=1, frame_hash="h1")
+
+    p1 = ctrl.issue_permit(InputIntent(kind="tap", guard_approved=True), {"x": 100, "y": 200})
+    p2_same_frame = ctrl.issue_permit(InputIntent(kind="tap", guard_approved=True), {"x": 120, "y": 220})
+
+    out1 = ctrl.dispatch(p1, {"x": 100, "y": 200}, _OkTransport())
+    assert out1.kind == "accepted"
+    assert ctrl.require_fresh_observation is True
+    assert ctrl.current_frame_id is None
+    assert ctrl.state == "observe"
+    assert ctrl.refresh_pending() is None
+    assert ctrl.state == "observe"
+
+    # 1. 同画面预先签发的第二个 permit 必须失效且不得发送
+    tr2 = _OkTransport()
+    out2 = ctrl.dispatch(p2_same_frame, {"x": 120, "y": 220}, tr2)
+    assert out2.kind == "not_sent"
+    assert tr2.calls == 0
+
+    # 2. 禁止以同一旧 frame_id 重复授权
+    with pytest.raises(ValueError, match="stale_or_reused_frame_id"):
+        ctrl.record_observation("frame-1", frame_seq=1, frame_hash="h1")
+
+    # 3. 只有新观测 frame-2 后才可恢复 ready 并签发执行
+    ctrl.record_observation("frame-2", frame_seq=2, frame_hash="h2")
+    assert ctrl.state == "ready"
+    p3 = ctrl.issue_permit(InputIntent(kind="type_text", guard_approved=True), {"text": "A"})
+    out3 = ctrl.dispatch(p3, {"text": "A"}, tr2)
+    assert out3.kind == "accepted"
+    assert tr2.calls == 1
+
+
+def test_d09_device_and_guarded_device_require_fresh_screenshot_after_accepted(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from hiro.devices.gaku_autotools import GakuAutoToolsDevice, GeometryChangedError
+    from hiro.runtime.frame import Screen
+    from hiro.runtime.guard import GuardedDevice
+
+    class _CountingTransport:
+        def __init__(self) -> None:
+            self.unity_frame = 10
+            self.posts: list[str] = []
+
+        def request(self, method: str, path: str, *, body=None, timeout=3.0):
+            del body, timeout
+            if method == "GET" and path == "/health":
+                return 200, {}, b'{"ok": true}'
+            if method == "GET" and path == "/status":
+                return (
+                    200,
+                    {},
+                    json.dumps(
+                        {
+                            "runtimeReady": True,
+                            "windowFound": True,
+                            "pid": 4242,
+                            "processStartTime": "t0",
+                            "gameRoot": "e:/game/gakumas",
+                            "clientWidth": 720,
+                            "clientHeight": 1280,
+                            "virtualInputReady": True,
+                            "textInputReady": True,
+                        }
+                    ).encode("utf-8"),
+                )
+            if method == "GET" and path == "/tools":
+                return 200, {}, b'{"tools": [{"name": "base.tap"}, {"name": "input.text"}, {"name": "input.backspace"}]}'
+            if method == "GET" and path == "/frame.raw":
+                self.unity_frame += 1
+                raw = np.full((1280, 720, 3), 90 + (self.unity_frame % 50), dtype=np.uint8).tobytes()
+                hdrs = {
+                    "x-frame-format": "bgr24",
+                    "x-frame-width": "720",
+                    "x-frame-height": "1280",
+                    "x-client-width": "720",
+                    "x-client-height": "1280",
+                    "x-frame-source": "present",
+                    "x-unity-frame": str(self.unity_frame),
+                    "x-game-pid": "4242",
+                }
+                return 200, hdrs, raw
+            if method == "POST":
+                self.posts.append(path)
+                return 200, {}, b'{"ok": true}'
+            raise AssertionError((method, path))
+
+    now = [10.0]
+
+    def _clock() -> float:
+        return now[0]
+
+    monkeypatch.setattr("hiro.runtime.guard.word_at", lambda *_a, **_kw: None)
+    t = _CountingTransport()
+    dev = GakuAutoToolsDevice(
+        install_dir="e:/game/gakumas",
+        pending_dir=tmp_path / "pending",
+        require_guard_approval=True,
+        clock=_clock,
+        sleep=lambda _s: None,
+    )
+    dev._http = t  # type: ignore[assignment]
+    dev.connect()
+    screen = Screen(dev, _clock)
+    guarded = GuardedDevice(dev, screen)
+
+    # 先观测一帧，允许 tap
+    screen.shot()
+    guarded.tap(360, 640)
+    assert t.posts == ["/input/tap"]
+    assert dev.requires_fresh_observation is True
+
+    # 即使超过 FRESH_S (0.5s)，GuardedDevice 也不允许静默复用旧决策直接继续第二次输入
+    now[0] += 5.0
+    with pytest.raises(GeometryChangedError):
+        guarded.tap(360, 640)
+    with pytest.raises(GeometryChangedError):
+        guarded.swipe(360, 800, 360, 400)
+    with pytest.raises(GeometryChangedError):
+        guarded.type_text("A")
+    with pytest.raises(GeometryChangedError):
+        guarded.backspace(1)
+    assert t.posts == ["/input/tap"]
+
+    # 重新观测一帧后，下一次输入方可正常执行
+    screen.shot()
+    guarded.tap(360, 640)
+    assert t.posts == ["/input/tap", "/input/tap"]

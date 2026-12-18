@@ -253,7 +253,8 @@ def test_bgr_frame_validation_and_orientation_mapping(server: _FakeGakuServer) -
         {"x": 270, "y": 480, "holdMs": 60, "activate": False},
     )
 
-    # 滑动保留 durationMs 和 holdMs，且 activate=False
+    # 滑动保留 durationMs 和 holdMs，且 activate=False（每次操作后需重新观测）
+    dev.screenshot()
     dev.swipe(360, 1000, 360, 300, duration=0.45, hold=0.3)
     assert server.received_inputs[-1] == (
         "/input/swipe",
@@ -349,17 +350,26 @@ def test_normal_input_request_budget(server: _FakeGakuServer) -> None:
     dev.screenshot()
     server.request_log.clear()
     dev.tap(360, 640)
+    dev.screenshot()
     dev.swipe(360, 900, 360, 300)
+    dev.screenshot()
     dev.type_text("A")
+    dev.screenshot()
     dev.backspace()
     assert server.request_log == [
         ("GET", "/status"),
         ("POST", "/input/tap"),
         ("GET", "/status"),
+        ("GET", "/frame.raw"),
+        ("GET", "/status"),
         ("GET", "/status"),
         ("POST", "/input/swipe"),
         ("GET", "/status"),
+        ("GET", "/frame.raw"),
+        ("GET", "/status"),
         ("POST", "/input/text"),
+        ("GET", "/status"),
+        ("GET", "/frame.raw"),
         ("GET", "/status"),
         ("POST", "/input/backspace"),
     ]
@@ -457,6 +467,7 @@ def test_ambiguous_input_rejects_verification_without_polling(server: _FakeGakuS
 def test_text_input_capability_gate_and_ascii_constraint(server: _FakeGakuServer) -> None:
     dev = GakuAutoToolsDevice(host="127.0.0.1", port=server.port, token=server.token)
     dev.connect()
+    dev.screenshot()
 
     # v0.1.0 基线不支持 /input/text 和 /input/backspace -> 明确报 CapabilityMissingError
     with pytest.raises(CapabilityMissingError):
@@ -469,6 +480,7 @@ def test_text_input_capability_gate_and_ascii_constraint(server: _FakeGakuServer
     with pytest.raises(ValueError):
         dev.type_text("广编成")
     dev.type_text("Hiro HIF Da")
+    dev.screenshot()
     dev.backspace(2)
     assert server.received_inputs[-2] == ("/input/text", {"text": "Hiro HIF Da", "activate": False})
     assert server.received_inputs[-1] == ("/input/backspace", {"count": 2, "activate": False})
@@ -892,7 +904,7 @@ def test_text_without_baseline_requires_manual_recovery(server: _FakeGakuServer)
     server.support_text_input = True
     dev = GakuAutoToolsDevice(host="127.0.0.1", port=server.port, token=server.token)
     dev.connect()
-    assert dev.last_frame_meta is None
+    dev.screenshot()
 
     server.drop_next_input_response = True
     with pytest.raises(InputFrozenError):

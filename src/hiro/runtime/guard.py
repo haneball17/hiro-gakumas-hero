@@ -88,13 +88,10 @@ class GuardedDevice:
     PASS = frozenset(
         {
             "screenshot",
-            "swipe",
             "alive",
             "orientation",
             "close",
             "connect",
-            "type_text",
-            "backspace",
             "ui_snapshot",
             "diagnose",
             "is_input_frozen",
@@ -106,6 +103,7 @@ class GuardedDevice:
             "last_input_outcome",
             "safety_state",
             "pending_action_record",
+            "requires_fresh_observation",
         }
     )
 
@@ -120,23 +118,61 @@ class GuardedDevice:
         ):  # 只有 MaaToolsDevice 有（PlayCover 真实鼠标兜底）；调用方按 getattr(dev, "real_tap", None) 判断
             self.real_tap = self._real_tap
 
+    def _require_fresh_observation(self) -> None:
+        if getattr(self._device, "requires_fresh_observation", False):
+            from hiro.devices.gaku_autotools import GeometryChangedError
+
+            raise GeometryChangedError(
+                "操作后或恢复后必须先重新观测画面，禁止复用旧画面继续输入",
+                details={"reason": "fresh_observation_required"},
+            )
+
     def tap(self, x: int, y: int) -> None:
+        self._require_fresh_observation()
         check_tap(self._screen, x, y, self._dialog_words)
         self._notify(x, y)
-        if hasattr(self._device, "begin_guarded_intent"):
-            with self._device.begin_guarded_intent():
+        try:
+            if hasattr(self._device, "begin_guarded_intent"):
+                with self._device.begin_guarded_intent():
+                    self._device.tap(x, y)
+            else:
                 self._device.tap(x, y)
-        else:
-            self._device.tap(x, y)
+        finally:
+            self._screen.frame = None
 
     def _real_tap(self, x: int, y: int) -> None:
+        self._require_fresh_observation()
         check_tap(self._screen, x, y, self._dialog_words)
         self._notify(x, y)
-        if hasattr(self._device, "begin_guarded_intent"):
-            with self._device.begin_guarded_intent():
+        try:
+            if hasattr(self._device, "begin_guarded_intent"):
+                with self._device.begin_guarded_intent():
+                    self._device.real_tap(x, y)
+            else:
                 self._device.real_tap(x, y)
-        else:
-            self._device.real_tap(x, y)
+        finally:
+            self._screen.frame = None
+
+    def swipe(self, x1: int, y1: int, x2: int, y2: int, *, duration: float = 0.3, hold: float = 0.0) -> None:
+        self._require_fresh_observation()
+        try:
+            self._device.swipe(x1, y1, x2, y2, duration=duration, hold=hold)
+        finally:
+            self._screen.frame = None
+
+    def type_text(self, text: str) -> None:
+        self._require_fresh_observation()
+        try:
+            self._device.type_text(text)
+        finally:
+            self._screen.frame = None
+
+    def backspace(self, n: int = 1) -> None:
+        self._require_fresh_observation()
+        try:
+            self._device.backspace(n)
+        finally:
+            self._screen.frame = None
 
     def _notify(self, x: int, y: int) -> None:
         if self.on_tap is not None:

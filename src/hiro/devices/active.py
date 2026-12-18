@@ -79,6 +79,7 @@ class _Device:
     def double_click(self, x: int, y: int, interval: float = 0.4) -> None:
         self.click(x, y)
         sleep(interval)
+        self.screenshot()
         self.click(x, y)
 
     def swipe(self, x1: int, y1: int, x2: int, y2: int, duration: float | None = None, **kw) -> None:

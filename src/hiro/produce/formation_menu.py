@@ -300,8 +300,10 @@ def _rename(dev: Device, name: str, ours: tuple[str, ...] = ()) -> str:
     field = (NAME_FIELD[0], int((c[1][1] + c[1][3]) / 2) - FIELD_ABOVE_COUNTER) if c else NAME_FIELD
     dev.click(*field)
     dev.sleep(0.6)
+    dev.shoot()
     dev.backspace(NAME_MAX + 4)  # 原名点了会全选，保险起见删干净
     dev.sleep(0.3)
+    dev.shoot()
     dev.type_text(name)
     dev.sleep(0.8)
     img = dev.shoot()

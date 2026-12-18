@@ -49,6 +49,7 @@ class InputSafetyController:
         self.current_frame_hash: str | None = None
         self.require_fresh_observation: bool = False
         self._consumed_action_ids: set[str] = set()
+        self._consumed_frame_ids: set[str] = set()
         self._action_seq: int = 0
         self._frozen_record: PendingActionRecord | None = None
         self.state: SafetyState = "blocked"
@@ -114,6 +115,8 @@ class InputSafetyController:
         geometry_changed: bool = False,
     ) -> None:
         """Record a fresh valid observation and clear require_fresh_observation."""
+        if not frame_id or frame_id in self._consumed_frame_ids:
+            raise ValueError(f"stale_or_reused_frame_id:{frame_id}")
         if geometry_changed:
             self.geometry_epoch += 1
         self.current_frame_id = frame_id
@@ -187,8 +190,10 @@ class InputSafetyController:
             return self._reject_pre_send("geometry_changed", permit.action_id)
         if self.require_fresh_observation:
             return self._reject_pre_send("fresh_observation_required", permit.action_id)
-        if permit.intent.kind in ("tap", "swipe") and (not permit.frame_id or permit.frame_id != self.current_frame_id):
+        if not permit.frame_id or permit.frame_id != self.current_frame_id:
             return self._reject_pre_send("stale_frame", permit.action_id)
+        if permit.frame_id in self._consumed_frame_ids:
+            return self._reject_pre_send("frame_already_authorized", permit.action_id)
 
         self._consumed_action_ids.add(permit.action_id)
         record = PendingActionRecord(
@@ -230,6 +235,10 @@ class InputSafetyController:
             try:
                 self._store.clear_atomic(permit.action_id)
                 self._frozen_record = None
+                if permit.frame_id:
+                    self._consumed_frame_ids.add(permit.frame_id)
+                self.invalidate_observation()
+                self.require_fresh_observation = True
                 self.state = "observe"
             except Exception as exc:  # noqa: BLE001
                 frozen_rec = replace(record, state="frozen", reason=f"clear_failed:{exc}")

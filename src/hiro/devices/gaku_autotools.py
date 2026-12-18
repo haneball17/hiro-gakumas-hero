@@ -610,6 +610,10 @@ class GakuAutoToolsDevice:
     def is_input_frozen(self) -> bool:
         return self.frozen_action is not None
 
+    @property
+    def requires_fresh_observation(self) -> bool:
+        return bool(self._safety.require_fresh_observation or self._last_frame_meta is None)
+
     @contextlib.contextmanager
     def begin_guarded_intent(self, policy_revision: str = "guard-v1") -> Iterator[None]:
         """标记当前调用链已通过 GuardedDevice 危险词/弹窗审核。"""
@@ -1272,6 +1276,7 @@ class GakuAutoToolsDevice:
 
         self._last_outcome = InputOutcome.SUBMITTED
         self.input_send_history.append({"kind": action_kind, "outcome": InputOutcome.SUBMITTED.value})
+        self._invalidate_cached_frame()
         return dict(outcome.payload) if isinstance(outcome.payload, Mapping) else {}
 
     def verify_frozen_outcome(

@@ -328,6 +328,8 @@ def test_danger_redlines_and_unguarded_tap_rejected(tmp_path: Path, monkeypatch:
     q = [home]
 
     def shot() -> Frame:
+        if getattr(dev, "requires_fresh_observation", False):
+            dev.screenshot()
         fr = q.pop(0) if len(q) > 1 else q[0]
         rt.screen.frame = fr
         return fr
@@ -398,6 +400,7 @@ def test_cross_process_os_lease_and_lease_revoked_blocks_write(tmp_path: Path) -
         dev = _new_device(tmp_path, t, lease_check=lambda: parent_lease.is_held)
         dev.tap(100, 100)
         assert len(t.writes) == 1
+        dev.screenshot()
         parent_lease.release()
         with pytest.raises(PluginNotReadyError) as lease_exc:
             dev.tap(100, 100)
