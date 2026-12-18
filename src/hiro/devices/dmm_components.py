@@ -298,12 +298,19 @@ class DmmComponentManager:
             return None
         phase = str(prev_ledger.get("phase") or prev_ledger.get("status") or "")
         if phase == "committed":
-            comb = str(prev_ledger.get("active_combination_id") or prev_ledger.get("combination_id") or prev_ledger.get("manifest_id") or "")
+            comb = str(
+                prev_ledger.get("active_combination_id")
+                or prev_ledger.get("combination_id")
+                or prev_ledger.get("manifest_id")
+                or ""
+            )
             return {
                 "manifest_id": str(prev_ledger.get("manifest_id") or ""),
                 "combination_id": str(prev_ledger.get("combination_id") or comb),
                 "active_combination_id": comb,
-                "target_runtime_version": str(prev_ledger.get("target_runtime_version") or prev_ledger.get("active_runtime_version") or ""),
+                "target_runtime_version": str(
+                    prev_ledger.get("target_runtime_version") or prev_ledger.get("active_runtime_version") or ""
+                ),
                 "files": [dict(f) for f in (prev_ledger.get("files") or ()) if isinstance(f, Mapping)],
                 "configs": [dict(c) for c in (prev_ledger.get("configs") or ()) if isinstance(c, Mapping)],
                 "verified_version": prev_ledger.get("verified_version"),
@@ -311,7 +318,9 @@ class DmmComponentManager:
             }
         if phase == "rolled_back":
             nested = prev_ledger.get("previous_committed_ledger")
-            if isinstance(nested, Mapping) and (nested.get("manifest_id") or nested.get("files") or nested.get("active_combination_id")):
+            if isinstance(nested, Mapping) and (
+                nested.get("manifest_id") or nested.get("files") or nested.get("active_combination_id")
+            ):
                 return {
                     "manifest_id": str(nested.get("manifest_id") or ""),
                     "combination_id": str(nested.get("combination_id") or nested.get("active_combination_id") or ""),
@@ -1047,9 +1056,7 @@ def load_install_manifest_file(path: Path) -> tuple[ComponentManifest, Combinati
     caps_raw = raw.get("declared_capabilities") or raw.get("capabilities") or []
     req_raw = raw.get("required_capabilities")
     declared_caps = frozenset(str(c) for c in caps_raw) if isinstance(caps_raw, list) else frozenset()
-    required_caps = (
-        frozenset(str(c) for c in req_raw) if isinstance(req_raw, list) else REQUIRED_SWITCH_CAPABILITIES
-    )
+    required_caps = frozenset(str(c) for c in req_raw) if isinstance(req_raw, list) else REQUIRED_SWITCH_CAPABILITIES
 
     proto_raw = raw.get("protocol_ranges")
     proto_ranges: list[ProtocolRange] = []
@@ -1120,7 +1127,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--game-dir", default="", help="DMM 游戏安装目录（省略时自动从配置解析）")
     parser.add_argument("--ledger-dir", default="", help="安装账本与备份目录（位于运行环境目录之外）")
     parser.add_argument("--pending-dir", default="", help="M2 未决输入记录目录（可选，默认读 HIRO_DMM_PENDING_DIR）")
-    parser.add_argument("--manifest", default="", help="install/preflight：组件组合清单 JSON 路径（可选，默认 HIRO_DMM_MANIFEST）")
+    parser.add_argument(
+        "--manifest", default="", help="install/preflight：组件组合清单 JSON 路径（可选，默认 HIRO_DMM_MANIFEST）"
+    )
     parser.add_argument("--game-version", default="", help="install：目标游戏版本（可选）")
     parser.add_argument("--allow-candidate", action="store_true", help="install：允许安装 candidate 通道组合")
     parser.add_argument("--takeover-conflicts", action="store_true", help="install：确认接管冲突的第三方文件")

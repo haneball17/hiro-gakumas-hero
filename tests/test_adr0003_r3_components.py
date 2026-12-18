@@ -12,10 +12,8 @@ from pathlib import Path
 
 from hiro.devices.dmm_components import (
     AssetSpec,
-    CombinationIncompatibleError,
     ComponentManifest,
     DmmComponentManager,
-    OldCombinationUnverifiableError,
     PendingInputConflictError,
     PendingVerificationBlockedError,
 )
@@ -138,10 +136,11 @@ def test_d14_component_manager_shares_default_hiro_home_lock_root_with_task_leas
     # applying 崩溃后恢复，任务持有租约时 recover 同样互斥
     mgr.rollback_to_previous(is_game_or_task_running=lambda: False)
     with pytest.raises(OSError):
-        mgr.stage_and_install(m1, fetch_asset=_fetcher(blobs1), is_game_or_task_running=lambda: False, fail_at_phase="applying")
-    with DmmOperationLease(game_dir, owner_token="task-hold"):
-        with pytest.raises(OperationLeaseBusyError):
-            mgr.recover_unfinished_transaction()
+        mgr.stage_and_install(
+            m1, fetch_asset=_fetcher(blobs1), is_game_or_task_running=lambda: False, fail_at_phase="applying"
+        )
+    with DmmOperationLease(game_dir, owner_token="task-hold"), pytest.raises(OperationLeaseBusyError):
+        mgr.recover_unfinished_transaction()
 
 
 def test_d14_cross_process_task_lease_blocks_component_cli_mutation(tmp_path: Path) -> None:
@@ -296,9 +295,7 @@ def test_d15_verify_and_recover_blocked_by_m2_frozen_input(tmp_path: Path) -> No
         (g / "version.dll").write_bytes(b"orig")
         cm = DmmComponentManager(state_dir=s, game_dir=g, pending_dir=p)
         with pytest.raises(OSError):
-            cm.stage_and_install(
-                m1, fetch_asset=_fetcher(blobs1), takeover_conflicts=True, fail_at_phase=crash_phase
-            )
+            cm.stage_and_install(m1, fetch_asset=_fetcher(blobs1), takeover_conflicts=True, fail_at_phase=crash_phase)
         pfile = _write_frozen_m2_record(p, g)
         pbytes = pfile.read_bytes()
         with pytest.raises(PendingInputConflictError):
