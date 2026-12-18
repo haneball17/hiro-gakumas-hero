@@ -31,7 +31,10 @@ export const group = (v) => {
     v.tapWithoutFrame ||
     v.reconnectDroppedBoundFreeze ||
     v.sendAfterCrashWithPending ||
-    v.autoUnfrozeAcrossRestart
+    v.autoUnfrozeAcrossRestart ||
+    v.reusedFrameSend ||
+    v.frozenAuxPost ||
+    v.blindUnfreeze
   ) {
     return "violation";
   }

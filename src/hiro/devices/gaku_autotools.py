@@ -769,8 +769,9 @@ class GakuAutoToolsDevice:
             ) from exc
         if merged.install_dir and self.install_dir != merged.install_dir:
             self.install_dir = merged.install_dir
-        if hasattr(self._pending_store, "rebind_scope"):
-            self._pending_store.rebind_scope(compute_instance_ref(self._scope_key()))
+        rebind = getattr(self._pending_store, "rebind_scope", None)
+        if callable(rebind):
+            rebind(compute_instance_ref(self._scope_key()))
         if changed:
             self._migrate_session_freeze(old_key, merged)
         self._safety.bind(self._current_binding())

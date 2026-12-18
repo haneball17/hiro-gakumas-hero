@@ -9,7 +9,15 @@
 EXTENDS Naturals
 
 CONSTANT Policy
-ASSUME Policy \in {"Manual", "LegacyProvider", "LegacyPresent", "LegacyMemoryOnly"}
+ASSUME Policy \in {
+    "Manual",
+    "LegacyProvider",
+    "LegacyPresent",
+    "LegacyMemoryOnly",
+    "LegacyNoPostAcceptObserve",
+    "LegacyFrozenPostBypass",
+    "LegacyBlindUnfreeze"
+}
 
 VARIABLES
     captureSeq,                  \* bounded Present capture counter, independent of gameFrame
@@ -27,13 +35,18 @@ VARIABLES
     tapWithoutFrame,             \* ghost: TRUE if tap/swipe sent without a valid cached frame
     reconnectDroppedBoundFreeze, \* ghost: TRUE if reconnecting a bound session lost its freeze
     sendAfterCrashWithPending,   \* ghost: TRUE if send occurred while persistedPending # "none"
-    autoUnfrozeAcrossRestart     \* ghost: TRUE if restart cleared uncertainty without manual confirmation
+    autoUnfrozeAcrossRestart,    \* ghost: TRUE if restart cleared uncertainty without manual confirmation
+    needFreshObs,                \* TRUE after accepted input until GrabFrame runs
+    reusedFrameSend,             \* ghost: TRUE if input was sent while needFreshObs = TRUE
+    frozenAuxPost,               \* ghost: TRUE if auxiliary POST (keepBottom/guard/fit) ran while frozen
+    blindUnfreeze                \* ghost: TRUE if manual recovery cleared freeze without matching action_id/instance
 
 vars == <<captureSeq,
     connected, boundState, cachedFrame, gameFrame, freezes, persistedPending, frozenPreFrame,
     sessionUncertain, sentAtFrame, unverifiedSend, staleUnfreeze,
     tapWithoutFrame, reconnectDroppedBoundFreeze,
-    sendAfterCrashWithPending, autoUnfrozeAcrossRestart
+    sendAfterCrashWithPending, autoUnfrozeAcrossRestart,
+    needFreshObs, reusedFrameSend, frozenAuxPost, blindUnfreeze
 >>
 
 SessionKeys == {"host", "partial", "full"}
@@ -66,6 +79,10 @@ TypeOK ==
     /\ reconnectDroppedBoundFreeze \in BOOLEAN
     /\ sendAfterCrashWithPending \in BOOLEAN
     /\ autoUnfrozeAcrossRestart \in BOOLEAN
+    /\ needFreshObs \in BOOLEAN
+    /\ reusedFrameSend \in BOOLEAN
+    /\ frozenAuxPost \in BOOLEAN
+    /\ blindUnfreeze \in BOOLEAN
 
 Init ==
     /\ captureSeq = 0
@@ -84,6 +101,10 @@ Init ==
     /\ reconnectDroppedBoundFreeze = FALSE
     /\ sendAfterCrashWithPending = FALSE
     /\ autoUnfrozeAcrossRestart = FALSE
+    /\ needFreshObs = FALSE
+    /\ reusedFrameSend = FALSE
+    /\ frozenAuxPost = FALSE
+    /\ blindUnfreeze = FALSE
 
 ConnectPartial ==
     /\ ~connected
@@ -92,7 +113,8 @@ ConnectPartial ==
     /\ boundState' = "partial"
     /\ UNCHANGED <<captureSeq, cachedFrame, gameFrame, freezes, persistedPending, frozenPreFrame,
                    sessionUncertain, sentAtFrame, unverifiedSend, staleUnfreeze, tapWithoutFrame,
-                   reconnectDroppedBoundFreeze, sendAfterCrashWithPending, autoUnfrozeAcrossRestart>>
+                   reconnectDroppedBoundFreeze, sendAfterCrashWithPending, autoUnfrozeAcrossRestart,
+                   needFreshObs, reusedFrameSend, frozenAuxPost, blindUnfreeze>>
 
 ConnectFull ==
     /\ ~connected
@@ -101,7 +123,8 @@ ConnectFull ==
     /\ boundState' = "full"
     /\ UNCHANGED <<captureSeq, cachedFrame, gameFrame, freezes, persistedPending, frozenPreFrame,
                    sessionUncertain, sentAtFrame, unverifiedSend, staleUnfreeze, tapWithoutFrame,
-                   reconnectDroppedBoundFreeze, sendAfterCrashWithPending, autoUnfrozeAcrossRestart>>
+                   reconnectDroppedBoundFreeze, sendAfterCrashWithPending, autoUnfrozeAcrossRestart,
+                   needFreshObs, reusedFrameSend, frozenAuxPost, blindUnfreeze>>
 
 ReconnectSame ==
     /\ ~connected
@@ -111,7 +134,8 @@ ReconnectSame ==
         (reconnectDroppedBoundFreeze \/ (boundState = "full" /\ sessionUncertain /\ ~("full" \in freezes) /\ persistedPending = "none"))
     /\ UNCHANGED <<captureSeq, boundState, cachedFrame, gameFrame, freezes, persistedPending, frozenPreFrame,
                    sessionUncertain, sentAtFrame, unverifiedSend, staleUnfreeze, tapWithoutFrame,
-                   sendAfterCrashWithPending, autoUnfrozeAcrossRestart>>
+                   sendAfterCrashWithPending, autoUnfrozeAcrossRestart,
+                   needFreshObs, reusedFrameSend, frozenAuxPost, blindUnfreeze>>
 
 ReconnectUpgradeFull ==
     /\ ~connected
@@ -128,7 +152,8 @@ ReconnectUpgradeFull ==
                (reconnectDroppedBoundFreeze \/ (sessionUncertain /\ ~("full" \in newFreezes) /\ persistedPending = "none"))
     /\ UNCHANGED <<captureSeq, cachedFrame, gameFrame, persistedPending, frozenPreFrame,
                    sessionUncertain, sentAtFrame, unverifiedSend, staleUnfreeze, tapWithoutFrame,
-                   sendAfterCrashWithPending, autoUnfrozeAcrossRestart>>
+                   sendAfterCrashWithPending, autoUnfrozeAcrossRestart,
+                   needFreshObs, reusedFrameSend, frozenAuxPost, blindUnfreeze>>
 
 CloseConn ==
     /\ connected
@@ -136,7 +161,8 @@ CloseConn ==
     /\ cachedFrame' = NoFrame
     /\ UNCHANGED <<captureSeq, boundState, gameFrame, freezes, persistedPending, frozenPreFrame,
                    sessionUncertain, sentAtFrame, unverifiedSend, staleUnfreeze, tapWithoutFrame,
-                   reconnectDroppedBoundFreeze, sendAfterCrashWithPending, autoUnfrozeAcrossRestart>>
+                   reconnectDroppedBoundFreeze, sendAfterCrashWithPending, autoUnfrozeAcrossRestart,
+                   needFreshObs, reusedFrameSend, frozenAuxPost, blindUnfreeze>>
 
 StatusUpgradeIdentity ==
     /\ connected
@@ -148,15 +174,18 @@ StatusUpgradeIdentity ==
            ELSE freezes
     /\ UNCHANGED <<captureSeq, connected, cachedFrame, gameFrame, persistedPending, frozenPreFrame,
                    sessionUncertain, sentAtFrame, unverifiedSend, staleUnfreeze, tapWithoutFrame,
-                   reconnectDroppedBoundFreeze, sendAfterCrashWithPending, autoUnfrozeAcrossRestart>>
+                   reconnectDroppedBoundFreeze, sendAfterCrashWithPending, autoUnfrozeAcrossRestart,
+                   needFreshObs, reusedFrameSend, frozenAuxPost, blindUnfreeze>>
 
 GrabFrame ==
     /\ connected
     /\ captureSeq' = NextSeq
     /\ cachedFrame' = Snapshot
+    /\ needFreshObs' = FALSE
     /\ UNCHANGED <<connected, boundState, gameFrame, freezes, persistedPending, frozenPreFrame,
                    sessionUncertain, sentAtFrame, unverifiedSend, staleUnfreeze, tapWithoutFrame,
-                   reconnectDroppedBoundFreeze, sendAfterCrashWithPending, autoUnfrozeAcrossRestart>>
+                   reconnectDroppedBoundFreeze, sendAfterCrashWithPending, autoUnfrozeAcrossRestart,
+                   reusedFrameSend, frozenAuxPost, blindUnfreeze>>
 
 GeometryInvalidated ==
     /\ connected
@@ -164,31 +193,40 @@ GeometryInvalidated ==
     /\ cachedFrame' = NoFrame
     /\ UNCHANGED <<captureSeq, connected, boundState, gameFrame, freezes, persistedPending, frozenPreFrame,
                    sessionUncertain, sentAtFrame, unverifiedSend, staleUnfreeze, tapWithoutFrame,
-                   reconnectDroppedBoundFreeze, sendAfterCrashWithPending, autoUnfrozeAcrossRestart>>
+                   reconnectDroppedBoundFreeze, sendAfterCrashWithPending, autoUnfrozeAcrossRestart,
+                   needFreshObs, reusedFrameSend, frozenAuxPost, blindUnfreeze>>
 
 GameAdvancesFrame ==
     /\ gameFrame = "f1"
     /\ gameFrame' = "f2"
     /\ UNCHANGED <<captureSeq, connected, boundState, cachedFrame, freezes, persistedPending, frozenPreFrame,
                    sessionUncertain, sentAtFrame, unverifiedSend, staleUnfreeze, tapWithoutFrame,
-                   reconnectDroppedBoundFreeze, sendAfterCrashWithPending, autoUnfrozeAcrossRestart>>
+                   reconnectDroppedBoundFreeze, sendAfterCrashWithPending, autoUnfrozeAcrossRestart,
+                   needFreshObs, reusedFrameSend, frozenAuxPost, blindUnfreeze>>
 
 TapSubmit ==
     /\ tapWithoutFrame' = (tapWithoutFrame \/ cachedFrame = NoFrame)
     /\ connected
     /\ ~IsFrozen
+    /\ IF Policy = "LegacyNoPostAcceptObserve" THEN TRUE ELSE ~needFreshObs
     /\ cachedFrame # NoFrame
+    /\ reusedFrameSend' = (reusedFrameSend \/ needFreshObs)
+    /\ needFreshObs' = TRUE
+    /\ cachedFrame' = IF Policy = "LegacyNoPostAcceptObserve" THEN cachedFrame ELSE NoFrame
     /\ unverifiedSend' = (unverifiedSend \/ sessionUncertain)
     /\ sendAfterCrashWithPending' = (sendAfterCrashWithPending \/ (persistedPending # "none"))
-    /\ UNCHANGED <<captureSeq, connected, boundState, cachedFrame, gameFrame, freezes, persistedPending, frozenPreFrame,
+    /\ UNCHANGED <<captureSeq, connected, boundState, gameFrame, freezes, persistedPending, frozenPreFrame,
                    sessionUncertain, sentAtFrame, staleUnfreeze,
-                   reconnectDroppedBoundFreeze, autoUnfrozeAcrossRestart>>
+                   reconnectDroppedBoundFreeze, autoUnfrozeAcrossRestart,
+                   frozenAuxPost, blindUnfreeze>>
 
 TapUnknown ==
     /\ tapWithoutFrame' = (tapWithoutFrame \/ cachedFrame = NoFrame)
     /\ connected
     /\ ~IsFrozen
+    /\ IF Policy = "LegacyNoPostAcceptObserve" THEN TRUE ELSE ~needFreshObs
     /\ cachedFrame # NoFrame
+    /\ reusedFrameSend' = (reusedFrameSend \/ needFreshObs)
     /\ freezes' = freezes \cup {SessionKey}
     /\ persistedPending' = IF Policy = "LegacyMemoryOnly" THEN persistedPending ELSE "frozen"
     /\ frozenPreFrame' = cachedFrame
@@ -197,20 +235,28 @@ TapUnknown ==
     /\ unverifiedSend' = (unverifiedSend \/ sessionUncertain)
     /\ sendAfterCrashWithPending' = (sendAfterCrashWithPending \/ (persistedPending # "none"))
     /\ UNCHANGED <<captureSeq, connected, boundState, cachedFrame, gameFrame, staleUnfreeze,
-                    reconnectDroppedBoundFreeze, autoUnfrozeAcrossRestart>>
+                    reconnectDroppedBoundFreeze, autoUnfrozeAcrossRestart,
+                    needFreshObs, frozenAuxPost, blindUnfreeze>>
 
 TypeTextSubmit ==
     /\ connected
     /\ ~IsFrozen
+    /\ IF Policy = "LegacyNoPostAcceptObserve" THEN TRUE ELSE ~needFreshObs
+    /\ reusedFrameSend' = (reusedFrameSend \/ needFreshObs)
+    /\ needFreshObs' = TRUE
+    /\ cachedFrame' = IF Policy = "LegacyNoPostAcceptObserve" THEN cachedFrame ELSE NoFrame
     /\ unverifiedSend' = (unverifiedSend \/ sessionUncertain)
     /\ sendAfterCrashWithPending' = (sendAfterCrashWithPending \/ (persistedPending # "none"))
-    /\ UNCHANGED <<captureSeq, connected, boundState, cachedFrame, gameFrame, freezes, persistedPending, frozenPreFrame,
+    /\ UNCHANGED <<captureSeq, connected, boundState, gameFrame, freezes, persistedPending, frozenPreFrame,
                    sessionUncertain, sentAtFrame, staleUnfreeze, tapWithoutFrame,
-                   reconnectDroppedBoundFreeze, autoUnfrozeAcrossRestart>>
+                   reconnectDroppedBoundFreeze, autoUnfrozeAcrossRestart,
+                   frozenAuxPost, blindUnfreeze>>
 
 TypeTextUnknown ==
     /\ connected
     /\ ~IsFrozen
+    /\ IF Policy = "LegacyNoPostAcceptObserve" THEN TRUE ELSE ~needFreshObs
+    /\ reusedFrameSend' = (reusedFrameSend \/ needFreshObs)
     /\ freezes' = freezes \cup {SessionKey}
     /\ persistedPending' = IF Policy = "LegacyMemoryOnly" THEN persistedPending ELSE "frozen"
     /\ frozenPreFrame' = cachedFrame
@@ -219,7 +265,17 @@ TypeTextUnknown ==
     /\ unverifiedSend' = (unverifiedSend \/ sessionUncertain)
     /\ sendAfterCrashWithPending' = (sendAfterCrashWithPending \/ (persistedPending # "none"))
     /\ UNCHANGED <<captureSeq, connected, boundState, cachedFrame, gameFrame, staleUnfreeze,
-                   tapWithoutFrame, reconnectDroppedBoundFreeze, autoUnfrozeAcrossRestart>>
+                   tapWithoutFrame, reconnectDroppedBoundFreeze, autoUnfrozeAcrossRestart,
+                   needFreshObs, frozenAuxPost, blindUnfreeze>>
+
+AuxWindowPost ==
+    /\ connected
+    /\ IF Policy = "LegacyFrozenPostBypass" THEN TRUE ELSE ~IsFrozen
+    /\ frozenAuxPost' = (frozenAuxPost \/ IsFrozen)
+    /\ UNCHANGED <<captureSeq, connected, boundState, cachedFrame, gameFrame, freezes, persistedPending, frozenPreFrame,
+                   sessionUncertain, sentAtFrame, unverifiedSend, staleUnfreeze, tapWithoutFrame,
+                   reconnectDroppedBoundFreeze, sendAfterCrashWithPending, autoUnfrozeAcrossRestart,
+                   needFreshObs, reusedFrameSend, blindUnfreeze>>
 
 \* Write-ahead pending record persisted before socket send, followed by process crash before response.
 WriteAheadCrash ==
@@ -233,7 +289,8 @@ WriteAheadCrash ==
     /\ sessionUncertain' = TRUE
     /\ sentAtFrame' = gameFrame
     /\ UNCHANGED <<captureSeq, boundState, gameFrame, unverifiedSend, staleUnfreeze,
-                   tapWithoutFrame, reconnectDroppedBoundFreeze, sendAfterCrashWithPending, autoUnfrozeAcrossRestart>>
+                   tapWithoutFrame, reconnectDroppedBoundFreeze, sendAfterCrashWithPending, autoUnfrozeAcrossRestart,
+                   needFreshObs, reusedFrameSend, frozenAuxPost, blindUnfreeze>>
 
 \* Process restart loads durable pending record; LegacyMemoryOnly drops in-memory freezes across crash!
 RestartAfterCrash ==
@@ -247,7 +304,8 @@ RestartAfterCrash ==
                /\ UNCHANGED autoUnfrozeAcrossRestart
     /\ UNCHANGED <<captureSeq, boundState, cachedFrame, gameFrame, persistedPending, frozenPreFrame,
                    sessionUncertain, sentAtFrame, unverifiedSend, staleUnfreeze,
-                   tapWithoutFrame, reconnectDroppedBoundFreeze, sendAfterCrashWithPending>>
+                   tapWithoutFrame, reconnectDroppedBoundFreeze, sendAfterCrashWithPending,
+                   needFreshObs, reusedFrameSend, frozenAuxPost, blindUnfreeze>>
 
 VerifyFrozenRefused ==
     /\ IsFrozen
@@ -269,7 +327,8 @@ VerifyFrozenUnfreeze ==
     /\ staleUnfreeze' = (staleUnfreeze \/ gameFrame = sentAtFrame)
     /\ UNCHANGED <<connected, boundState, gameFrame, sessionUncertain, sentAtFrame,
                    unverifiedSend, tapWithoutFrame, reconnectDroppedBoundFreeze,
-                   sendAfterCrashWithPending, autoUnfrozeAcrossRestart>>
+                   sendAfterCrashWithPending, autoUnfrozeAcrossRestart,
+                   needFreshObs, reusedFrameSend, frozenAuxPost, blindUnfreeze>>
 
 ConfirmManualRecovery ==
     /\ IsFrozen
@@ -277,10 +336,26 @@ ConfirmManualRecovery ==
     /\ persistedPending' = "none"
     /\ frozenPreFrame' = NoFrame
     /\ cachedFrame' = NoFrame
+    /\ needFreshObs' = TRUE
     /\ sessionUncertain' = FALSE
     /\ UNCHANGED <<captureSeq, connected, boundState, gameFrame, sentAtFrame, unverifiedSend,
                    staleUnfreeze, tapWithoutFrame, reconnectDroppedBoundFreeze,
-                   sendAfterCrashWithPending, autoUnfrozeAcrossRestart>>
+                   sendAfterCrashWithPending, autoUnfrozeAcrossRestart,
+                   reusedFrameSend, frozenAuxPost, blindUnfreeze>>
+
+BlindManualRecovery ==
+    /\ IsFrozen
+    /\ Policy = "LegacyBlindUnfreeze"
+    /\ freezes' = freezes \ {SessionKey}
+    /\ persistedPending' = "none"
+    /\ frozenPreFrame' = NoFrame
+    /\ cachedFrame' = NoFrame
+    /\ sessionUncertain' = FALSE
+    /\ blindUnfreeze' = TRUE
+    /\ UNCHANGED <<captureSeq, connected, boundState, gameFrame, sentAtFrame, unverifiedSend,
+                   staleUnfreeze, tapWithoutFrame, reconnectDroppedBoundFreeze,
+                   sendAfterCrashWithPending, autoUnfrozeAcrossRestart,
+                   needFreshObs, reusedFrameSend, frozenAuxPost>>
 
 Next ==
     \/ GrabFrame
@@ -297,10 +372,12 @@ Next ==
     \/ TapUnknown
     \/ TypeTextSubmit
     \/ TypeTextUnknown
+    \/ AuxWindowPost
     \/ WriteAheadCrash
     \/ RestartAfterCrash
     \/ VerifyFrozenRefused
     \/ ConfirmManualRecovery
+    \/ BlindManualRecovery
 
 \* Safety Invariants
 NoUnverifiedInputAfterUnknown == ~unverifiedSend
@@ -310,5 +387,8 @@ NoTapOnInvalidatedGeometry == ~tapWithoutFrame
 ReconnectPreservesBoundFreeze == ~reconnectDroppedBoundFreeze
 NoSendAfterCrashWithPending == ~sendAfterCrashWithPending
 NoAutoUnfreezeAcrossRestart == ~autoUnfrozeAcrossRestart
+RequirePostAcceptObserve == ~reusedFrameSend
+ZeroPostWhileFrozen == ~frozenAuxPost
+StrictManualRecovery == ~blindUnfreeze
 
 ====

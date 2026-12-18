@@ -24,6 +24,9 @@ Formally model-checks the Windows DMM `hiro_local_core.input_safety` & `GakuAuto
 5. **`UnknownRemainsFrozen`** — An uncertain session must retain its freeze even if the game advances or crashes. Only `confirm_manual_recovery()` clears uncertainty and invalidates coordinates.
 6. **`NoSendAfterCrashWithPending`** — A process crash after persisting a write-ahead pending record must never allow subsequent sends until manual recovery.
 7. **`NoAutoUnfreezeAcrossRestart`** — Restarting after a crash must not silently drop uncertainty.
+8. **`RequirePostAcceptObserve`** — Every `accepted` input must consume the cached frame and require a fresh observation (`GrabFrame`) before the next automated input.
+9. **`ZeroPostWhileFrozen`** — While frozen, zero POST requests are allowed (including auxiliary `/window/guard`, `/input/guard`, `/window/fit` calls).
+10. **`StrictManualRecovery`** — Manual recovery must match both the active `action_id` and the current session identity; blind unfreezing is forbidden.
 
 ## Run from the repository root
 
@@ -33,4 +36,7 @@ $env:TLA2TOOLS = "D:\code\hiro-gakumas-hero\cache\formal\tla2tools-1.7.4.jar"
 .venv\Scripts\python.exe tools\formal\run_tlc.py --spec formal\dmm_input_freeze\GakuInputFreeze.tla --config formal\dmm_input_freeze\LegacyProvider.cfg
 .venv\Scripts\python.exe tools\formal\run_tlc.py --spec formal\dmm_input_freeze\GakuInputFreeze.tla --config formal\dmm_input_freeze\LegacyPresent.cfg
 .venv\Scripts\python.exe tools\formal\run_tlc.py --spec formal\dmm_input_freeze\GakuInputFreeze.tla --config formal\dmm_input_freeze\LegacyMemoryOnly.cfg
+.venv\Scripts\python.exe tools\formal\run_tlc.py --spec formal\dmm_input_freeze\GakuInputFreeze.tla --config formal\dmm_input_freeze\LegacyNoPostAcceptObserve.cfg
+.venv\Scripts\python.exe tools\formal\run_tlc.py --spec formal\dmm_input_freeze\GakuInputFreeze.tla --config formal\dmm_input_freeze\LegacyFrozenPostBypass.cfg
+.venv\Scripts\python.exe tools\formal\run_tlc.py --spec formal\dmm_input_freeze\GakuInputFreeze.tla --config formal\dmm_input_freeze\LegacyBlindUnfreeze.cfg
 ```

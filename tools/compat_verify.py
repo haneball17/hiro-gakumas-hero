@@ -45,6 +45,7 @@ CORE_COMPAT_PYTEST_FILES = (
     "tests/test_adr0003_m3_components.py",
     "tests/test_adr0003_m4_compat.py",
     "tests/test_adr0003_r1_verification.py",
+    "tests/test_adr0003_r2_runtime_safety.py",
     "tests/test_upstream_triage.py",
     "tests/test_dmm_boundary_acceptance.py",
     "tests/test_gaku_autotools_device.py",
@@ -1100,6 +1101,24 @@ def check_formal_tlc(repo_root: Path, tla_jar: Path | None) -> list[CheckResult]
             ("formal/dmm_input_freeze", "GakuInputFreeze.tla", "LegacyProvider.cfg", "VerifyRequiresFreshFrame"),
             ("formal/dmm_input_freeze", "GakuInputFreeze.tla", "LegacyPresent.cfg", "VerifyRequiresFreshFrame"),
             ("formal/dmm_input_freeze", "GakuInputFreeze.tla", "LegacyMemoryOnly.cfg", "UnknownRemainsFrozen"),
+            (
+                "formal/dmm_input_freeze",
+                "GakuInputFreeze.tla",
+                "LegacyNoPostAcceptObserve.cfg",
+                "RequirePostAcceptObserve",
+            ),
+            (
+                "formal/dmm_input_freeze",
+                "GakuInputFreeze.tla",
+                "LegacyFrozenPostBypass.cfg",
+                "ZeroPostWhileFrozen",
+            ),
+            (
+                "formal/dmm_input_freeze",
+                "GakuInputFreeze.tla",
+                "LegacyBlindUnfreeze.cfg",
+                "StrictManualRecovery",
+            ),
             (
                 "formal/dmm_components",
                 "DmmComponents.tla",

@@ -1399,3 +1399,143 @@ def test_d13_zero_post_while_frozen_and_forbid_backend_switch(monkeypatch: pytes
     monkeypatch.setenv("HIRO_DEVICE", "dmm-win32")
     with pytest.raises(InputFrozenError):
         open_device()
+
+
+@pytest.mark.parametrize(
+    "counterexample",
+    [
+        "LegacyProvider",
+        "LegacyPresent",
+        "LegacyMemoryOnly",
+        "LegacyNoPostAcceptObserve",
+        "LegacyFrozenPostBypass",
+        "LegacyBlindUnfreeze",
+    ],
+)
+def test_formal_counterexample_regressions(
+    counterexample: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """将 GakuInputFreeze.tla 全部 6 个形式化反例转化为真实生产路径回归测试。"""
+    import json
+
+    from hiro.devices import open_device
+    from hiro.devices.dmm_components import PendingVerificationBlockedError
+    from hiro.devices.dmm_lifecycle import prepare_gaku_task_device
+    from hiro.devices.gaku_autotools import GakuAutoToolsDevice, GeometryChangedError, InputFrozenError
+
+    hiro_home = tmp_path / f"home_{counterexample}"
+    game_dir = tmp_path / f"game_{counterexample}"
+    game_dir.mkdir(parents=True)
+    monkeypatch.setenv("HIRO_HOME", str(hiro_home))
+    monkeypatch.setenv("HIRO_DEVICE", "dmm-gaku")
+    monkeypatch.setenv("HIRO_DMM_GAME_DIR", str(game_dir))
+
+    class _Transport:
+        def __init__(self) -> None:
+            self.posts: list[str] = []
+            self.unity_frame = 1
+            self.fail_next = False
+
+        def request(
+            self, method: str, path: str, *, body: dict[str, Any] | None = None, timeout: float = 10.0
+        ) -> tuple[int, dict[str, str], bytes]:
+            del body, timeout
+            if method == "GET" and path == "/health":
+                return 200, {}, b'{"ok": true, "ready": true}'
+            if method == "GET" and path == "/status":
+                return (
+                    200,
+                    {},
+                    json.dumps(
+                        {
+                            "protocol": {"major": 1, "minMinor": 0, "maxMinor": 1},
+                            "version": "1.2.0",
+                            "ready": True,
+                            "pid": 9101,
+                            "processStartTime": "2026-12-18T06:00:00Z",
+                            "installDir": str(game_dir),
+                            "capabilities": ["input", "capture"],
+                        }
+                    ).encode("utf-8"),
+                )
+            if method == "GET" and path == "/tools":
+                return 200, {}, b'{"tools": [{"name": "base.tap"}, {"name": "input.text"}]}'
+            if method == "GET" and path == "/frame.raw":
+                raw = b"\x20" * (720 * 1280 * 3)
+                return (
+                    200,
+                    {
+                        "x-frame-format": "bgr24",
+                        "x-frame-width": "720",
+                        "x-frame-height": "1280",
+                        "x-frame-stride": str(720 * 3),
+                        "x-client-width": "720",
+                        "x-client-height": "1280",
+                        "x-unity-frame": str(self.unity_frame),
+                    },
+                    raw,
+                )
+            if method == "POST":
+                self.posts.append(path)
+                if self.fail_next:
+                    return 504, {}, b""
+                return 200, {}, b'{"ok": true}'
+            return 404, {}, b"{}"
+
+    t = _Transport()
+    dev = open_device()
+    assert isinstance(dev, GakuAutoToolsDevice)
+    dev._http = t
+    lease = prepare_gaku_task_device(dev, owner_prefix=f"formal-{counterexample}")
+    try:
+        dev.screenshot()
+        if counterexample == "LegacyNoPostAcceptObserve":
+            with dev.begin_guarded_intent("tap"):
+                dev.tap(360, 640)
+            assert t.posts == ["/input/tap"]
+            # 未重新观测前，即使走完整守卫也不得复用旧画面再次发送
+            with dev.begin_guarded_intent("tap"), pytest.raises((GeometryChangedError, InputFrozenError)):
+                dev.tap(360, 640)
+            assert t.posts == ["/input/tap"]
+            return
+
+        # 其余 5 个反例均先触发 unknown 冻结
+        t.fail_next = True
+        with dev.begin_guarded_intent("tap"), pytest.raises(InputFrozenError):
+            dev.tap(360, 640)
+        t.fail_next = False
+        t.posts.clear()
+
+        if counterexample in ("LegacyProvider", "LegacyPresent"):
+            t.unity_frame = 999
+            with pytest.raises(InputFrozenError):
+                dev.verify_frozen_outcome(lambda *_: True, timeout_s=0.1, poll_s=0.02)
+            assert dev.is_input_frozen
+            assert t.posts == []
+        elif counterexample == "LegacyMemoryOnly":
+            dev.close()
+            lease.release()
+            GakuAutoToolsDevice.clear_all_freezes()
+            dev2 = open_device()
+            assert isinstance(dev2, GakuAutoToolsDevice)
+            dev2._http = t
+            with pytest.raises(PendingVerificationBlockedError, match="pending_input_active"):
+                prepare_gaku_task_device(dev2, owner_prefix="formal-restart")
+            assert dev2.is_input_frozen
+            dev2.close()
+        elif counterexample == "LegacyFrozenPostBypass":
+            for fn in (
+                lambda: dev.set_keep_bottom(True),
+                lambda: dev.set_input_guard(True),
+                lambda: dev.fit_window(),
+            ):
+                with pytest.raises(InputFrozenError):
+                    fn()
+            assert t.posts == []
+        elif counterexample == "LegacyBlindUnfreeze":
+            with pytest.raises(InputFrozenError, match="action_id_mismatch"):
+                dev.confirm_manual_recovery("wrong-action-id", confirmed_by="operator")
+            assert dev.is_input_frozen
+    finally:
+        dev.close()
+        lease.release()

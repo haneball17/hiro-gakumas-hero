@@ -60,7 +60,9 @@ pytestmark = [pytest.mark.synthetic, pytest.mark.play_free]
 
 
 @pytest.fixture(autouse=True)
-def _clean_session_freezes() -> Iterator[None]:
+def _clean_session_freezes(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[None]:
+    monkeypatch.setenv("HIRO_HOME", str(tmp_path / "hiro_home"))
+    monkeypatch.delenv("HIRO_DMM_PENDING_DIR", raising=False)
     GakuAutoToolsDevice._SESSION_FREEZES.clear()
     yield
     GakuAutoToolsDevice._SESSION_FREEZES.clear()
@@ -142,6 +144,8 @@ def _make_gaku_device(
         clock=lambda: now["t"],
         sleep=lambda s: now.__setitem__("t", now["t"] + s),
         require_identity=expected_identity is not None,
+        require_lease=False,
+        require_guard_approval=False,
     )
     dev._http = transport  # type: ignore[assignment]
     return dev
@@ -469,8 +473,12 @@ def test_cross_repo_matrix_g_v010_d97cc20_6fc355e() -> None:
             item["payload"], session_key="synthetic-session", exam_id="exam-r2-compat", decision_point=dp
         )
         res_bad = obs.resolve(decision_point=dp, vision_fields=vision_fb, direct_snapshot=parsed)
-        assert res_bad.source == "vision", f"{name} should fall back to vision, got {res_bad}"
-        assert res_bad.values == vision_fb
+        if name == "reject_wrong_instance":
+            assert res_bad.source == "stop", f"{name} must fail-closed stop, got {res_bad}"
+            assert res_bad.fallback_reason == "exam_instance_mismatch"
+        else:
+            assert res_bad.source == "vision", f"{name} should fall back to vision, got {res_bad}"
+            assert res_bad.values == vision_fb
 
 
 def test_cross_repo_auth_401_and_pid_mismatch_rejected() -> None:
