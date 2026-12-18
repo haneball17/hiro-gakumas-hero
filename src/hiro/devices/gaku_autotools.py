@@ -51,6 +51,7 @@ from hiro_local_core import (
     PendingActionRecord,
     PendingLoadResult,
     PendingStorePort,
+    RecoveryOutcome,
     SafetyState,
     SessionBinder,
     SessionBindingError,
@@ -534,10 +535,13 @@ class GakuAutoToolsDevice:
 
     def _scope_key(self) -> str:
         if self.install_dir:
-            return self.install_dir
+            return normalize_install_dir(self.install_dir)
         if self._binder.bound is not None and self._binder.bound.install_dir:
-            return self._binder.bound.install_dir
-        return f"host={self.host}:{self.port}"
+            return normalize_install_dir(self._binder.bound.install_dir)
+        host_norm = (self.host or "").strip().lower()
+        if host_norm in ("localhost", "::1", "[::1]"):
+            host_norm = "127.0.0.1"
+        return f"host={host_norm}:{self.port}"
 
     def _current_binding(self) -> Binding:
         return self._binder.to_binding(self._scope_key())
@@ -763,9 +767,14 @@ class GakuAutoToolsDevice:
                 f"游戏会话已切换或归属不匹配：{exc}",
                 details={"expected": exc.expected, "observed": exc.observed},
             ) from exc
+        if merged.install_dir and self.install_dir != merged.install_dir:
+            self.install_dir = merged.install_dir
+        if hasattr(self._pending_store, "rebind_scope"):
+            self._pending_store.rebind_scope(compute_instance_ref(self._scope_key()))
         if changed:
             self._migrate_session_freeze(old_key, merged)
         self._safety.bind(self._current_binding())
+        self._safety.refresh_pending()
         return merged
 
     def fetch_health(self) -> dict[str, Any]:
@@ -1252,6 +1261,12 @@ class GakuAutoToolsDevice:
                         reason=f"请求已发出但响应丢失/超时：{exc}",
                         action_id=permit.action_id,
                     )
+                except Exception as exc:  # noqa: BLE001
+                    return InputDispatchOutcome(
+                        kind="unknown",
+                        reason=f"请求结果不明：{exc}",
+                        action_id=permit.action_id,
+                    )
                 return classify_write_http_response(status, raw, action_id=permit.action_id, action_kind=action_kind)
 
         outcome = self._safety.dispatch(permit, body, _SingleWriteTransport())
@@ -1338,19 +1353,29 @@ class GakuAutoToolsDevice:
 
     def confirm_manual_recovery(
         self,
-        action_id: str | None = None,
+        action_id: str,
         *,
         confirmed_by: str = "player",
         allow_instance_mismatch: bool = False,
-    ) -> None:
+    ) -> RecoveryOutcome:
         """玩家确认恢复后解除冻结，并作废旧截图与坐标，要求重新读取当前状态。"""
+        if not isinstance(action_id, str) or not action_id.strip():
+            raise InputFrozenError(
+                "人工恢复确认未通过（action_id_mismatch），保持冻结状态",
+                outcome=InputOutcome.OUTCOME_UNKNOWN,
+                frozen_action=self.frozen_action,
+            )
         rec = self._safety.refresh_pending()
+        outcome = RecoveryOutcome(
+            cleared=True,
+            require_fresh_observation=True,
+            reason="manual_recovery_confirmed",
+        )
         if rec is not None:
-            target_id = action_id if action_id is not None else rec.action_id
             outcome = self._safety.confirm_recovery(
                 self._current_binding(),
                 ManualRecoveryConfirmation(
-                    action_id=target_id,
+                    action_id=action_id,
                     confirmed_by=confirmed_by,
                     confirmed=True,
                     allow_instance_mismatch=allow_instance_mismatch,
@@ -1362,8 +1387,25 @@ class GakuAutoToolsDevice:
                     outcome=InputOutcome.OUTCOME_UNKNOWN,
                     frozen_action=self.frozen_action,
                 )
+        else:
+            keys = self._matching_freeze_keys()
+            if keys:
+                if not confirmed_by.strip():
+                    raise InputFrozenError(
+                        "人工恢复确认未通过（missing_confirmer），保持冻结状态",
+                        outcome=InputOutcome.OUTCOME_UNKNOWN,
+                        frozen_action=self.frozen_action,
+                    )
+                expected_id = next((self._FREEZE_ACTION_IDS.get(k) for k in keys if self._FREEZE_ACTION_IDS.get(k)), "")
+                if expected_id and action_id != expected_id:
+                    raise InputFrozenError(
+                        "人工恢复确认未通过（action_id_mismatch），保持冻结状态",
+                        outcome=InputOutcome.OUTCOME_UNKNOWN,
+                        frozen_action=self.frozen_action,
+                    )
         self._clear_matching_freezes()
         self._invalidate_cached_frame()
+        return outcome
 
     @classmethod
     def clear_all_freezes(cls) -> None:
@@ -1427,6 +1469,7 @@ class GakuAutoToolsDevice:
 
     def set_keep_bottom(self, enabled: bool) -> dict[str, Any]:
         """显式设置窗口置底守护（keepBottom），绝不解除已有的输入冻结。"""
+        self._ensure_not_frozen("window_guard")
         if not self._connected:
             raise PluginNotReadyError("设备未连接，无法切换 keepBottom")
         status, _headers, raw = self._http.request(
@@ -1446,6 +1489,7 @@ class GakuAutoToolsDevice:
 
     def set_input_guard(self, enabled: bool) -> dict[str, Any]:
         """开关 Unity 线程上的物理鼠标抑制（自动任务开启，人工接管关闭）。"""
+        self._ensure_not_frozen("input_guard")
         if not self._connected:
             raise PluginNotReadyError("设备未连接，无法切换 input guard")
         status, _headers, raw = self._http.request(
@@ -1464,6 +1508,7 @@ class GakuAutoToolsDevice:
 
     def fit_window(self) -> tuple[tuple[int, int] | None, tuple[int, int]]:
         """通过 GakuAutoTools /window/fit 适配 9:16 窗口，作废旧坐标并重抓帧校验尺寸。"""
+        self._ensure_not_frozen("window_fit")
         if not self._connected:
             self.connect()
         before_status = self.fetch_status()

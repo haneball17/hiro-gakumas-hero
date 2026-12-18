@@ -433,7 +433,8 @@ def test_ambiguous_input_freezes_session_until_manual_recovery(server: _FakeGaku
         reconnected.backspace()
     assert len(server.received_inputs) == 1
 
-    dev.confirm_manual_recovery()
+    assert dev.pending_action_record is not None
+    dev.confirm_manual_recovery(dev.pending_action_record.action_id)
     assert not reconnected.is_input_frozen
     with pytest.raises(GeometryChangedError):
         dev.tap(180, 320)
@@ -464,7 +465,8 @@ def test_ambiguous_input_rejects_verification_without_polling(server: _FakeGakuS
     assert len(server.received_inputs) == 1
 
     # 玩家确认恢复后解除冻结，且强制要求重新抓帧后再输入
-    dev.confirm_manual_recovery()
+    assert dev.pending_action_record is not None
+    dev.confirm_manual_recovery(dev.pending_action_record.action_id)
     assert dev.is_input_frozen is False
     with pytest.raises(GeometryChangedError):
         dev.tap(360, 640)
@@ -892,7 +894,8 @@ def test_freeze_survives_pid_upgrade_and_reconnect_when_status_initially_omits_p
         reconnected.tap(360, 640)
     assert len(server.received_inputs) == 1
 
-    reconnected.confirm_manual_recovery()
+    assert reconnected.pending_action_record is not None
+    reconnected.confirm_manual_recovery(reconnected.pending_action_record.action_id)
     assert dev.is_input_frozen is False
     reconnected.screenshot()
     reconnected.tap(360, 640)
@@ -922,5 +925,6 @@ def test_text_without_baseline_requires_manual_recovery(server: _FakeGakuServer)
     assert verify_later.value.outcome is InputOutcome.OUTCOME_UNKNOWN
     assert dev.is_input_frozen is True
 
-    dev.confirm_manual_recovery()
+    assert dev.pending_action_record is not None
+    dev.confirm_manual_recovery(dev.pending_action_record.action_id)
     assert dev.is_input_frozen is False

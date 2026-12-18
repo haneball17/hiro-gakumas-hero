@@ -483,6 +483,8 @@ def test_d08_pid_reuse_identity_loss_refinement_and_instance_switch_via_device(t
             del body, timeout
             if method == "GET" and path == "/health":
                 return 200, {}, b'{"ok": true}'
+            if method == "GET" and path == "/health":
+                return 200, {}, b'{"ok": true, "ready": true}'
             if method == "GET" and path == "/status":
                 payload: dict[str, Any] = {"runtimeReady": True, "windowFound": True, "gameRoot": self.install_dir}
                 if self.pid is not None:
@@ -670,6 +672,8 @@ def test_d09_device_and_guarded_device_require_fresh_screenshot_after_accepted(
             del body, timeout
             if method == "GET" and path == "/health":
                 return 200, {}, b'{"ok": true}'
+            if method == "GET" and path == "/health":
+                return 200, {}, b'{"ok": true, "ready": true}'
             if method == "GET" and path == "/status":
                 return (
                     200,
@@ -1018,3 +1022,380 @@ def test_d11_default_cross_process_lease_and_all_inputs_guard_approval(
     finally:
         dev.close()
         lease.release()
+
+
+def test_d12_instance_ref_coalesce_and_freeze_inheritance(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    import json
+
+    from hiro.devices import open_device
+    from hiro.devices.gaku_autotools import GakuAutoToolsDevice, InputFrozenError
+
+    hiro_home = tmp_path / "hiro_home"
+    real_dir = tmp_path / "Games" / "GakuMas"
+    real_dir.mkdir(parents=True)
+    monkeypatch.setenv("HIRO_HOME", str(hiro_home))
+    monkeypatch.setenv("HIRO_DEVICE", "dmm-gaku")
+    monkeypatch.delenv("HIRO_DMM_GAME_DIR", raising=False)
+    monkeypatch.setenv("HIRO_GAKU_HOST", "localhost")
+    monkeypatch.setenv("HIRO_GAKU_PORT", "18422")
+
+    class _Transport:
+        def __init__(self, install_dir_in_status: str | None) -> None:
+            self.install_dir_in_status = install_dir_in_status
+            self.posts: list[tuple[str, dict[str, Any] | None]] = []
+            self.fail_tap_with_timeout = True
+
+        def request(
+            self,
+            method: str,
+            path: str,
+            *,
+            body: dict[str, Any] | None = None,
+            timeout: float = 10.0,
+        ) -> tuple[int, dict[str, str], bytes]:
+            del timeout
+            if method == "GET" and path == "/health":
+                return 200, {}, b'{"ok": true, "ready": true}'
+            if method == "GET" and path == "/status":
+                payload: dict[str, Any] = {
+                    "protocol": {"major": 1, "minMinor": 0, "maxMinor": 1},
+                    "version": "1.2.0",
+                    "ready": True,
+                    "pid": 6101,
+                    "processStartTime": "2026-12-18T02:00:00Z",
+                    "capabilities": ["input", "capture"],
+                }
+                if self.install_dir_in_status is not None:
+                    payload["installDir"] = self.install_dir_in_status
+                return 200, {}, json.dumps(payload).encode("utf-8")
+            if method == "GET" and path == "/tools":
+                return (
+                    200,
+                    {},
+                    b'{"tools": [{"name": "base.tap"}, {"name": "input.text"}, {"name": "input.backspace"}]}',
+                )
+            if method == "GET" and path == "/frame.raw":
+                raw = b"\x20" * (720 * 1280 * 3)
+                return (
+                    200,
+                    {
+                        "x-frame-format": "bgr24",
+                        "x-frame-width": "720",
+                        "x-frame-height": "1280",
+                        "x-frame-stride": str(720 * 3),
+                        "x-client-width": "720",
+                        "x-client-height": "1280",
+                    },
+                    raw,
+                )
+            if method == "POST":
+                self.posts.append((path, body))
+                if self.fail_tap_with_timeout and path == "/input/tap":
+                    return 504, {}, b""
+                return 200, {}, b'{"ok": true}'
+            return 404, {}, b"{}"
+
+    # 1. 无 HIRO_DMM_GAME_DIR 时用 localhost 连接，触发 unknown 冻结
+    from hiro.devices.dmm_lifecycle import prepare_gaku_task_device
+
+    t1 = _Transport(install_dir_in_status=None)
+    dev1 = open_device()
+    assert isinstance(dev1, GakuAutoToolsDevice)
+    dev1._http = t1
+    lease1 = prepare_gaku_task_device(dev1, owner_prefix="d12-1")
+    dev1.screenshot()
+    with dev1.begin_guarded_intent("tap"), pytest.raises(InputFrozenError):
+        dev1.tap(360, 640)
+    assert len(t1.posts) == 1
+    dev1.close()
+    lease1.release()
+
+    # 2. 再次打开（先仍无 HIRO_DMM_GAME_DIR，连上后 /status 返回真实 install_dir）
+    # 应归并 scope 并继承冻结，禁止任何新 POST
+    t2 = _Transport(install_dir_in_status=str(real_dir).replace("\\", "/") + "/")
+    t2.fail_tap_with_timeout = False
+    dev2 = open_device()
+    assert isinstance(dev2, GakuAutoToolsDevice)
+    dev2._http = t2
+    lease2 = prepare_gaku_task_device(dev2, owner_prefix="d12-2")
+    with pytest.raises(InputFrozenError):
+        dev2.tap(360, 640)
+    assert t2.posts == []
+    dev2.close()
+    lease2.release()
+
+    # 3. 设上规范化差异的 HIRO_DMM_GAME_DIR 重启，准入与设备连接均应直接冻结
+    from hiro.devices.dmm_components import PendingVerificationBlockedError
+
+    monkeypatch.setenv("HIRO_DMM_GAME_DIR", str(real_dir).upper() + "\\")
+    t3 = _Transport(install_dir_in_status=str(real_dir))
+    t3.fail_tap_with_timeout = False
+    dev3 = open_device()
+    assert isinstance(dev3, GakuAutoToolsDevice)
+    dev3._http = t3
+    with pytest.raises(PendingVerificationBlockedError, match="pending_input_active"):
+        prepare_gaku_task_device(dev3, owner_prefix="d12-3")
+    dev3.connect()
+    with pytest.raises(InputFrozenError):
+        dev3.tap(360, 640)
+    assert t3.posts == []
+    dev3.close()
+
+    # 4. 反向继承：真实 install_dir 下直接存在损坏/未决记录，未设 HIRO_DMM_GAME_DIR 连上后同样继承冻结
+    monkeypatch.delenv("HIRO_DMM_GAME_DIR", raising=False)
+    t4 = _Transport(install_dir_in_status=str(real_dir))
+    t4.fail_tap_with_timeout = False
+    dev4 = open_device()
+    assert isinstance(dev4, GakuAutoToolsDevice)
+    dev4._http = t4
+    lease4 = prepare_gaku_task_device(dev4, owner_prefix="d12-4")
+    with pytest.raises(InputFrozenError):
+        dev4.tap(360, 640)
+    assert t4.posts == []
+    dev4.close()
+    lease4.release()
+
+
+def test_d12_strict_manual_recovery_and_corrupt_store_protection(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import inspect
+    import json
+
+    from hiro.devices import open_device
+    from hiro.devices.gaku_autotools import GakuAutoToolsDevice, InputFrozenError
+    from hiro_local.store.pending_store import FilePendingRecordStore, default_pending_dir
+    from hiro_local_core import CORRUPT_PENDING_ACTION_ID, compute_instance_ref
+
+    hiro_home = tmp_path / "hiro_home"
+    game_dir = tmp_path / "GakuMas"
+    game_dir.mkdir(parents=True)
+    monkeypatch.setenv("HIRO_HOME", str(hiro_home))
+    monkeypatch.setenv("HIRO_DEVICE", "dmm-gaku")
+    monkeypatch.setenv("HIRO_DMM_GAME_DIR", str(game_dir))
+
+    # 签名层面：confirm_manual_recovery 不允许 action_id 缺省为 None 自动填充
+    sig = inspect.signature(GakuAutoToolsDevice.confirm_manual_recovery)
+    assert sig.parameters["action_id"].default is inspect.Parameter.empty
+
+    class _Transport:
+        def __init__(self, pid: int = 7101, start: str = "2026-12-18T03:00:00Z") -> None:
+            self.pid = pid
+            self.start = start
+            self.posts: list[str] = []
+            self.fail_tap = True
+
+        def request(
+            self, method: str, path: str, *, body: dict[str, Any] | None = None, timeout: float = 10.0
+        ) -> tuple[int, dict[str, str], bytes]:
+            del body, timeout
+            if method == "GET" and path == "/health":
+                return 200, {}, b'{"ok": true, "ready": true}'
+            if method == "GET" and path == "/status":
+                return (
+                    200,
+                    {},
+                    json.dumps(
+                        {
+                            "protocol": {"major": 1, "minMinor": 0, "maxMinor": 1},
+                            "version": "1.2.0",
+                            "ready": True,
+                            "pid": self.pid,
+                            "processStartTime": self.start,
+                            "installDir": str(game_dir),
+                            "capabilities": ["input", "capture"],
+                        }
+                    ).encode("utf-8"),
+                )
+            if method == "GET" and path == "/tools":
+                return 200, {}, b'{"tools": [{"name": "base.tap"}]}'
+            if method == "GET" and path == "/frame.raw":
+                raw = b"\x20" * (720 * 1280 * 3)
+                return (
+                    200,
+                    {
+                        "x-frame-format": "bgr24",
+                        "x-frame-width": "720",
+                        "x-frame-height": "1280",
+                        "x-frame-stride": str(720 * 3),
+                        "x-client-width": "720",
+                        "x-client-height": "1280",
+                    },
+                    raw,
+                )
+            if method == "POST":
+                self.posts.append(path)
+                if self.fail_tap:
+                    return 504, {}, b""
+                return 200, {}, b'{"ok": true}'
+            return 404, {}, b"{}"
+
+    # 1. 损坏文件保护：clear_atomic 对非 CORRUPT_PENDING_ACTION_ID 不得删文件
+    corrupt_store = FilePendingRecordStore(default_pending_dir(hiro_home), compute_instance_ref(str(game_dir)))
+    corrupt_store.path.parent.mkdir(parents=True, exist_ok=True)
+    corrupt_store.path.write_text("{corrupt", encoding="utf-8")
+    corrupt_store.clear_atomic("wrong-id")
+    assert corrupt_store.path.exists()
+    corrupt_store.clear_atomic(CORRUPT_PENDING_ACTION_ID)
+    assert not corrupt_store.path.exists()
+
+    # 触发冻结后检查严格人工解冻
+    from hiro.devices.dmm_lifecycle import prepare_gaku_task_device
+
+    t1 = _Transport(pid=7101, start="2026-12-18T03:00:00Z")
+    dev1 = open_device()
+    assert isinstance(dev1, GakuAutoToolsDevice)
+    dev1._http = t1
+    lease1 = prepare_gaku_task_device(dev1, owner_prefix="d12-rec-1")
+    dev1.screenshot()
+    with dev1.begin_guarded_intent("tap"), pytest.raises(InputFrozenError):
+        dev1.tap(360, 640)
+    frozen_rec = dev1.pending_action_record
+    assert frozen_rec is not None
+    dev1.close()
+    lease1.release()
+
+    # 实例 PID 改变时，未经 allow_instance_mismatch 不得解冻（走底层设备连接以验证严格解冻逻辑）
+    t2 = _Transport(pid=7999, start="2026-12-18T03:05:00Z")
+    t2.fail_tap = False
+    dev2 = open_device()
+    assert isinstance(dev2, GakuAutoToolsDevice)
+    dev2._http = t2
+    dev2.connect()
+    with pytest.raises(InputFrozenError, match="instance_identity_changed"):
+        dev2.confirm_manual_recovery(frozen_rec.action_id, confirmed_by="operator")
+    dev2.close()
+
+    # 回到匹配实例，错 action_id / 空 confirmed_by 均拒绝，正确匹配方解冻且强制重新观测
+    t3 = _Transport(pid=7101, start="2026-12-18T03:00:00Z")
+    t3.fail_tap = False
+    dev3 = open_device()
+    assert isinstance(dev3, GakuAutoToolsDevice)
+    dev3._http = t3
+    dev3.connect()
+    with pytest.raises(InputFrozenError, match="action_id_mismatch"):
+        dev3.confirm_manual_recovery("wrong-action-id", confirmed_by="operator")
+    with pytest.raises(InputFrozenError, match="missing_confirmer"):
+        dev3.confirm_manual_recovery(frozen_rec.action_id, confirmed_by="   ")
+    ok = dev3.confirm_manual_recovery(frozen_rec.action_id, confirmed_by="operator")
+    assert ok.cleared
+    assert ok.require_fresh_observation
+    assert dev3.requires_fresh_observation
+    dev3.close()
+
+    # 解冻后通过生产入口 prepare_gaku_task_device 恢复，需重抓帧方可继续输入
+    dev4 = open_device()
+    assert isinstance(dev4, GakuAutoToolsDevice)
+    dev4._http = t3
+    lease4 = prepare_gaku_task_device(dev4, owner_prefix="d12-rec-4")
+    dev4.screenshot()
+    with dev4.begin_guarded_intent("tap"):
+        dev4.tap(360, 640)
+    assert t3.posts == ["/input/tap"]
+    dev4.close()
+    lease4.release()
+
+
+def test_d13_zero_post_while_frozen_and_forbid_backend_switch(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    import json
+
+    from hiro.devices import open_device
+    from hiro.devices.gaku_autotools import GakuAutoToolsDevice, InputFrozenError
+
+    hiro_home = tmp_path / "hiro_home"
+    game_dir = tmp_path / "GakuMas"
+    game_dir.mkdir(parents=True)
+    monkeypatch.setenv("HIRO_HOME", str(hiro_home))
+    monkeypatch.setenv("HIRO_DEVICE", "dmm-gaku")
+    monkeypatch.setenv("HIRO_DMM_GAME_DIR", str(game_dir))
+
+    class _Transport:
+        def __init__(self) -> None:
+            self.posts: list[str] = []
+            self.fail_tap = True
+
+        def request(
+            self, method: str, path: str, *, body: dict[str, Any] | None = None, timeout: float = 10.0
+        ) -> tuple[int, dict[str, str], bytes]:
+            del body, timeout
+            if method == "GET" and path == "/health":
+                return 200, {}, b'{"ok": true, "ready": true}'
+            if method == "GET" and path == "/status":
+                return (
+                    200,
+                    {},
+                    json.dumps(
+                        {
+                            "protocol": {"major": 1, "minMinor": 0, "maxMinor": 1},
+                            "version": "1.2.0",
+                            "ready": True,
+                            "pid": 8101,
+                            "processStartTime": "2026-12-18T04:00:00Z",
+                            "installDir": str(game_dir),
+                            "capabilities": ["input", "capture"],
+                        }
+                    ).encode("utf-8"),
+                )
+            if method == "GET" and path == "/tools":
+                return (
+                    200,
+                    {},
+                    b'{"tools": [{"name": "base.tap"}, {"name": "input.text"}, {"name": "input.backspace"}]}',
+                )
+            if method == "GET" and path == "/frame.raw":
+                raw = b"\x20" * (720 * 1280 * 3)
+                return (
+                    200,
+                    {
+                        "x-frame-format": "bgr24",
+                        "x-frame-width": "720",
+                        "x-frame-height": "1280",
+                        "x-frame-stride": str(720 * 3),
+                        "x-client-width": "720",
+                        "x-client-height": "1280",
+                    },
+                    raw,
+                )
+            if method == "POST":
+                self.posts.append(path)
+                if self.fail_tap:
+                    return 504, {}, b""
+                return 200, {}, b'{"ok": true}'
+            return 404, {}, b"{}"
+
+    from hiro.devices.dmm_lifecycle import prepare_gaku_task_device
+
+    t = _Transport()
+    dev = open_device()
+    assert isinstance(dev, GakuAutoToolsDevice)
+    dev._http = t
+    lease = prepare_gaku_task_device(dev, owner_prefix="d13-zero")
+    dev.screenshot()
+    with dev.begin_guarded_intent("tap"), pytest.raises(InputFrozenError):
+        dev.tap(360, 640)
+    assert t.posts == ["/input/tap"]
+    t.fail_tap = False
+    t.posts.clear()
+
+    # 冻结期间所有 POST（含辅助配置接口）均必须抛 InputFrozenError 且零 POST
+    for fn in (
+        lambda: dev.tap(360, 640),
+        lambda: dev.swipe(360, 900, 360, 300),
+        lambda: dev.type_text("A"),
+        lambda: dev.backspace(1),
+        lambda: dev.set_keep_bottom(True),
+        lambda: dev.set_input_guard(True),
+        lambda: dev.fit_window(),
+    ):
+        with pytest.raises(InputFrozenError):
+            fn()
+    assert t.posts == []
+    dev.close()
+    lease.release()
+
+    # 冻结期间严禁切换到 dmm-win32 后端绕过冻结
+    with pytest.raises(InputFrozenError):
+        open_device("dmm-win32")
+    monkeypatch.setenv("HIRO_DEVICE", "dmm-win32")
+    with pytest.raises(InputFrozenError):
+        open_device()

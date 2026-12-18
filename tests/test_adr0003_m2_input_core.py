@@ -196,7 +196,8 @@ def test_24_cell_input_fault_matrix(tmp_path: Path, primitive: str, fault: str) 
             with pytest.raises(InputFrozenError):
                 _invoke_primitive(dev, primitive)
             assert len(t.writes) == 1
-            dev.confirm_manual_recovery()
+            assert dev.pending_action_record is not None
+            dev.confirm_manual_recovery(dev.pending_action_record.action_id)
             with pytest.raises(GeometryChangedError):
                 _invoke_primitive(dev, primitive)
             assert len(t.writes) == 1
@@ -264,9 +265,11 @@ def test_write_ahead_persistence_crash_corrupt_pid_reuse_and_no_secrets(tmp_path
     t_reused = _MatrixTransport(pid=42420, start_time="2026-12-15T02:00:00Z")
     dev_reused = _new_device(tmp_path, t_reused)
     assert dev_reused.is_input_frozen is True
+    assert dev_reused.pending_action_record is not None
+    aid = dev_reused.pending_action_record.action_id
     with pytest.raises(InputFrozenError):
-        dev_reused.confirm_manual_recovery(allow_instance_mismatch=False)
-    dev_reused.confirm_manual_recovery(allow_instance_mismatch=True)
+        dev_reused.confirm_manual_recovery(aid, allow_instance_mismatch=False)
+    dev_reused.confirm_manual_recovery(aid, allow_instance_mismatch=True)
     assert dev_reused.is_input_frozen is False
 
     # 4. 损坏的 pending JSON 必须闭失效冻结，仅匹配 CORRUPT_PENDING_ACTION_ID 且人工确认可解冻

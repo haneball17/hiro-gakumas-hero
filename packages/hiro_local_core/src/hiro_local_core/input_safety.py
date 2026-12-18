@@ -266,17 +266,19 @@ class InputSafetyController:
             return RecoveryOutcome(cleared=False, require_fresh_observation=False, reason="not_confirmed")
         if not confirmation.confirmed_by.strip():
             return RecoveryOutcome(cleared=False, require_fresh_observation=False, reason="missing_confirmer")
+        if not confirmation.action_id or not confirmation.action_id.strip():
+            return RecoveryOutcome(cleared=False, require_fresh_observation=False, reason="action_id_mismatch")
         if confirmation.action_id != active.action_id:
             return RecoveryOutcome(cleared=False, require_fresh_observation=False, reason="action_id_mismatch")
 
         current_ref = compute_instance_ref(binding.installation) if binding.installation else ""
-        if active.instance_ref and current_ref and active.instance_ref != current_ref:
+        if active.instance_ref and (not current_ref or active.instance_ref != current_ref):
             return RecoveryOutcome(cleared=False, require_fresh_observation=False, reason="installation_mismatch")
 
         if active.action_id != CORRUPT_PENDING_ACTION_ID:
-            pid_changed = active.pid is not None and binding.pid is not None and active.pid != binding.pid
+            pid_changed = active.pid is not None and (binding.pid is None or active.pid != binding.pid)
             start_changed = bool(
-                active.process_start and binding.process_start and active.process_start != binding.process_start
+                active.process_start and (not binding.process_start or active.process_start != binding.process_start)
             )
             if (pid_changed or start_changed) and not confirmation.allow_instance_mismatch:
                 return RecoveryOutcome(

@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from hiro_local_core import (
+    CORRUPT_PENDING_ACTION_ID,
     PENDING_RECORD_SCHEMA_VERSION,
     PendingActionRecord,
     PendingLoadResult,
@@ -143,11 +144,57 @@ class FilePendingRecordStore:
         loaded = self.load()
         if loaded.status == "empty":
             return
+        if loaded.status == "corrupt" and action_id != CORRUPT_PENDING_ACTION_ID:
+            return
         if loaded.status == "record" and loaded.record is not None and loaded.record.action_id != action_id:
             return
         if self.path.exists():
             self.path.unlink()
             _fsync_dir(self.state_dir)
+
+    def rebind_scope(self, new_instance_ref: str) -> None:
+        """当占位 scope 发现真实游戏安装目录时，将未决或损坏记录原子归并到真实 instance_ref 文件。"""
+        if not new_instance_ref or new_instance_ref == self.instance_ref:
+            return
+        digest = hashlib.sha256(new_instance_ref.encode("utf-8")).hexdigest()[:16]
+        new_path = self.state_dir / f"pending-{digest}.json"
+        old_path = self.path
+
+        if new_path != old_path and old_path.exists():
+            if new_path.exists():
+                old_path.unlink(missing_ok=True)
+                _fsync_dir(self.state_dir)
+            else:
+                self.state_dir.mkdir(parents=True, exist_ok=True)
+                raw_bytes = old_path.read_bytes()
+                out_bytes = raw_bytes
+                try:
+                    loaded = self.load()
+                    if loaded.status == "record" and loaded.record is not None:
+                        data = json.loads(raw_bytes.decode("utf-8"))
+                        if isinstance(data, dict):
+                            data["instance_ref"] = new_instance_ref
+                            out_bytes = json.dumps(data, ensure_ascii=False, sort_keys=True, indent=2).encode("utf-8")
+                except Exception:  # noqa: BLE001
+                    out_bytes = raw_bytes
+                fd, tmp_name = tempfile.mkstemp(prefix=".pending-", suffix=".tmp", dir=str(self.state_dir))
+                tmp_path = Path(tmp_name)
+                try:
+                    with os.fdopen(fd, "wb") as fh:
+                        fh.write(out_bytes)
+                        fh.flush()
+                        os.fsync(fh.fileno())
+                    os.replace(tmp_path, new_path)
+                    _fsync_dir(self.state_dir)
+                except Exception:
+                    if tmp_path.exists():
+                        tmp_path.unlink(missing_ok=True)
+                    raise
+                old_path.unlink(missing_ok=True)
+                _fsync_dir(self.state_dir)
+
+        self.instance_ref = new_instance_ref
+        self.path = new_path
 
 
 class InMemoryPendingRecordStore:
