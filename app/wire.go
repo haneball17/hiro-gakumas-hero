@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -290,8 +291,15 @@ func isKnownDmmComponentPhase(phase string) bool {
 }
 
 func decodeDmmComponentStatus(out []byte, cmdErr error) (settings.DmmComponentStatus, error) {
+	trimmed := bytes.TrimSpace(out)
 	var st settings.DmmComponentStatus
-	if jErr := json.Unmarshal(out, &st); jErr == nil {
+	var jErr error
+	if len(trimmed) > 0 && trimmed[0] == '{' {
+		jErr = json.Unmarshal(trimmed, &st)
+	} else {
+		jErr = errors.New("output is not a JSON object")
+	}
+	if jErr == nil {
 		var meta struct {
 			HasTasksAllowed     *bool `json:"tasks_allowed"`
 			HasRecoveryRequired *bool `json:"recovery_required"`
@@ -302,7 +310,7 @@ func decodeDmmComponentStatus(out []byte, cmdErr error) (settings.DmmComponentSt
 				CombinationID string `json:"combination_id"`
 			} `json:"ledger,omitempty"`
 		}
-		_ = json.Unmarshal(out, &meta)
+		_ = json.Unmarshal(trimmed, &meta)
 		if st.SchemaVersion > 1 {
 			st.OK = false
 			st.Status = "unknown_schema"
@@ -350,10 +358,25 @@ func decodeDmmComponentStatus(out []byte, cmdErr error) (settings.DmmComponentSt
 		}
 		return st, nil
 	}
-	if cmdErr != nil {
-		return settings.DmmComponentStatus{}, errors.New(strings.TrimSpace(string(out)))
+	rawMsg := strings.TrimSpace(string(out))
+	if rawMsg == "" && cmdErr != nil {
+		rawMsg = cmdErr.Error()
 	}
-	return settings.DmmComponentStatus{}, nil
+	errMsg := fmt.Sprintf("DMM 组件输出非合法 JSON（%v）", jErr)
+	if rawMsg != "" {
+		errMsg = fmt.Sprintf("%s: %s", errMsg, rawMsg)
+	}
+	failSt := settings.DmmComponentStatus{
+		OK:               false,
+		Status:           "blocked_recovery",
+		Phase:            "blocked_recovery",
+		TasksAllowed:     false,
+		RecoveryRequired: true,
+		RecoveryAction:   "manual_recovery_required",
+		Error:            errMsg,
+		ErrorType:        "InvalidJSONOutput",
+	}
+	return failSt, errors.New(errMsg)
 }
 
 func dmmComponentFunc(home string) func(context.Context, string, string, bool) (settings.DmmComponentStatus, error) {

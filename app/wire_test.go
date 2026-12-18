@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"testing"
 
@@ -110,5 +111,34 @@ func TestDecodeDmmComponentStatusReadsNestedLedgerAndFailClosed(t *testing.T) {
 	}
 	if stAlien.OK || stAlien.TasksAllowed || !stAlien.RecoveryRequired {
 		t.Fatalf("unknown phase must fail closed, got %+v", stAlien)
+	}
+
+	// D-16: non-JSON stdout (even with cmdErr == nil) must fail closed and return non-nil error
+	for _, badOut := range [][]byte{
+		[]byte("UserWarning: foo\n{}"),
+		[]byte(""),
+		[]byte("null"),
+		[]byte("[]"),
+		[]byte("{broken"),
+	} {
+		for _, cmdErr := range []error{nil, errors.New("exit status 1")} {
+			stBad, decErr := decodeDmmComponentStatus(badOut, cmdErr)
+			if decErr == nil {
+				t.Fatalf("expected error for non-JSON output %q (cmdErr=%v), got nil", string(badOut), cmdErr)
+			}
+			if stBad.OK || stBad.TasksAllowed || !stBad.RecoveryRequired || stBad.Status != "blocked_recovery" {
+				t.Fatalf("non-JSON output %q must fail closed, got %+v", string(badOut), stBad)
+			}
+		}
+	}
+
+	// D-16: missing_capabilities from CombinationIncompatibleError is preserved
+	incompatRaw := []byte(`{"schema_version":1,"ok":false,"action":"install","status":"unmanaged","phase":"unmanaged","tasks_allowed":true,"recovery_required":false,"missing_capabilities":["r2_exam_direct"],"error_type":"CombinationIncompatibleError","error":"incompatible"}`)
+	stIncompat, err := decodeDmmComponentStatus(incompatRaw, errors.New("exit status 1"))
+	if err != nil {
+		t.Fatalf("unexpected err: %v", err)
+	}
+	if stIncompat.OK || len(stIncompat.MissingCapabilities) != 1 || stIncompat.MissingCapabilities[0] != "r2_exam_direct" {
+		t.Fatalf("expected missing_capabilities preserved, got %+v", stIncompat)
 	}
 }

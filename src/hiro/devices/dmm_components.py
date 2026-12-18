@@ -4,15 +4,16 @@ from __future__ import annotations
 
 import configparser
 import contextlib
+import importlib.metadata
 import json
 import os
 import shutil
 import tempfile
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from hiro.devices.gaku_autotools import ReadinessReport, normalize_install_dir
 from hiro_local.bridge.components_bridge import build_status_result, inspect_component_directory
@@ -36,7 +37,12 @@ from hiro_local_core import (
     LEDGER_SCHEMA_VERSION,
     RECOVERY_POLICY,
     REQUIRED_SWITCH_CAPABILITIES,
+    SUPPORTED_PROTOCOLS,
+    CombinationManifest,
+    ComponentAssetDigest,
     ComponentCommandResult,
+    ProtocolRange,
+    evaluate_combination_compatibility,
     evaluate_mutation_preconditions,
     verify_rollback_preconditions,
 )
@@ -89,6 +95,17 @@ class PendingInputConflictError(ComponentError):
 
 class CombinationIncompatibleError(ComponentError):
     """组件组合不兼容或缺少必需能力，拒绝切换。"""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        missing_capabilities: Sequence[str] = (),
+        reasons: Sequence[str] = (),
+    ) -> None:
+        super().__init__(message)
+        self.missing_capabilities = list(missing_capabilities)
+        self.reasons = list(reasons)
 
 
 @dataclass(frozen=True)
@@ -353,8 +370,22 @@ class DmmComponentManager:
             ledger["active_combination_id"] = ""
             ledger["active_runtime_version"] = ledger.get("previous_runtime_version", "")
 
+    @staticmethod
+    def _assert_ledger_readable(insp: Any, ledger: Mapping[str, Any] | None) -> None:
+        if (insp.phase == "blocked_recovery" and ledger is None) or str(insp.reason or "").startswith(
+            "unsupported_ledger_schema"
+        ):
+            raise PendingVerificationBlockedError(
+                f"组件账本已损坏或版本不受支持（{insp.reason}），已进入 blocked_recovery，请人工恢复"
+            )
+
     def load_ledger(self) -> dict[str, Any] | None:
-        return self._ledger_store.load()
+        data, corrupt, err = self._ledger_store.load_checked()
+        if corrupt:
+            raise PendingVerificationBlockedError(
+                f"组件账本已损坏或无法解析（{err}），已进入 blocked_recovery，请人工恢复"
+            )
+        return data
 
     def _save_ledger(self, data: Mapping[str, Any]) -> None:
         self._ledger_store.save_atomic(data)
@@ -410,7 +441,10 @@ class DmmComponentManager:
         if not self.game_dir.is_dir():
             raise ComponentError(f"DMM 游戏目录不存在：{self.game_dir}")
 
-        ledger = self.load_ledger()
+        insp, ledger = inspect_component_directory(self.state_dir, self.game_dir, pending_dir=self.pending_dir)
+        self._assert_ledger_readable(insp, ledger)
+        if insp.phase not in KNOWN_COMPONENT_PHASES:
+            raise PendingVerificationBlockedError(f"组件账本状态异常（{insp.reason or insp.phase}），拒绝安装前检查")
         managed_hashes = self._managed_file_hashes(ledger)
 
         res = PreflightResult(game_dir=normalize_install_dir(self.game_dir))
@@ -441,6 +475,12 @@ class DmmComponentManager:
         is_game_or_task_running: Callable[[], bool] | None = None,
         fail_after_first_write: bool = False,
         fail_at_phase: str | None = None,
+        combination: CombinationManifest | None = None,
+        game_version: str = "",
+        allow_candidate: bool = False,
+        required_capabilities: frozenset[str] | None = None,
+        host_hiro_version: str | None = None,
+        host_core_version: str | None = None,
     ) -> dict[str, Any]:
         """校验后暂存安装，持久化分阶段账本与完整备份，落地后标记为 pending_verify。"""
         with self._lease():
@@ -452,6 +492,12 @@ class DmmComponentManager:
                 is_game_or_task_running=is_game_or_task_running,
                 fail_after_first_write=fail_after_first_write,
                 fail_at_phase=fail_at_phase,
+                combination=combination,
+                game_version=game_version,
+                allow_candidate=allow_candidate,
+                required_capabilities=required_capabilities,
+                host_hiro_version=host_hiro_version,
+                host_core_version=host_core_version,
             )
 
     def _stage_and_install_locked(
@@ -464,12 +510,38 @@ class DmmComponentManager:
         is_game_or_task_running: Callable[[], bool] | None = None,
         fail_after_first_write: bool = False,
         fail_at_phase: str | None = None,
+        combination: CombinationManifest | None = None,
+        game_version: str = "",
+        allow_candidate: bool = False,
+        required_capabilities: frozenset[str] | None = None,
+        host_hiro_version: str | None = None,
+        host_core_version: str | None = None,
     ) -> dict[str, Any]:
         insp, prev_ledger = inspect_component_directory(self.state_dir, self.game_dir, pending_dir=self.pending_dir)
+        self._assert_ledger_readable(insp, prev_ledger)
         running = (
             is_game_or_task_running() if is_game_or_task_running is not None else _is_dmm_game_running(self.game_dir)
         )
         self._assert_mutation_allowed(insp.phase, action="install", game_running=running)
+
+        resolved_comb_id = manifest.manifest_id
+        if combination is not None:
+            def_hiro, def_core = _host_versions()
+            verdict = evaluate_combination_compatibility(
+                combination,
+                host_hiro_version=host_hiro_version if host_hiro_version is not None else def_hiro,
+                host_core_version=host_core_version if host_core_version is not None else def_core,
+                game_version=game_version,
+                required_capabilities=required_capabilities,
+                allow_candidate=allow_candidate,
+            )
+            if not verdict.compatible:
+                raise CombinationIncompatibleError(
+                    "组件组合不兼容：" + "、".join(verdict.reasons or verdict.missing_capabilities),
+                    missing_capabilities=verdict.missing_capabilities,
+                    reasons=verdict.reasons,
+                )
+            resolved_comb_id = verdict.combination_id
 
         pre = self.preflight_check(manifest, is_game_or_task_running=lambda: False)
         if pre.non_jp_conflicts:
@@ -541,7 +613,7 @@ class DmmComponentManager:
                 "phase": "staged",
                 "game_dir": normalize_install_dir(self.game_dir),
                 "manifest_id": manifest.manifest_id,
-                "combination_id": manifest.manifest_id,
+                "combination_id": resolved_comb_id,
                 "active_combination_id": prev_comb,
                 "target_runtime_version": manifest.runtime_version,
                 "previous_runtime_version": prev_runtime,
@@ -666,10 +738,7 @@ class DmmComponentManager:
         """验证候选组件就绪状态，通过提交 committed，明确失败后自动恢复上一套组合。"""
         with self._lease():
             insp, ledger = inspect_component_directory(self.state_dir, self.game_dir, pending_dir=self.pending_dir)
-            if insp.phase == "blocked_recovery" and ledger is None:
-                raise PendingVerificationBlockedError(
-                    f"组件账本已损坏或无法解析（{insp.reason}），请先人工恢复"
-                )
+            self._assert_ledger_readable(insp, ledger)
             self._assert_mutation_allowed(insp.phase, action="verify", game_running=False)
             if not ledger or ledger.get("status") != "pending_verify":
                 raise ComponentError("当前没有处于 pending_verify 状态的候选组件")
@@ -711,10 +780,7 @@ class DmmComponentManager:
         """重启恢复：按核心 RECOVERY_POLICY 对每个阶段执行确定性恢复。"""
         with self._lease():
             insp, ledger = inspect_component_directory(self.state_dir, self.game_dir, pending_dir=self.pending_dir)
-            if insp.phase == "blocked_recovery" and ledger is None:
-                raise PendingVerificationBlockedError(
-                    f"组件账本已损坏或无法解析（{insp.reason}），请先人工恢复"
-                )
+            self._assert_ledger_readable(insp, ledger)
             if insp.phase not in KNOWN_COMPONENT_PHASES:
                 raise PendingVerificationBlockedError(f"未知账本阶段 {insp.phase!r}，拒绝自动恢复")
             if ledger is None:
@@ -757,7 +823,8 @@ class DmmComponentManager:
                 if is_game_or_task_running is not None
                 else _is_dmm_game_running(self.game_dir)
             )
-            insp, _ = inspect_component_directory(self.state_dir, self.game_dir, pending_dir=self.pending_dir)
+            insp, raw_ledger = inspect_component_directory(self.state_dir, self.game_dir, pending_dir=self.pending_dir)
+            self._assert_ledger_readable(insp, raw_ledger)
             self._assert_mutation_allowed(insp.phase, action="rollback", game_running=running)
             return self._rollback_to_previous_locked(
                 allow_from_pending=allow_from_pending,
@@ -877,6 +944,162 @@ def discover_dmm_game_dir(env: Mapping[str, str] | None = None) -> Path | None:
     return None
 
 
+def _host_versions() -> tuple[str, str]:
+    try:
+        hiro_ver = importlib.metadata.version("hiro-gakumas-hero")
+    except importlib.metadata.PackageNotFoundError:
+        hiro_ver = "0.2.0"
+    try:
+        core_ver = importlib.metadata.version("hiro-local-core")
+    except importlib.metadata.PackageNotFoundError:
+        core_ver = "0.1.0"
+    return hiro_ver, core_ver
+
+
+def combination_manifest_from_component_manifest(
+    manifest: ComponentManifest,
+    *,
+    channel: Literal["approved", "candidate"] = "approved",
+    hiro_version: str = "",
+    core_version: str = "",
+    protocol_ranges: tuple[ProtocolRange, ...] = SUPPORTED_PROTOCOLS,
+    game_version_spec: str = "*",
+    required_capabilities: frozenset[str] = REQUIRED_SWITCH_CAPABILITIES,
+    combination_id: str = "",
+) -> CombinationManifest:
+    """将 ComponentManifest 映射为用于核心兼容性判定的 CombinationManifest。"""
+    def_hiro, def_core = _host_versions()
+    loader_ver = ""
+    loader_sha = ""
+    plugin_ver = ""
+    plugin_sha = ""
+    asset_digests: list[ComponentAssetDigest] = []
+    for asset in manifest.assets:
+        low_name = asset.name.lower()
+        if "loader" in low_name or asset.asset_filename.lower() == "version.dll":
+            loader_ver = asset.version
+            loader_sha = asset.sha256
+        elif "autotools" in low_name or "gaku" in low_name:
+            plugin_ver = asset.version
+            plugin_sha = asset.sha256
+        asset_digests.append(
+            ComponentAssetDigest(
+                name=asset.name,
+                version=asset.version,
+                asset_filename=asset.asset_filename,
+                sha256=asset.sha256,
+                target_files=tuple(sorted(asset.target_files.items())),
+            )
+        )
+    return CombinationManifest(
+        manifest_id=manifest.manifest_id,
+        channel=channel,
+        hiro_version=hiro_version or def_hiro,
+        core_version=core_version or def_core,
+        loader_version=loader_ver,
+        loader_sha256=loader_sha,
+        plugin_version=plugin_ver,
+        plugin_sha256=plugin_sha,
+        protocol_ranges=protocol_ranges,
+        declared_capabilities=manifest.capabilities,
+        required_capabilities=required_capabilities,
+        game_version_spec=game_version_spec,
+        assets=tuple(asset_digests),
+        combination_id=combination_id,
+    )
+
+
+def load_install_manifest_file(path: Path) -> tuple[ComponentManifest, CombinationManifest]:
+    """从 JSON 组合清单文件加载 ComponentManifest 与 CombinationManifest。"""
+    if not path.is_file():
+        raise CombinationIncompatibleError(f"组件组合清单文件不存在：{path}", reasons=["manifest_not_found"])
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except Exception as exc:  # noqa: BLE001
+        raise CombinationIncompatibleError(f"组件组合清单解析失败：{exc}", reasons=["manifest_invalid_json"]) from exc
+    if not isinstance(raw, Mapping):
+        raise CombinationIncompatibleError("组件组合清单必须是 JSON 对象", reasons=["manifest_not_object"])
+
+    manifest_id = str(raw.get("manifest_id") or "").strip()
+    runtime_version = str(raw.get("runtime_version") or manifest_id).strip()
+    raw_assets = raw.get("assets")
+    if not manifest_id or not isinstance(raw_assets, list) or not raw_assets:
+        raise CombinationIncompatibleError("组件组合清单缺少 manifest_id 或 assets", reasons=["manifest_incomplete"])
+
+    assets: list[AssetSpec] = []
+    for item in raw_assets:
+        if not isinstance(item, Mapping):
+            raise CombinationIncompatibleError("组件资产条目必须是对象", reasons=["manifest_invalid_asset"])
+        target_files_raw = item.get("target_files")
+        if not isinstance(target_files_raw, Mapping) or not target_files_raw:
+            raise CombinationIncompatibleError("组件资产缺少 target_files", reasons=["manifest_invalid_target_files"])
+        assets.append(
+            AssetSpec(
+                name=str(item.get("name") or ""),
+                version=str(item.get("version") or ""),
+                asset_filename=str(item.get("asset_filename") or ""),
+                sha256=str(item.get("sha256") or ""),
+                download_url=str(item.get("download_url") or ""),
+                target_files={str(k): str(v) for k, v in target_files_raw.items()},
+            )
+        )
+
+    caps_raw = raw.get("declared_capabilities") or raw.get("capabilities") or []
+    req_raw = raw.get("required_capabilities")
+    declared_caps = frozenset(str(c) for c in caps_raw) if isinstance(caps_raw, list) else frozenset()
+    required_caps = (
+        frozenset(str(c) for c in req_raw) if isinstance(req_raw, list) else REQUIRED_SWITCH_CAPABILITIES
+    )
+
+    proto_raw = raw.get("protocol_ranges")
+    proto_ranges: list[ProtocolRange] = []
+    if isinstance(proto_raw, list) and proto_raw:
+        for pr in proto_raw:
+            if isinstance(pr, list) and len(pr) == 3:
+                proto_ranges.append(ProtocolRange(major=int(pr[0]), min_minor=int(pr[1]), max_minor=int(pr[2])))
+            elif isinstance(pr, Mapping):
+                proto_ranges.append(
+                    ProtocolRange(
+                        major=int(pr["major"]),
+                        min_minor=int(pr["min_minor"]),
+                        max_minor=int(pr["max_minor"]),
+                    )
+                )
+    if not proto_ranges:
+        proto_ranges = list(SUPPORTED_PROTOCOLS)
+
+    cfg_raw = raw.get("config_updates")
+    config_updates: dict[str, dict[str, str]] = {}
+    if isinstance(cfg_raw, Mapping):
+        for fname, kmap in cfg_raw.items():
+            if isinstance(kmap, Mapping):
+                config_updates[str(fname)] = {str(k): str(v) for k, v in kmap.items()}
+
+    comp_manifest = ComponentManifest(
+        manifest_id=manifest_id,
+        runtime_version=runtime_version,
+        assets=tuple(assets),
+        capabilities=declared_caps,
+        config_updates=config_updates,
+    )
+    channel_val = str(raw.get("channel") or "approved")
+    channel_lit: Literal["approved", "candidate"] = "candidate" if channel_val == "candidate" else "approved"
+    if channel_val not in ("approved", "candidate"):
+        raise CombinationIncompatibleError(f"未知组合通道：{channel_val}", reasons=[f"unknown_channel:{channel_val}"])
+
+    comb_manifest = combination_manifest_from_component_manifest(
+        comp_manifest,
+        channel=channel_lit,
+        hiro_version=str(raw.get("hiro_version") or ""),
+        core_version=str(raw.get("core_version") or ""),
+        protocol_ranges=tuple(proto_ranges),
+        game_version_spec=str(raw.get("game_version_spec") or "*"),
+        required_capabilities=required_caps,
+        combination_id=str(raw.get("combination_id") or ""),
+    )
+    return comp_manifest, comb_manifest
+
+
 def _download_asset_http(asset: AssetSpec, work_dir: Path) -> Path:
     import urllib.request
 
@@ -897,6 +1120,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--game-dir", default="", help="DMM 游戏安装目录（省略时自动从配置解析）")
     parser.add_argument("--ledger-dir", default="", help="安装账本与备份目录（位于运行环境目录之外）")
     parser.add_argument("--pending-dir", default="", help="M2 未决输入记录目录（可选，默认读 HIRO_DMM_PENDING_DIR）")
+    parser.add_argument("--manifest", default="", help="install/preflight：组件组合清单 JSON 路径（可选，默认 HIRO_DMM_MANIFEST）")
+    parser.add_argument("--game-version", default="", help="install：目标游戏版本（可选）")
+    parser.add_argument("--allow-candidate", action="store_true", help="install：允许安装 candidate 通道组合")
     parser.add_argument("--takeover-conflicts", action="store_true", help="install：确认接管冲突的第三方文件")
     parser.add_argument("--defer-reason", default="", help="verify：延后原因（如 uac_cancelled / login_interrupted）")
     parser.add_argument("--json", action="store_true", dest="as_json", help="输出 JSON")
@@ -929,6 +1155,7 @@ def main(argv: list[str] | None = None) -> int:
         return code
 
     try:
+        manifest_arg = (args.manifest or os.environ.get("HIRO_DMM_MANIFEST") or "").strip()
         if args.action == "status":
             insp, ledger = inspect_component_directory(ledger_dir, game_dir, pending_dir=pending_dir)
             res = build_status_result(action="status", game_dir=game_dir, inspection=insp, ledger=ledger, ok=True)
@@ -937,7 +1164,11 @@ def main(argv: list[str] | None = None) -> int:
             return _emit(payload, 0)
 
         if args.action == "preflight":
-            pre = mgr.preflight_check(BASELINE_MANIFEST_V0_1_0)
+            if manifest_arg:
+                comp_manifest, _ = load_install_manifest_file(Path(manifest_arg))
+            else:
+                comp_manifest = BASELINE_MANIFEST_V0_1_0
+            pre = mgr.preflight_check(comp_manifest)
             insp, ledger = inspect_component_directory(ledger_dir, game_dir, pending_dir=pending_dir)
             res = build_status_result(
                 action="preflight",
@@ -952,10 +1183,19 @@ def main(argv: list[str] | None = None) -> int:
             return _emit(res.to_dict(), 0)
 
         if args.action == "install":
+            if manifest_arg:
+                comp_manifest, comb_manifest = load_install_manifest_file(Path(manifest_arg))
+            else:
+                comp_manifest = BASELINE_MANIFEST_V0_1_0
+                comb_manifest = combination_manifest_from_component_manifest(comp_manifest)
             ledger_res = mgr.stage_and_install(
-                BASELINE_MANIFEST_V0_1_0,
+                comp_manifest,
                 fetch_asset=_download_asset_http,
                 takeover_conflicts=bool(args.takeover_conflicts),
+                combination=comb_manifest,
+                game_version=args.game_version,
+                allow_candidate=bool(args.allow_candidate),
+                required_capabilities=REQUIRED_SWITCH_CAPABILITIES,
             )
             insp, _ = inspect_component_directory(ledger_dir, game_dir, pending_dir=pending_dir)
             res = build_status_result(action="install", game_dir=game_dir, inspection=insp, ledger=ledger_res, ok=True)
@@ -1015,6 +1255,7 @@ def main(argv: list[str] | None = None) -> int:
         conflicts: tuple[str, ...] = ()
         non_jp: tuple[str, ...] = ()
         mod_paths: tuple[str, ...] = ()
+        missing_caps: tuple[str, ...] = ()
         if isinstance(exc, ThirdPartyConflictError):
             if exc.non_jp_conflict:
                 non_jp = tuple(exc.conflicts)
@@ -1024,6 +1265,8 @@ def main(argv: list[str] | None = None) -> int:
             mod_paths = tuple(exc.modified_paths)
         elif isinstance(exc, OldCombinationUnverifiableError):
             mod_paths = tuple(exc.missing_paths)
+        elif isinstance(exc, CombinationIncompatibleError):
+            missing_caps = tuple(exc.missing_capabilities)
         res = build_status_result(
             action=args.action,
             game_dir=game_dir,
@@ -1033,6 +1276,7 @@ def main(argv: list[str] | None = None) -> int:
             conflicts=conflicts,
             non_jp_conflicts=non_jp,
             modified_paths=mod_paths,
+            missing_capabilities=missing_caps,
             pending_input_blocked=isinstance(exc, PendingInputConflictError) or insp.reason == "pending_input_active",
             error=str(exc),
             error_type=type(exc).__name__,

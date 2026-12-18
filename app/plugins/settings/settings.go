@@ -162,6 +162,7 @@ type DmmComponentStatus struct {
 	Conflicts           []string `json:"conflicts,omitempty"`
 	NonJpConflicts      []string `json:"non_jp_conflicts,omitempty"`
 	ModifiedPaths       []string `json:"modified_paths,omitempty"`
+	MissingCapabilities []string `json:"missing_capabilities,omitempty"`
 	PendingInputBlocked bool     `json:"pending_input_blocked,omitempty"`
 	IdempotentNoOp      bool     `json:"idempotent_noop,omitempty"`
 	Error               string   `json:"error,omitempty"`

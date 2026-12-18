@@ -12,10 +12,12 @@ from pathlib import Path
 
 from hiro.devices.dmm_components import (
     AssetSpec,
+    CombinationIncompatibleError,
     ComponentManifest,
     DmmComponentManager,
     OldCombinationUnverifiableError,
     PendingInputConflictError,
+    PendingVerificationBlockedError,
 )
 from hiro.devices.dmm_lifecycle import DmmOperationLease, OperationLeaseBusyError
 from hiro.devices.gaku_autotools import ReadinessReport
@@ -393,3 +395,187 @@ def test_d15_rollback_uses_atomic_fsync_and_os_replace_without_partial_write_on_
     assert dst.read_bytes() == b"backup-good"
     assert len(fsync_calls) == 2
     assert len(replace_calls) == 1
+
+
+@pytest.mark.parametrize(
+    "bad_ledger_text",
+    [
+        "{broken json",
+        "[1, 2, 3]",
+        json.dumps({"schema_version": 99, "status": "committed"}),
+        json.dumps({"schema_version": 2, "status": "alien_phase"}),
+    ],
+)
+def test_d16_corrupt_or_unknown_ledger_fails_closed_across_all_entrypoints(
+    tmp_path: Path, bad_ledger_text: str
+) -> None:
+    """D-16：损坏 JSON、非对象 JSON、不支持 schema_version 与未知阶段在全部入口均 fail-closed 为 blocked_recovery。"""
+    game_dir = tmp_path / "game"
+    state_dir = tmp_path / "state"
+    game_dir.mkdir()
+    state_dir.mkdir()
+    (state_dir / "dmm-install-ledger.json").write_text(bad_ledger_text, encoding="utf-8")
+
+    m1, blobs1 = _make_manifest("m-d16", "v1", b"l1", b"p1")
+    mgr = DmmComponentManager(state_dir=state_dir, game_dir=game_dir)
+
+    with pytest.raises(PendingVerificationBlockedError):
+        mgr.assert_normal_tasks_allowed()
+    with pytest.raises(PendingVerificationBlockedError):
+        mgr.preflight_check(m1, is_game_or_task_running=lambda: False)
+    with pytest.raises(PendingVerificationBlockedError):
+        mgr.stage_and_install(m1, fetch_asset=_fetcher(blobs1), is_game_or_task_running=lambda: False)
+    with pytest.raises(PendingVerificationBlockedError):
+        mgr.verify_and_commit(probe_readiness=lambda: _ready(True), is_game_running=lambda: False)
+    with pytest.raises(PendingVerificationBlockedError):
+        mgr.recover_unfinished_transaction(is_game_or_task_running=lambda: False)
+    with pytest.raises(PendingVerificationBlockedError):
+        mgr.rollback_to_previous(is_game_or_task_running=lambda: False)
+
+    for action in ("preflight", "install", "verify", "recover", "rollback"):
+        proc = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "hiro.devices.dmm_components",
+                action,
+                "--game-dir",
+                str(game_dir),
+                "--ledger-dir",
+                str(state_dir),
+                "--json",
+            ],
+            cwd=str(ROOT),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 1, f"{action}: {proc.stdout} {proc.stderr}"
+        payload = json.loads(proc.stdout)
+        assert payload["ok"] is False
+        assert payload["tasks_allowed"] is False
+        assert payload["recovery_required"] is True
+        assert payload["error_type"] == "PendingVerificationBlockedError"
+
+
+def test_d16_cli_install_enforces_combination_compatibility_and_blocks_baseline(tmp_path: Path) -> None:
+    """D-16：CLI install 必须经过 evaluate_combination_compatibility，拒绝缺能力基线与不兼容清单，仅放行兼容组合。"""
+    game_dir = tmp_path / "game"
+    state_dir = tmp_path / "state"
+    assets_dir = tmp_path / "assets"
+    game_dir.mkdir()
+    assets_dir.mkdir()
+
+    # 1. 不传 --manifest 时，BASELINE_MANIFEST_V0_1_0 因缺失 4 项必需能力被组合校验拦截（零下载、零写盘）
+    proc_base = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "hiro.devices.dmm_components",
+            "install",
+            "--game-dir",
+            str(game_dir),
+            "--ledger-dir",
+            str(state_dir),
+            "--json",
+        ],
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_base.returncode == 1
+    res_base = json.loads(proc_base.stdout)
+    assert res_base["ok"] is False
+    assert res_base["error_type"] == "CombinationIncompatibleError"
+    assert "r2_exam_direct" in res_base["missing_capabilities"]
+    assert not (game_dir / "version.dll").exists()
+
+    # 2. 传入 candidate 清单但未传 --allow-candidate -> 被拦截
+    loader_path = assets_dir / "version.dll"
+    plugin_path = assets_dir / "GakuAutoTools.dll"
+    loader_path.write_bytes(b"cand-loader")
+    plugin_path.write_bytes(b"cand-plugin")
+    manifest_path = tmp_path / "manifest.json"
+    manifest_doc = {
+        "manifest_id": "m-cli-compat",
+        "runtime_version": "0.2.0",
+        "channel": "candidate",
+        "protocol_ranges": [[1, 0, 1]],
+        "declared_capabilities": sorted(REQUIRED_SWITCH_CAPABILITIES),
+        "required_capabilities": sorted(REQUIRED_SWITCH_CAPABILITIES),
+        "game_version_spec": "1.8.*",
+        "assets": [
+            {
+                "name": "GakuLoader",
+                "version": "v1.1.0",
+                "asset_filename": "version.dll",
+                "sha256": _sha(b"cand-loader"),
+                "download_url": loader_path.as_uri(),
+                "target_files": {"": "version.dll"},
+            },
+            {
+                "name": "GakuAutoTools",
+                "version": "v0.2.0",
+                "asset_filename": "GakuAutoTools.dll",
+                "sha256": _sha(b"cand-plugin"),
+                "download_url": plugin_path.as_uri(),
+                "target_files": {"": "GakuLoader/plugins/GakuAutoTools.dll"},
+            },
+        ],
+    }
+    manifest_path.write_text(json.dumps(manifest_doc), encoding="utf-8")
+
+    proc_cand = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "hiro.devices.dmm_components",
+            "install",
+            "--game-dir",
+            str(game_dir),
+            "--ledger-dir",
+            str(state_dir),
+            "--manifest",
+            str(manifest_path),
+            "--game-version",
+            "1.8.3",
+            "--json",
+        ],
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_cand.returncode == 1
+    assert json.loads(proc_cand.stdout)["error_type"] == "CombinationIncompatibleError"
+    assert not (game_dir / "version.dll").exists()
+
+    # 3. 传 --allow-candidate 且版本匹配 -> 通过组合兼容性校验并落地 pending_verify
+    proc_ok = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "hiro.devices.dmm_components",
+            "install",
+            "--game-dir",
+            str(game_dir),
+            "--ledger-dir",
+            str(state_dir),
+            "--manifest",
+            str(manifest_path),
+            "--game-version",
+            "1.8.3",
+            "--allow-candidate",
+            "--json",
+        ],
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_ok.returncode == 0, proc_ok.stdout + proc_ok.stderr
+    res_ok = json.loads(proc_ok.stdout)
+    assert res_ok["ok"] is True
+    assert res_ok["status"] == "pending_verify"
+    assert (game_dir / "version.dll").read_bytes() == b"cand-loader"
