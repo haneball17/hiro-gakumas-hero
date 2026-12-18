@@ -257,10 +257,12 @@ class DmmComponentManager:
         game_dir: Path,
         *,
         pending_dir: Path | None = None,
+        lock_root: Path | None = None,
     ) -> None:
         self.state_dir = Path(state_dir)
         self.game_dir = Path(game_dir)
         self.pending_dir = pending_dir
+        self.lock_root = Path(lock_root) if lock_root is not None else None
         self._ledger_store = JsonLedgerStore(self.state_dir, LEDGER_FILENAME)
         self.ledger_path = self._ledger_store.ledger_path
         self.backup_root = self.state_dir / "dmm-backups"
@@ -269,7 +271,7 @@ class DmmComponentManager:
         from hiro.devices.dmm_lifecycle import DmmOperationLease
 
         token = owner_token or f"dmm-comp-{os.getpid()}"
-        return DmmOperationLease(self.game_dir, owner_token=token, lock_root=self.state_dir / "locks")
+        return DmmOperationLease(self.game_dir, owner_token=token, lock_root=self.lock_root)
 
     def load_ledger(self) -> dict[str, Any] | None:
         return self._ledger_store.load()

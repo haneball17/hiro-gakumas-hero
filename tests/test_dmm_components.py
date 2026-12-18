@@ -336,9 +336,9 @@ def test_task_admission_gate_install_lease_and_rollback_game_running_guard(
     manifest, blobs = _make_manifest("m-gate", "desktop-v2.0.0", b"loader", b"plugin")
     mgr = DmmComponentManager(state_dir=state_dir, game_dir=game_dir)
 
-    # 1. 组件安装与回滚共用同一安装目录的操作权租约
+    # 1. 组件安装与回滚共用同一安装目录的操作权租约（默认 HIRO_HOME/locks）
     with (
-        DmmOperationLease(game_dir, owner_token="other-op", lock_root=state_dir / "locks"),
+        DmmOperationLease(game_dir, owner_token="other-op"),
         pytest.raises(OperationLeaseBusyError),
     ):
         mgr.stage_and_install(manifest, fetch_asset=_fetcher(blobs), is_game_or_task_running=lambda: False)
@@ -369,7 +369,7 @@ def test_task_admission_gate_install_lease_and_rollback_game_running_guard(
     with pytest.raises(GameRunningConflictError):
         mgr.rollback_to_previous(is_game_or_task_running=lambda: True)
     with (
-        DmmOperationLease(game_dir, owner_token="other-op", lock_root=state_dir / "locks"),
+        DmmOperationLease(game_dir, owner_token="other-op"),
         pytest.raises(OperationLeaseBusyError),
     ):
         mgr.rollback_to_previous(is_game_or_task_running=lambda: False)
