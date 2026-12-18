@@ -21,6 +21,7 @@ from hiro_local.store.component_store import (
     ComponentStorePathError,
     JsonLedgerStore,
     compute_disk_and_backup_state,
+    copy_file_atomic,
     has_active_pending_input,
     load_ini,
     safe_extract_zip,
@@ -30,6 +31,7 @@ from hiro_local.store.component_store import (
     write_ini_atomic,
 )
 from hiro_local_core import (
+    KNOWN_COMPONENT_PHASES,
     KNOWN_NON_JP_CONFLICTS,
     LEDGER_SCHEMA_VERSION,
     RECOVERY_POLICY,
@@ -273,6 +275,84 @@ class DmmComponentManager:
         token = owner_token or f"dmm-comp-{os.getpid()}"
         return DmmOperationLease(self.game_dir, owner_token=token, lock_root=self.lock_root)
 
+    @staticmethod
+    def _extract_committed_snapshot(prev_ledger: Mapping[str, Any] | None) -> dict[str, Any] | None:
+        if not isinstance(prev_ledger, Mapping):
+            return None
+        phase = str(prev_ledger.get("phase") or prev_ledger.get("status") or "")
+        if phase == "committed":
+            comb = str(prev_ledger.get("active_combination_id") or prev_ledger.get("combination_id") or prev_ledger.get("manifest_id") or "")
+            return {
+                "manifest_id": str(prev_ledger.get("manifest_id") or ""),
+                "combination_id": str(prev_ledger.get("combination_id") or comb),
+                "active_combination_id": comb,
+                "target_runtime_version": str(prev_ledger.get("target_runtime_version") or prev_ledger.get("active_runtime_version") or ""),
+                "files": [dict(f) for f in (prev_ledger.get("files") or ()) if isinstance(f, Mapping)],
+                "configs": [dict(c) for c in (prev_ledger.get("configs") or ()) if isinstance(c, Mapping)],
+                "verified_version": prev_ledger.get("verified_version"),
+                "verified_frame_source": prev_ledger.get("verified_frame_source"),
+            }
+        if phase == "rolled_back":
+            nested = prev_ledger.get("previous_committed_ledger")
+            if isinstance(nested, Mapping) and (nested.get("manifest_id") or nested.get("files") or nested.get("active_combination_id")):
+                return {
+                    "manifest_id": str(nested.get("manifest_id") or ""),
+                    "combination_id": str(nested.get("combination_id") or nested.get("active_combination_id") or ""),
+                    "active_combination_id": str(nested.get("active_combination_id") or ""),
+                    "target_runtime_version": str(nested.get("target_runtime_version") or ""),
+                    "files": [dict(f) for f in (nested.get("files") or ()) if isinstance(f, Mapping)],
+                    "configs": [dict(c) for c in (nested.get("configs") or ()) if isinstance(c, Mapping)],
+                    "verified_version": nested.get("verified_version"),
+                    "verified_frame_source": nested.get("verified_frame_source"),
+                }
+        return None
+
+    @staticmethod
+    def _managed_file_hashes(ledger: Mapping[str, Any] | None) -> dict[str, str]:
+        if not isinstance(ledger, Mapping):
+            return {}
+        phase = str(ledger.get("phase") or ledger.get("status") or "")
+        source: Mapping[str, Any] | None = None
+        if phase == "committed":
+            source = ledger
+        elif phase == "rolled_back":
+            nested = ledger.get("previous_committed_ledger")
+            if isinstance(nested, Mapping):
+                source = nested
+        if source is None:
+            return {}
+        return {
+            str(entry["rel_path"]): str(entry["installed_sha256"])
+            for entry in (source.get("files") or ())
+            if isinstance(entry, Mapping) and entry.get("rel_path") and entry.get("installed_sha256")
+        }
+
+    def _apply_rollback_metadata(self, ledger: dict[str, Any]) -> None:
+        cur_manifest = str(ledger.get("manifest_id") or "")
+        if cur_manifest and not ledger.get("rolled_back_manifest_id"):
+            ledger["rolled_back_manifest_id"] = cur_manifest
+        ledger["status"] = "rolled_back"
+        ledger["phase"] = "rolled_back"
+        ledger["recovery_required"] = False
+        ledger["rolled_back_at"] = time.time()
+        prev_committed = ledger.get("previous_committed_ledger")
+        if isinstance(prev_committed, Mapping) and (
+            prev_committed.get("active_combination_id") or prev_committed.get("manifest_id")
+        ):
+            prev_comb = str(
+                prev_committed.get("active_combination_id")
+                or prev_committed.get("combination_id")
+                or prev_committed.get("manifest_id")
+                or ""
+            )
+            ledger["active_combination_id"] = prev_comb
+            ledger["combination_id"] = str(prev_committed.get("combination_id") or prev_comb)
+            ledger["manifest_id"] = str(prev_committed.get("manifest_id") or prev_comb)
+            ledger["active_runtime_version"] = str(prev_committed.get("target_runtime_version") or "")
+        else:
+            ledger["active_combination_id"] = ""
+            ledger["active_runtime_version"] = ledger.get("previous_runtime_version", "")
+
     def load_ledger(self) -> dict[str, Any] | None:
         return self._ledger_store.load()
 
@@ -331,13 +411,7 @@ class DmmComponentManager:
             raise ComponentError(f"DMM 游戏目录不存在：{self.game_dir}")
 
         ledger = self.load_ledger()
-        managed_hashes: dict[str, str] = {}
-        if ledger and ledger.get("status") == "committed":
-            managed_hashes = {
-                entry["rel_path"]: entry["installed_sha256"]
-                for entry in ledger.get("files", [])
-                if entry.get("installed_sha256")
-            }
+        managed_hashes = self._managed_file_hashes(ledger)
 
         res = PreflightResult(game_dir=normalize_install_dir(self.game_dir))
         for cand in list(self.game_dir.glob("*.dll")) + list((self.game_dir / "GakuLoader" / "plugins").glob("*.dll")):
@@ -444,7 +518,22 @@ class DmmComponentManager:
                         _safe_target(self.game_dir, rel)
                         staged_files.append((downloaded, rel))
 
-            prev_comb = str(prev_ledger.get("active_combination_id") or "") if prev_ledger else ""
+            prev_committed = self._extract_committed_snapshot(prev_ledger)
+            prev_comb = (
+                str(prev_committed.get("active_combination_id") or "")
+                if prev_committed
+                else (str(prev_ledger.get("active_combination_id") or "") if prev_ledger else "")
+            )
+            prev_runtime = previous_runtime_version or (
+                str(prev_committed.get("target_runtime_version") or "")
+                if prev_committed
+                else (str(prev_ledger.get("target_runtime_version") or "") if prev_ledger else "")
+            )
+            prev_manifest = (
+                str(prev_committed.get("manifest_id") or "")
+                if prev_committed
+                else (str(prev_ledger.get("manifest_id") or "") if prev_ledger else "")
+            )
             ledger: dict[str, Any] = {
                 "schema_version": LEDGER_SCHEMA_VERSION,
                 "tx_id": tx_id,
@@ -455,15 +544,16 @@ class DmmComponentManager:
                 "combination_id": manifest.manifest_id,
                 "active_combination_id": prev_comb,
                 "target_runtime_version": manifest.runtime_version,
-                "previous_runtime_version": previous_runtime_version
-                or (prev_ledger.get("target_runtime_version", "") if prev_ledger else ""),
-                "previous_manifest_id": prev_ledger.get("manifest_id", "") if prev_ledger else "",
+                "previous_runtime_version": prev_runtime,
+                "previous_manifest_id": prev_manifest,
                 "backup_dir": str(backup_dir),
                 "files": [],
                 "configs": [],
                 "recovery_required": True,
                 "updated_at": time.time(),
             }
+            if prev_committed is not None:
+                ledger["previous_committed_ledger"] = prev_committed
             self._save_ledger(ledger)
             if fail_at_phase == "staged":
                 raise OSError("模拟 staged 阶段崩溃")
@@ -539,6 +629,9 @@ class DmmComponentManager:
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 part = dst.with_name(dst.name + ".hiro.part")
                 shutil.copy2(src, part)
+                with part.open("r+b") as pfh:
+                    pfh.flush()
+                    os.fsync(pfh.fileno())
                 os.replace(part, dst)
                 if (fail_after_first_write or fail_at_phase == "applying") and idx == 0:
                     raise OSError("模拟替换中途崩溃")
@@ -572,7 +665,12 @@ class DmmComponentManager:
     ) -> dict[str, Any]:
         """验证候选组件就绪状态，通过提交 committed，明确失败后自动恢复上一套组合。"""
         with self._lease():
-            ledger = self.load_ledger()
+            insp, ledger = inspect_component_directory(self.state_dir, self.game_dir, pending_dir=self.pending_dir)
+            if insp.phase == "blocked_recovery" and ledger is None:
+                raise PendingVerificationBlockedError(
+                    f"组件账本已损坏或无法解析（{insp.reason}），请先人工恢复"
+                )
+            self._assert_mutation_allowed(insp.phase, action="verify", game_running=False)
             if not ledger or ledger.get("status") != "pending_verify":
                 raise ComponentError("当前没有处于 pending_verify 状态的候选组件")
 
@@ -595,39 +693,54 @@ class DmmComponentManager:
                 return ledger
 
             running = is_game_running() if is_game_running is not None else _is_dmm_game_running(self.game_dir)
-            if running:
-                raise GameRunningConflictError("候选组件验证失败，但游戏仍在运行，请先退出游戏再执行自动恢复")
+            self._assert_mutation_allowed(insp.phase, action="rollback", game_running=running)
             restored = self._rollback_to_previous_locked(allow_from_pending=True)
             if verify_restored is not None and not verify_restored():
                 raise ComponentError("自动恢复上一套组合后验证未通过")
-            restored["rollback_reason"] = "; ".join(report.errors) or "readiness_check_failed"
-            self._save_ledger(restored)
+            restored_to_save = {k: v for k, v in restored.items() if k != "idempotent_noop"}
+            restored_to_save["rollback_reason"] = "; ".join(report.errors) or "readiness_check_failed"
+            self._save_ledger(restored_to_save)
+            restored["rollback_reason"] = restored_to_save["rollback_reason"]
             return restored
 
-    def recover_unfinished_transaction(self) -> dict[str, Any] | None:
+    def recover_unfinished_transaction(
+        self,
+        *,
+        is_game_or_task_running: Callable[[], bool] | None = None,
+    ) -> dict[str, Any] | None:
         """重启恢复：按核心 RECOVERY_POLICY 对每个阶段执行确定性恢复。"""
-        insp, ledger = inspect_component_directory(self.state_dir, self.game_dir, pending_dir=self.pending_dir)
-        if ledger is None:
-            return None
-        action = RECOVERY_POLICY.get(insp.phase, "manual_recovery_required")
-        if action == "cleanup_stage_and_reset":
-            with self._lease():
+        with self._lease():
+            insp, ledger = inspect_component_directory(self.state_dir, self.game_dir, pending_dir=self.pending_dir)
+            if insp.phase == "blocked_recovery" and ledger is None:
+                raise PendingVerificationBlockedError(
+                    f"组件账本已损坏或无法解析（{insp.reason}），请先人工恢复"
+                )
+            if insp.phase not in KNOWN_COMPONENT_PHASES:
+                raise PendingVerificationBlockedError(f"未知账本阶段 {insp.phase!r}，拒绝自动恢复")
+            if ledger is None:
+                return None
+            action = RECOVERY_POLICY.get(insp.phase, "manual_recovery_required")
+            running = (
+                is_game_or_task_running()
+                if is_game_or_task_running is not None
+                else _is_dmm_game_running(self.game_dir)
+            )
+            if action == "cleanup_stage_and_reset":
+                self._assert_mutation_allowed(insp.phase, action="recover", game_running=running)
                 bdir = Path(str(ledger.get("backup_dir") or ""))
                 if bdir.is_dir():
                     shutil.rmtree(bdir, ignore_errors=True)
-                ledger["status"] = "rolled_back"
-                ledger["phase"] = "rolled_back"
-                ledger["recovery_required"] = False
-                ledger["rolled_back_at"] = time.time()
+                self._apply_rollback_metadata(ledger)
                 self._save_ledger(ledger)
                 return ledger
-        if action in ("rollback_from_backup", "resume_rollback"):
-            return self.rollback_to_previous(
-                allow_from_pending=True,
-                skip_user_mod_check=True,
-                is_game_or_task_running=lambda: _is_dmm_game_running(self.game_dir),
-            )
-        return ledger
+            if action in ("rollback_from_backup", "resume_rollback"):
+                self._assert_mutation_allowed(insp.phase, action="rollback", game_running=running)
+                return self._rollback_to_previous_locked(
+                    allow_from_pending=True,
+                    skip_user_mod_check=True,
+                )
+            self._assert_mutation_allowed(insp.phase, action="recover", game_running=running)
+            return ledger
 
     def rollback_to_previous(
         self,
@@ -719,7 +832,7 @@ class DmmComponentManager:
                             cp.remove_section(sec)
                 write_ini_atomic(cfg_dst, cp)
 
-        # 2. 按记录逐项恢复文件（原本不存在的文件删除，原本存在的文件从备份还原并核验哈希）
+        # 2. 按记录逐项恢复文件（原本不存在的文件删除，原本存在的文件从备份原子还原并核验哈希）
         for entry in reversed(files):
             rel = entry["rel_path"]
             dst = _safe_target(self.game_dir, rel)
@@ -727,20 +840,15 @@ class DmmComponentManager:
                 bpath = backup_dir / entry["backup_rel"]
                 if not bpath.is_file():
                     raise OldCombinationUnverifiableError([rel])
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(bpath, dst)
                 want_sha = entry.get("before_sha256")
-                if want_sha and sha256_file(dst) != want_sha:
-                    raise OldCombinationUnverifiableError([f"{rel}（回滚写入校验失败）"])
+                try:
+                    copy_file_atomic(bpath, dst, expected_sha256=want_sha)
+                except ValueError as exc:
+                    raise OldCombinationUnverifiableError([f"{rel}（回滚写入校验失败：{exc}）"]) from exc
             elif dst.exists():
                 dst.unlink()
 
-        ledger["status"] = "rolled_back"
-        ledger["phase"] = "rolled_back"
-        ledger["active_combination_id"] = ""
-        ledger["recovery_required"] = False
-        ledger["active_runtime_version"] = ledger.get("previous_runtime_version", "")
-        ledger["rolled_back_at"] = time.time()
+        self._apply_rollback_metadata(ledger)
         self._save_ledger(ledger)
         return {**ledger, "idempotent_noop": False}
 

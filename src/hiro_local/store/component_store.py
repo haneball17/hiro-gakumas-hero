@@ -31,6 +31,35 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
+def copy_file_atomic(
+    src: Path,
+    dst: Path,
+    *,
+    expected_sha256: str | None = None,
+) -> str:
+    """Copy src to dst via same-directory temp file, fsync, optional SHA256 check, and os.replace."""
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{dst.name}.", suffix=".hiro.part", dir=str(dst.parent))
+    tmp_path = Path(tmp_name)
+    h = hashlib.sha256()
+    try:
+        with os.fdopen(fd, "wb") as out_fh, src.open("rb") as in_fh:
+            for chunk in iter(lambda: in_fh.read(1 << 20), b""):
+                out_fh.write(chunk)
+                h.update(chunk)
+            out_fh.flush()
+            os.fsync(out_fh.fileno())
+        digest = h.hexdigest()
+        if expected_sha256 and digest != expected_sha256:
+            raise ValueError(f"sha256 mismatch for {dst.name}: got {digest}, want {expected_sha256}")
+        os.replace(tmp_path, dst)
+        return digest
+    except Exception:
+        if tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+        raise
+
+
 def safe_target_path(game_dir: Path, rel_path: str) -> Path:
     root = game_dir.resolve()
     target = (game_dir / rel_path).resolve()

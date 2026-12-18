@@ -14,10 +14,19 @@ from hiro.devices.dmm_components import (
     AssetSpec,
     ComponentManifest,
     DmmComponentManager,
+    OldCombinationUnverifiableError,
+    PendingInputConflictError,
 )
 from hiro.devices.dmm_lifecycle import DmmOperationLease, OperationLeaseBusyError
 from hiro.devices.gaku_autotools import ReadinessReport
-from hiro_local_core import REQUIRED_SWITCH_CAPABILITIES
+from hiro_local.store.component_store import copy_file_atomic
+from hiro_local.store.pending_store import FilePendingRecordStore
+from hiro_local_core import (
+    REQUIRED_SWITCH_CAPABILITIES,
+    PendingActionRecord,
+    compute_instance_ref,
+    normalize_scope_key,
+)
 
 import pytest
 
@@ -220,3 +229,167 @@ def test_d14_cross_process_task_lease_blocks_component_cli_mutation(tmp_path: Pa
     payload = json.loads(cli_ok.stdout)
     assert payload["ok"] is True
     assert payload["status"] == "rolled_back"
+
+
+def _write_frozen_m2_record(pending_dir: Path, game_dir: Path) -> Path:
+    inst_ref = compute_instance_ref(normalize_scope_key(str(game_dir)))
+    pstore = FilePendingRecordStore(pending_dir, inst_ref)
+    rec = PendingActionRecord(
+        schema_version=1,
+        action_id="act-m2-freeze",
+        kind="tap",
+        state="frozen",
+        instance_ref=inst_ref,
+        pid=4242,
+        process_start="2026-12-18T00:00:00Z",
+        task_epoch=1,
+        geometry_epoch=0,
+        input_digest="dig",
+        pre_frame_seq=10,
+        pre_frame_hash="h10",
+        reason="timeout",
+        sent_at=100.0,
+    )
+    pstore.save_atomic(rec)
+    return pstore.path
+
+
+def test_d15_verify_and_recover_blocked_by_m2_frozen_input(tmp_path: Path) -> None:
+    """D-15：M2 冻结输入存在时，verify_and_commit 与各阶段 recover_unfinished_transaction 均阻断且 0 写入。"""
+    game_dir = tmp_path / "game"
+    state_dir = tmp_path / "state"
+    pending_dir = tmp_path / "pending"
+    game_dir.mkdir()
+
+    m1, blobs1 = _make_manifest("m-v1", "v1", b"l1", b"p1")
+    m2, blobs2 = _make_manifest("m-v2", "v2", b"l2", b"p2")
+    mgr = DmmComponentManager(state_dir=state_dir, game_dir=game_dir, pending_dir=pending_dir)
+    mgr.stage_and_install(m1, fetch_asset=_fetcher(blobs1))
+    mgr.verify_and_commit(probe_readiness=lambda: _ready(True))
+
+    mgr.stage_and_install(m2, fetch_asset=_fetcher(blobs2), takeover_conflicts=True)
+    pending_file = _write_frozen_m2_record(pending_dir, game_dir)
+    before_pending = pending_file.read_bytes()
+    before_loader = (game_dir / "version.dll").read_bytes()
+
+    for call in (
+        lambda: mgr.verify_and_commit(probe_readiness=lambda: _ready(True), is_game_running=lambda: False),
+        lambda: mgr.verify_and_commit(probe_readiness=lambda: _ready(False), is_game_running=lambda: False),
+        lambda: mgr.verify_and_commit(
+            probe_readiness=lambda: _ready(True), defer_reason="uac_cancelled", is_game_running=lambda: False
+        ),
+    ):
+        with pytest.raises(PendingInputConflictError):
+            call()
+    assert pending_file.read_bytes() == before_pending
+    assert (game_dir / "version.dll").read_bytes() == before_loader
+    assert mgr.load_ledger()["status"] == "pending_verify"  # type: ignore[index]
+
+    # staged / applying 崩溃恢复同样受 M2 冻结门控阻断
+    for crash_phase in ("staged", "backed_up", "applying"):
+        g = tmp_path / f"g-{crash_phase}"
+        s = tmp_path / f"s-{crash_phase}"
+        p = tmp_path / f"p-{crash_phase}"
+        g.mkdir()
+        (g / "version.dll").write_bytes(b"orig")
+        cm = DmmComponentManager(state_dir=s, game_dir=g, pending_dir=p)
+        with pytest.raises(OSError):
+            cm.stage_and_install(
+                m1, fetch_asset=_fetcher(blobs1), takeover_conflicts=True, fail_at_phase=crash_phase
+            )
+        pfile = _write_frozen_m2_record(p, g)
+        pbytes = pfile.read_bytes()
+        with pytest.raises(PendingInputConflictError):
+            cm.recover_unfinished_transaction(is_game_or_task_running=lambda: False)
+        assert pfile.read_bytes() == pbytes
+        assert cm.load_ledger()["status"] == crash_phase  # type: ignore[index]
+
+
+@pytest.mark.parametrize("crash_phase", ["staged", "backed_up", "applying"])
+def test_d15_upgrade_crash_recovery_and_verify_fail_preserve_previous_committed_combination(
+    tmp_path: Path, crash_phase: str
+) -> None:
+    """D-15：已提交 m-v1 升级 m-v2 无论在各阶段崩溃恢复或验证失败回滚，均完整还原 m-v1 组合与托管文件表。"""
+    game_dir = tmp_path / "game"
+    state_dir = tmp_path / "state"
+    game_dir.mkdir()
+
+    m1, blobs1 = _make_manifest("m-v1", "desktop-v1.0", b"l1", b"p1")
+    m2, blobs2 = _make_manifest("m-v2", "desktop-v2.0", b"l2", b"p2")
+    mgr = DmmComponentManager(state_dir=state_dir, game_dir=game_dir)
+    mgr.stage_and_install(m1, fetch_asset=_fetcher(blobs1))
+    committed = mgr.verify_and_commit(probe_readiness=lambda: _ready(True))
+    assert committed["active_combination_id"] == "m-v1"
+
+    with pytest.raises(OSError):
+        mgr.stage_and_install(m2, fetch_asset=_fetcher(blobs2), takeover_conflicts=True, fail_at_phase=crash_phase)
+
+    rec = mgr.recover_unfinished_transaction(is_game_or_task_running=lambda: False)
+    assert rec is not None
+    assert rec["status"] == "rolled_back"
+    assert rec["active_combination_id"] == "m-v1"
+    assert rec["manifest_id"] == "m-v1"
+    assert (game_dir / "version.dll").read_bytes() == b"l1"
+    assert (game_dir / "GakuLoader" / "plugins" / "GakuAutoTools.dll").read_bytes() == b"p1"
+
+    pre = mgr.preflight_check(m2)
+    assert pre.conflicts == []
+    assert sorted(pre.existing_managed) == ["GakuLoader/plugins/GakuAutoTools.dll", "version.dll"]
+
+    # 再次升级 m-v2 并在 verify_and_commit 失败回滚，仍保留 m-v1；连续第二次升级 m-v3 失败亦保留 m-v1
+    mgr.stage_and_install(m2, fetch_asset=_fetcher(blobs2), takeover_conflicts=True)
+    res_fail = mgr.verify_and_commit(probe_readiness=lambda: _ready(False), is_game_running=lambda: False)
+    assert res_fail["status"] == "rolled_back"
+    assert res_fail["active_combination_id"] == "m-v1"
+    assert res_fail["manifest_id"] == "m-v1"
+    assert mgr.preflight_check(m2).conflicts == []
+
+    # 幂等二次回滚依然保留 m-v1
+    idem = mgr.rollback_to_previous(is_game_or_task_running=lambda: False)
+    assert idem["idempotent_noop"] is True
+    assert idem["active_combination_id"] == "m-v1"
+
+    m3, blobs3 = _make_manifest("m-v3", "desktop-v3.0", b"l3", b"p3")
+    mgr.stage_and_install(m3, fetch_asset=_fetcher(blobs3), takeover_conflicts=True)
+    res_fail3 = mgr.verify_and_commit(probe_readiness=lambda: _ready(False), is_game_running=lambda: False)
+    assert res_fail3["active_combination_id"] == "m-v1"
+    assert res_fail3["manifest_id"] == "m-v1"
+    assert (game_dir / "version.dll").read_bytes() == b"l1"
+
+
+def test_d15_rollback_uses_atomic_fsync_and_os_replace_without_partial_write_on_mismatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """D-15：回滚写盘必须经过同目录临时文件 + os.fsync + os.replace；校验失败时不触碰目标文件。"""
+    src = tmp_path / "bak.dll"
+    dst = tmp_path / "game" / "version.dll"
+    dst.parent.mkdir()
+    src.write_bytes(b"backup-good")
+    dst.write_bytes(b"current-candidate")
+
+    fsync_calls: list[int] = []
+    replace_calls: list[tuple[str, str]] = []
+    orig_fsync = os.fsync
+    orig_replace = os.replace
+
+    def spy_fsync(fd: int) -> None:
+        fsync_calls.append(fd)
+        orig_fsync(fd)
+
+    def spy_replace(s: str | os.PathLike[str], d: str | os.PathLike[str]) -> None:
+        replace_calls.append((str(s), str(d)))
+        orig_replace(s, d)
+
+    monkeypatch.setattr(os, "fsync", spy_fsync)
+    monkeypatch.setattr(os, "replace", spy_replace)
+
+    with pytest.raises(ValueError):
+        copy_file_atomic(src, dst, expected_sha256="0" * 64)
+    assert dst.read_bytes() == b"current-candidate"
+    assert replace_calls == []
+    assert list(dst.parent.glob("*.hiro.part")) == []
+
+    copy_file_atomic(src, dst, expected_sha256=_sha(b"backup-good"))
+    assert dst.read_bytes() == b"backup-good"
+    assert len(fsync_calls) == 2
+    assert len(replace_calls) == 1

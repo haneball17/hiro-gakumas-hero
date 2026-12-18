@@ -321,19 +321,18 @@ def evaluate_mutation_preconditions(
             reason="存在未决或已冻结的 M2 输入记录，禁止执行组件安装、升级或回滚",
             error_code="PendingInputConflictError",
         )
-    if action in ("install", "rollback") and game_running:
+    if action in ("install", "rollback", "recover") and game_running:
         return MutationGateDecision(
             allowed=False,
             reason="请先退出 DMM 游戏及相关自动任务后再执行组件变更",
             error_code="GameRunningConflictError",
         )
     if phase not in KNOWN_COMPONENT_PHASES:
-        if action in ("install", "verify"):
-            return MutationGateDecision(
-                allowed=False,
-                reason=f"未知账本阶段 {phase!r}，拒绝继续操作",
-                error_code="PendingVerificationBlockedError",
-            )
+        return MutationGateDecision(
+            allowed=False,
+            reason=f"未知账本阶段 {phase!r}，拒绝继续操作",
+            error_code="PendingVerificationBlockedError",
+        )
     elif action == "install" and phase in UNFINISHED_COMPONENT_PHASES:
         return MutationGateDecision(
             allowed=False,

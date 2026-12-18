@@ -148,6 +148,30 @@ class ComponentsCoreTests(unittest.TestCase):
         self.assertFalse(g_lease.allowed)
         self.assertEqual(g_lease.error_code, "OperationLeaseBusyError")
 
+        # D-15: recover is blocked by game_running, pending_input, or unknown phase
+        g_rec_run = evaluate_mutation_preconditions(
+            "staged", action="recover", game_running=True, lease_held=True, has_pending_input=False
+        )
+        self.assertFalse(g_rec_run.allowed)
+        self.assertEqual(g_rec_run.error_code, "GameRunningConflictError")
+
+        g_rec_pending = evaluate_mutation_preconditions(
+            "staged", action="recover", game_running=False, lease_held=True, has_pending_input=True
+        )
+        self.assertFalse(g_rec_pending.allowed)
+        self.assertEqual(g_rec_pending.error_code, "PendingInputConflictError")
+
+        for act in ("install", "verify", "rollback", "recover"):
+            g_unknown = evaluate_mutation_preconditions(
+                "alien_phase",
+                action=act,  # type: ignore[arg-type]
+                game_running=False,
+                lease_held=True,
+                has_pending_input=False,
+            )
+            self.assertFalse(g_unknown.allowed, msg=act)
+            self.assertEqual(g_unknown.error_code, "PendingVerificationBlockedError", msg=act)
+
         ledger = {
             "status": "committed",
             "files": [
