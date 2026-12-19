@@ -839,8 +839,12 @@ class _ProdLoopbackTransport:
         raise AssertionError((method, path))
 
 
+@pytest.mark.parametrize(
+    ("action", "args"),
+    [("tap", (360, 640)), ("swipe", (360, 900, 360, 300)), ("type_text", ("A",)), ("backspace", (1,))],
+)
 def test_d10_default_open_device_enables_write_ahead_persistence_across_restart(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, action: str, args: tuple
 ) -> None:
     from hiro.devices import open_device
     from hiro.devices.dmm_lifecycle import prepare_gaku_task_device
@@ -870,7 +874,12 @@ def test_d10_default_open_device_enables_write_ahead_persistence_across_restart(
         rt.screen.shot()
         t1.drop_next_post = True
         with pytest.raises(InputFrozenError):
-            rt.device.tap(360, 640)
+            getattr(rt.device, action)(*args)
+        saved = dev1._pending_store.load().record
+        assert saved is not None and saved.action_id
+        assert dev1.pending_action_record == saved
+        with pytest.raises(InputFrozenError):
+            getattr(rt.device, action)(*args)
         assert len(t1.posts) == 1
         assert dev1._pending_store.path.is_file()
     finally:
@@ -897,10 +906,12 @@ def test_d10_default_open_device_enables_write_ahead_persistence_across_restart(
     # 2. 即使直接连接设备，设备级也必须保持冻结且拒绝输入（0 POST）
     dev2.connect()
     assert dev2.is_input_frozen is True
+    assert dev2.pending_action_record is not None
+    assert dev2.pending_action_record.action_id == saved.action_id
     rt2 = Runtime(dev2, lambda _img: UNKNOWN, sleep=lambda _s: None)
     rt2.screen.shot()
     with pytest.raises(InputFrozenError):
-        rt2.device.tap(360, 640)
+        getattr(rt2.device, action)(*args)
     assert t2.posts == []
     dev2.close()
 
