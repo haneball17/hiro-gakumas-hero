@@ -54,7 +54,9 @@ def _decode_subprocess_output(
     try:
         return raw.decode("utf-8")
     except UnicodeDecodeError:
-        fallback = preferred_encoding if preferred_encoding is not None else (locale.getpreferredencoding(False) or "utf-8")
+        fallback = (
+            preferred_encoding if preferred_encoding is not None else (locale.getpreferredencoding(False) or "utf-8")
+        )
         win = (os.name == "nt") if is_windows is None else is_windows
         if win and "utf" in fallback.lower():
             if windows_acp is not None:

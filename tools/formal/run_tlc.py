@@ -98,25 +98,35 @@ def parse_tlc_output(
 
     if expected_invariant is None:
         ok = (not timed_out) and (not parse_error) and returncode == 0 and no_error and (violated_invariant is None)
-        failure_reason = "" if ok else (
-            "timeout" if timed_out else
-            "parse_error" if parse_error else
-            f"invariant_violated:{violated_invariant}" if violated_invariant else
-            f"unexpected_returncode:{returncode}" if returncode != 0 else
-            "missing_completion_banner"
+        failure_reason = (
+            ""
+            if ok
+            else (
+                "timeout"
+                if timed_out
+                else "parse_error"
+                if parse_error
+                else f"invariant_violated:{violated_invariant}"
+                if violated_invariant
+                else f"unexpected_returncode:{returncode}"
+                if returncode != 0
+                else "missing_completion_banner"
+            )
         )
     else:
-        ok = (
-            (not timed_out)
-            and (not parse_error)
-            and returncode == 12
-            and violated_invariant == expected_invariant
-        )
-        failure_reason = "" if ok else (
-            "timeout" if timed_out else
-            "parse_error" if parse_error else
-            f"unexpected_returncode:{returncode}" if returncode != 12 else
-            f"wrong_invariant:got={violated_invariant},want={expected_invariant}"
+        ok = (not timed_out) and (not parse_error) and returncode == 12 and violated_invariant == expected_invariant
+        failure_reason = (
+            ""
+            if ok
+            else (
+                "timeout"
+                if timed_out
+                else "parse_error"
+                if parse_error
+                else f"unexpected_returncode:{returncode}"
+                if returncode != 12
+                else f"wrong_invariant:got={violated_invariant},want={expected_invariant}"
+            )
         )
 
     return {

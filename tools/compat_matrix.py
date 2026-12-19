@@ -147,7 +147,11 @@ class InterceptingHttpTransport:
             if start:
                 headers["x-process-start-time"] = str(start)
             return 200, headers, raw
-        return 404, {"content-type": "application/json"}, json.dumps({"ok": False, "error": "not_found"}).encode("utf-8")
+        return (
+            404,
+            {"content-type": "application/json"},
+            json.dumps({"ok": False, "error": "not_found"}).encode("utf-8"),
+        )
 
 
 class _MatrixLease:
@@ -653,7 +657,9 @@ def run_cross_version_matrix(
                     dev.attach_lease(_MatrixLease(install_dir=synth_install_dir, is_held=True))
                     with dev.begin_guarded_intent("tap"):
                         dev.tap(360, 640)
-                    allowed_write_requests = (len(transport.write_attempts) - before_allowed) if has_write_counter else -1
+                    allowed_write_requests = (
+                        (len(transport.write_attempts) - before_allowed) if has_write_counter else -1
+                    )
                     reject_write_requests = before_allowed if has_write_counter else -1
                 else:
                     if inject_accidental_write_cell == cell_id:

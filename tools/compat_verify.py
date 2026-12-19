@@ -47,6 +47,10 @@ CORE_COMPAT_PYTEST_FILES = (
     "tests/test_adr0003_r1_verification.py",
     "tests/test_adr0003_r2_runtime_safety.py",
     "tests/test_adr0003_r3_components.py",
+    "tests/test_adr0003_r4b_protocol.py",
+    "tests/test_adr0003_r4c_matrix.py",
+    "tests/test_adr0003_r4d_formal.py",
+    "tests/test_report_exam_score.py",
     "tests/test_upstream_triage.py",
     "tests/test_dmm_boundary_acceptance.py",
     "tests/test_gaku_autotools_device.py",
@@ -752,9 +756,7 @@ def verify_r4g_protocol_bundle(
 
     for field_name in ("protocolVersion", "pluginVersion"):
         if manifest.get(field_name) != bundle.get(field_name):
-            errors.append(
-                f"{field_name}_mismatch:manifest={manifest.get(field_name)},bundle={bundle.get(field_name)}"
-            )
+            errors.append(f"{field_name}_mismatch:manifest={manifest.get(field_name)},bundle={bundle.get(field_name)}")
 
     samples = bundle.get("samples")
     if not isinstance(samples, list) or not samples:
@@ -1115,7 +1117,7 @@ def check_pytest_compat_suite(repo_root: Path, python_exe: Path) -> list[CheckRe
             )
         )
 
-        xml_r2 = Path(td) / "r2_non_report.xml"
+        xml_r2 = Path(td) / "r2_direct.xml"
         proc_r2 = subprocess.run(
             [
                 str(python_exe),
@@ -1125,8 +1127,6 @@ def check_pytest_compat_suite(repo_root: Path, python_exe: Path) -> list[CheckRe
                 "-p",
                 "no:cacheprovider",
                 "-q",
-                "-k",
-                f"not {KNOWN_H01_REPORT_TEST}",
                 f"--junitxml={xml_r2}",
                 R2_DIRECT_TEST_FILE,
             ],
@@ -1149,7 +1149,7 @@ def check_pytest_compat_suite(repo_root: Path, python_exe: Path) -> list[CheckRe
         out.append(
             CheckResult(
                 id="pytest_r2_direct",
-                title="R2 直接读数离线套件（除 H01 已知报告缺陷外）",
+                title="R2 直接读数离线套件（含 H01 报告用例）",
                 status="verified" if r2_ok else "failed",
                 summary=f"用例 {j_r2['total']}，通过 {j_r2['passed']}，失败 {j_r2['failed']}，跳过 {j_r2['skipped']}",
                 details={"junit": j_r2, "tail": (proc_r2.stdout + "\n" + proc_r2.stderr)[-1500:]},
@@ -1178,13 +1178,23 @@ def check_pytest_compat_suite(repo_root: Path, python_exe: Path) -> list[CheckRe
             check=False,
         )
         j_h01 = _parse_junit(xml_h01) if xml_h01.is_file() else {"total": 0, "passed": 0, "skipped": 0, "failed": 1}
-        h01_status, h01_summary = evaluate_h01_check(proc_h01.returncode, j_h01)
+        h01_ok = (
+            proc_h01.returncode == 0
+            and j_h01["total"] == 1
+            and j_h01["passed"] == 1
+            and j_h01["skipped"] == 0
+            and j_h01["failed"] == 0
+        )
         out.append(
             CheckResult(
                 id="known_h01_report_defect",
-                title="存量已知缺陷 H01（loop/report.py 空决策）",
-                status=h01_status,
-                summary=h01_summary,
+                title="H01 空决策报告回归用例（已撤销豁免，必验）",
+                status="verified" if h01_ok else "failed",
+                summary=(
+                    "H01 报告用例已通过（1/1 passed, 0 skipped）"
+                    if h01_ok
+                    else f"H01 报告用例未通过（total={j_h01['total']}, passed={j_h01['passed']}, failed={j_h01['failed']}, skipped={j_h01['skipped']}, rc={proc_h01.returncode}）"
+                ),
                 details={
                     "returncode": proc_h01.returncode,
                     "junit": j_h01,

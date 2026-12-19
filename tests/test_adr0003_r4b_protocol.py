@@ -58,8 +58,7 @@ def test_r4g_bundle_provenance_and_real_parsers_pass() -> None:
     assert res["parsed_rejected"] >= 10
     assert res["provenance"]["sourceSha"] == "6fc355e919e2b485fe4c22c08b78a32abb7fdecd"
     assert (
-        res["provenance"]["canonicalBundleSha256"]
-        == "d1caff1ee29830d361830a94372567df1f69601ee380218b7bebbcf9cebb8cdc"
+        res["provenance"]["canonicalBundleSha256"] == "d1caff1ee29830d361830a94372567df1f69601ee380218b7bebbcf9cebb8cdc"
     )
 
     compat_res = check_protocol_vectors(LEGACY_VECTORS, gaku_repo=None)
