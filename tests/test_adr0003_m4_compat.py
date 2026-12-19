@@ -54,6 +54,15 @@ def test_cross_version_2x2_matrix_and_isolation_never_forge_approved() -> None:
         assert entry.baseline_kind == "test_baseline"
         assert entry.write_requests_on_reject == 0
         assert entry.status == "verified"
+        assert entry.artifact_digests["transport_boundary"] == "GakuAutoToolsDevice._http.request"
+        assert entry.artifact_digests["write_observer_mode"] == "intercepting_in_memory"
+        assert entry.artifact_digests["hiro_sha"]
+        assert entry.artifact_digests["core_tree_sha256"]
+        assert entry.artifact_digests["loader_sha256"]
+        assert entry.artifact_digests["plugin_sha256"]
+        assert entry.artifact_digests["gaku_sha"]
+    assert by_id["current_h_x_candidate_g"].artifact_digests["allowed_write_requests"] == "1"
+    assert by_id["candidate_h_x_candidate_g"].artifact_digests["allowed_write_requests"] == "1"
 
 
 def _build_synth_upstream_repo(tmp_path: Path) -> tuple[Path, dict[str, object], dict[str, object]]:

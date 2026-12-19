@@ -1,14 +1,16 @@
 [meta]
 schema_version = 1
 adr = "ADR-0003"
-stage = "M4"
+stage = "R4-C"
 approved_live_combination = false
 baseline_kind = "test_baseline"
-note = "2x2 cross-version compatibility matrix + negative controls. All entries use explicit test_baseline markers until Windows DMM live acceptance completes."
+note = "2x2 cross-version compatibility matrix + negative controls with real outbound HTTP boundary write-attempt observation. All entries use explicit test_baseline markers until Windows DMM live acceptance completes."
 
 [hiro.current_h]
-label = "当前 Hiro (M3/M4 测试基线)"
-ref = "feat/adr0003-m3-components"
+label = "当前 Hiro (R3 基线)"
+ref = "bd94080a"
+sha = "bd94080a45e79bcfc296a454fa8c5ea20460aeaa"
+build_id = "hiro-r3-bd94080a"
 hiro_version = "0.2.0"
 core_version = "0.1.0"
 protocol_ranges = [[1, 0, 1]]
@@ -26,8 +28,10 @@ master_schema_version = "1"
 assets_version = "1"
 
 [hiro.candidate_h]
-label = "候选 Hiro (M4 适配演练基线)"
-ref = "feat/adr0003-m4-compat-matrix"
+label = "候选 Hiro (R4-B/R4-C 基线)"
+ref = "codex/adr0003-r4c-matrix"
+sha = "8b3225ce1dc5adbf624cb583e170726269f6a98d"
+build_id = "hiro-r4b-8b3225ce"
 hiro_version = "0.2.0-candidate"
 core_version = "0.1.0"
 protocol_ranges = [[1, 0, 2]]
@@ -70,6 +74,9 @@ assets_version = "1"
 label = "候选 GakuAutoTools (6fc355e R2 测试基线)"
 ref = "fix/dmm-r2-live-recovery"
 sha = "6fc355e919e2b485fe4c22c08b78a32abb7fdecd"
+r4g_ref_sha = "676d5b4e3ba3d40ae9b56146a9e25b5e63206e4a"
+r4g_dll_sha256 = "55c580dfd19224ca5e2d59a8f64b9eda27e23494c78067a4a770f41444fd0dee"
+r4g_canonical_bundle_sha256 = "d1caff1ee29830d361830a94372567df1f69601ee380218b7bebbcf9cebb8cdc"
 vector_key = "g_r2_recovery_6fc355e"
 plugin_version = "0.2.0-r2"
 loader_version = "v1.1.0"
@@ -124,6 +131,7 @@ kind = "primary_2x2"
 expected = "vision_only_r2_rejected"
 r2_snapshot_key = "valid_runtime_model_zero_score"
 expect_r2_direct = false
+expect_allowed_write_requests = 0
 expect_write_requests_on_reject = 0
 
 [[cells]]
@@ -134,6 +142,7 @@ kind = "primary_2x2"
 expected = "compatible_full"
 r2_snapshot_key = "valid_runtime_model_zero_score"
 expect_r2_direct = true
+expect_allowed_write_requests = 1
 expect_write_requests_on_reject = 0
 
 [[cells]]
@@ -144,6 +153,7 @@ kind = "primary_2x2"
 expected = "vision_only_r2_rejected"
 r2_snapshot_key = "valid_runtime_model_zero_score"
 expect_r2_direct = false
+expect_allowed_write_requests = 0
 expect_write_requests_on_reject = 0
 
 [[cells]]
@@ -154,6 +164,7 @@ kind = "primary_2x2"
 expected = "compatible_full"
 r2_snapshot_key = "valid_runtime_model_zero_score"
 expect_r2_direct = true
+expect_allowed_write_requests = 1
 expect_write_requests_on_reject = 0
 
 [[cells]]
@@ -164,6 +175,7 @@ kind = "negative_control"
 expected = "blocked"
 r2_snapshot_key = "valid_runtime_model_zero_score"
 expect_r2_direct = false
+expect_allowed_write_requests = 0
 expect_write_requests_on_reject = 0
 
 [[cells]]
@@ -174,4 +186,5 @@ kind = "negative_control"
 expected = "blocked"
 r2_snapshot_key = "valid_runtime_model_zero_score"
 expect_r2_direct = false
+expect_allowed_write_requests = 0
 expect_write_requests_on_reject = 0

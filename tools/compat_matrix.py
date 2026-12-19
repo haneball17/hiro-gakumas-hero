@@ -7,7 +7,10 @@ import json
 import subprocess
 import sys
 import tempfile
+import time
 import zipfile
+from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -25,10 +28,216 @@ from hiro_local_core import (  # noqa: E402
     CombinationMatrixEntry,
     ProtocolRange,
     R2Selector,
+    SessionIdentity,
     compute_combination_id,
     evaluate_combination_compatibility,
 )
 from tools.upstream_triage import triage  # noqa: E402
+
+WRITE_HTTP_METHODS: frozenset[str] = frozenset({"POST", "PUT", "DELETE", "PATCH"})
+TRANSPORT_BOUNDARY_NAME = "GakuAutoToolsDevice._http.request"
+_FRAME_CACHE: dict[tuple[int, int], bytes] = {}
+
+
+def _make_synthetic_bgr24_frame(width: int = 720, height: int = 1280) -> bytes:
+    """Return deterministic non-black BGR24 bytes for offline frame reads."""
+    key = (width, height)
+    cached = _FRAME_CACHE.get(key)
+    if cached is not None:
+        return cached
+    # Non-zero constant pixel (B=32, G=64, R=96) satisfies non-black check cleanly.
+    data = b"\x20\x40\x60" * (width * height)
+    _FRAME_CACHE[key] = data
+    return data
+
+
+@dataclass(frozen=True)
+class ObservedHttpRequest:
+    method: str
+    path: str
+    is_write: bool
+    body: dict[str, Any] | None
+
+
+class InterceptingHttpTransport:
+    """In-memory intercepting HTTP transport placed at GakuAutoToolsDevice._http.
+
+    Never opens sockets or touches the network. Records every attempted HTTP request
+    so write attempts (POST/PUT/DELETE/PATCH) are observed at the real client boundary.
+    """
+
+    def __init__(
+        self,
+        *,
+        health_payload: dict[str, Any],
+        status_payload: dict[str, Any],
+        tools_payload: dict[str, Any],
+        ui_snapshot_payload: dict[str, Any],
+        frame_width: int = 720,
+        frame_height: int = 1280,
+    ) -> None:
+        self.health_payload = health_payload
+        self.status_payload = status_payload
+        self.tools_payload = tools_payload
+        self.ui_snapshot_payload = ui_snapshot_payload
+        self.frame_width = frame_width
+        self.frame_height = frame_height
+        self._frame_seq = 1
+        self.requests: list[ObservedHttpRequest] = []
+        self.observer_attached = True
+
+    @property
+    def write_attempts(self) -> list[ObservedHttpRequest]:
+        return [r for r in self.requests if r.is_write]
+
+    @property
+    def read_attempts(self) -> list[ObservedHttpRequest]:
+        return [r for r in self.requests if not r.is_write]
+
+    def reset_counts(self) -> None:
+        self.requests.clear()
+
+    def request(
+        self,
+        method: str,
+        path: str,
+        *,
+        body: dict[str, Any] | None = None,
+        timeout: float = 3.0,
+    ) -> tuple[int, dict[str, str], bytes]:
+        del timeout
+        m = str(method).upper()
+        is_write = m in WRITE_HTTP_METHODS
+        self.requests.append(
+            ObservedHttpRequest(
+                method=m,
+                path=str(path),
+                is_write=is_write,
+                body=dict(body) if isinstance(body, dict) else None,
+            )
+        )
+        route = str(path).split("?", 1)[0]
+        if is_write:
+            payload = {"ok": True, "intercepted": True, "path": route}
+            return 200, {"content-type": "application/json"}, json.dumps(payload).encode("utf-8")
+        if route == "/health":
+            return 200, {"content-type": "application/json"}, json.dumps(self.health_payload).encode("utf-8")
+        if route == "/status":
+            return 200, {"content-type": "application/json"}, json.dumps(self.status_payload).encode("utf-8")
+        if route == "/tools":
+            return 200, {"content-type": "application/json"}, json.dumps(self.tools_payload).encode("utf-8")
+        if route == "/ui/snapshot":
+            return 200, {"content-type": "application/json"}, json.dumps(self.ui_snapshot_payload).encode("utf-8")
+        if route == "/frame.raw":
+            raw = _make_synthetic_bgr24_frame(self.frame_width, self.frame_height)
+            self._frame_seq += 1
+            headers = {
+                "x-frame-format": "bgr24",
+                "x-frame-width": str(self.frame_width),
+                "x-frame-height": str(self.frame_height),
+                "x-frame-source": "present",
+                "x-unity-frame": str(self._frame_seq),
+                "x-client-width": str(self.frame_width),
+                "x-client-height": str(self.frame_height),
+            }
+            pid = self.status_payload.get("pid")
+            start = self.status_payload.get("processStartTime")
+            if pid is not None:
+                headers["x-game-pid"] = str(pid)
+            if start:
+                headers["x-process-start-time"] = str(start)
+            return 200, headers, raw
+        return 404, {"content-type": "application/json"}, json.dumps({"ok": False, "error": "not_found"}).encode("utf-8")
+
+
+class _MatrixLease:
+    """Minimal held lease used only when probing allowed-path admission in isolation."""
+
+    def __init__(self, *, install_dir: str, is_held: bool = True) -> None:
+        self._install_dir = install_dir.replace("\\", "/").rstrip("/").lower()
+        self.is_held = is_held
+
+    def covers_dir(self, path: str) -> bool:
+        norm = path.replace("\\", "/").rstrip("/").lower()
+        return norm == self._install_dir
+
+
+def _validate_matrix_profiles(
+    matrix_cfg: dict[str, Any],
+    vectors: dict[str, Any],
+) -> tuple[list[str], list[str]]:
+    """Fail closed on missing artifacts or one build impersonating two different versions."""
+    missing_errors: list[str] = []
+    impersonation_errors: list[str] = []
+
+    hiro_profiles = matrix_cfg.get("hiro") or {}
+    gaku_profiles = matrix_cfg.get("gaku") or {}
+    versions_map = vectors.get("versions") or {}
+    snaps_map = vectors.get("r2_snapshots") or {}
+
+    if not hiro_profiles:
+        missing_errors.append("missing_hiro_profiles")
+    if not gaku_profiles:
+        missing_errors.append("missing_gaku_profiles")
+    if not (matrix_cfg.get("cells") or []):
+        missing_errors.append("missing_matrix_cells")
+
+    seen_h_sha: dict[str, str] = {}
+    seen_h_ver: dict[str, str] = {}
+    for h_key, h_cfg in hiro_profiles.items():
+        h_sha = str(h_cfg.get("sha") or "").strip()
+        h_ver = str(h_cfg.get("hiro_version") or "").strip()
+        if not h_sha:
+            missing_errors.append(f"missing_artifact:hiro.{h_key}.sha")
+        elif h_sha in seen_h_sha:
+            impersonation_errors.append(f"duplicate_hiro_build_sha:{seen_h_sha[h_sha]}=={h_key}:{h_sha[:12]}")
+        else:
+            seen_h_sha[h_sha] = h_key
+        if not h_ver:
+            missing_errors.append(f"missing_artifact:hiro.{h_key}.hiro_version")
+        elif h_ver in seen_h_ver:
+            impersonation_errors.append(f"duplicate_hiro_version:{seen_h_ver[h_ver]}=={h_key}:{h_ver}")
+        else:
+            seen_h_ver[h_ver] = h_key
+
+    seen_g_sha: dict[str, str] = {}
+    seen_g_plugin_digest: dict[str, str] = {}
+    for g_key, g_cfg in gaku_profiles.items():
+        g_sha = str(g_cfg.get("sha") or "").strip()
+        loader_ver = str(g_cfg.get("loader_version") or "").strip()
+        plugin_ver = str(g_cfg.get("plugin_version") or "").strip()
+        vec_key = str(g_cfg.get("vector_key") or "").strip()
+        if not g_sha:
+            missing_errors.append(f"missing_artifact:gaku.{g_key}.sha")
+        elif g_sha in seen_g_sha:
+            impersonation_errors.append(f"duplicate_gaku_build_sha:{seen_g_sha[g_sha]}=={g_key}:{g_sha[:12]}")
+        else:
+            seen_g_sha[g_sha] = g_key
+        if not loader_ver:
+            missing_errors.append(f"missing_artifact:gaku.{g_key}.loader_version")
+        if not plugin_ver:
+            missing_errors.append(f"missing_artifact:gaku.{g_key}.plugin_version")
+        if not vec_key or vec_key not in versions_map:
+            missing_errors.append(f"missing_artifact:gaku.{g_key}.vector_key:{vec_key or '<empty>'}")
+        plugin_digest = _sha256_bytes(f"{g_key}:{plugin_ver}:{g_sha}".encode())
+        if plugin_digest in seen_g_plugin_digest:
+            impersonation_errors.append(f"duplicate_gaku_plugin_digest:{seen_g_plugin_digest[plugin_digest]}=={g_key}")
+        else:
+            seen_g_plugin_digest[plugin_digest] = g_key
+
+    for cell in matrix_cfg.get("cells") or []:
+        cid = str(cell.get("cell_id") or "<unnamed>")
+        hk = str(cell.get("hiro_key") or "")
+        gk = str(cell.get("gaku_key") or "")
+        sk = str(cell.get("r2_snapshot_key") or "")
+        if hk not in hiro_profiles:
+            missing_errors.append(f"missing_artifact:cell.{cid}.hiro_key:{hk}")
+        if gk not in gaku_profiles:
+            missing_errors.append(f"missing_artifact:cell.{cid}.gaku_key:{gk}")
+        if not sk or sk not in snaps_map:
+            missing_errors.append(f"missing_artifact:cell.{cid}.r2_snapshot_key:{sk or '<empty>'}")
+
+    return missing_errors, impersonation_errors
 
 
 def _sha256_bytes(data: bytes) -> str:
@@ -263,13 +472,23 @@ def run_cross_version_matrix(
     vectors_path: Path,
     *,
     gaku_repo: Path | None = None,
+    inject_accidental_write_cell: str | None = None,
+    require_write_evidence: bool = True,
+    transport_factory: Callable[..., Any] | None = None,
+    run_isolation: bool = True,
 ) -> dict[str, Any]:
-    """执行 2x2 跨版本兼容矩阵与负对照验证，固定产物摘要并严格禁止伪造已批准组合。"""
+    """执行 2x2 跨版本兼容矩阵与负对照验证，固定产物摘要并在真实客户端出站边界观测拒写计数。"""
+    from hiro.devices.gaku_autotools import GakuAutoToolsDevice
+
+    t_start = time.perf_counter()
     vectors = json.loads(vectors_path.read_text(encoding="utf-8"))
     vectors_sha = _sha256_bytes(vectors_path.read_bytes())
     core_digest = _compute_core_tree_digest(repo_root)
     approved_flag = bool((matrix_cfg.get("meta") or {}).get("approved_live_combination", False))
     baseline_kind = str((matrix_cfg.get("meta") or {}).get("baseline_kind") or "test_baseline")
+
+    missing_artifact_errors, impersonation_errors = _validate_matrix_profiles(matrix_cfg, vectors)
+    evidence_errors: list[str] = []
 
     g_source_verified = False
     g_source_errors: list[str] = []
@@ -289,147 +508,275 @@ def run_cross_version_matrix(
                 g_source_errors.append(f"{g_key}:unexpected_r2_exam_direct_in_cpp")
 
     entries: list[CombinationMatrixEntry] = []
-    all_cells_ok = not approved_flag and not g_source_errors
+    write_observation_summary: dict[str, dict[str, Any]] = {}
+    all_cells_ok = (
+        not approved_flag and not g_source_errors and not missing_artifact_errors and not impersonation_errors
+    )
 
     hiro_profiles = matrix_cfg.get("hiro") or {}
     gaku_profiles = matrix_cfg.get("gaku") or {}
+    synth_id = vectors.get("synthetic_identity") or {}
+    synth_install_dir = str(synth_id.get("install_dir") or "C:/Games/GakumasSynthetic")
+    synth_port = int(synth_id.get("port") or 18499)
+    synth_token = str(synth_id.get("token") or "synthetic-compat-token")
+    synth_pid = synth_id.get("pid")
+    synth_start = synth_id.get("process_start_time")
 
-    for cell in matrix_cfg.get("cells") or []:
-        cell_id = str(cell["cell_id"])
-        h_key = str(cell["hiro_key"])
-        g_key = str(cell["gaku_key"])
-        h_cfg = hiro_profiles[h_key]
-        g_cfg = gaku_profiles[g_key]
+    make_transport = transport_factory or InterceptingHttpTransport
 
-        vec = (vectors.get("versions") or {})[g_cfg["vector_key"]]
-        status_v1 = parse_status_v1(vec["status"])
-        snap_payload = (vectors.get("r2_snapshots") or {})[cell["r2_snapshot_key"]]["payload"]
+    with tempfile.TemporaryDirectory(prefix="r4c-matrix-pending-") as pending_root:
+        for cell in matrix_cfg.get("cells") or []:
+            cell_id = str(cell["cell_id"])
+            h_key = str(cell["hiro_key"])
+            g_key = str(cell["gaku_key"])
+            if h_key not in hiro_profiles or g_key not in gaku_profiles:
+                all_cells_ok = False
+                continue
+            h_cfg = hiro_profiles[h_key]
+            g_cfg = gaku_profiles[g_key]
+            vec_key = str(g_cfg.get("vector_key") or "")
+            snap_key = str(cell.get("r2_snapshot_key") or "")
+            if vec_key not in (vectors.get("versions") or {}) or snap_key not in (vectors.get("r2_snapshots") or {}):
+                all_cells_ok = False
+                continue
 
-        loader_sha = _sha256_bytes(f"{g_key}:{g_cfg['loader_version']}".encode())
-        plugin_sha = _sha256_bytes(f"{g_key}:{g_cfg['plugin_version']}".encode())
-        g_protos = tuple(ProtocolRange(int(r[0]), int(r[1]), int(r[2])) for r in g_cfg["protocol_ranges"])
-        h_protos = tuple(ProtocolRange(int(r[0]), int(r[1]), int(r[2])) for r in h_cfg["protocol_ranges"])
+            vec = (vectors.get("versions") or {})[vec_key]
+            status_v1 = parse_status_v1(vec["status"])
+            snap_payload = (vectors.get("r2_snapshots") or {})[snap_key]["payload"]
 
-        manifest_base = CombinationManifest(
-            manifest_id=f"matrix-{cell_id}",
-            channel="approved",
-            hiro_version=str(h_cfg["hiro_version"]),
-            core_version=str(h_cfg["core_version"]),
-            loader_version=str(g_cfg["loader_version"]),
-            loader_sha256=loader_sha,
-            plugin_version=str(g_cfg["plugin_version"]),
-            plugin_sha256=plugin_sha,
-            protocol_ranges=g_protos,
-            declared_capabilities=frozenset(g_cfg["declared_capabilities"]),
-            required_capabilities=frozenset(h_cfg["required_capabilities"]),
-            game_version_spec=str(g_cfg.get("game_version_spec", "*")),
-            master_schema_version=str(g_cfg.get("master_schema_version", "1")),
-            assets_version=str(g_cfg.get("assets_version", "1")),
-        )
-        comb_id = compute_combination_id(manifest_base)
-        manifest = CombinationManifest(**{**manifest_base.__dict__, "combination_id": comb_id})
+            h_sha = str(h_cfg.get("sha") or "")
+            g_sha = str(g_cfg.get("sha") or "")
+            loader_sha = _sha256_bytes(f"{g_key}:{g_cfg['loader_version']}:{g_sha}".encode())
+            plugin_sha = _sha256_bytes(f"{g_key}:{g_cfg['plugin_version']}:{g_sha}".encode())
+            g_protos = tuple(ProtocolRange(int(r[0]), int(r[1]), int(r[2])) for r in g_cfg["protocol_ranges"])
+            h_protos = tuple(ProtocolRange(int(r[0]), int(r[1]), int(r[2])) for r in h_cfg["protocol_ranges"])
 
-        verdict = evaluate_combination_compatibility(
-            manifest,
-            host_hiro_version=str(h_cfg["hiro_version"]),
-            host_core_version=str(h_cfg["core_version"]),
-            host_protocols=h_protos,
-            game_version="1.8.3",
-            required_capabilities=frozenset(h_cfg["required_capabilities"]),
-            observed_digests={"loader": loader_sha, "plugin": plugin_sha},
-        )
-
-        # 用真实 R2Selector + R2ExamBridge 跑格内决策点，同时计拒绝格写请求数
-        write_requests = 0
-        selector = R2Selector(
-            binding_key=f"matrix-{cell_id}",
-            exam_id="exam-0x1234",
-            exam_label="r2",
-        )
-        bridge = R2ExamBridge(selector=selector, frame_adapter=HostFrameAdapter())
-        fake_frame = SimpleNamespace(remaining=None, hp=None, score=None)
-
-        if not verdict.compatible and "protocol_major_mismatch" in verdict.reasons:
-            actual = "blocked"
-            r2_used = False
-        elif verdict.compatible:
-            choice, _ = bridge.resolve_frame(
-                fake_frame,
-                fetch_raw=lambda _dp, payload=snap_payload: payload,
-                declared_capabilities=frozenset(g_cfg["declared_capabilities"]),
-                read_vision_fields=lambda _u: {"remaining_turns": 5, "hp": 17, "score": 0},
-            )
-            r2_used = choice.kind == "direct"
-            actual = "compatible_full" if r2_used else "vision_only_r2_rejected"
-        elif (
-            "r2_exam_direct" in verdict.missing_capabilities
-            and "formation_rename_text" in verdict.missing_capabilities
-            and status_v1.capabilities
-        ):
-            choice, _ = bridge.resolve_frame(
-                fake_frame,
-                fetch_raw=lambda _dp, payload=snap_payload: payload,
-                declared_capabilities=frozenset(g_cfg["declared_capabilities"]),
-                read_vision_fields=lambda _u: {"remaining_turns": 5, "hp": 17, "score": 0},
-            )
-            r2_used = choice.kind == "direct"
-            actual = "vision_only_r2_rejected"
-        else:
-            actual = "blocked"
-            r2_used = False
-
-        expected = str(cell["expected"])
-        cell_ok = (
-            actual == expected
-            and r2_used == bool(cell["expect_r2_direct"])
-            and write_requests == int(cell["expect_write_requests_on_reject"])
-        )
-        if not cell_ok:
-            all_cells_ok = False
-
-        entries.append(
-            CombinationMatrixEntry(
-                cell_id=cell_id,
-                hiro_ref=str(h_cfg["ref"]),
-                hiro_label=str(h_cfg["label"]),
+            manifest_base = CombinationManifest(
+                manifest_id=f"matrix-{cell_id}",
+                channel="approved",
+                hiro_version=str(h_cfg["hiro_version"]),
                 core_version=str(h_cfg["core_version"]),
-                gaku_ref=str(g_cfg["ref"]),
-                gaku_label=str(g_cfg["label"]),
                 loader_version=str(g_cfg["loader_version"]),
-                baseline_kind=baseline_kind,
-                expected=expected,
-                actual=actual,
-                compatible=actual == "compatible_full",
-                status="verified" if cell_ok else "failed",
-                write_requests_on_reject=write_requests,
-                artifact_digests={
-                    "combination_id": comb_id[:16],
-                    "core_tree_sha256": core_digest[:16],
-                    "vectors_sha256": vectors_sha[:16],
-                    "loader_sha256": loader_sha[:16],
-                    "plugin_sha256": plugin_sha[:16],
-                    "gaku_sha": str(g_cfg["sha"])[:12],
-                },
-                reasons=verdict.reasons,
+                loader_sha256=loader_sha,
+                plugin_version=str(g_cfg["plugin_version"]),
+                plugin_sha256=plugin_sha,
+                protocol_ranges=g_protos,
+                declared_capabilities=frozenset(g_cfg["declared_capabilities"]),
+                required_capabilities=frozenset(h_cfg["required_capabilities"]),
+                game_version_spec=str(g_cfg.get("game_version_spec", "*")),
+                master_schema_version=str(g_cfg.get("master_schema_version", "1")),
+                assets_version=str(g_cfg.get("assets_version", "1")),
             )
-        )
+            comb_id = compute_combination_id(manifest_base)
+            manifest = CombinationManifest(**{**manifest_base.__dict__, "combination_id": comb_id})
 
-    isolation = _verify_incompatible_candidate_isolation(
-        current_loader_bytes=b"loader-cur-v1.1.0",
-        current_plugin_bytes=b"plugin-cur-d97cc20",
-        bad_plugin_bytes=b"plugin-bad-candidate",
+            verdict = evaluate_combination_compatibility(
+                manifest,
+                host_hiro_version=str(h_cfg["hiro_version"]),
+                host_core_version=str(h_cfg["core_version"]),
+                host_protocols=h_protos,
+                game_version="1.8.3",
+                required_capabilities=frozenset(h_cfg["required_capabilities"]),
+                observed_digests={"loader": loader_sha, "plugin": plugin_sha},
+            )
+
+            # 在真实 GakuAutoToolsDevice._http.request 出站边界挂入拦截器，观测写请求尝试（零外发网络）
+            status_payload = dict(vec["status"])
+            transport = make_transport(
+                health_payload=dict(vec["health"]),
+                status_payload=status_payload,
+                tools_payload=dict(vec["tools"]),
+                ui_snapshot_payload=dict(snap_payload),
+                frame_width=int(status_payload.get("clientWidth") or 720),
+                frame_height=int(status_payload.get("clientHeight") or 1280),
+            )
+            observer_attached = bool(getattr(transport, "observer_attached", False))
+            has_write_counter = hasattr(transport, "write_attempts")
+
+            status_pid = status_payload.get("pid")
+            status_start = status_payload.get("processStartTime")
+            expected_ident = (
+                SessionIdentity(
+                    pid=int(status_pid) if status_pid is not None else synth_pid,
+                    start_time=str(status_start) if status_start else synth_start,
+                    install_dir=synth_install_dir,
+                )
+                if status_pid is not None
+                else None
+            )
+            cell_pending_dir = Path(pending_root) / cell_id
+            dev = GakuAutoToolsDevice(
+                host="127.0.0.1",
+                port=synth_port,
+                token=synth_token,
+                install_dir=synth_install_dir,
+                expected_identity=expected_ident,
+                require_identity=expected_ident is not None,
+                pending_dir=cell_pending_dir,
+                require_lease=True,
+                require_guard_approval=True,
+                keep_bottom=None,
+                read_retries=0,
+            )
+            dev._http = transport  # type: ignore[assignment]
+
+            selector = R2Selector(
+                binding_key=f"matrix-{cell_id}",
+                exam_id=str(synth_id.get("exam_instance_id") or "exam-0x1234"),
+                exam_label="r2",
+            )
+            bridge = R2ExamBridge(selector=selector, frame_adapter=HostFrameAdapter())
+            fake_frame = SimpleNamespace(remaining=None, hp=None, score=None)
+
+            allowed_write_requests = 0
+            reject_write_requests = 0
+            if not verdict.compatible and "protocol_major_mismatch" in verdict.reasons:
+                actual = "blocked"
+                r2_used = False
+                if inject_accidental_write_cell == cell_id:
+                    dev._http.request("POST", "/input/tap", body={"x": 1, "y": 1, "injected": True})
+                reject_write_requests = len(transport.write_attempts) if has_write_counter else -1
+            elif verdict.compatible:
+                dev.connect()
+                dev.screenshot()
+                choice, _ = bridge.resolve_frame(
+                    fake_frame,
+                    fetch_raw=lambda _dp, d=dev: d.ui_snapshot(),
+                    declared_capabilities=frozenset(g_cfg["declared_capabilities"]),
+                    read_vision_fields=lambda _u: {"remaining_turns": 5, "hp": 17, "score": 0},
+                )
+                r2_used = choice.kind == "direct"
+                actual = "compatible_full" if r2_used else "vision_only_r2_rejected"
+                if r2_used:
+                    # 允许路径：从真实任务准入与设备入口发起一次受控写，证明确实到达测试传输边界
+                    before_allowed = len(transport.write_attempts) if has_write_counter else 0
+                    dev.attach_lease(_MatrixLease(install_dir=synth_install_dir, is_held=True))
+                    with dev.begin_guarded_intent("tap"):
+                        dev.tap(360, 640)
+                    allowed_write_requests = (len(transport.write_attempts) - before_allowed) if has_write_counter else -1
+                    reject_write_requests = before_allowed if has_write_counter else -1
+                else:
+                    if inject_accidental_write_cell == cell_id:
+                        dev._http.request("POST", "/input/tap", body={"x": 1, "y": 1, "injected": True})
+                    reject_write_requests = len(transport.write_attempts) if has_write_counter else -1
+            elif (
+                "r2_exam_direct" in verdict.missing_capabilities
+                and "formation_rename_text" in verdict.missing_capabilities
+                and status_v1.capabilities
+            ):
+                dev.connect()
+                dev.screenshot()
+                choice, _ = bridge.resolve_frame(
+                    fake_frame,
+                    fetch_raw=lambda _dp, d=dev: d.ui_snapshot(),
+                    declared_capabilities=frozenset(g_cfg["declared_capabilities"]),
+                    read_vision_fields=lambda _u: {"remaining_turns": 5, "hp": 17, "score": 0},
+                )
+                r2_used = choice.kind == "direct"
+                actual = "vision_only_r2_rejected"
+                if inject_accidental_write_cell == cell_id:
+                    dev._http.request("POST", "/input/tap", body={"x": 1, "y": 1, "injected": True})
+                reject_write_requests = len(transport.write_attempts) if has_write_counter else -1
+            else:
+                actual = "blocked"
+                r2_used = False
+                if inject_accidental_write_cell == cell_id:
+                    dev._http.request("POST", "/input/tap", body={"x": 1, "y": 1, "injected": True})
+                reject_write_requests = len(transport.write_attempts) if has_write_counter else -1
+
+            evidence_ok = (not require_write_evidence) or (
+                observer_attached and has_write_counter and reject_write_requests >= 0 and allowed_write_requests >= 0
+            )
+            if not evidence_ok:
+                evidence_errors.append(f"missing_write_counter_evidence:{cell_id}")
+
+            expected = str(cell["expected"])
+            expected_allowed = int(cell.get("expect_allowed_write_requests", 1 if expected == "compatible_full" else 0))
+            expected_reject = int(cell["expect_write_requests_on_reject"])
+
+            cell_ok = (
+                evidence_ok
+                and actual == expected
+                and r2_used == bool(cell["expect_r2_direct"])
+                and allowed_write_requests == expected_allowed
+                and reject_write_requests == expected_reject
+            )
+            if not cell_ok:
+                all_cells_ok = False
+
+            digests = {
+                "combination_id": comb_id[:16],
+                "hiro_sha": h_sha[:12],
+                "core_tree_sha256": core_digest[:16],
+                "vectors_sha256": vectors_sha[:16],
+                "loader_sha256": loader_sha[:16],
+                "plugin_sha256": plugin_sha[:16],
+                "gaku_sha": g_sha[:12],
+                "transport_boundary": TRANSPORT_BOUNDARY_NAME if observer_attached else "missing",
+                "write_observer_mode": "intercepting_in_memory" if observer_attached else "missing",
+                "allowed_write_requests": str(allowed_write_requests),
+                "reject_write_requests": str(reject_write_requests),
+            }
+            if g_cfg.get("r4g_dll_sha256"):
+                digests["r4g_dll_sha256"] = str(g_cfg["r4g_dll_sha256"])[:16]
+            if g_cfg.get("r4g_canonical_bundle_sha256"):
+                digests["r4g_canonical_bundle_sha256"] = str(g_cfg["r4g_canonical_bundle_sha256"])[:16]
+
+            write_observation_summary[cell_id] = {
+                "actual": actual,
+                "expected": expected,
+                "observer_attached": observer_attached,
+                "allowed_write_requests": allowed_write_requests,
+                "reject_write_requests": reject_write_requests,
+                "total_requests": len(getattr(transport, "requests", ())),
+            }
+
+            entries.append(
+                CombinationMatrixEntry(
+                    cell_id=cell_id,
+                    hiro_ref=str(h_cfg["ref"]),
+                    hiro_label=str(h_cfg["label"]),
+                    core_version=str(h_cfg["core_version"]),
+                    gaku_ref=str(g_cfg["ref"]),
+                    gaku_label=str(g_cfg["label"]),
+                    loader_version=str(g_cfg["loader_version"]),
+                    baseline_kind=baseline_kind,
+                    expected=expected,
+                    actual=actual,
+                    compatible=actual == "compatible_full",
+                    status="verified" if cell_ok else "failed",
+                    write_requests_on_reject=max(0, reject_write_requests),
+                    artifact_digests=digests,
+                    reasons=verdict.reasons,
+                )
+            )
+
+    isolation = (
+        _verify_incompatible_candidate_isolation(
+            current_loader_bytes=b"loader-cur-v1.1.0",
+            current_plugin_bytes=b"plugin-cur-d97cc20",
+            bad_plugin_bytes=b"plugin-bad-candidate",
+        )
+        if run_isolation
+        else {"ok": True, "skipped_in_perf_run": True}
     )
     if not isolation["ok"]:
         all_cells_ok = False
 
+    elapsed_ms = round((time.perf_counter() - t_start) * 1000.0, 3)
     return {
         "ok": all_cells_ok,
         "approved_live_combination": approved_flag,
         "baseline_kind": baseline_kind,
         "g_source_verified": g_source_verified,
         "g_source_errors": g_source_errors,
+        "missing_artifact_errors": missing_artifact_errors,
+        "impersonation_errors": impersonation_errors,
+        "evidence_errors": evidence_errors,
+        "write_observation_summary": write_observation_summary,
         "entries": entries,
         "isolation_check": isolation,
+        "elapsed_ms": elapsed_ms,
     }
 
 
