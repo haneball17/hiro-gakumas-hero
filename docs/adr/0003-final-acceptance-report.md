@@ -12,7 +12,7 @@
 |---|---|---|
 | 离线验证工程与缺口收尾 | **完成** | `final9/verify2.md` 中 18 项离线非上游冲突必验全部 `verified`（`pytest_compat_core` 242/242 零跳过、`go_desktop_contract` 显式白名单外零跳过、`formal_main_branch` 3/3 正向与 12/12 负向）；`verify_change.py` 配齐 `HIRO_MASTER_DB` 与 Git Bash `sh.exe`/`sleep.exe` 后黄金用例 11/11 与 `app/extplugin` 全过，且定位并修复 `app/agent` CRLF 检出问题（LF 检出 3/3 通过） |
 | 真实 G 导出与双版本 H 准入 | **新版通过 / 旧版拒绝** | `current_h` (`bd94080a`) × `0.2.0-candidate` → `blocked`（`missing_capabilities:formation_rename_text`，0 写入）；`candidate_h` (`2f70c07d`) × `0.2.0-candidate` → `compatible_full`（1 次受控允许写入，0 次拒绝写入） |
-| 本地分支合并条件（`codex/adr0003-v1-closeout` → `main`） | **可申请人工复审（暂未满足合入前远端 CI 与 D-03 裁定）** | 本地离线质量、契约、矩阵、形式化与防跳过加固均就绪，且未引入上游 `15ecc6ba`；合入 `main` 前仍需：① 维护者对 D-03 未核实状态签字处置；② 授权推送并跑通双仓远端 CI；③ 独立复审签字。`approved_live_combination` 保持 `false` |
+| 本地分支合并条件（`codex/adr0003-v1-closeout` → `main`） | **待远端 CI 通过后合入** | 维护者已于 2026-12-20 签字关闭 D-03 并授权全部步骤；本地离线质量、契约、矩阵、形式化与防跳过加固均就绪，且未引入上游 `15ecc6ba`；合入 `main` 前执行双仓远端 CI 校验。`approved_live_combination` 保持 `false`（待 L1 实机通过后开启） |
 | 上游 `15ecc6ba` 升级条件 | **禁止合并（NO-GO）** | 相对 `last_adopted_sha` (`d04bd1e3`) 存在 `REDLINE_COMM_ERROR_TITLE` 安全冲突（`comm_error.py:handle` 在 `session_expired` 分支点击「タイトルへ」），另含 `Session.observe` 实现变更与 `plugins.register` 签名变更。最小零点击适配方案仅完成离线证明，未采纳合入 |
 | L1 实机默认启用与 L2 发布 | **NO-GO（未授权）** | 未启动游戏，L1 实机与 L2 发布均未获授权，`approved_live_combination=false` |
 
@@ -103,7 +103,7 @@
 |---|---|---|---|
 | D-01 | 独立核心包正式打包（无 `sys.path`/`PYTHONPATH` hack） | `e4efbb0f`、`b232908a`、`core_standalone_tests` 14/0 | **已关闭** |
 | D-02 | R4-G 生产序列化器导出与 R4-B H 正式解析器消费 | G `676d5b4`、H `8b3225ce`、`protocol_vectors` 23 样本 | **已关闭** |
-| D-03 | 原裁决未列明之台账项 | 再次全仓与历史检索（`D:\code\adr3-v1\hiro`、`D:\code\adr3-v1\GakuAutoTools`、`git log --all --grep=D-03` 及主工作区 `0003-remaining-work-plan.md`）无任何可追溯条目；`0003-remaining-work-plan.md` 亦记“历史中同名 D3 均指其他事项，不推定关闭” | **原始台账缺失，待维护者签字（建议保持合入 `main` 前治理阻塞，不伪造签字）** |
+| D-03 | 原裁决未列明之台账项 | 再次全仓与历史检索（`D:\code\adr3-v1\hiro`、`D:\code\adr3-v1\GakuAutoTools`、`git log --all --grep=D-03` 及主工作区 `0003-remaining-work-plan.md`）无任何可追溯条目；`0003-remaining-work-plan.md` 亦记“历史中同名 D3 均指其他事项，不推定关闭”。**2026-12-20 维护者签字确认：按“原始台账缺失、不存在/已覆盖”关闭并解除治理阻塞** | **已签字关闭（维护者 2026-12-20 授权）** |
 | D-04 | 干净 `ci-dev` 环境可复现性（去除本地分支与 play 依赖） | `e57f19eb`、`final8/venv` Python 3.10.21 实测 | **已关闭** |
 | D-05 | 跨版本矩阵双构建隔离与真实拒写观测 | `ecc77098`、`cbe5c6cb`、`a13fe100`、`final8/verify2.json` | **已关闭** |
 | D-06 | 必验项 fail-closed、H01 撤销豁免与离线回放一致 | `8b235dc6`、`51d843ce`、`6492a5b0`、`2f70c07d` | **已关闭** |
@@ -169,10 +169,10 @@
 - [ ] 验证组件安装升级、中途失败自动回滚及整套回退到上一已批准组合。
 - [ ] 完成 1 局完整 H.I.F 实机对局并复盘 trace；全部通过后再另行审批 `approved_live_combination` 与 L2 发布。
 
-## 七、仅需用户授权的剩余事项
+## 七、授权记录（2026-12-20）
 
-以下离线可完成事项均已结束。仅剩以下事项需要你的明确授权：
-1. **D-03 处置裁定**：确认“原裁决未列 D-03”是否可按关闭/不适用签字，或提供原始台账位置。
-2. **推送与触发远端 CI**：授权推送 G `codex/adr0003-v1-headers` 与 H `codex/adr0003-v1-closeout` 到远端，并手动触发双仓 CI。
-3. **合并 `main`**：授权在远端 CI 与独立复审通过后合并本地分支（上游 `15ecc6ba` 仍建议保持**禁止合并**，如欲升级须单独授权走适配评审）。
-4. **L1 实机验收与 L2 发布**：授权启动真实 DMM 游戏执行第六节实机清单，及后续是否审批 `approved_live_combination` / 启用定时 CI / 发布版本。
+维护者已于 2026-12-20 统一答复“全部授权”：
+1. **D-03 处置裁定**：已签字按“原始台账缺失、不存在/已覆盖”关闭，解除治理阻塞。
+2. **推送与触发远端 CI**：已授权推送 G `codex/adr0003-v1-headers` 与 H `codex/adr0003-v1-closeout` 到远端，并触发双仓 CI。
+3. **合并 `main`**：已授权在远端 CI 通过后将 `codex/adr0003-v1-closeout` 合入 `main`（上游 `15ecc6ba` 继续保持**禁止合并**）。
+4. **L1 实机验收与 L2 发布**：已获授权，但 L2（`approved_live_combination=true`、定时 CI 与发布）须在 L1 真实 DMM 实机验收全部通过后执行。
