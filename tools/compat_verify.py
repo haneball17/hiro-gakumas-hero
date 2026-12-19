@@ -50,6 +50,7 @@ CORE_COMPAT_PYTEST_FILES = (
     "tests/test_adr0003_r4b_protocol.py",
     "tests/test_adr0003_r4c_matrix.py",
     "tests/test_adr0003_r4d_formal.py",
+    "tests/test_adr0003_v1_wheels.py",
     "tests/test_report_exam_score.py",
     "tests/test_upstream_triage.py",
     "tests/test_dmm_boundary_acceptance.py",
@@ -91,6 +92,7 @@ REQUIRED_CHECK_IDS: tuple[str, ...] = (
     "protocol_vectors",
     "pytest_compat_core",
     "pytest_r2_direct",
+    "known_h01_report_defect",
     "pstack_offline_guards_and_lint",
     "pstack_basedpyright_ci_dev",
     "formal_main_branch",
@@ -1072,9 +1074,12 @@ def evaluate_h01_check(returncode: int, junit: dict[str, Any]) -> tuple[str, str
     )
 
 
-def check_pytest_compat_suite(repo_root: Path, python_exe: Path) -> list[CheckResult]:
-    """运行 M0 兼容测试与现有离线 DMM/安全套件，同时隔离探查已知 H01 存量报告缺陷。"""
+def check_pytest_compat_suite(repo_root: Path, python_exe: Path, gaku_repo: Path | None) -> list[CheckResult]:
+    """运行离线兼容套件并单独核对 H01。"""
     env = _clean_import_env()
+    env.pop("HIRO_GAKU_REPO", None)
+    if gaku_repo is not None:
+        env["HIRO_GAKU_REPO"] = str(gaku_repo.resolve())
     out: list[CheckResult] = []
 
     with tempfile.TemporaryDirectory() as td:
@@ -1944,7 +1949,8 @@ def run_all_checks(
     matrix_config_path: Path | None = None,
     candidate_upstream: str | None = None,
 ) -> dict[str, Any]:
-    from tools.compat_matrix import run_cross_version_matrix, run_regression_drills
+    from tools.compat_matrix import run_regression_drills
+    from tools.compat_wheels import run_wheel_matrix
 
     py = (python_exe or Path(sys.executable)).resolve()
     baseline = load_toml(repo_root / "compat" / "baseline.toml")
@@ -1966,7 +1972,7 @@ def run_all_checks(
         check_historical_patch_drift(repo_root, baseline),
         check_historical_behaviors(repo_root, baseline),
         check_protocol_vectors(vectors_path, gaku_repo),
-        *check_pytest_compat_suite(repo_root, py),
+        *check_pytest_compat_suite(repo_root, py, gaku_repo),
     ]
     if not skip_pstack_gate:
         checks.extend(check_pstack_gate(repo_root, py, base_ref, fallback_sha=baseline["hiro"]["main_sha"]))
@@ -2011,23 +2017,19 @@ def run_all_checks(
     )
     checks.extend(up_checks)
 
-    matrix_res = run_cross_version_matrix(repo_root, mat_cfg, vectors_path, gaku_repo=gaku_repo)
-    matrix_entries: list[CombinationMatrixEntry] = matrix_res["entries"]
+    matrix_res = run_wheel_matrix(repo_root, mat_cfg, vectors_path, gaku_repo, py)
+    matrix_entries: list[CombinationMatrixEntry] = matrix_res.pop("entries")
     checks.append(
         CheckResult(
             id="cross_version_matrix",
             title="双版本 2x2 兼容矩阵与不兼容候选隔离",
             status="verified" if matrix_res["ok"] else "failed",
             summary=(
-                f"矩阵 {len(matrix_entries)} 格全符预期（baseline_kind={matrix_res['baseline_kind']}，"
-                f"approved={matrix_res['approved_live_combination']}），不兼容候选隔离回滚通过={matrix_res['isolation_check']['ok']}"
+                f"两个独立 Hiro wheel，{len(matrix_entries)} 格离线测试通过，拒绝格零写入，隔离回滚通过"
+                if matrix_res["ok"]
+                else f"矩阵验证失败，{matrix_res['error']}"
             ),
-            details={
-                "baseline_kind": matrix_res["baseline_kind"],
-                "approved_live_combination": matrix_res["approved_live_combination"],
-                "g_source_verified": matrix_res["g_source_verified"],
-                "isolation_check": matrix_res["isolation_check"],
-            },
+            details=matrix_res,
         )
     )
 

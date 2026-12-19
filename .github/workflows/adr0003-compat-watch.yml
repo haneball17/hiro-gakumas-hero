@@ -42,7 +42,27 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
-      - run: pip install -e ".[dev]"
+      - run: python -m pip install setuptools wheel -e ".[dev]"
+      - name: Prepare pinned G and upstream Git objects
+        shell: bash
+        run: |
+          g="$RUNNER_TEMP/GakuAutoTools"
+          git init -q "$g"
+          git -C "$g" fetch --no-tags https://github.com/crested-ezios/GakuAutoTools.git ecfd519bce91f8389a7bc07073094d4b3d0202fa
+          git -C "$g" checkout -q --detach FETCH_HEAD
+          echo "HIRO_GAKU_REPO=$g" >> "$GITHUB_ENV"
+          python - <<'PY'
+          import subprocess
+          import tomli
+          from pathlib import Path
+
+          base = tomli.loads(Path("compat/baseline.toml").read_text(encoding="utf-8"))
+          refs = [v for k, v in base["upstream"].items() if k.endswith("sha") or k == "merge_base_with_h_main"]
+          refs.extend(item["sha"] for item in base["historical_experiments"])
+          for sha in refs:
+              if subprocess.run(["git", "cat-file", "-e", sha + "^{commit}"]).returncode:
+                  subprocess.run(["git", "fetch", "--no-tags", "https://github.com/matto49/hiro-gakumas-hero", sha], check=True)
+          PY
 
       - name: 准备并校验固定版本 TLC (tla2tools-1.7.4.jar)
         run: |
@@ -74,9 +94,17 @@ jobs:
           if [ "$STRICT_UNVERIFIED" = "true" ]; then
             ARGS+=(--strict-unverified)
           fi
-          python tools/compat_verify.py "${ARGS[@]}"
-          python tools/compat_verify.py --offline-replay /tmp/adr0003-replay.json >/dev/null
+          verify_rc=0
+          replay_rc=0
+          python tools/compat_verify.py "${ARGS[@]}" || verify_rc=$?
+          test -s /tmp/adr0003-replay.json
           cat /tmp/adr0003-compat.md >> "$GITHUB_STEP_SUMMARY"
+          replay=(--offline-replay /tmp/adr0003-replay.json)
+          if [ "$STRICT_UNVERIFIED" = "true" ]; then replay+=(--strict-unverified); fi
+          python tools/compat_verify.py "${replay[@]}" || replay_rc=$?
+          echo "verify=$verify_rc replay=$replay_rc"
+          test "$verify_rc" = "$replay_rc"
+          exit "$verify_rc"
 
       - name: 上传兼容矩阵与离线重放报告产物
         if: always()

@@ -51,15 +51,15 @@
     "ui_snapshot_seq",
     "r2_exam_direct"
   ],
-  "dllSha256": "55c580dfd19224ca5e2d59a8f64b9eda27e23494c78067a4a770f41444fd0dee",
+  "dllSha256": "ddbec63e0d859b6265c08b0835f1f3162df49d1c06165b64a092cc3165372774",
   "generatorCommand": "python tests/export_protocol_vectors.py --out-dir <out_dir> --perf-runs 20",
   "hiroOnPath": false,
   "perf": {
     "measuredRuns": 20,
-    "statusHttpLoopbackMedianUs": 152,
-    "statusHttpLoopbackP90Us": 245.0,
-    "uiSnapshotToJsonMedianUs": 3,
-    "uiSnapshotToJsonP90Us": 3.0,
+    "statusHttpLoopbackMedianUs": 194,
+    "statusHttpLoopbackP90Us": 266.0,
+    "uiSnapshotToJsonMedianUs": 1,
+    "uiSnapshotToJsonP90Us": 2.0,
     "warmupRuns": 5
   },
   "pluginVersion": "0.2.0-candidate",
@@ -72,5 +72,5 @@
     "src/Il2CppUiProbe.hpp": "2d0747437bffa6750e77dc802ea3483fbc39c47b836258413cccf3efbcbd3c6d",
     "src/JsonWriter.hpp": "49175f8ff4544d0750c51d4243daad60981d5284fbb776cf0ac1c510f7ff9fc0"
   },
-  "sourceSha": "6fc355e919e2b485fe4c22c08b78a32abb7fdecd"
+  "sourceSha": "ecfd519bce91f8389a7bc07073094d4b3d0202fa"
 }

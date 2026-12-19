@@ -1,0 +1,217 @@
+"""Run the acceptance matrix against two isolated, locally built Hiro distributions."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import sysconfig
+import tempfile
+import zipfile
+from pathlib import Path
+from typing import Any
+
+BASELINE = "bd94080a45e79bcfc296a454fa8c5ea20460aeaa"
+ROWS = {
+    "current_h": ("current_g", "candidate_g", "legacy_g_v0_1_0", "incompatible_g_proto_v2"),
+    "candidate_h": ("current_g", "candidate_g"),
+}
+
+
+def select_revisions(root: Path, cfg: dict[str, Any]) -> dict[str, str]:
+    profiles = cfg["hiro"]
+    if profiles["current_h"]["sha"] != BASELINE:
+        raise ValueError("current_h must be the reviewed R3 baseline")
+    if profiles["candidate_h"]["sha"] != "HEAD":
+        raise ValueError("candidate_h must use the tested checkout HEAD")
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
+    subprocess.run(["git", "merge-base", "--is-ancestor", BASELINE, head], cwd=root, check=True)
+    if head == BASELINE:
+        raise ValueError("candidate_h is the baseline")
+    return {"current_h": BASELINE, "candidate_h": head}
+
+
+def validate_rows(rows: dict[str, Any]) -> None:
+    for key, columns in ROWS.items():
+        if sorted(rows[key]["cells"]) != sorted(
+            f"{key}_x_{col.replace('incompatible_g_', 'incompatible_')}" for col in columns
+        ):
+            raise ValueError(f"missing or duplicate cells in {key}")
+    if rows["current_h"]["payload"] == rows["candidate_h"]["payload"]:
+        raise ValueError("identical Hiro wheel payloads")
+
+
+def _build(root: Path, sha: str, dest: Path, python: Path) -> dict[str, str]:
+    archive = dest / "sources.zip"
+    subprocess.run(
+        [
+            "git",
+            "archive",
+            "--format=zip",
+            "-o",
+            str(archive),
+            sha,
+            "pyproject.toml",
+            "src",
+            "packages/hiro_local_core/src",
+        ],
+        cwd=root,
+        check=True,
+    )
+    with zipfile.ZipFile(archive) as z:
+        z.extractall(dest / "source")
+    proc = subprocess.run(
+        [
+            str(python),
+            "-I",
+            "-m",
+            "pip",
+            "wheel",
+            "--no-index",
+            "--no-deps",
+            "--no-build-isolation",
+            "--no-cache-dir",
+            "-w",
+            str(dest),
+            ".",
+        ],
+        cwd=dest / "source",
+        env={**os.environ, "SOURCE_DATE_EPOCH": "946684800"},
+        capture_output=True,
+        timeout=180,
+    )
+    if proc.returncode:
+        raise ValueError(f"wheel build failed for {sha}: {proc.stderr.decode('utf-8', 'replace')[-600:]}")
+    (wheel,) = dest.glob("*.whl")
+    with zipfile.ZipFile(wheel) as z:
+        z.extractall(dest / "installed")
+        files = {
+            p: hashlib.sha256(z.read(p)).hexdigest()
+            for p in z.namelist()
+            if p.startswith(("hiro/", "hiro_local/", "hiro_local_core/"))
+        }
+    return {
+        "commit": sha,
+        "wheel_sha256": hashlib.sha256(wheel.read_bytes()).hexdigest(),
+        "payload": hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest(),
+    }
+
+
+def _worker() -> None:
+    request = json.loads(sys.stdin.buffer.read())
+    dest = Path.cwd()
+    installed = dest / "installed"
+    sys.path[:0] = [str(installed), str(Path(__file__).resolve().parents[1]), *request["libs"]]
+    from tools.compat_matrix import run_cross_version_matrix
+    from tools.compat_verify import verify_r4g_protocol_bundle
+
+    vectors = Path(request["vectors"])
+    gaku = Path(request["gaku"])
+    protocol = verify_r4g_protocol_bundle(
+        vectors.with_name("r4g_protocol_vectors.json"), vectors.with_name("gaku_protocol_manifest.json"), gaku
+    )
+    if not protocol["ok"] or not protocol["g_serializer_checked"]:
+        raise ValueError(f"unverified G protocol: {protocol['errors']}")
+    candidate = request["cfg"]["gaku"]["candidate_g"]
+    provenance = protocol["provenance"]
+    if (candidate["sha"], candidate["r4g_dll_sha256"], candidate["r4g_canonical_bundle_sha256"]) != (
+        provenance["sourceSha"],
+        provenance["dllSha256"],
+        provenance["canonicalBundleSha256"],
+    ):
+        raise ValueError("G candidate does not match exported protocol manifest")
+    result = run_cross_version_matrix(dest / "source", request["cfg"], vectors, gaku_repo=gaku)
+    origins = {}
+    for name, module in tuple(sys.modules.items()):
+        if name.partition(".")[0] in {"hiro", "hiro_local", "hiro_local_core"}:
+            path = getattr(module, "__file__", None)
+            if path:
+                origins[name] = Path(path).resolve().relative_to(installed).as_posix()
+    required = ("hiro.devices.gaku_autotools", "hiro_local.bridge.exam_r2", "hiro_local_core")
+    if not all(name in origins for name in required):
+        raise ValueError("missing Hiro imports")
+    result["imports"] = {name: origins[name] for name in required}
+    result["samples"] = protocol["sample_count"]
+    result["entries"] = [e.to_dict() for e in result["entries"]]
+    (dest / "result.json").write_text(json.dumps(result), encoding="utf-8")
+
+
+def run_wheel_matrix(root: Path, cfg: dict[str, Any], vectors: Path, gaku: Path | None, python: Path) -> dict[str, Any]:
+    from hiro_local_core import CombinationMatrixEntry
+
+    rows: dict[str, Any] = {}
+    entries = []
+    try:
+        revisions = select_revisions(root, cfg)
+        if not gaku or not (gaku / ".git").exists():
+            raise ValueError("missing G repository")
+        actual_g = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=gaku, text=True).strip()
+        if actual_g != cfg["gaku"]["candidate_g"]["sha"]:
+            raise ValueError("candidate_g does not match G checkout")
+        cells = cfg["cells"]
+        if len(cells) != sum(map(len, ROWS.values())):
+            raise ValueError("expected six matrix cells")
+        for key, sha in revisions.items():
+            selected = [c for c in cells if c["hiro_key"] == key]
+            if sorted(c["gaku_key"] for c in selected) != sorted(ROWS[key]):
+                raise ValueError(f"wrong G profiles for {key}")
+            for cell in selected:
+                col = cell["gaku_key"]
+                suffix = col.replace("incompatible_g_", "incompatible_")
+                expected = {"candidate_g": "compatible_full", "current_g": "vision_only_r2_rejected"}.get(
+                    col, "blocked"
+                )
+                if (
+                    cell["cell_id"] != f"{key}_x_{suffix}"
+                    or cell["expected"] != expected
+                    or cell["expect_write_requests_on_reject"] != 0
+                ):
+                    raise ValueError(f"invalid cell for {key} and {col}")
+            profile = {**cfg["hiro"][key], "sha": sha, "ref": sha}
+            row_cfg = {**cfg, "cells": selected, "hiro": {**cfg["hiro"], key: profile}}
+            with tempfile.TemporaryDirectory(prefix="hiro-wheel-") as tmp:
+                dest = Path(tmp).resolve()
+                evidence = _build(root, sha, dest, python)
+                request = {
+                    "cfg": row_cfg,
+                    "vectors": str(vectors.resolve()),
+                    "gaku": str(gaku.resolve()),
+                    "libs": [sysconfig.get_path(k) for k in ("purelib", "platlib")],
+                }
+                proc = subprocess.run(
+                    [str(python), "-I", "-S", "-B", str(Path(__file__).resolve())],
+                    input=json.dumps(request).encode(),
+                    cwd=dest,
+                    capture_output=True,
+                    timeout=120,
+                )
+                if proc.returncode:
+                    raise ValueError(f"{key} worker failed: {proc.stderr.decode('utf-8', 'replace')[-700:]}")
+                row = json.loads((dest / "result.json").read_text(encoding="utf-8"))
+            rows[key] = {
+                **evidence,
+                "imports": row["imports"],
+                "samples": row["samples"],
+                "cells": [e["cell_id"] for e in row["entries"]],
+                "observations": row["write_observation_summary"],
+                "isolation": row["isolation_check"],
+                "g_source_errors": row["g_source_errors"],
+            }
+            for entry in row["entries"]:
+                digests = entry["artifact_digests"]
+                for component in ("loader", "plugin"):
+                    digests[f"synthetic_{component}_sha256"] = digests.pop(f"{component}_sha256")
+                digests.update(evidence)
+                entries.append(CombinationMatrixEntry(**entry))
+            if not row["ok"] or not row["g_source_verified"]:
+                raise ValueError(f"matrix failure in {key}")
+        validate_rows(rows)
+    except (OSError, subprocess.SubprocessError, KeyError, TypeError, ValueError) as exc:
+        return {"ok": False, "entries": entries, "builds": rows, "error": str(exc)}
+    return {"ok": True, "entries": entries, "builds": rows}
+
+
+if __name__ == "__main__":
+    _worker()

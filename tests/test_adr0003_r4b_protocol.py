@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -56,7 +57,7 @@ def test_r4g_bundle_provenance_and_real_parsers_pass() -> None:
     assert res["sample_count"] == 23
     assert res["parsed_positive"] >= 10
     assert res["parsed_rejected"] >= 10
-    assert res["provenance"]["sourceSha"] == "6fc355e919e2b485fe4c22c08b78a32abb7fdecd"
+    assert res["provenance"]["sourceSha"] == "ecfd519bce91f8389a7bc07073094d4b3d0202fa"
     assert (
         res["provenance"]["canonicalBundleSha256"] == "d1caff1ee29830d361830a94372567df1f69601ee380218b7bebbcf9cebb8cdc"
     )
@@ -68,12 +69,15 @@ def test_r4g_bundle_provenance_and_real_parsers_pass() -> None:
 
 
 def test_r4g_cross_repo_serializer_digests_if_gaku_available() -> None:
-    gaku_wt = Path("C:/Users/haneball/.gemini/antigravity/worktrees/adr0003-exec/r4g-protocol")
-    if not (gaku_wt / ".git").exists():
-        pytest.fail(f"expected local G worktree at {gaku_wt}")
+    path = os.environ.get("HIRO_GAKU_REPO")
+    if not path:
+        assert check_protocol_vectors(LEGACY_VECTORS, gaku_repo=None).status == "unverified"
+        return
+    gaku_wt = Path(path)
     res = verify_r4g_protocol_bundle(R4G_BUNDLE, R4G_MANIFEST, gaku_repo=gaku_wt)
     assert res["ok"] is True, res["errors"]
     assert res["g_serializer_checked"] is True
+    assert len(res["serializer_checks"]) == 4
     for rel, state in res["serializer_checks"].items():
         assert state in ("matched_lf", "matched_crlf"), f"{rel}: {state}"
 
