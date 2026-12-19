@@ -63,6 +63,9 @@ func TestAskWithoutProviderExplains(t *testing.T) {
 }
 
 func TestCLIAgentIsReadOnlyAndActionsBecomeConfirmCards(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("假 CLI 使用 POSIX sh 脚本")
+	}
 	dir := t.TempDir()
 	calls := filepath.Join(dir, "calls")
 	hiro := filepath.Join(dir, "hiro")

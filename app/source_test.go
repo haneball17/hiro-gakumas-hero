@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -136,7 +137,7 @@ func TestFetchSourceDownloadsTheTagOfThisVersionAndStripsTheTopDir(t *testing.T)
 	if _, err := os.Stat(filepath.Join(src, "hiro-gakumas-hero-desktop-v0.1.1")); err == nil {
 		t.Fatal("顶级目录还在")
 	}
-	if st, _ := os.Stat(filepath.Join(src, "scripts", "setup.sh")); st.Mode()&0o100 == 0 && !strings.Contains(os.Getenv("OS"), "Windows") {
+	if st, _ := os.Stat(filepath.Join(src, "scripts", "setup.sh")); st.Mode()&0o100 == 0 && runtime.GOOS != "windows" {
 		t.Fatalf("可执行位丢了：%v", st.Mode())
 	}
 	info := readSourceInfo(t, src)
@@ -344,8 +345,8 @@ func TestFetchSourceUsesReleaseBundleAndReusesCachedAssetsPack(t *testing.T) {
 	}
 	mfJSON, _ := json.Marshal(mf)
 	gh := newFakeGitHub(t, map[string][]byte{
-		"/releases/download/desktop-v0.1.2/release.json":                           mfJSON,
-		"/releases/download/desktop-v0.1.2/hiro-src-0.1.2.tar.gz":                  srcTar,
+		"/releases/download/desktop-v0.1.2/release.json":                              mfJSON,
+		"/releases/download/desktop-v0.1.2/hiro-src-0.1.2.tar.gz":                     srcTar,
 		"/releases/download/assets-pack-abcdef123456/assets-pack-abcdef123456.tar.gz": packTar,
 	})
 	home := t.TempDir()
@@ -395,8 +396,8 @@ func TestFetchSourceRejectsCorruptedReleaseSHA256(t *testing.T) {
 		},
 	})
 	gh := newFakeGitHub(t, map[string][]byte{
-		"/releases/download/desktop-v0.1.2/release.json":                             mfJSON,
-		"/releases/download/desktop-v0.1.2/hiro-src-0.1.2.tar.gz":                    srcTar,
+		"/releases/download/desktop-v0.1.2/release.json":                              mfJSON,
+		"/releases/download/desktop-v0.1.2/hiro-src-0.1.2.tar.gz":                     srcTar,
 		"/releases/download/assets-pack-bbbbbbbbbbbb/assets-pack-bbbbbbbbbbbb.tar.gz": packTar,
 	})
 	home := t.TempDir()

@@ -155,11 +155,12 @@ func TestStationDesktopDiscoveryIsLocalAndOptIn(t *testing.T) {
 		t.Fatal("an idle frame rechecked the installation or launched a bridge")
 	}
 	present = true
-	app.ClosePanel()
-	app.OpenPanel("settings", "")
+	app.OpenPanel("settings", "plugins")
+	draw()
+	app.OpenPanel("settings", "game")
 	draw()
 	if tt.HasText("采集站") != (runtime.GOOS == "windows") || probes != 0 || len(a.ExtTools()) != 0 {
-		t.Fatal("detecting an installation should only expose the opt-in section on Windows")
+		t.Fatalf("detecting an installation should only expose the opt-in section on Windows: station=%v probes=%d tools=%d discoveries=%d", tt.HasText("采集站"), probes, len(a.ExtTools()), discoveries)
 	}
 	app.OpenPanel("settings", "plugins")
 	draw()

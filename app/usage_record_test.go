@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -101,6 +102,9 @@ func mustGlob(t *testing.T, home string) string {
 }
 
 func TestClaudeCLIJSONReplyParsed(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("假 CLI 使用 POSIX sh 脚本")
+	}
 	dir := t.TempDir()
 	argsFile := filepath.Join(dir, "args")
 	bin := filepath.Join(dir, "claude")
@@ -128,6 +132,9 @@ func TestClaudeCLIJSONReplyParsed(t *testing.T) {
 }
 
 func TestClaudeCLIErrorResultIsError(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("假 CLI 使用 POSIX sh 脚本")
+	}
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "claude")
 	_ = os.WriteFile(bin, []byte("#!/bin/sh\necho '{\"type\":\"result\",\"is_error\":true,\"result\":\"Claude AI usage limit reached\",\"usage\":{\"input_tokens\":0,\"output_tokens\":0}}'\n"), 0o755)
@@ -141,6 +148,9 @@ func TestClaudeCLIErrorResultIsError(t *testing.T) {
 }
 
 func TestCodexRecordsNoUsageRow(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("假 CLI 使用 POSIX sh 脚本")
+	}
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "codex")
 	_ = os.WriteFile(bin, []byte("#!/bin/sh\necho done\n"), 0o755)
@@ -164,7 +174,7 @@ echo '{"ok":true,"data":{"rows":[{"key":"2026-11-25","calls":3,"total":900,"cost
 	srv, _ := fakeLLM(t,
 		`{"role":"assistant","content":"","tool_calls":[{"id":"c1","type":"function","function":{"name":"usage_daily","arguments":"{}"}}]}`,
 		`{"role":"assistant","content":"今天花了一分钱。"}`)
-	a := &Agent{Hiro: &Hiro{Command: []string{p}}, Tools: tools, Provider: OpenAICompat{BaseURL: srv.URL, Model: "m", Key: "sk-test", Client: http.DefaultClient}}
+	a := &Agent{Hiro: &Hiro{Command: scriptCommand(t, p)}, Tools: tools, Provider: OpenAICompat{BaseURL: srv.URL, Model: "m", Key: "sk-test", Client: http.DefaultClient}}
 	r, err := a.Ask(context.Background(), nil, "今天花了多少")
 	if err != nil {
 		t.Fatal(err)

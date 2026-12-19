@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -37,6 +38,9 @@ func ids(steps []Step) string {
 }
 
 func TestPlanFreshMacDownloadsSourceThenRunsSetupWithBundledUV(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Darwin 路径语义只在 POSIX 主机验证")
+	}
 	// 没有 git 也能装：PATH 上什么都没有，只有程序自带的 uv
 	steps, err := PlanBootstrap(bootEnv("darwin", "/r/bin/uv"))
 	if err != nil {

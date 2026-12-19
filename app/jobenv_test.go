@@ -75,7 +75,7 @@ func TestOnlyConfirmCallsCarryTheJobEnv(t *testing.T) {
 	_ = os.WriteFile(p, []byte(`#!/bin/sh
 echo "{\"ok\":true,\"data\":{\"llm\":\"$HIRO_LLM\",\"key\":\"${OPENAI_API_KEY:+set}\"}}"
 `), 0o755)
-	h := &Hiro{Command: []string{p}, Env: func() []string { return []string{"HIRO_LLM=openai:deepseek-chat", "OPENAI_API_KEY=sk-abc"} }}
+	h := &Hiro{Command: scriptCommand(t, p), Env: func() []string { return []string{"HIRO_LLM=openai:deepseek-chat", "OPENAI_API_KEY=sk-abc"} }}
 	r := h.Call(context.Background(), []string{"confirm", "abc"})
 	if !strings.Contains(string(r.Data), `"llm":"openai:deepseek-chat"`) || !strings.Contains(string(r.Data), `"key":"set"`) {
 		t.Fatalf("confirm: %s", r.Data)

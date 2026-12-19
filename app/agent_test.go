@@ -42,7 +42,7 @@ esac
 	if err := os.WriteFile(p, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	return &Hiro{Command: []string{p}}, func() []string {
+	return &Hiro{Command: scriptCommand(t, p)}, func() []string {
 		b, _ := os.ReadFile(log)
 		s := strings.TrimSpace(string(b))
 		if s == "" {
@@ -240,7 +240,7 @@ echo '{"ok":true,"data":{"idol":{"name":"Campus mode!!"},"main_attr":"Da","suppo
 	srv, _ := fakeLLM(t,
 		`{"role":"assistant","content":"","tool_calls":[{"id":"c1","type":"function","function":{"name":"plan_formation","arguments":"{\"idol\":\"i_card-skin-shro-3-007\"}"}}]}`,
 		`{"role":"assistant","content":"方案出好了。"}`)
-	a := &Agent{Hiro: &Hiro{Command: []string{p}}, Tools: tools, Provider: OpenAICompat{BaseURL: srv.URL, Model: "m", Key: "sk-test", Client: http.DefaultClient}}
+	a := &Agent{Hiro: &Hiro{Command: scriptCommand(t, p)}, Tools: tools, Provider: OpenAICompat{BaseURL: srv.URL, Model: "m", Key: "sk-test", Client: http.DefaultClient}}
 	r, err := a.Ask(context.Background(), nil, "给篠澤広出编成方案")
 	if err != nil {
 		t.Fatal(err)

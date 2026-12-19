@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -28,12 +29,12 @@ func frameHiro(t *testing.T) *Hiro {
 	p := filepath.Join(dir, "hiro")
 	script := `#!/bin/sh
 case "$1 $2" in
-  "job frame") echo '{"ok":true,"data":{"path":"` + img + `","width":720,"height":1280}}' ;;
+  "job frame") echo '{"ok":true,"data":{"path":"` + filepath.ToSlash(img) + `","width":720,"height":1280}}' ;;
   *) echo '{"ok":false,"error":{"code":"unknown_command","message":"?"}}'; exit 2 ;;
 esac
 `
 	_ = os.WriteFile(p, []byte(script), 0o755)
-	return &Hiro{Command: []string{p}}
+	return &Hiro{Command: scriptCommand(t, p)}
 }
 
 // imageLLM：第一次让模型调 job_frame，之后回一句话；rejectImages 时带图的请求回 400
@@ -208,8 +209,10 @@ func TestNoImageMemoryHidesCredentialsAndIsPrivate(t *testing.T) {
 	if err != nil || strings.Contains(string(b), "pw-secret") || strings.Contains(string(b), "user:") || !strings.Contains(string(b), "proxy.example/v1") {
 		t.Fatalf("记录里不能有账号密码：%s %v", b, err)
 	}
-	if st, _ := os.Stat(p); st.Mode().Perm() != 0o600 {
-		t.Fatalf("记录文件权限应是 0600：%v", st.Mode().Perm())
+	if runtime.GOOS != "windows" {
+		if st, _ := os.Stat(p); st.Mode().Perm() != 0o600 {
+			t.Fatalf("记录文件权限应是 0600：%v", st.Mode().Perm())
+		}
 	}
 	if !a.noImage() {
 		t.Fatal("去掉账号密码后仍要认得出同一个地址")
@@ -227,7 +230,7 @@ echo '{"ok":true,"data":{"zip":"/x/issue-J9.zip","issue_url":"https://github.com
 		`{"role":"assistant","content":"","tool_calls":[{"id":"c1","type":"function","function":{"name":"report_bundle","arguments":"{\"id\":\"J9\"}"}}]}`,
 		`{"role":"assistant","content":"整理好了"}`)
 	tool := ToolSpec{Name: "report bundle", ToolName: "report_bundle", Risk: "read", Help: "打包", Agent: true, Args: []ToolArg{{Name: "id", Type: "string", Required: true}}}
-	a := &Agent{Hiro: &Hiro{Command: []string{p}}, Tools: []ToolSpec{tool}, Provider: OpenAICompat{BaseURL: srv.URL, Model: "m", Key: "sk-test", Client: http.DefaultClient}}
+	a := &Agent{Hiro: &Hiro{Command: scriptCommand(t, p)}, Tools: []ToolSpec{tool}, Provider: OpenAICompat{BaseURL: srv.URL, Model: "m", Key: "sk-test", Client: http.DefaultClient}}
 	r, err := a.Ask(context.Background(), nil, "帮我整理错误信息")
 	if err != nil {
 		t.Fatal(err)
