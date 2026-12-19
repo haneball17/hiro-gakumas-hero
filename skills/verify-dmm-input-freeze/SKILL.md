@@ -15,6 +15,9 @@ Formally model-checks the Windows DMM `hiro_local_core.input_safety` & `GakuAuto
   - `src/hiro_local/store/pending_store.py`: `FilePendingRecordStore`, `InMemoryPendingRecordStore`
   - `src/hiro/devices/gaku_autotools.py`: `GakuAutoToolsDevice`, `_verify_and_bind_identity`, `_post_input`, `verify_frozen_outcome`, `confirm_manual_recovery`
 
+- **Coverage manifest**: `formal/coverage.json` (model `dmm_input_freeze`, pins `source_commit` + watched file SHA-256 digests, model actions, positive/negative configs, and implementation tests).
+- **Drift check (R4-D)**: Verified at `bd94080a` — all 10 invariants map to production guards in `InputSafetyController`, `SessionBinder`, `FilePendingRecordStore`, and `GakuAutoToolsDevice`. Note: model uses abstract `FrameIds` (`f1`/`f2`, `seq` 1..2) while production checks monotonic frame IDs, hashes, and `geometry_epoch`.
+
 ## Properties & harm
 
 1. **`NoUnverifiedInputAfterUnknown`** — Once an input has an unknown outcome or write-ahead crash, no further automated input may be sent until the player confirms recovery.
@@ -32,6 +35,7 @@ Formally model-checks the Windows DMM `hiro_local_core.input_safety` & `GakuAuto
 
 ```powershell
 $env:TLA2TOOLS = "D:\code\hiro-gakumas-hero\cache\formal\tla2tools-1.7.4.jar"
+.venv\Scripts\python.exe tools\formal\run_tlc.py --check-freshness
 .venv\Scripts\python.exe tools\formal\run_tlc.py --spec formal\dmm_input_freeze\GakuInputFreeze.tla --config formal\dmm_input_freeze\GakuInputFreeze.cfg
 .venv\Scripts\python.exe tools\formal\run_tlc.py --spec formal\dmm_input_freeze\GakuInputFreeze.tla --config formal\dmm_input_freeze\LegacyProvider.cfg
 .venv\Scripts\python.exe tools\formal\run_tlc.py --spec formal\dmm_input_freeze\GakuInputFreeze.tla --config formal\dmm_input_freeze\LegacyPresent.cfg

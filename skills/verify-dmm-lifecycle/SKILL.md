@@ -12,6 +12,8 @@ Formally model-checks the Windows DMM `LeaseRegistry`, `FileOperationLease`, `Dm
 - `packages/hiro_local_core/src/hiro_local_core/lease.py`: `LeaseRegistry`
 - `src/hiro_local/store/file_lease.py`: `FileOperationLease`, `OsFileLock`
 - `src/hiro/devices/dmm_lifecycle.py`: `DmmOperationLease`, `DmmLifecycleManager.graceful_exit`
+- **Coverage manifest**: `formal/coverage.json` (model `dmm_lifecycle`, pins `source_commit` + watched file SHA-256 digests, model actions, positive/negative configs, and implementation tests).
+- **Drift check (R4-D)**: Verified at `bd94080a` — all 4 invariants map directly to `LeaseRegistry`, `FileOperationLease`, `DmmOperationLease`, and `DmmLifecycleManager.graceful_exit`. Both task leases and component manager share `HIRO_HOME/locks` via `lease_lock_path`.
 
 ## Properties & harm
 
@@ -24,6 +26,7 @@ Formally model-checks the Windows DMM `LeaseRegistry`, `FileOperationLease`, `Dm
 
 ```powershell
 $env:TLA2TOOLS = "D:\code\hiro-gakumas-hero\cache\formal\tla2tools-1.7.4.jar"
+.venv\Scripts\python.exe tools\formal\run_tlc.py --check-freshness
 .venv\Scripts\python.exe tools\formal\run_tlc.py --spec formal\dmm_lifecycle\DmmLifecycle.tla --config formal\dmm_lifecycle\DmmLifecycle.cfg
 .venv\Scripts\python.exe tools\formal\run_tlc.py --spec formal\dmm_lifecycle\DmmLifecycle.tla --config formal\dmm_lifecycle\LegacySplitLockRoot.cfg
 ```
