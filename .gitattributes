@@ -2,3 +2,5 @@
 vendor/gakumas-player/data/** -text
 compat/fixtures/r4g_protocol_vectors.json -text
 compat/fixtures/gaku_protocol_manifest.json -text
+# go:embed 嵌入的 AGENTS.md 和 SKILL.md 要求 LF 行尾（frontmatter 前缀按 \n 检查），避免 Windows core.autocrlf=true 检出成 CRLF
+app/agent/** text eol=lf

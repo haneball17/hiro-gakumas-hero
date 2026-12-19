@@ -1,16 +1,16 @@
 # ADR-0003 V1 最终收尾验收报告（离线）
 
-- 验证日期：2026-12-19
-- Hiro 代码候选：`codex/adr0003-v1-closeout`，`2f70c07dd7dff554bc6d08cd28b3575564c87b3d`（父链含 R3、R4-A/B/C/D、H01、方案 1 改名契约 `80378b2b`、验证缺口与防跳过加固 `6492a5b0`、无 `exec` 适配测试与 Go 预览图跳过白名单 `2f70c07d`）
+- 验证日期：2026-12-20
+- Hiro 代码候选：`codex/adr0003-v1-closeout`，基于 `2f70c07d`（父链含 R3、R4-A/B/C/D、H01、方案 1 改名契约 `80378b2b`、验证缺口与防跳过加固 `6492a5b0`、无 `exec` 适配测试与 Go 预览图跳过白名单 `2f70c07d`、`47f4c874` 报告）+ `.gitattributes` 的 `app/agent/** text eol=lf` 修复（消除 Windows `core.autocrlf=true` 导致的 `go:embed` CRLF 假失败）
 - GakuAutoTools 候选：`codex/adr0003-v1-headers`，`c7ce1d83c38f77b26f094f0817c7f3f29f881dce`（在 `ecfd519bce91f8389a7bc07073094d4b3d0202fa` 上锁定 CI Action commit SHA 并禁用主检出凭据持久化；协议导出与头文件未变，矩阵与 manifest 继续绑定 `ecfd519`）
-- 干净克隆：`D:\code\adr3-v1\final8\hiro`（`2f70c07d`），Python 3.10.21 独立 `ci-dev` 环境 `D:\code\adr3-v1\final8\venv`，G 使用分离检出 `D:\code\adr3-v1\final7\gaku-ecfd519`（`ecfd519`）
-- 范围：离线收尾与独立复验。未启动游戏，未解除冻结，未推送，未合并 `main` 或上游，未发布。
+- 干净克隆：`D:\code\adr3-v1\final9\hiro`（Python 3.10.21 独立 `ci-dev` 环境 `D:\code\adr3-v1\final9\venv`，独立副本 `HIRO_MASTER_DB=D:\code\adr3-v1\final9\master\game.db`，Git Bash `C:\Program Files\Git\usr\bin` 提供 `sh.exe`/`sleep.exe`，G 使用分离检出 `D:\code\adr3-v1\final7\gaku-ecfd519`）
+- 范围：离线收尾与独立复验。未修改两个原始脏工作树，未启动游戏，未解除输入冻结，未推送，未合并 `main` 或上游，未发布。
 
 ## 一、最终裁决（区分本地分支合并与上游升级）
 
 | 对象 | 裁决 | 依据 |
 |---|---|---|
-| 离线验证工程与缺口收尾 | **完成** | `final8/verify2.md` 中 18 项离线非上游冲突必验全部 `verified`（`pytest_compat_core` 242/242 零跳过、`go_desktop_contract` 显式白名单外零跳过、`formal_main_branch` 3/3 正向与 12/12 负向、`fresh=true`） |
+| 离线验证工程与缺口收尾 | **完成** | `final9/verify2.md` 中 18 项离线非上游冲突必验全部 `verified`（`pytest_compat_core` 242/242 零跳过、`go_desktop_contract` 显式白名单外零跳过、`formal_main_branch` 3/3 正向与 12/12 负向）；`verify_change.py` 配齐 `HIRO_MASTER_DB` 与 Git Bash `sh.exe`/`sleep.exe` 后黄金用例 11/11 与 `app/extplugin` 全过，且定位并修复 `app/agent` CRLF 检出问题（LF 检出 3/3 通过） |
 | 真实 G 导出与双版本 H 准入 | **新版通过 / 旧版拒绝** | `current_h` (`bd94080a`) × `0.2.0-candidate` → `blocked`（`missing_capabilities:formation_rename_text`，0 写入）；`candidate_h` (`2f70c07d`) × `0.2.0-candidate` → `compatible_full`（1 次受控允许写入，0 次拒绝写入） |
 | 本地分支合并条件（`codex/adr0003-v1-closeout` → `main`） | **可申请人工复审（暂未满足合入前远端 CI 与 D-03 裁定）** | 本地离线质量、契约、矩阵、形式化与防跳过加固均就绪，且未引入上游 `15ecc6ba`；合入 `main` 前仍需：① 维护者对 D-03 未核实状态签字处置；② 授权推送并跑通双仓远端 CI；③ 独立复审签字。`approved_live_combination` 保持 `false` |
 | 上游 `15ecc6ba` 升级条件 | **禁止合并（NO-GO）** | 相对 `last_adopted_sha` (`d04bd1e3`) 存在 `REDLINE_COMM_ERROR_TITLE` 安全冲突（`comm_error.py:handle` 在 `session_expired` 分支点击「タイトルへ」），另含 `Session.observe` 实现变更与 `plugins.register` 签名变更。最小零点击适配方案仅完成离线证明，未采纳合入 |
@@ -20,12 +20,12 @@
 
 ## 二、最终验证结果（干净克隆 `final8`）
 
-### 1. 兼容门禁与离线回放
+### 1. 兼容门禁与离线回放（`final9`，`47f4c874`）
 
-命令（在 `D:\code\adr3-v1\final8\hiro` 执行，固定 `tla2tools-1.7.4.jar`）：
+命令（在 `D:\code\adr3-v1\final9\hiro` 执行，必须传入绝对路径 `--tla-jar D:\code\adr3-v1\final9\hiro\cache\formal\tla2tools-1.7.4.jar`，SHA256 `936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88`）：
 - `compat_verify.py` 退出码 `1`，`--offline-replay replay2.json` 退出码 `1`（逐项裁决与退出码完全一致）
 - `gate_verdict=blocked_safety_conflict`、`verified=18`、`unverified=1`、`failed=2`、`approved_live_combination=false`
-- `tools/formal/run_tlc.py --check-freshness` 返回 `fresh=true`、`checked_files=10`、`stale_files={}`
+- 注：初次传入相对路径 `--tla-jar cache\formal\tla2tools-1.7.4.jar` 时 TLC 报 `ClassNotFoundException: tlc2.TLC`（0/3、0/12），改用绝对路径后立即恢复 3/3 与 12/12；复现命令必须使用绝对路径。
 
 | ID | 状态 | 实测摘要 |
 |---|---|---|
@@ -62,11 +62,21 @@
 | `candidate_h_x_current_g` | `2f70c07d` | `feat/dmm-candidate` | `vision_only_r2_rejected` | `vision_only_r2_rejected` | 0 | `verified` |
 | `candidate_h_x_candidate_g` | `2f70c07d` | `ecfd519` | `compatible_full` | `compatible_full` | 0 | `verified` |
 
-### 3. `verify_change.py` 范围验证（`final8`）
+### 3. `verify_change.py` 范围验证（`final9`）
 
-在 `final8`（`2f70c07d`，未传入 `HIRO_MASTER_DB` 与 Git Bash `sh`）中：
-- 通过：pstack 离线门禁 17/0、状态机/契约 51/6、合成 trace 回放 5/0、策略/模拟器 39/24、运行时安全拦截 139/116、`go vet`、受影响测试 **265/0**（含 D-19 无 `exec`/`eval` 静态检查）、工具单测 **16/0**。
-- 环境缺参失败（非代码问题）：`golden_cases_replay`（未设 `HIRO_MASTER_DB`）、`app_go_test`（`sh` 不在 `%PATH%` 导致 `app/agent`、`app/extplugin` 失败）。此前在提供主数据库与 Git Bash `sh` 的 `final6`/`final7` 环境中全套 Go 包均通过。
+在 `final9`（`47f4c874`，已配置独立 `HIRO_MASTER_DB=D:\code\adr3-v1\final9\master\game.db` 与 `C:\Program Files\Git\usr\bin` 的 `sh.exe`/`sleep.exe`）中：
+- 通过：pstack 离线门禁 **17/0**、状态机/契约 **51/1**（原 6 跳过中 5 项因配齐 `HIRO_MASTER_DB` 消除）、合成 trace 回放 **5/0**、策略/模拟器 **39/0**（原 24 跳过全部消除）、黄金用例规则回放 **11/11**（`PASS`）、运行时安全拦截 **139/116**（平台/实机跳过）、`go vet`、`app/extplugin` **PASS**（原 `sh` 缺失假失败消除）、其余 14 个 Go 包 **PASS**、受影响测试 **265/0**、工具单测 **16/0**。
+- 唯一假失败定位与修复：`app/agent` 的 `TestSyncWritesAgentsAndSkills` 失败源于 Windows 默认 `core.autocrlf=true` 将 `app/agent/skills/*/SKILL.md` 检出为 CRLF，使 `go:embed` 内容不匹配 `---\nname: ...` 前缀。以 `git clone -c core.autocrlf=false` 验证 `go test -v ./agent` 为 **3/3 PASS（0.737s）**，并已在 `.gitattributes` 增加 `app/agent/** text eol=lf` 做根因修复。
+
+### 4. 跳过分类明细
+
+| 分类 | 位置 / 数量 | 说明 | 裁决 |
+|---|---|---|---|
+| 允许的预览图跳过 | `go_desktop_contract` / `app/plugins/settings` 3 项 | `TestPreviewDataBlock`、`TestPreviewAIModes`、`TestPreviewErrorShots`（仅在设置 `HIRO_PREVIEW_OUT` 时生成截图） | 白名单允许 |
+| 允许的平台/实机跳过 | `verify_change.py` 设备/运行时 116 项、状态机/契约 1 项 | 非当前设备后端、需实机窗口或可选环境测试 | 允许（非必验门禁） |
+| 已消除的环境假失败 | `golden_cases_replay`、`app/extplugin`、`strategies` 24 跳过、`app/agent`、`--tla-jar` 相对路径 | 配齐 `HIRO_MASTER_DB`、Git Bash `sh.exe`/`sleep.exe`、绝对 `--tla-jar` 与 `.gitattributes` LF 规则后全部消除 | 已消除 |
+| 必验项意外跳过 | `compat_verify.py` 必验集 | `pytest_compat_core`、`pytest_r2_direct`、`known_h01_report_defect`、`core_standalone_tests`、`pstack_offline_guards_and_lint` 全部 0 跳过 | **0** |
+| 真实阻断失败 | `impact_analysis`、`regression_drills` | 上游 `15ecc6ba` 命中 `REDLINE_COMM_ERROR_TITLE`（`comm_error.py:handle` 在 `session_expired` 分支点击「タイトルへ」） | **预期阻断（NO-GO）** |
 
 ## 三、本轮新增整改与防跳过审计
 
@@ -93,7 +103,7 @@
 |---|---|---|---|
 | D-01 | 独立核心包正式打包（无 `sys.path`/`PYTHONPATH` hack） | `e4efbb0f`、`b232908a`、`core_standalone_tests` 14/0 | **已关闭** |
 | D-02 | R4-G 生产序列化器导出与 R4-B H 正式解析器消费 | G `676d5b4`、H `8b3225ce`、`protocol_vectors` 23 样本 | **已关闭** |
-| D-03 | 原裁决未列明之台账项 | 双仓及主工作区历史检索无对应条目（`0003-remaining-work-plan.md` 亦记“原裁决未列 D-03”） | **未核实（保留阻塞标注，不推定关闭）** |
+| D-03 | 原裁决未列明之台账项 | 再次全仓与历史检索（`D:\code\adr3-v1\hiro`、`D:\code\adr3-v1\GakuAutoTools`、`git log --all --grep=D-03` 及主工作区 `0003-remaining-work-plan.md`）无任何可追溯条目；`0003-remaining-work-plan.md` 亦记“历史中同名 D3 均指其他事项，不推定关闭” | **原始台账缺失，待维护者签字（建议保持合入 `main` 前治理阻塞，不伪造签字）** |
 | D-04 | 干净 `ci-dev` 环境可复现性（去除本地分支与 play 依赖） | `e57f19eb`、`final8/venv` Python 3.10.21 实测 | **已关闭** |
 | D-05 | 跨版本矩阵双构建隔离与真实拒写观测 | `ecc77098`、`cbe5c6cb`、`a13fe100`、`final8/verify2.json` | **已关闭** |
 | D-06 | 必验项 fail-closed、H01 撤销豁免与离线回放一致 | `8b235dc6`、`51d843ce`、`6492a5b0`、`2f70c07d` | **已关闭** |
@@ -122,11 +132,31 @@
 4. **L1 实机与性能未测**：静默后台输入、改名实机回读、绑定退出、R2 三项数值整组回退及运行时 p90 均未在真实 DMM 窗口实测。
 5. **Windows 环境参数依赖**：`verify_change.py` 完整运行依赖外部 `HIRO_MASTER_DB` 与 Git Bash `sh`；`compat_verify.py` 的 `compat_wheels.py` 依赖虚拟环境中存在 `pip`（`uv venv` 默认不装 `pip`，需显式 `uv pip install pip`）。
 
-### 远程 CI 执行方案（待授权推送后执行）
+### 远程 CI 审查与一次性推送触发清单（未推送，待授权）
+
+- **H 仓工作流**（`.github/workflows/adr0003-compat-watch.yml`）：
+  - 触发方式：仅 `workflow_dispatch`（`schedule` 已注释关闭）。
+  - 权限：`contents: read`。
+  - Action SHA 锁定：全部 5 处均锁定 commit SHA（`checkout@3d3c42e5`、`setup-python@6d4fd22b`、`setup-go@d8cbb804`、`setup-java@c5195efe`、`upload-artifact@ea165f8d`）。可选加固：主检出可补充 `persist-credentials: false`。
+  - G 提交引用：第 51 行固定拉取 `ecfd519bce91f8389a7bc07073094d4b3d0202fa`（须先推送 G 分支）。
+  - 依赖与校验：Ubuntu `pip install setuptools wheel -e ".[dev]"`、`tla2tools-1.7.4.jar` SHA256 校验、`run_tlc.py --check-freshness`、独立 `hiro_local_core` wheel 单测、`compat_verify.py` 与 `--offline-replay` 退出码一致性校验。
+  - 产物上传：`if: always()` 上传 `adr0003-compat-watch-report`（md/json/replay）。
+- **G 仓工作流**（`.github/workflows/windows-validation.yml`）：
+  - Action SHA 锁定：全部 4 处 `actions/checkout` 与 1 处 `actions/setup-python` 均已锁定 commit SHA（`3d3c42e5` / `6d4fd22b`），全部 checkout 均设置 `persist-credentials: false`。
+  - 依赖与校验：3 组 SDK 头文件固定 commit SHA（`b5c3efc5` / `276640d4` / `848fff2a`）+ `test_contract_headers.ps1` + MSVC `build.ps1 -Target All` + Python 零依赖单测 + dry-run flows。
+
+一次性推送与触发步骤（**获授权后执行**）：
 1. 推送 G 候选分支 `codex/adr0003-v1-headers`（含 `ecfd519` 与 CI SHA 锁定提交 `c7ce1d8`），确认远端可 `git fetch` 到 `ecfd519bce91f8389a7bc07073094d4b3d0202fa`。
-2. 观察 G 仓 `windows-validation.yml` 全绿（3 组 SDK 头文件 SHA、MSVC 原生测试、Python 单测与 dry-run 流程）。
-3. 推送 H 候选分支 `codex/adr0003-v1-closeout`，手动触发 `adr0003-compat-watch.yml`（`schedule` 保持关闭，不开启定时任务）。
-4. 核对上传的 `adr0003-compat-watch-report` 产物（md/json/replay），确认 Ubuntu CI 上 `verify_rc == replay_rc` 且 `pytest_compat_core`、`core_standalone_tests`、`go_desktop_contract`、`formal_main_branch` 全绿（预期仅 `impact_analysis` 与 `regression_drills` 因上游 `15ecc6ba` 红线保持阻断）。
+2. 观察 G 仓 `windows-validation.yml` 全绿。
+3. 推送 H 候选分支 `codex/adr0003-v1-closeout`，手动触发 `adr0003-compat-watch.yml`（`schedule` 保持关闭）。
+4. 下载并核对 `adr0003-compat-watch-report` 产物（md/json/replay），确认 Ubuntu CI 上 `verify_rc == replay_rc` 且 `pytest_compat_core`、`core_standalone_tests`、`go_desktop_contract`、`formal_main_branch` 全绿（预期仅 `impact_analysis` 与 `regression_drills` 因上游 `15ecc6ba` 红线保持阻断）。
+
+### 放行条件矩阵
+
+- **本地分支合并条件（`codex/adr0003-v1-closeout` → `main`）**：① 维护者签字处置 D-03（关闭/不适用或补齐原始台账）；② 授权推送并跑通双仓远端 CI；③ 独立复审签字。
+- **上游 `15ecc6ba` 升级条件**：保持 **NO-GO（阻断）**；如未来决定采纳，须先完成 `comm_error.py` 零点击适配及 `Session.observe`/`plugins.register` 签名差异评审，并重新跑通全套门禁。
+- **L1 实机验收条件**：获授权启动真实 DMM 游戏，在受控窗口逐项完成第六节清单，并复盘完整对局 trace。
+- **L2 发布条件**：L1 实机全部通过且维护者显式审批 `approved_live_combination=true` 与定时 CI 开关后方可放行。
 
 ## 六、L1 实机验收清单（待授权后在受控窗口执行）
 
