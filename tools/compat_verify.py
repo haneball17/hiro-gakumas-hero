@@ -2035,7 +2035,23 @@ def run_all_checks(
     )
 
     admissions = {key: row["exported_admission"] for key, row in matrix_res["builds"].items()}
-    admitted = matrix_res["ok"] and len(admissions) == 2 and all(row["ok"] for row in admissions.values())
+    cur_adm = admissions.get("current_h")
+    cand_adm = admissions.get("candidate_h")
+    cur_rejected_ok = (
+        cur_adm is not None
+        and cur_adm["ok"]
+        and cur_adm["actual"] == "blocked"
+        and "missing_capabilities:formation_rename_text" in cur_adm["reasons"]
+        and cur_adm["observations"]["reject_write_requests"] == 0
+    )
+    cand_admitted_ok = (
+        cand_adm is not None
+        and cand_adm["ok"]
+        and cand_adm["actual"] == "compatible_full"
+        and cand_adm["observations"]["allowed_write_requests"] == 1
+        and cand_adm["observations"]["reject_write_requests"] == 0
+    )
+    admitted = matrix_res["ok"] and len(admissions) == 2 and cur_rejected_ok and cand_admitted_ok
     checks.append(
         CheckResult(
             id="exported_candidate_admission",

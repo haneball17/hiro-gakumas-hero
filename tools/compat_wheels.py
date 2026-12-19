@@ -99,7 +99,12 @@ def _build(root: Path, sha: str, dest: Path, python: Path) -> dict[str, str]:
     }
 
 
-def exported_candidate(cfg: dict[str, Any], bundle: dict[str, Any]) -> dict[str, Any]:
+def exported_candidate(
+    cfg: dict[str, Any],
+    bundle: dict[str, Any],
+    *,
+    active_hiro_key: str | None = None,
+) -> dict[str, Any]:
     from hiro_local.gaku_client.r2 import parse_status_v1
     from hiro_local_core import REQUIRED_SWITCH_CAPABILITIES
 
@@ -113,9 +118,10 @@ def exported_candidate(cfg: dict[str, Any], bundle: dict[str, Any]) -> dict[str,
         or status.capabilities != frozenset(bundle["declaredCapabilities"])
     ):
         raise ValueError("inconsistent G status and export")
-    for profile in cfg["hiro"].values():
-        if not REQUIRED_SWITCH_CAPABILITIES.issubset(profile["required_capabilities"]):
-            raise ValueError("incomplete required Hiro capabilities")
+    check_keys = (active_hiro_key,) if active_hiro_key is not None else tuple(cfg["hiro"].keys())
+    for key in check_keys:
+        if not REQUIRED_SWITCH_CAPABILITIES.issubset(cfg["hiro"][key]["required_capabilities"]):
+            raise ValueError(f"incomplete required Hiro capabilities for {key}")
     candidate = {
         **cfg["gaku"]["candidate_g"],
         "plugin_version": status.version,
@@ -153,7 +159,7 @@ def _worker() -> None:
         raise ValueError("G candidate does not match exported protocol manifest")
     result = run_cross_version_matrix(dest / "source", request["cfg"], vectors, gaku_repo=gaku)
     bundle = json.loads(vectors.with_name("r4g_protocol_vectors.json").read_text(encoding="utf-8"))
-    observed = exported_candidate(request["cfg"], bundle)
+    observed = exported_candidate(request["cfg"], bundle, active_hiro_key=request.get("hiro_key"))
     admission = run_cross_version_matrix(dest / "source", observed, vectors, gaku_repo=gaku, run_isolation=False)
     (cell,) = admission["entries"]
     result["exported_admission"] = {
@@ -202,8 +208,10 @@ def run_wheel_matrix(root: Path, cfg: dict[str, Any], vectors: Path, gaku: Path 
             for cell in selected:
                 col = cell["gaku_key"]
                 suffix = col.replace("incompatible_g_", "incompatible_")
-                expected = {"candidate_g": "compatible_full", "current_g": "vision_only_r2_rejected"}.get(
-                    col, "blocked"
+                expected = (
+                    "blocked"
+                    if (key == "current_h" and col == "candidate_g")
+                    else {"candidate_g": "compatible_full", "current_g": "vision_only_r2_rejected"}.get(col, "blocked")
                 )
                 if (
                     cell["cell_id"] != f"{key}_x_{suffix}"
@@ -218,6 +226,7 @@ def run_wheel_matrix(root: Path, cfg: dict[str, Any], vectors: Path, gaku: Path 
                 evidence = _build(root, sha, dest, python)
                 request = {
                     "cfg": row_cfg,
+                    "hiro_key": key,
                     "vectors": str(vectors.resolve()),
                     "gaku": str(gaku.resolve()),
                     "libs": [sysconfig.get_path(k) for k in ("purelib", "platlib")],

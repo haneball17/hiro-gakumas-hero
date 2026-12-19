@@ -60,7 +60,8 @@ def _make_manifest(
                 "virtual_input",
                 "virtual_input_ready_signal",
                 "bound_graceful_exit",
-                "formation_rename_text",
+                "input_text",
+                "input_backspace",
                 "r2_exam_direct",
             }
         ),
@@ -94,7 +95,8 @@ def _ready(ok: bool = True) -> ReadinessReport:
 def test_baseline_manifest_reports_missing_switch_capabilities() -> None:
     missing = BASELINE_MANIFEST_V0_1_0.missing_switch_capabilities()
     assert BASELINE_MANIFEST_V0_1_0.eligible_for_switch() is False
-    assert "formation_rename_text" in missing
+    assert "input_text" in missing
+    assert "input_backspace" in missing
     assert "r2_exam_direct" in missing
     assert "bound_graceful_exit" in missing
 

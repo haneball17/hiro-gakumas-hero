@@ -56,14 +56,20 @@ def test_r4c_matrix_observes_allowed_and_rejected_writes_with_explicit_digests()
         "current_h_x_incompatible_proto_v2",
     }
 
-    # Allowed paths genuinely reach the intercepting transport boundary.
-    for cid in ("current_h_x_candidate_g", "candidate_h_x_candidate_g"):
-        entry = by_id[cid]
-        assert entry.actual == "compatible_full"
-        assert entry.write_requests_on_reject == 0
-        assert entry.artifact_digests["allowed_write_requests"] == "1"
-        assert entry.artifact_digests["reject_write_requests"] == "0"
-        assert entry.artifact_digests["transport_boundary"] == TRANSPORT_BOUNDARY_NAME
+    # Allowed path genuinely reaches the intercepting transport boundary.
+    entry = by_id["candidate_h_x_candidate_g"]
+    assert entry.actual == "compatible_full"
+    assert entry.write_requests_on_reject == 0
+    assert entry.artifact_digests["allowed_write_requests"] == "1"
+    assert entry.artifact_digests["reject_write_requests"] == "0"
+    assert entry.artifact_digests["transport_boundary"] == TRANSPORT_BOUNDARY_NAME
+
+    # Legacy H (bd94080a) still requires unexported formation_rename_text and is blocked with 0 writes.
+    cur_entry = by_id["current_h_x_candidate_g"]
+    assert cur_entry.actual == "blocked"
+    assert cur_entry.write_requests_on_reject == 0
+    assert cur_entry.artifact_digests["allowed_write_requests"] == "0"
+    assert cur_entry.artifact_digests["reject_write_requests"] == "0"
 
     # R2-only fallback vs full block are distinguished and both emit 0 writes.
     for cid in ("current_h_x_current_g", "candidate_h_x_current_g"):

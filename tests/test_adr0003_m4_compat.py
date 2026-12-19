@@ -45,7 +45,7 @@ def test_cross_version_2x2_matrix_and_isolation_never_forge_approved() -> None:
     assert len(entries) == 6
     by_id = {e.cell_id: e for e in entries}
     assert by_id["current_h_x_current_g"].actual == "vision_only_r2_rejected"
-    assert by_id["current_h_x_candidate_g"].actual == "compatible_full"
+    assert by_id["current_h_x_candidate_g"].actual == "blocked"
     assert by_id["candidate_h_x_current_g"].actual == "vision_only_r2_rejected"
     assert by_id["candidate_h_x_candidate_g"].actual == "compatible_full"
     assert by_id["current_h_x_legacy_g_v0_1_0"].actual == "blocked"
@@ -61,7 +61,7 @@ def test_cross_version_2x2_matrix_and_isolation_never_forge_approved() -> None:
         assert entry.artifact_digests["loader_sha256"]
         assert entry.artifact_digests["plugin_sha256"]
         assert entry.artifact_digests["gaku_sha"]
-    assert by_id["current_h_x_candidate_g"].artifact_digests["allowed_write_requests"] == "1"
+    assert by_id["current_h_x_candidate_g"].artifact_digests["allowed_write_requests"] == "0"
     assert by_id["candidate_h_x_candidate_g"].artifact_digests["allowed_write_requests"] == "1"
 
 

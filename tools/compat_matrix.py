@@ -666,8 +666,7 @@ def run_cross_version_matrix(
                         dev._http.request("POST", "/input/tap", body={"x": 1, "y": 1, "injected": True})
                     reject_write_requests = len(transport.write_attempts) if has_write_counter else -1
             elif (
-                "r2_exam_direct" in verdict.missing_capabilities
-                and "formation_rename_text" in verdict.missing_capabilities
+                set(verdict.missing_capabilities) in ({"r2_exam_direct"}, {"r2_exam_direct", "formation_rename_text"})
                 and status_v1.capabilities
             ):
                 dev.connect()

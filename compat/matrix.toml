@@ -41,7 +41,8 @@ required_capabilities = [
     "virtual_input",
     "virtual_input_ready_signal",
     "bound_graceful_exit",
-    "formation_rename_text",
+    "input_text",
+    "input_backspace",
     "r2_exam_direct",
 ]
 game_version_spec = "1.8.*"
@@ -90,7 +91,6 @@ declared_capabilities = [
     "bound_graceful_exit",
     "ui_snapshot_seq",
     "r2_exam_direct",
-    "formation_rename_text",
 ]
 game_version_spec = "1.8.*"
 master_schema_version = "1"
@@ -138,10 +138,10 @@ cell_id = "current_h_x_candidate_g"
 hiro_key = "current_h"
 gaku_key = "candidate_g"
 kind = "primary_2x2"
-expected = "compatible_full"
+expected = "blocked"
 r2_snapshot_key = "valid_runtime_model_zero_score"
-expect_r2_direct = true
-expect_allowed_write_requests = 1
+expect_r2_direct = false
+expect_allowed_write_requests = 0
 expect_write_requests_on_reject = 0
 
 [[cells]]

@@ -19,7 +19,8 @@ REQUIRED_SWITCH_CAPABILITIES: frozenset[str] = frozenset(
         "virtual_input",
         "virtual_input_ready_signal",
         "bound_graceful_exit",
-        "formation_rename_text",
+        "input_text",
+        "input_backspace",
         "r2_exam_direct",
     }
 )
