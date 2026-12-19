@@ -10,6 +10,7 @@ Verifies without merging upstream or modifying src/hiro/loop/comm_error.py that:
 
 from __future__ import annotations
 
+import importlib.util
 import subprocess
 import sys
 import types
@@ -59,7 +60,7 @@ def _apply_minimal_adapter(source: str) -> str:
     return source.replace(_OLD_BLOCK, _NEW_BLOCK, 1)
 
 
-def _exec_adapted_module(source: str) -> tuple[types.ModuleType, type[Exception], type[Exception]]:
+def _load_adapted_module(source: str, tmp_path: Path) -> tuple[types.ModuleType, type[Exception], type[Exception]]:
     class _DateChanged(Exception):
         pass
 
@@ -74,13 +75,18 @@ def _exec_adapted_module(source: str) -> tuple[types.ModuleType, type[Exception]
     mod_tn.fold = lambda s: s.replace("夕", "タ").replace("べ", "へ").replace(" ", "").replace("　", "")  # type: ignore[attr-defined]
     mod_tn.contains = lambda text, needle: mod_tn.fold(needle) in mod_tn.fold(text)  # type: ignore[attr-defined]
 
+    module_path = tmp_path / "adapted_comm_error.py"
+    module_path.write_text(source, encoding="utf-8")
+    spec = importlib.util.spec_from_file_location("adapted_comm_error", module_path)
+    assert spec is not None and spec.loader is not None
+
     saved = {k: sys.modules.get(k) for k in ("hiro.loop.date_change", "hiro.loop.errors", "hiro.vision.textnorm")}
     try:
         sys.modules["hiro.loop.date_change"] = mod_date
         sys.modules["hiro.loop.errors"] = mod_err
         sys.modules["hiro.vision.textnorm"] = mod_tn
-        mod = types.ModuleType("adapted_comm_error")
-        exec(compile(source, "adapted_comm_error.py", "exec"), mod.__dict__)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
         return mod, _DateChanged, _ResumeBlocked
     finally:
         for k, v in saved.items():
@@ -102,9 +108,9 @@ def test_upstream_15ecc6ba_fails_static_guard_and_minimal_adapter_passes() -> No
     assert adapted_res["reasons"] == []
 
 
-def test_minimal_adapter_stops_on_session_expired_with_zero_clicks() -> None:
+def test_minimal_adapter_stops_on_session_expired_with_zero_clicks(tmp_path: Path) -> None:
     adapted_src = _apply_minimal_adapter(_load_upstream_comm_error())
-    mod, date_changed_exc, resume_blocked_exc = _exec_adapted_module(adapted_src)
+    mod, date_changed_exc, resume_blocked_exc = _load_adapted_module(adapted_src, tmp_path)
 
     expired_boxes = [
         ("通信エラー", 0.99, (260, 420, 460, 460)),

@@ -1857,8 +1857,12 @@ def check_go_desktop_contract(repo_root: Path) -> CheckResult:
     go_out2 = p2.stdout + p2.stderr
     p1_pass = len(re.findall(r"^--- PASS:", go_out1, re.MULTILINE))
     p2_pass = len(re.findall(r"^--- PASS:", go_out2, re.MULTILINE))
-    p1_skip = len(re.findall(r"^--- SKIP:", go_out1, re.MULTILINE))
-    p2_skip = len(re.findall(r"^--- SKIP:", go_out2, re.MULTILINE))
+    p1_skips = re.findall(r"^--- SKIP:\s*(\S+)", go_out1, re.MULTILINE)
+    p2_skips = re.findall(r"^--- SKIP:\s*(\S+)", go_out2, re.MULTILINE)
+    # Only explicit HIRO_PREVIEW_OUT screenshot-generation tests may skip in headless verification.
+    allowed_preview_skips = frozenset({"TestPreviewDataBlock", "TestPreviewAIModes", "TestPreviewErrorShots"})
+    unexpected_p1_skips = list(p1_skips)
+    unexpected_p2_skips = [name for name in p2_skips if name not in allowed_preview_skips]
     no_tests = "[no tests to run]" in go_out1 or "[no tests to run]" in go_out2
     ok = (
         p1.returncode == 0
@@ -1866,19 +1870,20 @@ def check_go_desktop_contract(repo_root: Path) -> CheckResult:
         and not no_tests
         and p1_pass > 0
         and p2_pass > 0
-        and p1_skip == 0
-        and p2_skip == 0
+        and not unexpected_p1_skips
+        and not unexpected_p2_skips
     )
+    preview_skip_note = f"，仅允许的预览图跳过 {len(p2_skips)} 项" if p2_skips and not unexpected_p2_skips else ""
     return CheckResult(
         id="go_desktop_contract",
         title="Go 桌面端组件契约与设置界面测试",
         status="verified" if ok else "failed",
         summary=(
-            f"Go 桌面端 app({p1_pass}) 与 plugins/settings({p2_pass}) 契约测试全过（跳过 0）"
+            f"Go 桌面端 app({p1_pass}) 与 plugins/settings({p2_pass}) 契约测试全过{preview_skip_note}"
             if ok
             else (
-                f"Go 桌面端契约测试未通过（app={p1_pass}/skip={p1_skip}/rc={p1.returncode}, "
-                f"settings={p2_pass}/skip={p2_skip}/rc={p2.returncode}, no_tests={no_tests}）"
+                f"Go 桌面端契约测试未通过（app={p1_pass}/skip={unexpected_p1_skips}/rc={p1.returncode}, "
+                f"settings={p2_pass}/unexpected_skip={unexpected_p2_skips}/rc={p2.returncode}, no_tests={no_tests}）"
             )
         ),
         details={
@@ -1886,8 +1891,9 @@ def check_go_desktop_contract(repo_root: Path) -> CheckResult:
             "settings_rc": p2.returncode,
             "app_pass": p1_pass,
             "settings_pass": p2_pass,
-            "app_skip": p1_skip,
-            "settings_skip": p2_skip,
+            "app_skip": p1_skips,
+            "settings_preview_skip": [n for n in p2_skips if n in allowed_preview_skips],
+            "settings_unexpected_skip": unexpected_p2_skips,
             "no_tests": no_tests,
             "tail": (go_out1 + "\n" + go_out2)[-1200:],
         },
