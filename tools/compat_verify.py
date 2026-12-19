@@ -693,8 +693,250 @@ def check_historical_behaviors(repo_root: Path, baseline: dict[str, Any]) -> Che
     )
 
 
-def check_protocol_vectors(vectors_path: Path, gaku_repo: Path | None) -> CheckResult:
-    """校验脱敏协议向量无敏感信息，并在 G 仓存在时只读核对源码键名一致性。"""
+def _canonical_json_bytes(obj: Any) -> bytes:
+    return json.dumps(obj, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+
+
+def verify_r4g_protocol_bundle(
+    bundle_path: Path,
+    manifest_path: Path,
+    gaku_repo: Path | None = None,
+) -> dict[str, Any]:
+    """校验 R4-G 导出的真实协议向量包摘要、溯源信息，并直接驱动 H 正式解析器。"""
+    from hiro_local.gaku_client.r2 import decode_r2_ui_snapshot, parse_status_v1
+    from hiro_local.gaku_client.transport import (
+        classify_write_http_response,
+        parse_identity_from_status,
+        parse_optional_int,
+    )
+    from hiro_local_core import DecisionPoint, R2Selector
+
+    errors: list[str] = []
+    drift_notes: list[str] = []
+    pii_hits: list[str] = []
+
+    raw_bundle = bundle_path.read_bytes()
+    raw_text = raw_bundle.decode("utf-8")
+    bundle = json.loads(raw_text)
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+
+    for bad_pat in (
+        r"C:\\Users\\",
+        r"/Users/",
+        r"producerId[\"']?\s*:\s*[\"']?[A-Za-z0-9_-]{6,}",
+        r"Bearer\s+[A-Za-z0-9._-]{16,}",
+    ):
+        if re.search(bad_pat, raw_text):
+            pii_hits.append(bad_pat)
+    if pii_hits:
+        errors.append(f"pii_hits={pii_hits}")
+
+    if manifest.get("schema") != "gaku.autotools.protocol_vectors.manifest.v1":
+        errors.append(f"unexpected_manifest_schema:{manifest.get('schema')}")
+    if bundle.get("schema") != "gaku.autotools.protocol_vectors.v1":
+        errors.append(f"unexpected_bundle_schema:{bundle.get('schema')}")
+
+    got_file_sha = hashlib.sha256(raw_bundle).hexdigest()
+    want_file_sha = str(manifest.get("bundleFileSha256") or "")
+    if got_file_sha != want_file_sha:
+        errors.append(f"bundle_file_sha_mismatch:got={got_file_sha},want={want_file_sha}")
+
+    got_canon_sha = hashlib.sha256(_canonical_json_bytes(bundle)).hexdigest()
+    want_canon_sha = str(manifest.get("canonicalBundleSha256") or "")
+    if got_canon_sha != want_canon_sha:
+        errors.append(f"canonical_bundle_sha_mismatch:got={got_canon_sha},want={want_canon_sha}")
+
+    source_sha = str(manifest.get("sourceSha") or "")
+    if not re.fullmatch(r"[0-9a-f]{40}", source_sha):
+        errors.append(f"invalid_source_sha:{source_sha}")
+
+    for field_name in ("protocolVersion", "pluginVersion"):
+        if manifest.get(field_name) != bundle.get(field_name):
+            errors.append(
+                f"{field_name}_mismatch:manifest={manifest.get(field_name)},bundle={bundle.get(field_name)}"
+            )
+
+    samples = bundle.get("samples")
+    if not isinstance(samples, list) or not samples:
+        errors.append("missing_samples")
+        samples = []
+    if manifest.get("sampleCount") != len(samples):
+        errors.append(f"sample_count_mismatch:manifest={manifest.get('sampleCount')},actual={len(samples)}")
+
+    manifest_caps = list(manifest.get("declaredCapabilities") or [])
+    bundle_caps = list(bundle.get("declaredCapabilities") or [])
+    if set(manifest_caps) != set(bundle_caps) or not manifest_caps:
+        errors.append(f"declared_capabilities_mismatch:manifest={manifest_caps},bundle={bundle_caps}")
+
+    cov = manifest.get("capabilityCoverage") or {}
+    for cap in manifest_caps:
+        pols = set(cov.get(cap) or [])
+        if not {"positive", "rejection"} <= pols:
+            errors.append(f"capability_coverage_incomplete:{cap}:{sorted(pols)}")
+
+    serializer_checks: dict[str, str] = {}
+    serializer_digests = manifest.get("serializerDigests") or {}
+    g_checked = False
+    if gaku_repo is not None and (gaku_repo / ".git").exists():
+        if _rev_parse(gaku_repo, source_sha) == source_sha:
+            g_checked = True
+            for rel, want_sha in serializer_digests.items():
+                proc = _git(gaku_repo, "show", f"{source_sha}:{rel}")
+                if proc.returncode != 0:
+                    errors.append(f"serializer_missing_in_git:{source_sha}:{rel}")
+                    serializer_checks[rel] = "missing"
+                    continue
+                lf_sha = hashlib.sha256(proc.stdout).hexdigest()
+                crlf_sha = hashlib.sha256(proc.stdout.replace(b"\n", b"\r\n")).hexdigest()
+                if lf_sha == want_sha:
+                    serializer_checks[rel] = "matched_lf"
+                elif crlf_sha == want_sha:
+                    serializer_checks[rel] = "matched_crlf"
+                    drift_notes.append(f"serializerDigest for {rel} matches CRLF checkout bytes (git blob is LF)")
+                else:
+                    errors.append(f"serializer_digest_mismatch:{rel}:want={want_sha},lf={lf_sha},crlf={crlf_sha}")
+                    serializer_checks[rel] = "mismatch"
+        else:
+            drift_notes.append(f"gaku_repo does not contain sourceSha {source_sha[:12]}; serializerDigests skipped")
+
+    parsed_positive = 0
+    parsed_rejected = 0
+    by_id: dict[str, dict[str, Any]] = {}
+    for item in samples:
+        sid = str(item.get("id") or "")
+        by_id[sid] = item
+        body = item.get("body")
+        status_code = int(item.get("httpStatus") or 0)
+        method = str(item.get("method") or "")
+        path = str(item.get("path") or "")
+        polarity = str(item.get("polarity") or "")
+
+        if sid in ("status.ok", "virtual_input_ready_signal.ok"):
+            st = parse_status_v1(body)
+            if st.version != bundle.get("pluginVersion"):
+                errors.append(f"{sid}:version_mismatch:{st.version}")
+            if not set(bundle_caps) <= st.capabilities:
+                errors.append(f"{sid}:missing_declared_caps:{sorted(set(bundle_caps) - st.capabilities)}")
+            if st.legacy_decoder_id != "gaku_6fc355e":
+                errors.append(f"{sid}:unexpected_legacy_decoder:{st.legacy_decoder_id}")
+            if st.readiness != (bool(body.get("ok")) and bool(body.get("runtimeReady", True))):
+                errors.append(f"{sid}:readiness_mismatch:{st.readiness}")
+            ident = parse_identity_from_status(body)
+            if ident.pid is not None:
+                errors.append(f"{sid}:expected_redacted_pid_none,got={ident.pid}")
+            parsed_positive += 1
+        elif sid == "status.unauth":
+            out = classify_write_http_response(
+                status_code, json.dumps(body).encode("utf-8"), action_id=sid, action_kind="status"
+            )
+            if out.kind != "rejected":
+                errors.append(f"{sid}:expected_rejected_401,got={out}")
+            parsed_rejected += 1
+        elif sid == "present_capture.ok":
+            headers = {str(k).lower(): str(v) for k, v in (item.get("headers") or {}).items()}
+            w = parse_optional_int(headers.get("x-frame-width"))
+            h = parse_optional_int(headers.get("x-frame-height"))
+            uf = parse_optional_int(headers.get("x-unity-frame"))
+            fmt = (headers.get("x-frame-format") or "").strip().lower()
+            byte_len = body.get("byteLength") if isinstance(body, dict) else None
+            if fmt != "bgr24" or w is None or h is None or uf is None or byte_len != w * h * 3:
+                errors.append(f"{sid}:invalid_frame_headers:{headers},byteLength={byte_len}")
+            parsed_positive += 1
+        elif sid == "present_capture.unavailable":
+            if status_code != 503 or body.get("ok") is not False:
+                errors.append(f"{sid}:expected_503_not_ok")
+            parsed_rejected += 1
+        elif method == "POST" and path in ("/call", "/input/tap", "/input/text", "/input/backspace"):
+            out = classify_write_http_response(
+                status_code, json.dumps(body).encode("utf-8"), action_id=sid, action_kind=path
+            )
+            if polarity == "positive":
+                if out.kind != "accepted":
+                    errors.append(f"{sid}:expected_accepted_write,got={out}")
+                parsed_positive += 1
+            else:
+                if out.kind != "rejected":
+                    errors.append(f"{sid}:expected_rejected_write,got={out}")
+                parsed_rejected += 1
+        elif sid.startswith("bound_graceful_exit."):
+            if polarity == "positive":
+                if status_code != 200 or body.get("ok") is not True:
+                    errors.append(f"{sid}:expected_200_ok")
+                if "closing" in body and "exiting" not in body:
+                    drift_notes.append("bound_graceful_exit.ok uses 'closing' (legacy fixture used 'exiting')")
+                parsed_positive += 1
+            else:
+                if status_code != 409 or "session_mismatch" not in str(body.get("error") or ""):
+                    errors.append(f"{sid}:expected_409_session_mismatch")
+                parsed_rejected += 1
+        elif sid == "r2_exam_direct.ok":
+            pt = DecisionPoint(binding_key="pid=42420|dir=synth", exam_id="r2:1", decision_id=1, sample_id=sid)
+            snap = decode_r2_ui_snapshot(body, point=pt, declared_capabilities=frozenset(bundle_caps))
+            sel = R2Selector(binding_key="pid=42420|dir=synth", exam_id="r2:1", exam_label="r2")
+            choice = sel.select(pt, snap, lambda: {"remaining_turns": 1, "hp": 1, "score": 999})
+            if (
+                snap is None
+                or choice.kind != "direct"
+                or choice.values is None
+                or choice.values.score != 0
+                or choice.values.hp != 17
+                or choice.values.remaining_turns != 9
+                or snap.exam_instance_id != "exam-0x1234"
+                or snap.state_seq != 3
+                or snap.snapshot_seq != 8
+            ):
+                errors.append(f"{sid}:unexpected_r2_parse:snap={snap},choice={choice}")
+            parsed_positive += 1
+        elif sid in (
+            "r2_exam_direct.unavailable",
+            "unity_ui_snapshot.runtime_not_ready",
+            "ui_snapshot_seq.runtime_not_ready",
+        ):
+            pt = DecisionPoint(binding_key="pid=42420|dir=synth", exam_id="r2:1", decision_id=2, sample_id=sid)
+            snap = decode_r2_ui_snapshot(body, point=pt, declared_capabilities=frozenset(bundle_caps))
+            sel = R2Selector(binding_key="pid=42420|dir=synth", exam_id="r2:1", exam_label="r2")
+            fb = {"remaining_turns": 4, "hp": 15, "score": 320}
+            choice = sel.select(pt, snap, lambda _fb=fb: _fb)
+            if choice.kind != "vision":
+                errors.append(f"{sid}:expected_vision_fallback,got={choice}")
+            parsed_rejected += 1
+        elif sid in ("unity_ui_snapshot.ok", "ui_snapshot_seq.ok"):
+            pt = DecisionPoint(binding_key="pid=42420|dir=synth", exam_id="r2:1", decision_id=3, sample_id=sid)
+            snap_strict = decode_r2_ui_snapshot(
+                body, point=pt, declared_capabilities=frozenset(bundle_caps), allow_legacy_ui_texts=False
+            )
+            if snap_strict is None or snap_strict.available is not False or snap_strict.snapshot_seq != 8:
+                errors.append(f"{sid}:expected_strict_unavailable_with_seq8,got={snap_strict}")
+            parsed_positive += 1
+
+    return {
+        "ok": not errors,
+        "errors": errors,
+        "drift_notes": drift_notes,
+        "sample_count": len(samples),
+        "parsed_positive": parsed_positive,
+        "parsed_rejected": parsed_rejected,
+        "g_serializer_checked": g_checked,
+        "serializer_checks": serializer_checks,
+        "provenance": {
+            "sourceSha": source_sha,
+            "protocolVersion": manifest.get("protocolVersion"),
+            "pluginVersion": manifest.get("pluginVersion"),
+            "dllSha256": manifest.get("dllSha256"),
+            "bundleFileSha256": got_file_sha,
+            "canonicalBundleSha256": got_canon_sha,
+        },
+    }
+
+
+def check_protocol_vectors(
+    vectors_path: Path,
+    gaku_repo: Path | None,
+    *,
+    r4g_vectors_path: Path | None = None,
+    r4g_manifest_path: Path | None = None,
+) -> CheckResult:
+    """校验脱敏协议向量无敏感信息，在 G 仓存在时核对源码键名一致性，并验证 R4-G 正式解析器消费。"""
     raw_text = vectors_path.read_text(encoding="utf-8")
     data = json.loads(raw_text)
 
@@ -751,27 +993,51 @@ def check_protocol_vectors(vectors_path: Path, gaku_repo: Path | None) -> CheckR
             if k in cpp_25f:
                 g_mismatches.append(f"25ffe01:GakuAutoToolsPlugin.cpp unexpectedly has {k}")
 
-    if pii_hits or g_mismatches:
+    r4g_bundle = r4g_vectors_path or (vectors_path.parent / "r4g_protocol_vectors.json")
+    r4g_manifest = r4g_manifest_path or (vectors_path.parent / "gaku_protocol_manifest.json")
+    r4g_res: dict[str, Any] | None = None
+    r4g_errors: list[str] = []
+    if r4g_bundle.is_file() and r4g_manifest.is_file():
+        r4g_res = verify_r4g_protocol_bundle(r4g_bundle, r4g_manifest, gaku_repo)
+        if not r4g_res["ok"]:
+            r4g_errors = list(r4g_res["errors"])
+
+    if pii_hits or g_mismatches or r4g_errors:
         return CheckResult(
             id="protocol_vectors",
             title="脱敏协议向量与 G 源码一致性",
             status="failed",
-            summary=f"向量校验失败：PII={pii_hits}, G源码不匹配={g_mismatches}",
-            details={"pii_hits": pii_hits, "g_mismatches": g_mismatches},
+            summary=f"向量校验失败：PII={pii_hits}, G源码不匹配={g_mismatches}, R4G={r4g_errors}",
+            details={
+                "pii_hits": pii_hits,
+                "g_mismatches": g_mismatches,
+                "r4g_errors": r4g_errors,
+                "r4g": r4g_res,
+            },
         )
 
     status = "verified" if g_checked else "unverified"
+    r4g_note = (
+        f"，R4-G 正式解析 {r4g_res['sample_count']} 样本（pos={r4g_res['parsed_positive']}, rej={r4g_res['parsed_rejected']}）"
+        if r4g_res is not None
+        else ""
+    )
     summary = (
-        f"脱敏向量合规（{len(versions)} 版本画像，{len(r2_snaps)} 个 R2 用例），与 G 三个提交源码键名一致"
+        f"脱敏向量合规（{len(versions)} 版本画像，{len(r2_snaps)} 个 R2 用例{r4g_note}），与 G 三个提交源码键名一致"
         if g_checked
-        else "脱敏向量合规，但本地 G 仓不可用导致源码键对照标为 unverified"
+        else f"脱敏向量合规{r4g_note}，但本地 G 仓不可用导致源码键对照标为 unverified"
     )
     return CheckResult(
         id="protocol_vectors",
         title="脱敏协议向量与 G 源码一致性",
         status=status,
         summary=summary,
-        details={"versions": list(versions.keys()), "r2_snapshot_count": len(r2_snaps), "g_checked": g_checked},
+        details={
+            "versions": list(versions.keys()),
+            "r2_snapshot_count": len(r2_snaps),
+            "g_checked": g_checked,
+            "r4g": r4g_res,
+        },
     )
 
 

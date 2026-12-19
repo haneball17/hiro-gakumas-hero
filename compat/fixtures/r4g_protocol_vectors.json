@@ -1,0 +1,1042 @@
+{
+  "declaredCapabilities": [
+    "present_capture",
+    "unity_ui_snapshot",
+    "virtual_input",
+    "virtual_input_ready_signal",
+    "input_text",
+    "input_backspace",
+    "bound_graceful_exit",
+    "ui_snapshot_seq",
+    "r2_exam_direct"
+  ],
+  "plugin": "gaku.autotools",
+  "pluginVersion": "0.2.0-candidate",
+  "protocolVersion": "v1",
+  "redactionRules": {
+    "agent.failedRequests": 0,
+    "agent.inFlight": 0,
+    "agent.lastElapsedMs": 0,
+    "agent.totalRequests": 0,
+    "audioMute.sessionsUpdated": 0,
+    "paths.gameRoot": "<REDACTED_PATH>",
+    "paths.localRoot": "<REDACTED_PATH>",
+    "paths.pluginsRoot": "<REDACTED_PATH>",
+    "pid": "<REDACTED_PID>",
+    "port": 17199,
+    "processStartTime": "<REDACTED_FILETIME>",
+    "ticks_in_status": 0,
+    "windowGuard.blockedFocusSteals": 0,
+    "windowGuard.bottomPushCount": 0,
+    "windowGuard.consoleHwnd": "<REDACTED_HWND>",
+    "windowGuard.panelHwnd": "<REDACTED_HWND>",
+    "windowGuard.styleEnsureCount": 0,
+    "windowGuard.taskbarEnsureCount": 0,
+    "windowGuard.unityHwnd": "<REDACTED_HWND>"
+  },
+  "samples": [
+    {
+      "body": {
+        "actorTicks": 0,
+        "agent": {
+          "failedRequests": 0,
+          "inFlight": 0,
+          "lastElapsedMs": 0,
+          "lastMethod": "GET",
+          "lastPath": "/status",
+          "lastStatus": 200,
+          "totalRequests": 0
+        },
+        "audioMute": {
+          "initialized": true,
+          "muted": false,
+          "sessionsUpdated": 0
+        },
+        "capabilities": [
+          "present_capture",
+          "unity_ui_snapshot",
+          "virtual_input",
+          "virtual_input_ready_signal",
+          "input_text",
+          "input_backspace",
+          "bound_graceful_exit",
+          "ui_snapshot_seq",
+          "r2_exam_direct"
+        ],
+        "clientHeight": 961,
+        "clientWidth": 544,
+        "frameProvider": {
+          "registered": false
+        },
+        "inputGuard": false,
+        "ok": true,
+        "paths": {
+          "gameRoot": "<REDACTED_PATH>",
+          "localRoot": "<REDACTED_PATH>",
+          "pluginsRoot": "<REDACTED_PATH>"
+        },
+        "pid": "<REDACTED_PID>",
+        "plugin": "gaku.autotools",
+        "port": 17199,
+        "presentCapture": {
+          "hookInstalled": true
+        },
+        "processStartTime": "<REDACTED_FILETIME>",
+        "runtimeReady": false,
+        "textInputReady": true,
+        "ticks": 0,
+        "toolCount": 15,
+        "version": "0.2.0-candidate",
+        "virtualInputHooks": true,
+        "virtualInputReady": true,
+        "windowFound": true,
+        "windowGuard": {
+          "blockedFocusSteals": 0,
+          "bottomPushCount": 0,
+          "consoleHwnd": "",
+          "hooksInstalled": true,
+          "keepBottom": false,
+          "panelHwnd": "",
+          "styleEnsureCount": 0,
+          "taskbarEnsureCount": 0,
+          "unityHwnd": "<REDACTED_HWND>",
+          "unityMinimized": false
+        },
+        "windowMinimized": false
+      },
+      "capability": "core",
+      "httpStatus": 200,
+      "id": "status.ok",
+      "method": "GET",
+      "path": "/status",
+      "polarity": "positive",
+      "producer": "http_dll",
+      "redactions": [
+        "agent.failedRequests",
+        "agent.inFlight",
+        "agent.lastElapsedMs",
+        "agent.totalRequests",
+        "audioMute.sessionsUpdated",
+        "paths.gameRoot",
+        "paths.localRoot",
+        "paths.pluginsRoot",
+        "pid",
+        "port",
+        "processStartTime",
+        "ticks_in_status",
+        "windowGuard.blockedFocusSteals",
+        "windowGuard.bottomPushCount",
+        "windowGuard.styleEnsureCount",
+        "windowGuard.taskbarEnsureCount",
+        "windowGuard.unityHwnd"
+      ],
+      "requestBody": ""
+    },
+    {
+      "body": {
+        "clientHeight": 961,
+        "clientWidth": 544,
+        "inputGuard": false,
+        "keepBottom": false,
+        "muted": false,
+        "ok": true,
+        "plugin": "gaku.autotools",
+        "port": 17199,
+        "runtimeReady": false,
+        "ticks": 0,
+        "version": "0.2.0-candidate",
+        "virtualInputHooks": true,
+        "windowFound": true
+      },
+      "capability": "core",
+      "httpStatus": 200,
+      "id": "health.ok",
+      "method": "GET",
+      "path": "/health",
+      "polarity": "positive",
+      "producer": "http_dll",
+      "redactions": [
+        "port",
+        "ticks_in_status"
+      ],
+      "requestBody": ""
+    },
+    {
+      "body": {
+        "ok": true,
+        "tools": [
+          {
+            "description": "Query GakuAutoTools runtime, window dimensions, virtual input hooks, and registry status.",
+            "executionThread": "any",
+            "inputSchema": {
+              "properties": {},
+              "type": "object"
+            },
+            "name": "base.status",
+            "owner": "gaku.autotools"
+          },
+          {
+            "description": "Capture active visible Unity UI texts and buttons on the main thread.",
+            "executionThread": "main",
+            "inputSchema": {
+              "properties": {
+                "filter": {
+                  "default": "",
+                  "type": "string"
+                },
+                "includeButtons": {
+                  "default": true,
+                  "type": "boolean"
+                }
+              },
+              "type": "object"
+            },
+            "name": "base.ui_snapshot",
+            "owner": "gaku.autotools"
+          },
+          {
+            "description": "Send an in-process virtual cursor tap at client coordinates (x, y).",
+            "executionThread": "any",
+            "inputSchema": {
+              "properties": {
+                "activate": {
+                  "default": false,
+                  "type": "boolean"
+                },
+                "holdMs": {
+                  "default": 60,
+                  "type": "integer"
+                },
+                "x": {
+                  "type": "integer"
+                },
+                "y": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "x",
+                "y"
+              ],
+              "type": "object"
+            },
+            "name": "base.tap",
+            "owner": "gaku.autotools"
+          },
+          {
+            "description": "Send an in-process virtual cursor swipe from (x1, y1) to (x2, y2).",
+            "executionThread": "any",
+            "inputSchema": {
+              "properties": {
+                "activate": {
+                  "default": false,
+                  "type": "boolean"
+                },
+                "durationMs": {
+                  "default": 300,
+                  "type": "integer"
+                },
+                "fps": {
+                  "default": 60,
+                  "type": "integer"
+                },
+                "holdMs": {
+                  "default": 0,
+                  "type": "integer"
+                },
+                "x1": {
+                  "type": "integer"
+                },
+                "x2": {
+                  "type": "integer"
+                },
+                "y1": {
+                  "type": "integer"
+                },
+                "y2": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "x1",
+                "y1",
+                "x2",
+                "y2"
+              ],
+              "type": "object"
+            },
+            "name": "base.swipe",
+            "owner": "gaku.autotools"
+          },
+          {
+            "description": "Enable or disable suppression of physical VK_LBUTTON polling on the Unity thread.",
+            "executionThread": "any",
+            "inputSchema": {
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "enabled"
+              ],
+              "type": "object"
+            },
+            "name": "base.set_input_guard",
+            "owner": "gaku.autotools"
+          },
+          {
+            "description": "Resize the Unity game client area in-process to fit the display work area at 9:16.",
+            "executionThread": "any",
+            "inputSchema": {
+              "properties": {},
+              "type": "object"
+            },
+            "name": "base.fit_window",
+            "owner": "gaku.autotools"
+          },
+          {
+            "description": "Resize the Unity game client area in-process to explicit width and height.",
+            "executionThread": "any",
+            "inputSchema": {
+              "properties": {
+                "height": {
+                  "type": "integer"
+                },
+                "width": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "width",
+                "height"
+              ],
+              "type": "object"
+            },
+            "name": "base.resize_window",
+            "owner": "gaku.autotools"
+          },
+          {
+            "description": "Control keep-bottom no-focus guard, send windows to bottom, focus a managed window, or refresh the taskbar tab.",
+            "executionThread": "any",
+            "inputSchema": {
+              "properties": {
+                "ensureTaskbar": {
+                  "type": "boolean"
+                },
+                "focus": {
+                  "type": "boolean"
+                },
+                "keepBottom": {
+                  "type": "boolean"
+                },
+                "sendToBottom": {
+                  "type": "boolean"
+                },
+                "target": {
+                  "enum": [
+                    "game",
+                    "panel",
+                    "console"
+                  ],
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            "name": "base.set_window_guard",
+            "owner": "gaku.autotools"
+          },
+          {
+            "description": "Mute or unmute all WASAPI audio sessions belonging to the game process and its children.",
+            "executionThread": "any",
+            "inputSchema": {
+              "properties": {
+                "muted": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "muted"
+              ],
+              "type": "object"
+            },
+            "name": "base.set_mute",
+            "owner": "gaku.autotools"
+          },
+          {
+            "description": "Send UTF-8 text characters cleanly to the focused Unity input field without stealing foreground focus.",
+            "executionThread": "any",
+            "inputSchema": {
+              "properties": {
+                "activate": {
+                  "default": false,
+                  "type": "boolean"
+                },
+                "text": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "text"
+              ],
+              "type": "object"
+            },
+            "name": "base.input_text",
+            "owner": "gaku.autotools"
+          },
+          {
+            "description": "Send Backspace key presses to the Unity window.",
+            "executionThread": "any",
+            "inputSchema": {
+              "properties": {
+                "activate": {
+                  "default": false,
+                  "type": "boolean"
+                },
+                "count": {
+                  "default": 1,
+                  "type": "integer"
+                }
+              },
+              "type": "object"
+            },
+            "name": "base.input_backspace",
+            "owner": "gaku.autotools"
+          },
+          {
+            "description": "Gracefully close the bound game process via WM_CLOSE after verifying PID, startTime, and installDir.",
+            "executionThread": "any",
+            "inputSchema": {
+              "properties": {
+                "dryRun": {
+                  "default": false,
+                  "type": "boolean"
+                },
+                "installDir": {
+                  "type": "string"
+                },
+                "pid": {
+                  "type": "integer"
+                },
+                "startTime": {
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            "name": "base.graceful_exit",
+            "owner": "gaku.autotools"
+          },
+          {
+            "description": "Load motion track",
+            "executionThread": "any",
+            "inputSchema": {
+              "properties": {
+                "motionKey": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "motionKey"
+              ],
+              "type": "object"
+            },
+            "name": "motion.load",
+            "owner": "gakumotion"
+          },
+          {
+            "description": "Verify Unity main thread execution",
+            "executionThread": "main",
+            "inputSchema": {},
+            "name": "motion.main_check",
+            "owner": "gakumotion"
+          },
+          {
+            "description": "40KB JSON response",
+            "executionThread": "any",
+            "inputSchema": {},
+            "name": "motion.big_payload",
+            "owner": "gakumotion"
+          }
+        ]
+      },
+      "capability": "core",
+      "httpStatus": 200,
+      "id": "tools.ok",
+      "method": "GET",
+      "path": "/tools",
+      "polarity": "positive",
+      "producer": "http_dll",
+      "redactions": [],
+      "requestBody": ""
+    },
+    {
+      "body": {
+        "error": "unauthorized",
+        "ok": false
+      },
+      "capability": "virtual_input_ready_signal",
+      "httpStatus": 401,
+      "id": "status.unauth",
+      "method": "GET",
+      "path": "/status",
+      "polarity": "rejection",
+      "producer": "http_dll",
+      "redactions": [],
+      "requestBody": ""
+    },
+    {
+      "body": {
+        "actorTicks": 0,
+        "agent": {
+          "failedRequests": 0,
+          "inFlight": 0,
+          "lastElapsedMs": 0,
+          "lastMethod": "GET",
+          "lastPath": "/status",
+          "lastStatus": 200,
+          "totalRequests": 0
+        },
+        "audioMute": {
+          "initialized": true,
+          "muted": false,
+          "sessionsUpdated": 0
+        },
+        "capabilities": [
+          "present_capture",
+          "unity_ui_snapshot",
+          "virtual_input",
+          "virtual_input_ready_signal",
+          "input_text",
+          "input_backspace",
+          "bound_graceful_exit",
+          "ui_snapshot_seq",
+          "r2_exam_direct"
+        ],
+        "clientHeight": 961,
+        "clientWidth": 544,
+        "frameProvider": {
+          "registered": false
+        },
+        "inputGuard": false,
+        "ok": true,
+        "paths": {
+          "gameRoot": "<REDACTED_PATH>",
+          "localRoot": "<REDACTED_PATH>",
+          "pluginsRoot": "<REDACTED_PATH>"
+        },
+        "pid": "<REDACTED_PID>",
+        "plugin": "gaku.autotools",
+        "port": 17199,
+        "presentCapture": {
+          "hookInstalled": true
+        },
+        "processStartTime": "<REDACTED_FILETIME>",
+        "runtimeReady": false,
+        "textInputReady": true,
+        "ticks": 0,
+        "toolCount": 15,
+        "version": "0.2.0-candidate",
+        "virtualInputHooks": true,
+        "virtualInputReady": true,
+        "windowFound": true,
+        "windowGuard": {
+          "blockedFocusSteals": 0,
+          "bottomPushCount": 0,
+          "consoleHwnd": "",
+          "hooksInstalled": true,
+          "keepBottom": false,
+          "panelHwnd": "",
+          "styleEnsureCount": 0,
+          "taskbarEnsureCount": 0,
+          "unityHwnd": "<REDACTED_HWND>",
+          "unityMinimized": false
+        },
+        "windowMinimized": false
+      },
+      "capability": "virtual_input_ready_signal",
+      "httpStatus": 200,
+      "id": "virtual_input_ready_signal.ok",
+      "method": "GET",
+      "path": "/status",
+      "polarity": "positive",
+      "producer": "http_dll",
+      "redactions": [
+        "agent.failedRequests",
+        "agent.inFlight",
+        "agent.lastElapsedMs",
+        "agent.totalRequests",
+        "audioMute.sessionsUpdated",
+        "paths.gameRoot",
+        "paths.localRoot",
+        "paths.pluginsRoot",
+        "pid",
+        "port",
+        "processStartTime",
+        "ticks_in_status",
+        "windowGuard.blockedFocusSteals",
+        "windowGuard.bottomPushCount",
+        "windowGuard.styleEnsureCount",
+        "windowGuard.taskbarEnsureCount",
+        "windowGuard.unityHwnd"
+      ],
+      "requestBody": ""
+    },
+    {
+      "body": {
+        "byteLength": 24
+      },
+      "capability": "present_capture",
+      "headers": {
+        "Connection": "close",
+        "Content-Length": "24",
+        "Content-Type": "application/octet-stream",
+        "X-Frame-Format": "bgr24",
+        "X-Frame-Height": "2",
+        "X-Frame-Source": "screenshotmanager",
+        "X-Frame-Width": "4",
+        "X-Unity-Frame": "99"
+      },
+      "httpStatus": 200,
+      "id": "present_capture.ok",
+      "method": "GET",
+      "path": "/frame.raw?width=4&height=2",
+      "polarity": "positive",
+      "producer": "http_dll",
+      "redactions": [],
+      "requestBody": ""
+    },
+    {
+      "body": {
+        "error": "Timed out waiting for IDXGISwapChain::Present frame",
+        "ok": false
+      },
+      "capability": "present_capture",
+      "httpStatus": 503,
+      "id": "present_capture.unavailable",
+      "method": "GET",
+      "path": "/frame.raw?width=4&height=2",
+      "polarity": "rejection",
+      "producer": "http_dll",
+      "redactions": [],
+      "requestBody": ""
+    },
+    {
+      "body": {
+        "holdMs": 20,
+        "ok": true,
+        "x": 123,
+        "y": 245
+      },
+      "capability": "virtual_input",
+      "httpStatus": 200,
+      "id": "virtual_input.ok",
+      "method": "POST",
+      "path": "/call",
+      "polarity": "positive",
+      "producer": "http_dll",
+      "redactions": [],
+      "requestBody": "{\"name\":\"base.tap\",\"arguments\":{\"x\":123,\"y\":245,\"holdMs\":20}}"
+    },
+    {
+      "body": {
+        "error": "Fields 'x' and 'y' are required numbers",
+        "ok": false
+      },
+      "capability": "virtual_input",
+      "httpStatus": 400,
+      "id": "virtual_input.invalid_args",
+      "method": "POST",
+      "path": "/input/tap",
+      "polarity": "rejection",
+      "producer": "http_dll",
+      "redactions": [],
+      "requestBody": "{\"x\":\"bad\",\"y\":245}"
+    },
+    {
+      "body": {
+        "length": 3,
+        "ok": true
+      },
+      "capability": "input_text",
+      "httpStatus": 200,
+      "id": "input_text.ok",
+      "method": "POST",
+      "path": "/input/text",
+      "polarity": "positive",
+      "producer": "http_dll",
+      "redactions": [],
+      "requestBody": "{\"text\":\"Ab1\"}"
+    },
+    {
+      "body": {
+        "error": "Field 'text' (non-empty string) is required",
+        "ok": false
+      },
+      "capability": "input_text",
+      "httpStatus": 400,
+      "id": "input_text.empty",
+      "method": "POST",
+      "path": "/input/text",
+      "polarity": "rejection",
+      "producer": "http_dll",
+      "redactions": [],
+      "requestBody": "{\"text\":\"\"}"
+    },
+    {
+      "body": {
+        "count": 2,
+        "ok": true
+      },
+      "capability": "input_backspace",
+      "httpStatus": 200,
+      "id": "input_backspace.ok",
+      "method": "POST",
+      "path": "/input/backspace",
+      "polarity": "positive",
+      "producer": "http_dll",
+      "redactions": [],
+      "requestBody": "{\"count\":2}"
+    },
+    {
+      "body": {
+        "error": "Field 'count' must be >= 0",
+        "ok": false
+      },
+      "capability": "input_backspace",
+      "httpStatus": 400,
+      "id": "input_backspace.negative",
+      "method": "POST",
+      "path": "/input/backspace",
+      "polarity": "rejection",
+      "producer": "http_dll",
+      "redactions": [],
+      "requestBody": "{\"count\":-1}"
+    },
+    {
+      "body": {
+        "closing": false,
+        "ok": true,
+        "pid": "<REDACTED_PID>",
+        "postedWindows": 1
+      },
+      "capability": "bound_graceful_exit",
+      "httpStatus": 200,
+      "id": "bound_graceful_exit.ok",
+      "method": "POST",
+      "path": "/lifecycle/exit",
+      "polarity": "positive",
+      "producer": "http_dll",
+      "redactions": [
+        "pid",
+        "postedWindows"
+      ],
+      "requestBody": "{\"installDir\":\"C:\\\\mock\",\"dryRun\":true}"
+    },
+    {
+      "body": {
+        "error": "session_mismatch: pid mismatch",
+        "ok": false
+      },
+      "capability": "bound_graceful_exit",
+      "httpStatus": 409,
+      "id": "bound_graceful_exit.pid_mismatch",
+      "method": "POST",
+      "path": "/lifecycle/exit",
+      "polarity": "rejection",
+      "producer": "http_dll",
+      "redactions": [],
+      "requestBody": "{\"pid\":99999999}"
+    },
+    {
+      "body": {
+        "error": "session_mismatch: startTime mismatch",
+        "ok": false
+      },
+      "capability": "bound_graceful_exit",
+      "httpStatus": 409,
+      "id": "bound_graceful_exit.start_time_mismatch",
+      "method": "POST",
+      "path": "/lifecycle/exit",
+      "polarity": "rejection",
+      "producer": "http_dll",
+      "redactions": [],
+      "requestBody": "{\"startTime\":\"1\"}"
+    },
+    {
+      "body": {
+        "activeScene": "ExamScene",
+        "buttons": [
+          {
+            "center": [
+              270,
+              930
+            ],
+            "hasRect": true,
+            "interactable": true,
+            "kind": "button",
+            "label": "OK",
+            "name": "EndTurnBtn",
+            "path": "Canvas/EndTurnBtn",
+            "rect": [
+              200,
+              900,
+              140,
+              60
+            ]
+          }
+        ],
+        "clientHeight": 960,
+        "clientWidth": 540,
+        "nodesVisited": 12,
+        "ok": true,
+        "runtimeReady": true,
+        "screenHeight": 1280,
+        "screenWidth": 720,
+        "snapshotSeq": 8,
+        "texts": [
+          {
+            "center": [
+              60,
+              35
+            ],
+            "hasRect": true,
+            "kind": "tmp_text",
+            "name": "TurnText",
+            "path": "Canvas/TurnText",
+            "rect": [
+              10,
+              20,
+              100,
+              30
+            ],
+            "text": "TURN 9"
+          }
+        ],
+        "ticks": 42,
+        "topScreen": "ExamScreenPresenter",
+        "truncated": false
+      },
+      "capability": "unity_ui_snapshot",
+      "httpStatus": 200,
+      "id": "unity_ui_snapshot.ok",
+      "method": "LOCAL",
+      "path": "UiSnapshot::ToJson(true)",
+      "polarity": "positive",
+      "producer": "ui_snapshot_to_json",
+      "redactions": [],
+      "requestBody": ""
+    },
+    {
+      "body": {
+        "activeScene": "ExamScene",
+        "buttons": [
+          {
+            "center": [
+              270,
+              930
+            ],
+            "hasRect": true,
+            "interactable": true,
+            "kind": "button",
+            "label": "OK",
+            "name": "EndTurnBtn",
+            "path": "Canvas/EndTurnBtn",
+            "rect": [
+              200,
+              900,
+              140,
+              60
+            ]
+          }
+        ],
+        "clientHeight": 960,
+        "clientWidth": 540,
+        "nodesVisited": 12,
+        "ok": true,
+        "runtimeReady": true,
+        "screenHeight": 1280,
+        "screenWidth": 720,
+        "snapshotSeq": 8,
+        "texts": [
+          {
+            "center": [
+              60,
+              35
+            ],
+            "hasRect": true,
+            "kind": "tmp_text",
+            "name": "TurnText",
+            "path": "Canvas/TurnText",
+            "rect": [
+              10,
+              20,
+              100,
+              30
+            ],
+            "text": "TURN 9"
+          }
+        ],
+        "ticks": 42,
+        "topScreen": "ExamScreenPresenter",
+        "truncated": false
+      },
+      "capability": "ui_snapshot_seq",
+      "httpStatus": 200,
+      "id": "ui_snapshot_seq.ok",
+      "method": "LOCAL",
+      "path": "UiSnapshot::ToJson(true)",
+      "polarity": "positive",
+      "producer": "ui_snapshot_to_json",
+      "redactions": [],
+      "requestBody": ""
+    },
+    {
+      "body": {
+        "activeScene": "",
+        "buttons": [],
+        "clientHeight": 961,
+        "clientWidth": 544,
+        "error": "IL2CPP runtime not ready",
+        "nodesVisited": 0,
+        "ok": false,
+        "runtimeReady": false,
+        "screenHeight": 0,
+        "screenWidth": 0,
+        "snapshotSeq": 1,
+        "texts": [],
+        "ticks": 1,
+        "topScreen": "",
+        "truncated": false
+      },
+      "capability": "unity_ui_snapshot",
+      "httpStatus": 200,
+      "id": "unity_ui_snapshot.runtime_not_ready",
+      "method": "GET",
+      "path": "/ui/snapshot",
+      "polarity": "rejection",
+      "producer": "http_dll",
+      "redactions": [],
+      "requestBody": ""
+    },
+    {
+      "body": {
+        "activeScene": "",
+        "buttons": [],
+        "clientHeight": 961,
+        "clientWidth": 544,
+        "error": "IL2CPP runtime not ready",
+        "nodesVisited": 0,
+        "ok": false,
+        "runtimeReady": false,
+        "screenHeight": 0,
+        "screenWidth": 0,
+        "snapshotSeq": 1,
+        "texts": [],
+        "ticks": 1,
+        "topScreen": "",
+        "truncated": false
+      },
+      "capability": "ui_snapshot_seq",
+      "httpStatus": 200,
+      "id": "ui_snapshot_seq.runtime_not_ready",
+      "method": "GET",
+      "path": "/ui/snapshot",
+      "polarity": "rejection",
+      "producer": "http_dll",
+      "redactions": [],
+      "requestBody": ""
+    },
+    {
+      "body": {
+        "activeScene": "",
+        "clientHeight": 0,
+        "clientWidth": 0,
+        "examState": {
+          "actionReflected": true,
+          "available": true,
+          "examInstanceId": "exam-0x1234",
+          "hp": 17,
+          "modalOpen": false,
+          "occluded": false,
+          "remainingTurns": 9,
+          "score": 0,
+          "sourceKind": "runtime_model",
+          "stable": true,
+          "stateSeq": 3
+        },
+        "nodesVisited": 0,
+        "ok": true,
+        "runtimeReady": true,
+        "screenHeight": 0,
+        "screenWidth": 0,
+        "snapshotSeq": 8,
+        "texts": [],
+        "ticks": 42,
+        "topScreen": "ExamScreenPresenter",
+        "truncated": false
+      },
+      "capability": "r2_exam_direct",
+      "httpStatus": 200,
+      "id": "r2_exam_direct.ok",
+      "method": "LOCAL",
+      "path": "UiSnapshot::ToJson(false)",
+      "polarity": "positive",
+      "producer": "ui_snapshot_to_json",
+      "redactions": [],
+      "requestBody": ""
+    },
+    {
+      "body": {
+        "activeScene": "",
+        "clientHeight": 0,
+        "clientWidth": 0,
+        "examState": {
+          "actionReflected": true,
+          "available": false,
+          "modalOpen": false,
+          "occluded": false,
+          "reason": "runtime_model_not_resolved",
+          "sourceKind": "unavailable",
+          "stable": false,
+          "stateSeq": 0
+        },
+        "nodesVisited": 0,
+        "ok": true,
+        "runtimeReady": true,
+        "screenHeight": 0,
+        "screenWidth": 0,
+        "snapshotSeq": 7,
+        "texts": [],
+        "topScreen": "ExamScreenPresenter",
+        "truncated": false
+      },
+      "capability": "r2_exam_direct",
+      "httpStatus": 200,
+      "id": "r2_exam_direct.unavailable",
+      "method": "LOCAL",
+      "path": "UiSnapshot::ToJson(false)",
+      "polarity": "rejection",
+      "producer": "ui_snapshot_to_json",
+      "redactions": [],
+      "requestBody": ""
+    },
+    {
+      "body": {
+        "error": "il2cpp_or_window_presenter_not_ready",
+        "ok": false
+      },
+      "capability": "r2_exam_direct",
+      "httpStatus": 200,
+      "id": "r2_exam_direct.probe_no_runtime",
+      "method": "GET",
+      "path": "/exam/probe?depth=2",
+      "polarity": "rejection",
+      "producer": "http_dll",
+      "redactions": [],
+      "requestBody": ""
+    }
+  ],
+  "schema": "gaku.autotools.protocol_vectors.v1"
+}

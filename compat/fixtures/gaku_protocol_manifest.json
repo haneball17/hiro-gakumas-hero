@@ -1,0 +1,76 @@
+{
+  "bundleFile": "gaku_protocol_vectors.json",
+  "bundleFileSha256": "ce7a20942a83ad9b16898000688bff1a95d0b8d50ef893888f0777c94b17ede9",
+  "canonicalBundleSha256": "d1caff1ee29830d361830a94372567df1f69601ee380218b7bebbcf9cebb8cdc",
+  "capabilityCoverage": {
+    "bound_graceful_exit": [
+      "positive",
+      "rejection"
+    ],
+    "input_backspace": [
+      "positive",
+      "rejection"
+    ],
+    "input_text": [
+      "positive",
+      "rejection"
+    ],
+    "present_capture": [
+      "positive",
+      "rejection"
+    ],
+    "r2_exam_direct": [
+      "positive",
+      "rejection"
+    ],
+    "ui_snapshot_seq": [
+      "positive",
+      "rejection"
+    ],
+    "unity_ui_snapshot": [
+      "positive",
+      "rejection"
+    ],
+    "virtual_input": [
+      "positive",
+      "rejection"
+    ],
+    "virtual_input_ready_signal": [
+      "positive",
+      "rejection"
+    ]
+  },
+  "declaredCapabilities": [
+    "present_capture",
+    "unity_ui_snapshot",
+    "virtual_input",
+    "virtual_input_ready_signal",
+    "input_text",
+    "input_backspace",
+    "bound_graceful_exit",
+    "ui_snapshot_seq",
+    "r2_exam_direct"
+  ],
+  "dllSha256": "55c580dfd19224ca5e2d59a8f64b9eda27e23494c78067a4a770f41444fd0dee",
+  "generatorCommand": "python tests/export_protocol_vectors.py --out-dir <out_dir> --perf-runs 20",
+  "hiroOnPath": false,
+  "perf": {
+    "measuredRuns": 20,
+    "statusHttpLoopbackMedianUs": 152,
+    "statusHttpLoopbackP90Us": 245.0,
+    "uiSnapshotToJsonMedianUs": 3,
+    "uiSnapshotToJsonP90Us": 3.0,
+    "warmupRuns": 5
+  },
+  "pluginVersion": "0.2.0-candidate",
+  "protocolVersion": "v1",
+  "sampleCount": 23,
+  "schema": "gaku.autotools.protocol_vectors.manifest.v1",
+  "serializerDigests": {
+    "src/DesktopUiPanel.hpp": "022e9eb35476f930c4c832fb08409f76099cd30756766c8f8408e5264ba89fac",
+    "src/GakuAutoToolsPlugin.cpp": "c3a572803e9c8513300aa5133e135b2c95d833545fccc60b08d11d026a7c9c98",
+    "src/Il2CppUiProbe.hpp": "2d0747437bffa6750e77dc802ea3483fbc39c47b836258413cccf3efbcbd3c6d",
+    "src/JsonWriter.hpp": "49175f8ff4544d0750c51d4243daad60981d5284fbb776cf0ac1c510f7ff9fc0"
+  },
+  "sourceSha": "6fc355e919e2b485fe4c22c08b78a32abb7fdecd"
+}
