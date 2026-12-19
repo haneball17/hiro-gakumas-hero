@@ -89,9 +89,11 @@ class _Frame:
 def test_state_source_reads_screen_fields(monkeypatch):
     import hiro.defaults.exam_state as es
 
-    monkeypatch.setattr(
-        es, "screen_fields", lambda raw, session=None, img=None: {"remaining_turns": 6, "hp": 15, "score": 2000}
-    )
+    def read_fields(raw, session, *, img, lock_fields, sample_id):
+        assert not lock_fields
+        return {"remaining_turns": 6, "hp": 15, "score": 2000}
+
+    monkeypatch.setattr(es, "screen_fields", read_fields)
     src = ScreenExamStateSource()
     src.begin({"profile": CAMPUS_HIRO})
     st, why = src.read(_Frame({"hand_layout": "ok"}), ExamMemory(exam="r1"))

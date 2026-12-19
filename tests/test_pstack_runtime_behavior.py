@@ -60,13 +60,14 @@ def _rt(frames: list[Frame], *, classify=lambda _img: UNKNOWN):
     return rt, dev, now
 
 
-def test_runtime_recovers_comm_error_and_propagates_to_title_and_date_change() -> None:
+def test_runtime_recovers_comm_error_and_propagates_to_title_and_date_change(monkeypatch: pytest.MonkeyPatch) -> None:
     """通信错误可重试时点リトライ，强制回标题抛 CommErrorToTitle，日期切换抛 DateChanged。"""
     retry_f = _frame(
         [_text("通信エラー", 150, 975), _text("タイトルへ", 240, 1160), _text("リトライ", 490, 1160)],
         dialog={"kind": "comm_error", "title": "通信エラー", "danger": False, "y": 900},
     )
     rt, dev, _ = _rt([retry_f, retry_f])
+    monkeypatch.setattr(guard, "screen_texts", lambda img, roi: retry_f.texts)
     _, note = rt.tick()
     assert note == "通信エラー：retry"
     assert dev.taps == [(490, 1160)]
@@ -76,6 +77,7 @@ def test_runtime_recovers_comm_error_and_propagates_to_title_and_date_change() -
         dialog={"kind": "comm_error", "title": "通信エラー", "danger": False, "y": 900},
     )
     rt2, dev2, _ = _rt([close_f, close_f])
+    monkeypatch.setattr(guard, "screen_texts", lambda img, roi: close_f.texts)
     with pytest.raises(CommErrorToTitle):
         rt2.tick()
     assert dev2.taps == [(360, 1160)]

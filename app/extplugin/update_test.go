@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -158,7 +159,10 @@ func TestPlatformPackage(t *testing.T) {
 		t.Fatalf("要用本平台的包：%v", man.Command)
 	}
 	st, err := os.Stat(filepath.Join(m.Home, "plugins", "demo", "bin", "run"))
-	if err != nil || st.Mode().Perm()&0o100 == 0 {
+	if err != nil || !st.Mode().IsRegular() || st.Size() == 0 {
+		t.Fatalf("缺少可执行文件：%v %v", st, err)
+	}
+	if runtime.GOOS != "windows" && st.Mode().Perm()&0o100 == 0 {
 		t.Errorf("要保留可执行位：%v %v", st, err)
 	}
 	// 平台包里除了 command 还改了别的：拒

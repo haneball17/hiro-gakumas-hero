@@ -202,7 +202,7 @@ func TestNoBrightTextColorOutsideKit(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		rel := filepath.ToSlash(strings.TrimPrefix(path, "../"))
+		rel := strings.TrimPrefix(filepath.ToSlash(path), "../")
 		for _, decl := range f.Decls {
 			fn, ok := decl.(*ast.FuncDecl)
 			if !ok || fn.Body == nil {
