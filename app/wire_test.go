@@ -183,6 +183,54 @@ func TestDecodeDmmComponentStatusFailClosedOnNonZeroUnknownPhaseAndMissingStatus
 			raw:        `{"schema_version":-1,"ok":true,"status":"committed","phase":"committed","tasks_allowed":true,"recovery_required":false}`,
 			wantStatus: "unknown_schema",
 		},
+		{
+			name:       "missing_phase_with_committed_status",
+			raw:        `{"schema_version":1,"ok":true,"status":"committed","tasks_allowed":true,"recovery_required":false}`,
+			wantStatus: "blocked_recovery",
+		},
+		{
+			name:       "missing_status_with_committed_phase",
+			raw:        `{"schema_version":1,"ok":true,"phase":"committed","tasks_allowed":true,"recovery_required":false}`,
+			wantStatus: "blocked_recovery",
+		},
+		{
+			name: "ok_false_with_committed_and_tasks_allowed_true",
+			raw:  `{"schema_version":1,"ok":false,"status":"committed","phase":"committed","tasks_allowed":true,"recovery_required":false}`,
+		},
+		{
+			name: "missing_ok_field_with_committed_and_tasks_allowed",
+			raw:  `{"schema_version":1,"status":"committed","phase":"committed","tasks_allowed":true}`,
+		},
+		{
+			name: "pending_input_blocked_with_committed_and_tasks_allowed",
+			raw:  `{"schema_version":1,"ok":true,"status":"committed","phase":"committed","pending_input_blocked":true,"tasks_allowed":true,"recovery_required":false}`,
+		},
+		{
+			name: "blocked_recovery_claiming_ok_true",
+			raw:  `{"schema_version":1,"ok":true,"status":"blocked_recovery","phase":"blocked_recovery","tasks_allowed":true,"recovery_required":false}`,
+		},
+		{
+			name: "ledger_phase_mismatch_with_committed_top_level",
+			raw:  `{"schema_version":1,"ok":true,"status":"committed","phase":"committed","tasks_allowed":true,"recovery_required":false,"ledger":{"status":"pending_verify","phase":"pending_verify"}}`,
+		},
+		{
+			name: "ledger_unknown_status_with_committed_top_level",
+			raw:  `{"schema_version":1,"ok":true,"status":"committed","phase":"committed","tasks_allowed":true,"recovery_required":false,"ledger":{"status":"alien_phase"}}`,
+		},
+		{
+			name:       "malformed_ledger_string",
+			raw:        `{"schema_version":1,"ok":true,"status":"committed","phase":"committed","tasks_allowed":true,"recovery_required":false,"ledger":"corrupt"}`,
+			wantStatus: "blocked_recovery",
+		},
+		{
+			name:       "malformed_ledger_field_type",
+			raw:        `{"schema_version":1,"ok":true,"status":"committed","phase":"committed","tasks_allowed":true,"recovery_required":false,"ledger":{"status":123}}`,
+			wantStatus: "blocked_recovery",
+		},
+		{
+			name: "recovery_required_with_tasks_allowed_true",
+			raw:  `{"schema_version":1,"ok":true,"status":"committed","phase":"committed","tasks_allowed":true,"recovery_required":true}`,
+		},
 	}
 
 	for _, tc := range cases {

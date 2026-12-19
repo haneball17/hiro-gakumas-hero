@@ -290,6 +290,22 @@ func isKnownDmmComponentPhase(phase string) bool {
 	}
 }
 
+func isSafeDmmComponentPhase(phase string) bool {
+	return phase == "committed" || phase == "unmanaged" || phase == "rolled_back"
+}
+
+func failCloseDmmComponentStatus(st *settings.DmmComponentStatus, msg string) {
+	st.OK = false
+	st.TasksAllowed = false
+	st.RecoveryRequired = true
+	if st.RecoveryAction == "" || st.RecoveryAction == "none" {
+		st.RecoveryAction = "manual_recovery_required"
+	}
+	if st.Error == "" && msg != "" {
+		st.Error = msg
+	}
+}
+
 func decodeDmmComponentStatus(out []byte, cmdErr error) (settings.DmmComponentStatus, error) {
 	trimmed := bytes.TrimSpace(out)
 	var st settings.DmmComponentStatus
@@ -310,21 +326,20 @@ func decodeDmmComponentStatus(out []byte, cmdErr error) (settings.DmmComponentSt
 				CombinationID string `json:"combination_id"`
 			} `json:"ledger,omitempty"`
 		}
-		_ = json.Unmarshal(trimmed, &meta)
+		metaErr := json.Unmarshal(trimmed, &meta)
 		if st.SchemaVersion > 1 || st.SchemaVersion < 0 {
-			st.OK = false
 			st.Status = "unknown_schema"
 			st.Phase = "unknown_schema"
-			st.TasksAllowed = false
-			st.RecoveryRequired = true
-			if st.RecoveryAction == "" {
-				st.RecoveryAction = "manual_recovery_required"
-			}
-			if st.Error == "" {
-				st.Error = fmt.Sprintf("unsupported component schema_version: %d", st.SchemaVersion)
-			}
+			failCloseDmmComponentStatus(&st, fmt.Sprintf("unsupported component schema_version: %d", st.SchemaVersion))
 			return st, nil
 		}
+		if metaErr != nil {
+			st.Status = "blocked_recovery"
+			st.Phase = "blocked_recovery"
+			failCloseDmmComponentStatus(&st, fmt.Sprintf("DMM 组件元数据解析失败（%v）", metaErr))
+			return st, nil
+		}
+		rawStatus, rawPhase := st.Status, st.Phase
 		if meta.Ledger != nil {
 			if st.Status == "" {
 				st.Status = meta.Ledger.Status
@@ -346,46 +361,46 @@ func decodeDmmComponentStatus(out []byte, cmdErr error) (settings.DmmComponentSt
 			st.Status = st.Phase
 		}
 		if st.Status == "" || st.Phase == "" {
-			st.OK = false
 			st.Status = "blocked_recovery"
 			st.Phase = "blocked_recovery"
-			st.TasksAllowed = false
-			st.RecoveryRequired = true
-			if st.RecoveryAction == "" {
-				st.RecoveryAction = "manual_recovery_required"
-			}
-			if st.Error == "" {
-				st.Error = "DMM 组件输出缺少状态字段"
-			}
+			failCloseDmmComponentStatus(&st, "DMM 组件输出缺少状态字段")
 		} else if !isKnownDmmComponentPhase(st.Status) || !isKnownDmmComponentPhase(st.Phase) || st.Status != st.Phase {
-			st.OK = false
-			st.TasksAllowed = false
-			st.RecoveryRequired = true
-			if st.RecoveryAction == "" {
-				st.RecoveryAction = "manual_recovery_required"
-			}
-			if st.Error == "" {
-				st.Error = fmt.Sprintf("DMM 组件状态无效或不一致（status=%q, phase=%q）", st.Status, st.Phase)
-			}
+			failCloseDmmComponentStatus(&st, fmt.Sprintf("DMM 组件状态无效或不一致（status=%q, phase=%q）", st.Status, st.Phase))
 		} else {
-			safePhase := st.Status == "committed" || st.Status == "unmanaged" || st.Status == "rolled_back"
-			if meta.HasTasksAllowed == nil {
-				st.TasksAllowed = safePhase
-			}
-			if !safePhase {
-				st.TasksAllowed = false
-				st.RecoveryRequired = true
-			} else if meta.HasRecoveryRequired == nil {
-				st.RecoveryRequired = !st.TasksAllowed
+			safePhase := isSafeDmmComponentPhase(st.Status)
+			if safePhase && (rawStatus == "" || rawPhase == "") {
+				st.Status = "blocked_recovery"
+				st.Phase = "blocked_recovery"
+				failCloseDmmComponentStatus(&st, "DMM 组件输出缺少状态字段")
+			} else if safePhase && meta.Ledger != nil && ((meta.Ledger.Status != "" && meta.Ledger.Status != st.Status) || (meta.Ledger.Phase != "" && meta.Ledger.Phase != st.Phase)) {
+				failCloseDmmComponentStatus(&st, fmt.Sprintf("DMM 组件账本状态不一致（status=%q, ledger_status=%q, ledger_phase=%q）", st.Status, meta.Ledger.Status, meta.Ledger.Phase))
+			} else {
+				if meta.HasTasksAllowed == nil {
+					st.TasksAllowed = safePhase
+				}
+				if !safePhase {
+					st.TasksAllowed = false
+					st.RecoveryRequired = true
+					if st.Status == "blocked_recovery" {
+						failCloseDmmComponentStatus(&st, "")
+					}
+				} else if meta.HasRecoveryRequired == nil {
+					st.RecoveryRequired = !st.TasksAllowed
+				}
 			}
 		}
-		if cmdErr != nil {
-			st.OK = false
+		if st.RecoveryRequired && st.TasksAllowed {
+			failCloseDmmComponentStatus(&st, "DMM 组件要求恢复，任务已阻断")
+		}
+		if st.PendingInputBlocked {
+			failCloseDmmComponentStatus(&st, "DMM 存在未决输入，任务已阻断")
+		}
+		if !st.OK {
 			st.TasksAllowed = false
 			st.RecoveryRequired = true
-			if st.Error == "" {
-				st.Error = cmdErr.Error()
-			}
+		}
+		if cmdErr != nil {
+			failCloseDmmComponentStatus(&st, cmdErr.Error())
 		}
 		return st, nil
 	}

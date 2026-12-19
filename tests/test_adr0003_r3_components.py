@@ -37,7 +37,14 @@ ROOT = Path(__file__).resolve().parents[1]
 pytestmark = [pytest.mark.synthetic, pytest.mark.play_free]
 
 
-def _decode_subprocess_output(raw: bytes | None, env: Mapping[str, str] | None = None) -> str:
+def _decode_subprocess_output(
+    raw: bytes | None,
+    env: Mapping[str, str] | None = None,
+    *,
+    is_windows: bool | None = None,
+    preferred_encoding: str | None = None,
+    windows_acp: int | None = None,
+) -> str:
     if not raw:
         return ""
     env_map = env if env is not None else os.environ
@@ -47,7 +54,20 @@ def _decode_subprocess_output(raw: bytes | None, env: Mapping[str, str] | None =
     try:
         return raw.decode("utf-8")
     except UnicodeDecodeError:
-        return raw.decode(locale.getpreferredencoding(False) or "utf-8", errors="replace")
+        fallback = preferred_encoding if preferred_encoding is not None else (locale.getpreferredencoding(False) or "utf-8")
+        win = (os.name == "nt") if is_windows is None else is_windows
+        if win and "utf" in fallback.lower():
+            if windows_acp is not None:
+                acp = int(windows_acp)
+            elif os.name == "nt":
+                import ctypes
+
+                acp = int(ctypes.windll.kernel32.GetACP())
+            else:
+                acp = 0
+            if acp > 0:
+                fallback = f"cp{acp}"
+        return raw.decode(fallback, errors="replace")
 
 
 def _run_dmm_cli(argv: list[str], *, env: Mapping[str, str] | None = None) -> tuple[int, str, str]:
@@ -574,9 +594,38 @@ def test_r3_registered_in_compat_verify_core_suite() -> None:
     spec = importlib.util.spec_from_file_location("compat_verify", ROOT / "tools" / "compat_verify.py")
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
+    prev = sys.modules.get("compat_verify")
     sys.modules["compat_verify"] = mod
-    spec.loader.exec_module(mod)
-    assert "tests/test_adr0003_r3_components.py" in mod.CORE_COMPAT_PYTEST_FILES
+    try:
+        spec.loader.exec_module(mod)
+        assert "tests/test_adr0003_r3_components.py" in mod.CORE_COMPAT_PYTEST_FILES
+    finally:
+        if prev is None:
+            sys.modules.pop("compat_verify", None)
+        else:
+            sys.modules["compat_verify"] = prev
+
+
+def test_r3_decode_subprocess_output_handles_gbk_bytes_under_utf8_parent() -> None:
+    """R3 补充回归：跨平台注入验证 UTF-8 父进程下按 Windows ANSI 代码页解码；Windows 另验真实 GetACP()。"""
+    sample = "中文错误"
+    raw_cp936 = sample.encode("cp936")
+    assert (
+        _decode_subprocess_output(
+            raw_cp936,
+            env={},
+            is_windows=True,
+            preferred_encoding="UTF-8",
+            windows_acp=936,
+        )
+        == sample
+    )
+    if os.name == "nt":
+        import ctypes
+
+        acp = int(ctypes.windll.kernel32.GetACP())
+        raw_native = sample.encode(f"cp{acp}")
+        assert _decode_subprocess_output(raw_native, env={}, preferred_encoding="UTF-8") == sample
 
 
 @pytest.mark.parametrize(
