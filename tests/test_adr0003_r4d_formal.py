@@ -143,8 +143,8 @@ def test_stale_digest_detection_reports_stale_model(tmp_path: Path) -> None:
     watched_rel = "packages/hiro_local_core/src/hiro_local_core/lease.py"
     fake_file = tmp_path / watched_rel
     fake_file.parent.mkdir(parents=True)
-    fake_file.write_text("# original content\n", encoding="utf-8")
-    orig_sha = _sha(fake_file.read_bytes())
+    fake_file.write_bytes(b"# original content\r\n")
+    orig_sha = _sha(b"# original content\n")
 
     manifest = {
         "schema_version": 1,
@@ -163,7 +163,8 @@ def test_stale_digest_detection_reports_stale_model(tmp_path: Path) -> None:
     manifest_path = tmp_path / "coverage.json"
     manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
 
-    # Matches before edit.
+    assert run_tlc.check_coverage_freshness(manifest_path, tmp_path)["fresh"] is True
+    fake_file.write_bytes(b"# original content\n")
     assert run_tlc.check_coverage_freshness(manifest_path, tmp_path)["fresh"] is True
 
     # Modify watched file -> must report stale model and CLI must exit non-zero.

@@ -159,7 +159,7 @@ def check_coverage_freshness(
         if not target.is_file():
             missing_files.append(rel_path)
             continue
-        actual_sha = _sha256_file(target)
+        actual_sha = hashlib.sha256(target.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
         if actual_sha.lower() != expected_sha.lower():
             stale_files[rel_path] = {"expected": expected_sha.lower(), "actual": actual_sha.lower()}
 
