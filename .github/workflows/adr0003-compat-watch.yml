@@ -108,7 +108,7 @@ jobs:
 
       - name: 上传兼容矩阵与离线重放报告产物
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b1b103f61b00cd1207529404a  # v4.6.2
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: adr0003-compat-watch-report
           path: |
