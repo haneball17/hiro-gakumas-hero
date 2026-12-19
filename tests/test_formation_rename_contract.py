@@ -15,6 +15,7 @@ from typing import Any
 from hiro.devices.gaku_autotools import (
     GakuAutoToolsDevice,
     InputFrozenError,
+    PluginNotReadyError,
     SessionMismatchError,
 )
 from hiro.produce.formation_menu import NAME_FIELD, NAME_MAX, NAME_PENCIL, rename
@@ -327,3 +328,160 @@ def test_rename_frozen_or_identity_mismatch_stops_with_zero_further_writes(tmp_p
         gaku_id.type_text("Hiro")
     assert t_id.write_attempts == []
     assert writer_id.type_text is not None
+
+
+def _build_prod_default_device(
+    install_dir: Path,
+    pending_dir: Path,
+    lock_root: Path,
+    transport: _RenameSimTransport,
+    *,
+    attach_lease: bool = True,
+    owner_token: str = "prod-rename-test",
+):
+    from hiro_local.store.file_lease import FileOperationLease
+
+    gaku_dev = GakuAutoToolsDevice(
+        host="127.0.0.1",
+        port=1,
+        token="test-token",
+        install_dir=install_dir,
+        pending_dir=pending_dir,
+        keep_bottom=None,
+        read_retries=0,
+    )
+    gaku_dev._http = transport  # type: ignore[assignment]
+    gaku_dev.connect()
+
+    lease: FileOperationLease | None = None
+    if attach_lease:
+        lease = FileOperationLease(install_dir, owner_token=owner_token, lock_root=lock_root)
+        assert lease.acquire() is True
+        gaku_dev.attach_lease(lease)
+
+    def _guarded_tap(x: int, y: int) -> None:
+        with gaku_dev.begin_guarded_intent("tap"):
+            gaku_dev.tap(x, y)
+
+    def _guarded_swipe(x1: int, y1: int, x2: int, y2: int, dur: float) -> None:
+        with gaku_dev.begin_guarded_intent("swipe"):
+            gaku_dev.swipe(x1, y1, x2, y2, dur)
+
+    def _guarded_type_text(text: str) -> None:
+        with gaku_dev.begin_guarded_intent("type_text"):
+            gaku_dev.type_text(text)
+
+    def _guarded_backspace(count: int = 1) -> None:
+        with gaku_dev.begin_guarded_intent("backspace"):
+            gaku_dev.backspace(count)
+
+    writer_dev = WriterDevice(
+        shoot=gaku_dev.screenshot,
+        click=_guarded_tap,
+        swipe=_guarded_swipe,
+        sleep=lambda _s: None,
+        ocr=lambda _img: transport.ocr_texts(),
+        calib=lambda _img, _tag: None,
+        type_text=_guarded_type_text,
+        backspace=_guarded_backspace,
+    )
+    return gaku_dev, writer_dev, lease
+
+
+def test_production_defaults_enforce_lease_and_guard_approval(tmp_path: Path) -> None:
+    install_dir = tmp_path / "game"
+    install_dir.mkdir()
+    pending_dir = tmp_path / "pending"
+    lock_root = tmp_path / "locks"
+
+    # 1) Without lease attached, production defaults reject writes with zero outbound attempts.
+    t_nolease = _RenameSimTransport(_real_status_body(runtime_ready=True), initial_header="メモリー編成 1")
+    dev_nolease, _w, _l = _build_prod_default_device(
+        install_dir, pending_dir / "nolease", lock_root, t_nolease, attach_lease=False
+    )
+    dev_nolease.screenshot()
+    with pytest.raises(PluginNotReadyError) as exc_nolease, dev_nolease.begin_guarded_intent("tap"):
+        dev_nolease.tap(*NAME_PENCIL)
+    assert exc_nolease.value.details.get("reason") == "lease_not_held"
+    assert t_nolease.write_attempts == []
+
+    # 2) With real FileOperationLease attached, unapproved write (outside begin_guarded_intent) emits zero writes.
+    t_noguard = _RenameSimTransport(_real_status_body(runtime_ready=True), initial_header="メモリー編成 1")
+    dev_noguard, _w2, lease = _build_prod_default_device(
+        install_dir, pending_dir / "noguard", lock_root, t_noguard, attach_lease=True, owner_token="owner-noguard"
+    )
+    assert lease is not None
+    try:
+        dev_noguard.screenshot()
+        with pytest.raises(PluginNotReadyError) as exc_noguard:
+            dev_noguard.tap(*NAME_PENCIL)
+        assert exc_noguard.value.details.get("reason") == "guard_not_approved"
+        assert t_noguard.write_attempts == []
+
+        # Single-shot guard permit allows exactly one write, then blocks a second write even after fresh screenshot.
+        with dev_noguard.begin_guarded_intent("tap"):
+            dev_noguard.tap(*NAME_PENCIL)
+            dev_noguard.screenshot()
+            with pytest.raises(PluginNotReadyError) as exc_reused:
+                dev_noguard.tap(*NAME_PENCIL)
+            assert exc_reused.value.details.get("reason") == "guard_not_approved"
+        assert len(t_noguard.write_attempts) == 1
+    finally:
+        lease.release()
+
+
+def test_rename_timeout_freezes_and_blocks_all_new_writes_across_restart(tmp_path: Path) -> None:
+    install_dir = tmp_path / "game"
+    install_dir.mkdir()
+    pending_dir = tmp_path / "pending"
+    lock_root = tmp_path / "locks"
+
+    t_timeout = _RenameSimTransport(
+        _real_status_body(runtime_ready=True),
+        initial_header="メモリー編成 1",
+        fail_type_with_timeout=True,
+    )
+    dev1, writer1, lease1 = _build_prod_default_device(
+        install_dir, pending_dir, lock_root, t_timeout, attach_lease=True, owner_token="owner-timeout-1"
+    )
+    assert lease1 is not None
+    try:
+        with pytest.raises(InputFrozenError):
+            rename(writer1, "Hiro HIF Vo")
+
+        writes_at_freeze = len(t_timeout.write_attempts)
+        assert writes_at_freeze >= 1
+        assert t_timeout.write_attempts[-1][0] == "/input/text"
+        assert list(pending_dir.glob("*.json"))
+
+        # Reset view to menu as if re-entering rename after a timeout; session stays frozen.
+        t_timeout.dialog_open = False
+        t_timeout.page = "menu"
+
+        # Subsequent actions on the same device must emit ZERO new writes.
+        with pytest.raises(InputFrozenError):
+            rename(writer1, "Hiro HIF Vo")
+        with pytest.raises(InputFrozenError), dev1.begin_guarded_intent("tap"):
+            dev1.tap(*NAME_PENCIL)
+        with pytest.raises(InputFrozenError), dev1.begin_guarded_intent("type_text"):
+            dev1.type_text("Hiro")
+        with pytest.raises(InputFrozenError), dev1.begin_guarded_intent("backspace"):
+            dev1.backspace(1)
+        assert len(t_timeout.write_attempts) == writes_at_freeze
+    finally:
+        lease1.release()
+
+    # After simulated restart (new device instance, same pending_dir), ZERO new writes.
+    t_restart = _RenameSimTransport(_real_status_body(runtime_ready=True), initial_header="メモリー編成 1")
+    dev2, writer2, lease2 = _build_prod_default_device(
+        install_dir, pending_dir, lock_root, t_restart, attach_lease=True, owner_token="owner-timeout-2"
+    )
+    assert lease2 is not None
+    try:
+        with pytest.raises(InputFrozenError):
+            rename(writer2, "Hiro HIF Vo")
+        with pytest.raises(InputFrozenError), dev2.begin_guarded_intent("tap"):
+            dev2.tap(*NAME_PENCIL)
+        assert t_restart.write_attempts == []
+    finally:
+        lease2.release()

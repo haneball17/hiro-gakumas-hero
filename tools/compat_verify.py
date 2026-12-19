@@ -51,6 +51,8 @@ CORE_COMPAT_PYTEST_FILES = (
     "tests/test_adr0003_r4c_matrix.py",
     "tests/test_adr0003_r4d_formal.py",
     "tests/test_adr0003_v1_wheels.py",
+    "tests/test_adr0003_upstream_15ecc6ba_adapter.py",
+    "tests/test_formation_rename_contract.py",
     "tests/test_report_exam_score.py",
     "tests/test_upstream_triage.py",
     "tests/test_dmm_boundary_acceptance.py",
@@ -1006,6 +1008,9 @@ def check_protocol_vectors(
         r4g_res = verify_r4g_protocol_bundle(r4g_bundle, r4g_manifest, gaku_repo)
         if not r4g_res["ok"]:
             r4g_errors = list(r4g_res["errors"])
+    else:
+        missing_r4g = [p.name for p in (r4g_bundle, r4g_manifest) if not p.is_file()]
+        r4g_errors = [f"missing_r4g_artifacts:{','.join(missing_r4g)}"]
 
     if pii_hits or g_mismatches or r4g_errors:
         return CheckResult(
@@ -1259,6 +1264,7 @@ def check_pstack_gate(
             and bool(ruff_chk.get("ok"))
             and bool(ruff_fmt.get("ok"))
             and bool(rat.get("ok"))
+            and (guard_j.get("total") or 0) > 0
             and (guard_j.get("skipped") or 0) == 0
         )
         guards_summary = (
@@ -1460,12 +1466,17 @@ def check_formal_tlc(repo_root: Path, tla_jar: Path | None) -> list[CheckResult]
                     **tlc_res,
                 }
             )
+        pos_passed = sum(1 for r in main_runs if r["kind"] == "positive" and r["ok"])
+        neg_hit = sum(1 for r in main_runs if r["kind"] == "negative" and r.get("expected_hit"))
         results.append(
             CheckResult(
                 id="formal_main_branch",
                 title="工作树形式化规约正/负向 TLC 验证",
                 status="failed" if main_failed else "verified",
-                summary=f"正向 {len(positive_specs)} 项通过、负向 {len(negative_specs)} 项触发预期反例",
+                summary=(
+                    f"正向 {pos_passed}/{len(positive_specs)} 项通过、"
+                    f"负向 {neg_hit}/{len(negative_specs)} 项触发预期反例"
+                ),
                 details={"runs": main_runs},
             )
         )
@@ -1723,17 +1734,28 @@ def check_core_standalone_tests(repo_root: Path, python_exe: Path) -> CheckResul
             errors="replace",
             check=False,
         )
-        ok = hiro_absent and proc.returncode == 0
+        ut_out = proc.stdout + "\n" + proc.stderr
+        m_ran = re.search(r"Ran\s+(\d+)\s+tests?", ut_out)
+        ran_count = int(m_ran.group(1)) if m_ran else 0
+        m_skip = re.search(r"skipped=(\d+)", ut_out)
+        skip_count = int(m_skip.group(1)) if m_skip else 0
+        ok = hiro_absent and proc.returncode == 0 and ran_count > 0 and skip_count == 0
         return CheckResult(
             id="core_standalone_tests",
             title="hiro_local_core 脱离 Hiro 独立单测",
             status="verified" if ok else "failed",
-            summary="hiro_local_core 独立 wheel 脱离 Hiro 运行通过" if ok else "hiro_local_core 独立 wheel 单测失败",
+            summary=(
+                f"hiro_local_core 独立 wheel 脱离 Hiro 运行通过（{ran_count} 例，跳过 0）"
+                if ok
+                else f"hiro_local_core 独立 wheel 单测未通过（ran={ran_count}, skipped={skip_count}, rc={proc.returncode}）"
+            ),
             details={
                 "wheel": wheel.name,
                 "hiro_absent": hiro_absent,
+                "ran": ran_count,
+                "skipped": skip_count,
                 "returncode": proc.returncode,
-                "tail": (proc.stdout + "\n" + proc.stderr)[-1500:],
+                "tail": ut_out[-1500:],
             },
         )
 
@@ -1814,7 +1836,7 @@ def check_go_desktop_contract(repo_root: Path) -> CheckResult:
             summary="缺少 go 工具链或 app 目录，跳过桌面端契约测试",
         )
     p1 = subprocess.run(
-        [go_bin, "test", "-run", "Dmm|DMM|Decode|Recover|SettingsCache|TestPlanWindows", "."],
+        [go_bin, "test", "-v", "-run", "Dmm|DMM|Decode|Recover|SettingsCache|TestPlanWindows", "."],
         cwd=app_dir,
         capture_output=True,
         text=True,
@@ -1823,7 +1845,7 @@ def check_go_desktop_contract(repo_root: Path) -> CheckResult:
         check=False,
     )
     p2 = subprocess.run(
-        [go_bin, "test", "./plugins/settings"],
+        [go_bin, "test", "-v", "./plugins/settings"],
         cwd=app_dir,
         capture_output=True,
         text=True,
@@ -1831,16 +1853,43 @@ def check_go_desktop_contract(repo_root: Path) -> CheckResult:
         errors="replace",
         check=False,
     )
-    ok = p1.returncode == 0 and p2.returncode == 0
+    go_out1 = p1.stdout + p1.stderr
+    go_out2 = p2.stdout + p2.stderr
+    p1_pass = len(re.findall(r"^--- PASS:", go_out1, re.MULTILINE))
+    p2_pass = len(re.findall(r"^--- PASS:", go_out2, re.MULTILINE))
+    p1_skip = len(re.findall(r"^--- SKIP:", go_out1, re.MULTILINE))
+    p2_skip = len(re.findall(r"^--- SKIP:", go_out2, re.MULTILINE))
+    no_tests = "[no tests to run]" in go_out1 or "[no tests to run]" in go_out2
+    ok = (
+        p1.returncode == 0
+        and p2.returncode == 0
+        and not no_tests
+        and p1_pass > 0
+        and p2_pass > 0
+        and p1_skip == 0
+        and p2_skip == 0
+    )
     return CheckResult(
         id="go_desktop_contract",
         title="Go 桌面端组件契约与设置界面测试",
         status="verified" if ok else "failed",
-        summary="Go 桌面端 app 与 plugins/settings 契约测试全过" if ok else "Go 桌面端契约测试失败",
+        summary=(
+            f"Go 桌面端 app({p1_pass}) 与 plugins/settings({p2_pass}) 契约测试全过（跳过 0）"
+            if ok
+            else (
+                f"Go 桌面端契约测试未通过（app={p1_pass}/skip={p1_skip}/rc={p1.returncode}, "
+                f"settings={p2_pass}/skip={p2_skip}/rc={p2.returncode}, no_tests={no_tests}）"
+            )
+        ),
         details={
             "app_rc": p1.returncode,
             "settings_rc": p2.returncode,
-            "tail": (p1.stdout + p1.stderr + "\n" + p2.stdout + p2.stderr)[-1200:],
+            "app_pass": p1_pass,
+            "settings_pass": p2_pass,
+            "app_skip": p1_skip,
+            "settings_skip": p2_skip,
+            "no_tests": no_tests,
+            "tail": (go_out1 + "\n" + go_out2)[-1200:],
         },
     )
 
@@ -2219,7 +2268,7 @@ def verify_offline_replay(
             expected=str(m["expected"]),
             actual=str(m["actual"]),
             compatible=bool(m["compatible"]),
-            status=str(m.get("status") or "verified"),
+            status=str(m.get("status") or "unverified"),
             write_requests_on_reject=int(m.get("write_requests_on_reject") or 0),
             artifact_digests=dict(m.get("artifact_digests") or {}),
             reasons=tuple(m.get("reasons") or ()),
