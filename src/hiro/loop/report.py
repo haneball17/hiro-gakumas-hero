@@ -148,6 +148,8 @@ def summarize(steps: list[Step], run_meta: dict | None = None) -> dict:
 def _by_decider_source(decisions) -> dict:
     out: dict = {}
     for s in decisions:
+        if s.decision is None:
+            continue
         out.setdefault(s.decision.decider or "?", Counter())[s.decision.source] += 1
     return out
 
