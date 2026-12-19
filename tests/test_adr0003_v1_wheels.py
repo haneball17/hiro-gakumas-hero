@@ -1,9 +1,31 @@
+import json
+
 from tools.compat_verify import ROOT, load_toml
-from tools.compat_wheels import select_revisions, validate_rows
+from tools.compat_wheels import exported_candidate, select_revisions, validate_rows
 
 import pytest
 
 pytestmark = [pytest.mark.synthetic, pytest.mark.play_free]
+
+
+def test_exported_status_cannot_borrow_synthetic_capabilities():
+    from tools.compat_matrix import run_cross_version_matrix
+
+    cfg = load_toml(ROOT / "compat/matrix.toml")
+    fixtures = ROOT / "compat/fixtures"
+    bundle = json.loads((fixtures / "r4g_protocol_vectors.json").read_text(encoding="utf-8"))
+    observed = exported_candidate(cfg, bundle)
+    assert observed["gaku"]["candidate_g"]["plugin_version"] == "0.2.0-candidate"
+    result = run_cross_version_matrix(ROOT, observed, fixtures / "gaku_protocol_vectors.json", run_isolation=False)
+    assert not result["ok"]
+    assert len(result["entries"]) == 2
+    for entry in result["entries"]:
+        assert entry.actual == "blocked"
+        assert "missing_capabilities:formation_rename_text" in entry.reasons
+        assert entry.write_requests_on_reject == 0
+    bundle["declaredCapabilities"].append("formation_rename_text")
+    with pytest.raises(ValueError, match="inconsistent"):
+        exported_candidate(cfg, bundle)
 
 
 def test_untrusted_hiro_revision_never_reaches_build():

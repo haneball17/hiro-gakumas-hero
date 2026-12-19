@@ -99,6 +99,7 @@ REQUIRED_CHECK_IDS: tuple[str, ...] = (
     "upstream_detection",
     "impact_analysis",
     "cross_version_matrix",
+    "exported_candidate_admission",
     "regression_drills",
 )
 
@@ -2022,7 +2023,7 @@ def run_all_checks(
     checks.append(
         CheckResult(
             id="cross_version_matrix",
-            title="双版本 2x2 兼容矩阵与不兼容候选隔离",
+            title="双版本 2x2 模拟契约矩阵与不兼容候选隔离",
             status="verified" if matrix_res["ok"] else "failed",
             summary=(
                 f"两个独立 Hiro wheel，{len(matrix_entries)} 格离线测试通过，拒绝格零写入，隔离回滚通过"
@@ -2030,6 +2031,23 @@ def run_all_checks(
                 else f"矩阵验证失败，{matrix_res['error']}"
             ),
             details=matrix_res,
+        )
+    )
+
+    admissions = {key: row["exported_admission"] for key, row in matrix_res["builds"].items()}
+    admitted = matrix_res["ok"] and len(admissions) == 2 and all(row["ok"] for row in admissions.values())
+    checks.append(
+        CheckResult(
+            id="exported_candidate_admission",
+            title="按 G 实际导出的版本和能力检查准入",
+            status="verified" if admitted else "failed",
+            summary=" | ".join(
+                f"{key} × {row['version']} → {row['actual']} {','.join(row['reasons'])}"
+                for key, row in admissions.items()
+            )
+            if matrix_res["ok"]
+            else "双构建矩阵证据不完整",
+            details=admissions,
         )
     )
 
@@ -2230,7 +2248,7 @@ def build_markdown_report(report: dict[str, Any]) -> str:
         lines.extend(
             [
                 "",
-                "## 跨版本 2x2 兼容矩阵（test_baseline）",
+                "## 跨版本 2x2 模拟契约矩阵（test_baseline，实际能力准入另列）",
                 "| 组合 | Hiro | GakuAutoTools | 基线类型 | 预期 | 实测 | 拒绝格写请求 | 状态 |",
                 "|---|---|---|---|---|---|---:|---|",
             ]

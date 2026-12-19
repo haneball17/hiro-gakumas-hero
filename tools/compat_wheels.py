@@ -99,6 +99,35 @@ def _build(root: Path, sha: str, dest: Path, python: Path) -> dict[str, str]:
     }
 
 
+def exported_candidate(cfg: dict[str, Any], bundle: dict[str, Any]) -> dict[str, Any]:
+    from hiro_local.gaku_client.r2 import parse_status_v1
+    from hiro_local_core import REQUIRED_SWITCH_CAPABILITIES
+
+    (sample,) = [item for item in bundle["samples"] if item["id"] == "status.ok"]
+    status = parse_status_v1(sample["body"])
+    if (
+        sample["httpStatus"] != 200
+        or sample["body"].get("ok") is not True
+        or not status.version
+        or status.version != bundle["pluginVersion"]
+        or status.capabilities != frozenset(bundle["declaredCapabilities"])
+    ):
+        raise ValueError("inconsistent G status and export")
+    for profile in cfg["hiro"].values():
+        if not REQUIRED_SWITCH_CAPABILITIES.issubset(profile["required_capabilities"]):
+            raise ValueError("incomplete required Hiro capabilities")
+    candidate = {
+        **cfg["gaku"]["candidate_g"],
+        "plugin_version": status.version,
+        "declared_capabilities": sorted(status.capabilities),
+    }
+    return {
+        **cfg,
+        "gaku": {**cfg["gaku"], "candidate_g": candidate},
+        "cells": [cell for cell in cfg["cells"] if cell["gaku_key"] == "candidate_g"],
+    }
+
+
 def _worker() -> None:
     request = json.loads(sys.stdin.buffer.read())
     dest = Path.cwd()
@@ -123,6 +152,19 @@ def _worker() -> None:
     ):
         raise ValueError("G candidate does not match exported protocol manifest")
     result = run_cross_version_matrix(dest / "source", request["cfg"], vectors, gaku_repo=gaku)
+    bundle = json.loads(vectors.with_name("r4g_protocol_vectors.json").read_text(encoding="utf-8"))
+    observed = exported_candidate(request["cfg"], bundle)
+    admission = run_cross_version_matrix(dest / "source", observed, vectors, gaku_repo=gaku, run_isolation=False)
+    (cell,) = admission["entries"]
+    result["exported_admission"] = {
+        "ok": admission["ok"],
+        "cell": cell.cell_id,
+        "version": bundle["pluginVersion"],
+        "capabilities": bundle["declaredCapabilities"],
+        "actual": cell.actual,
+        "reasons": cell.reasons,
+        "observations": admission["write_observation_summary"][cell.cell_id],
+    }
     origins = {}
     for name, module in tuple(sys.modules.items()):
         if name.partition(".")[0] in {"hiro", "hiro_local", "hiro_local_core"}:
@@ -196,6 +238,7 @@ def run_wheel_matrix(root: Path, cfg: dict[str, Any], vectors: Path, gaku: Path 
                 "samples": row["samples"],
                 "cells": [e["cell_id"] for e in row["entries"]],
                 "observations": row["write_observation_summary"],
+                "exported_admission": row["exported_admission"],
                 "isolation": row["isolation_check"],
                 "g_source_errors": row["g_source_errors"],
             }
