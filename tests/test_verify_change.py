@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import json
 import sys
 from pathlib import Path
@@ -98,3 +99,22 @@ def test_collect_changes_local_worktree_and_markdown_format() -> None:
     assert "PASS" in md
     assert "abc" in md and "16 / 0" in md
     assert json.loads(json.dumps({"ok": True}))["ok"] is True
+
+
+def test_all_validation_subprocesses_decode_utf8() -> None:
+    source = Path(__file__).resolve().parents[1].joinpath("tools/verify_change.py")
+    tree = ast.parse(source.read_text(encoding="utf-8"))
+    calls = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "run"
+        and isinstance(node.func.value, ast.Name)
+        and node.func.value.id == "subprocess"
+    ]
+    assert len(calls) >= 5
+    for call in calls:
+        keywords = {keyword.arg: keyword.value for keyword in call.keywords}
+        assert ast.literal_eval(keywords["encoding"]) == "utf-8"
+        assert ast.literal_eval(keywords["errors"]) == "replace"

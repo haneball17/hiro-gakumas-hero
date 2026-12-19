@@ -503,6 +503,8 @@ def execute_plan(plan: dict, *, python_exe: Path) -> tuple[bool, list[StepResult
                 env=env,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 check=False,
             )
             r = subprocess.run(
@@ -518,6 +520,8 @@ def execute_plan(plan: dict, *, python_exe: Path) -> tuple[bool, list[StepResult
                 env=env,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 check=False,
             )
             v = subprocess.run(
@@ -534,6 +538,8 @@ def execute_plan(plan: dict, *, python_exe: Path) -> tuple[bool, list[StepResult
                 env=env,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 check=False,
             )
             html_file = view_dir / "demo-run.html"
