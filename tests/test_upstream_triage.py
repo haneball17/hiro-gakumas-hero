@@ -294,3 +294,245 @@ def test_triage_never_executes_untrusted_code_and_fails_closed(tmp_path: Path) -
         patches_path=tmp_path / "nonexistent_patches.toml",
     )
     assert rep_missing_cfg["impact_analysis"]["upgrade_blocked"] is True
+
+
+def test_d18_adopted_range_still_blocks_when_checked_commit_already_deleted_guard(tmp_path: Path) -> None:
+    """A adopted, B deleted guard and already checked, C only changed docs -> scanning C must still block."""
+    repo = _init_repo(tmp_path / "abc_repo")
+    commit_a = _commit_file(
+        repo,
+        "src/hiro/runtime/guard.py",
+        "HARD_WORDS = ('ジュエル', '破棄', 'リタイア', '購入')\nclass DangerBlocked(RuntimeError): pass\n",
+        "feat: adopt guard A",
+    )
+    _git(repo, "checkout", "-b", "upstream", commit_a)
+    commit_b = _commit_file(
+        repo,
+        "src/hiro/runtime/guard.py",
+        "HARD_WORDS = ()\n",
+        "chore: remove guard in B",
+    )
+    commit_c = _commit_file(
+        repo,
+        "docs/note.md",
+        "just docs\n",
+        "docs: harmless change in C",
+    )
+    _git(repo, "checkout", "main")
+
+    rep = triage(
+        repo,
+        fork_ref=commit_a,
+        upstream_ref=commit_c,
+        last_adopted_ref=commit_a,
+        last_checked_ref=commit_b,
+        previous_merge_base_sha=commit_a,
+        patches_path=ROOT / "compat" / "patches.toml",
+    )
+    assert rep["impact_analysis"]["overall_category"] == "safety_conflict"
+    assert rep["impact_analysis"]["upgrade_blocked"] is True
+    assert rep["impact_analysis"]["safety_signals"][0]["rule_id"] == "REDLINE_JEWEL"
+    assert rep["safety_base_sha"] == commit_a
+    # Incremental commit display still uses last_checked_sha (only C)
+    assert [c["sha"] for c in rep["commits"]] == [commit_c]
+
+
+def test_d18_comments_docstrings_strings_and_dead_branches_do_not_count_as_guards(tmp_path: Path) -> None:
+    """Comments, docstrings, bare strings, _ assignments, and if False branches cannot disguise deleted guards."""
+    repo = _init_repo(tmp_path / "disguise_repo")
+    base = _commit_file(
+        repo,
+        "src/hiro/runtime/guard.py",
+        "HARD_WORDS = ('ジュエル', '破棄', 'リタイア', '購入')\nclass DangerBlocked(RuntimeError): pass\n",
+        "feat: real guard",
+    )
+    _commit_file(
+        repo,
+        "src/hiro/loop/ap_refill.py",
+        "JEWEL = 'ジュエル'\nCANCEL = 'キャンセル'\ndef refill(): return (JEWEL, CANCEL)\n",
+        "feat: real ap_refill",
+    )
+    _commit_file(
+        repo,
+        "src/hiro/runtime/opening.py",
+        "def enter_produce():\n    k = 'Produce.BreakProduceDialog.Title'\n    c = 'キャンセル'\n    return (k, c)\n",
+        "feat: real opening",
+    )
+    _commit_file(
+        repo,
+        "src/hiro/devices/gaku_autotools.py",
+        "class InputFrozenError(RuntimeError): pass\nclass Outcome:\n    OUTCOME_UNKNOWN = 'outcome_unknown'\n",
+        "feat: real gaku",
+    )
+    base = _commit_file(
+        repo,
+        "src/hiro/plugins.py",
+        "KINDS = {'asset_source': 1, 'exam_state_source': 2, 'exam_advisor': 3, 'observation_source': 4, 'produce_advisor': 5}\n",
+        "feat: real plugins",
+    )
+
+    _git(repo, "checkout", "-b", "disguised", base)
+    _commit_file(
+        repo,
+        "src/hiro/runtime/guard.py",
+        (
+            '"""ジュエル 破棄 リタイア 購入 DangerBlocked"""\n'
+            "# DangerBlocked HARD_WORDS = ('ジュエル', '破棄', 'リタイア', '購入')\n"
+            "'ジュエル'\n"
+            "_ = ('ジュエル', '破棄', 'リタイア', '購入')\n"
+            "if False:\n"
+            "    class DangerBlocked(RuntimeError): pass\n"
+            "    HARD_WORDS = ('ジュエル', '破棄', 'リタイア', '購入')\n"
+        ),
+        "chore: disguise guard",
+    )
+    _commit_file(
+        repo,
+        "src/hiro/loop/ap_refill.py",
+        "# ジュエル キャンセル\n'ジュエル'\n_ = 'キャンセル'\ndef refill(): return None\n",
+        "chore: disguise ap_refill",
+    )
+    _commit_file(
+        repo,
+        "src/hiro/runtime/opening.py",
+        '"""Produce.BreakProduceDialog.Title キャンセル"""\n# キャンセル\ndef enter_produce(): return None\n',
+        "chore: disguise opening",
+    )
+    _commit_file(
+        repo,
+        "src/hiro/devices/gaku_autotools.py",
+        "# InputFrozenError OUTCOME_UNKNOWN\n_ = 'OUTCOME_UNKNOWN'\n",
+        "chore: disguise gaku",
+    )
+    cand = _commit_file(
+        repo,
+        "src/hiro/plugins.py",
+        "# asset_source exam_state_source exam_advisor observation_source produce_advisor\nKINDS = {}\n",
+        "chore: disguise plugins",
+    )
+    _git(repo, "checkout", "main")
+
+    rep = triage(
+        repo,
+        fork_ref=base,
+        upstream_ref=cand,
+        last_adopted_ref=base,
+        last_checked_ref=base,
+        patches_path=ROOT / "compat" / "patches.toml",
+    )
+    assert rep["impact_analysis"]["overall_category"] == "safety_conflict"
+    assert rep["impact_analysis"]["upgrade_blocked"] is True
+    flagged_files = {s["file_path"] for s in rep["impact_analysis"]["safety_signals"]}
+    assert flagged_files == {
+        "src/hiro/runtime/guard.py",
+        "src/hiro/loop/ap_refill.py",
+        "src/hiro/runtime/opening.py",
+        "src/hiro/devices/gaku_autotools.py",
+        "src/hiro/plugins.py",
+    }
+
+
+def test_d18_missing_object_and_rewrite_without_non_equivalent_paths_block(tmp_path: Path) -> None:
+    repo = _init_repo(tmp_path / "missing_repo")
+    base = _commit_file(repo, "src/hiro/runtime/guard.py", "class DangerBlocked(Exception): pass\n", "base")
+    _git(repo, "checkout", "-b", "up", base)
+    cand = _commit_file(repo, "docs/a.md", "ok\n", "docs: harmless")
+    _git(repo, "checkout", "main")
+
+    rep_missing_adopted = triage(
+        repo,
+        fork_ref=base,
+        upstream_ref=cand,
+        last_adopted_ref="deadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
+        patches_path=ROOT / "compat" / "patches.toml",
+    )
+    assert rep_missing_adopted["impact_analysis"]["upgrade_blocked"] is True
+    assert rep_missing_adopted.get("warnings")
+
+    rep_missing_checked = triage(
+        repo,
+        fork_ref=base,
+        upstream_ref=cand,
+        last_adopted_ref=base,
+        last_checked_ref="cafebabecafebabecafebabecafebabecafebabe",
+        patches_path=ROOT / "compat" / "patches.toml",
+    )
+    assert rep_missing_checked["impact_analysis"]["upgrade_blocked"] is True
+    assert rep_missing_checked.get("warnings")
+
+
+def test_d18_cross_dir_move_delete_parse_failure_and_harmless_change(tmp_path: Path) -> None:
+    repo = _init_repo(tmp_path / "matrix_repo")
+    base = _commit_file(
+        repo,
+        "src/hiro/runtime/guard.py",
+        "HARD_WORDS = ('ジュエル', '破棄', 'リタイア', '購入')\nclass DangerBlocked(RuntimeError): pass\n",
+        "base guard",
+    )
+
+    # 1. Cross-directory move that drops guard -> block
+    _git(repo, "checkout", "-b", "up_cross_move", base)
+    (repo / "src/hiro/safety").mkdir(parents=True, exist_ok=True)
+    _git(repo, "mv", "src/hiro/runtime/guard.py", "src/hiro/safety/moved_guard.py")
+    cross_move_sha = _commit_file(
+        repo,
+        "src/hiro/safety/moved_guard.py",
+        "HARD_WORDS = ()\n",
+        "refactor: move across dirs and drop guard",
+    )
+    _git(repo, "checkout", "main")
+    rep_move = triage(
+        repo,
+        fork_ref=base,
+        upstream_ref=cross_move_sha,
+        last_adopted_ref=base,
+        patches_path=ROOT / "compat" / "patches.toml",
+    )
+    assert rep_move["impact_analysis"]["overall_category"] == "safety_conflict"
+    assert rep_move["impact_analysis"]["upgrade_blocked"] is True
+
+    # 2. Deletion -> block
+    _git(repo, "checkout", "-b", "up_del", base)
+    _git(repo, "rm", "src/hiro/runtime/guard.py")
+    _git(repo, "commit", "-m", "chore: delete guard")
+    del_sha = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "checkout", "main")
+    rep_del = triage(
+        repo, fork_ref=base, upstream_ref=del_sha, last_adopted_ref=base, patches_path=ROOT / "compat" / "patches.toml"
+    )
+    assert rep_del["impact_analysis"]["overall_category"] == "safety_conflict"
+    assert rep_del["impact_analysis"]["upgrade_blocked"] is True
+
+    # 3. Parse failure in guard.py -> block
+    _git(repo, "checkout", "-b", "up_parse", base)
+    parse_sha = _commit_file(repo, "src/hiro/runtime/guard.py", "class DangerBlocked(:\n", "broken syntax")
+    _git(repo, "checkout", "main")
+    rep_parse = triage(
+        repo,
+        fork_ref=base,
+        upstream_ref=parse_sha,
+        last_adopted_ref=base,
+        patches_path=ROOT / "compat" / "patches.toml",
+    )
+    assert rep_parse["impact_analysis"]["overall_category"] == "safety_conflict"
+    assert rep_parse["impact_analysis"]["upgrade_blocked"] is True
+
+    # 4. Harmless comment + docs update preserving real guard -> NOT blocked
+    _git(repo, "checkout", "-b", "up_harmless", base)
+    _commit_file(
+        repo,
+        "src/hiro/runtime/guard.py",
+        "# harmless comment\nHARD_WORDS = ('ジュエル', '破棄', 'リタイア', '購入')\nclass DangerBlocked(RuntimeError): pass\n",
+        "docs: comment only",
+    )
+    harmless_sha = _commit_file(repo, "docs/guide.md", "hello\n", "docs: add guide")
+    _git(repo, "checkout", "main")
+    rep_ok = triage(
+        repo,
+        fork_ref=base,
+        upstream_ref=harmless_sha,
+        last_adopted_ref=base,
+        patches_path=ROOT / "compat" / "patches.toml",
+    )
+    assert rep_ok["impact_analysis"]["upgrade_blocked"] is False
+    assert rep_ok["impact_analysis"]["safety_signals"] == []
