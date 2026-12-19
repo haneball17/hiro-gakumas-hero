@@ -2416,7 +2416,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     env_jar = (os.environ.get("TLA2TOOLS") or "").strip()
-    tla_jar = args.tla_jar or (Path(env_jar) if env_jar else DEFAULT_TLA_JAR)
+    tla_jar = (args.tla_jar or (Path(env_jar) if env_jar else DEFAULT_TLA_JAR)).resolve()
     env_gaku = (os.environ.get("HIRO_GAKU_REPO") or "").strip()
     cand_gaku = args.gaku_repo or (Path(env_gaku) if env_gaku else None)
     gaku_repo = cand_gaku if cand_gaku and cand_gaku.exists() else None

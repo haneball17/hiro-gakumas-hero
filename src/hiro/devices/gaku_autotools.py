@@ -111,6 +111,8 @@ def normalize_install_dir(path: str | Path | None) -> str:
     raw = str(path).strip().strip('"')
     if not raw:
         return ""
+    if os.name != "nt" and ((len(raw) >= 3 and raw[0].isalpha() and raw[1] == ":" and raw[2] in "\\/") or raw.startswith("\\\\")):
+        return normalize_scope_key(raw)
     norm = os.path.normpath(os.path.abspath(raw))
     return normalize_scope_key(norm)
 

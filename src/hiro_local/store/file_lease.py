@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import os
-import sys
 import threading
 import time
 from collections.abc import Callable
@@ -25,7 +24,7 @@ class OsFileLock:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         fd = os.open(self.path, os.O_RDWR | os.O_CREAT, 0o600)
         try:
-            if sys.platform == "win32":
+            if os.name == "nt":
                 import msvcrt
 
                 os.lseek(fd, 0, 0)
@@ -44,7 +43,7 @@ class OsFileLock:
         if self.fd is None:
             return
         try:
-            if sys.platform == "win32":
+            if os.name == "nt":
                 import msvcrt
 
                 os.lseek(self.fd, 0, 0)

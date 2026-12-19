@@ -87,7 +87,7 @@ jobs:
           CANDIDATE_UPSTREAM: ${{ inputs.candidate_upstream }}
           STRICT_UNVERIFIED: ${{ inputs.strict_unverified }}
         run: |
-          ARGS=(--mode "${CHECK_MODE:-manual}" --tla-jar cache/formal/tla2tools-1.7.4.jar --out-md /tmp/adr0003-compat.md --out-json /tmp/adr0003-compat.json --save-replay /tmp/adr0003-replay.json)
+          ARGS=(--mode "${CHECK_MODE:-manual}" --tla-jar "$GITHUB_WORKSPACE/cache/formal/tla2tools-1.7.4.jar" --out-md /tmp/adr0003-compat.md --out-json /tmp/adr0003-compat.json --save-replay /tmp/adr0003-replay.json)
           if [ -n "$CANDIDATE_UPSTREAM" ]; then
             ARGS+=(--candidate-upstream "$CANDIDATE_UPSTREAM")
           fi
