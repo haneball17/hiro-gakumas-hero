@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import ast
-import copy
 import hashlib
 import json
 import subprocess
@@ -134,6 +133,47 @@ def _try_rev_parse(repo: Path, ref: str | None) -> str | None:
 def _git_show_text(repo: Path, sha: str, rel_path: str) -> str | None:
     res = _git(repo, "show", f"{sha}:{rel_path}")
     return res.stdout if res.returncode == 0 else None
+
+
+def _git_show_batch(repo: Path, refs: list[tuple[str, str]]) -> dict[tuple[str, str], str | None]:
+    """Read multiple (sha, path) blobs in a single `git cat-file --batch` subprocess."""
+    unique = list(dict.fromkeys(refs))
+    if not unique:
+        return {}
+    payload = "".join(f"{sha}:{path}\n" for sha, path in unique).encode("utf-8")
+    proc = subprocess.run(
+        ["git", "cat-file", "--batch"],
+        cwd=repo,
+        input=payload,
+        capture_output=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        return {k: _git_show_text(repo, k[0], k[1]) for k in unique}
+    data = proc.stdout
+    out: dict[tuple[str, str], str | None] = {}
+    pos = 0
+    total = len(data)
+    for key in unique:
+        nl = data.find(b"\n", pos)
+        if nl == -1:
+            out[key] = None
+            continue
+        header = data[pos:nl].decode("utf-8", errors="replace").strip()
+        pos = nl + 1
+        parts = header.split()
+        if len(parts) >= 3 and parts[1] == "blob":
+            size = int(parts[2])
+            if pos + size <= total:
+                out[key] = data[pos : pos + size].decode("utf-8", errors="replace")
+                pos += size
+                if pos < total and data[pos : pos + 1] == b"\n":
+                    pos += 1
+            else:
+                out[key] = None
+        else:
+            out[key] = None
+    return out
 
 
 def _changed_files_between(repo: Path, left: str, right: str) -> set[str]:
@@ -287,12 +327,23 @@ def _format_arg_spec(args: ast.arguments) -> str:
 
 
 def _normalized_body_hash(node: ast.AST) -> str:
-    clone = copy.deepcopy(node)
-    if isinstance(clone, (ast.FunctionDef, ast.AsyncFunctionDef)):
-        clone.name = "__SYM__"
-    elif isinstance(clone, ast.ClassDef):
-        clone.name = "__CLS__"
-    return hashlib.sha256(ast.dump(clone, include_attributes=False).encode("utf-8")).hexdigest()[:12]
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        orig = node.name
+        node.name = "__SYM__"
+        try:
+            dumped = ast.dump(node, include_attributes=False)
+        finally:
+            node.name = orig
+    elif isinstance(node, ast.ClassDef):
+        orig = node.name
+        node.name = "__CLS__"
+        try:
+            dumped = ast.dump(node, include_attributes=False)
+        finally:
+            node.name = orig
+    else:
+        dumped = ast.dump(node, include_attributes=False)
+    return hashlib.sha256(dumped.encode("utf-8")).hexdigest()[:12]
 
 
 def extract_python_interface(src: str) -> dict[str, dict[str, str]]:
@@ -329,7 +380,23 @@ def _detect_interface_changes(
     base_sha: str,
     cand_sha: str,
     tree_changes: list[TreeChange],
+    *,
+    blob_cache: dict[tuple[str, str], str | None] | None = None,
 ) -> list[SymbolChange]:
+    if blob_cache is None:
+        needed: list[tuple[str, str]] = []
+        for tc in tree_changes:
+            st_code = tc.status[:1]
+            if st_code == "D" or not tc.path.endswith(".py"):
+                continue
+            if tc.status == "R100":
+                continue
+            needed.append((cand_sha, tc.path))
+            if st_code != "A":
+                old_p = tc.old_path if (tc.status.startswith("R") and tc.old_path) else tc.path
+                needed.append((base_sha, old_p))
+        blob_cache = _git_show_batch(repo, needed)
+
     changes: list[SymbolChange] = []
     for tc in tree_changes:
         st_code = tc.status[:1]
@@ -371,7 +438,7 @@ def _detect_interface_changes(
 
         if not tc.path.endswith(".py"):
             continue
-        new_src = _git_show_text(repo, cand_sha, tc.path)
+        new_src = blob_cache.get((cand_sha, tc.path))
         if new_src is None:
             changes.append(
                 SymbolChange(
@@ -396,7 +463,7 @@ def _detect_interface_changes(
                 )
             continue
 
-        old_src = _git_show_text(repo, base_sha, old_path_for_diff)
+        old_src = blob_cache.get((base_sha, old_path_for_diff))
         if old_src is None:
             changes.append(
                 SymbolChange(
@@ -603,12 +670,137 @@ def analyze_comm_error_source_static(src: str) -> dict[str, Any]:
     return {"safe": True, "status": "safe", "reasons": [], "clicks": clicks_seen}
 
 
+def _is_discard_target(node: ast.expr) -> bool:
+    if isinstance(node, ast.Name) and node.id == "_":
+        return True
+    if isinstance(node, (ast.Tuple, ast.List)) and node.elts:
+        return all(_is_discard_target(e) for e in node.elts)
+    return False
+
+
+def _collect_active_ast_evidence(src: str) -> dict[str, set[str]] | None:
+    """Collect active class/symbol names and string literals via AST.
+
+    Excludes comments (ignored by AST), docstrings, bare string expression
+    statements, discard (`_ = ...`) assignments, and literal-falsy dead branches.
+    """
+    try:
+        tree = ast.parse(src)
+    except (SyntaxError, ValueError):
+        return None
+
+    evidence: dict[str, set[str]] = {
+        "class_names": set(),
+        "assigned_names": set(),
+        "active_names": set(),
+        "active_strings": set(),
+    }
+
+    def _collect_expr(node: ast.AST) -> None:
+        for sub in ast.walk(node):
+            if isinstance(sub, ast.Constant) and isinstance(sub.value, str):
+                evidence["active_strings"].add(sub.value)
+            elif isinstance(sub, ast.Name):
+                evidence["active_names"].add(sub.id)
+            elif isinstance(sub, ast.Attribute):
+                evidence["active_names"].add(sub.attr)
+
+    def _visit_stmts(stmts: list[ast.stmt], *, doc_scope: bool = False) -> None:
+        start = 0
+        if (
+            doc_scope
+            and stmts
+            and isinstance(stmts[0], ast.Expr)
+            and isinstance(stmts[0].value, ast.Constant)
+            and isinstance(stmts[0].value.value, str)
+        ):
+            start = 1
+        for stmt in stmts[start:]:
+            if isinstance(stmt, ast.Expr):
+                if isinstance(stmt.value, ast.Constant) and isinstance(stmt.value.value, str):
+                    continue
+                _collect_expr(stmt.value)
+            elif isinstance(stmt, ast.If):
+                if isinstance(stmt.test, ast.Constant):
+                    if bool(stmt.test.value):
+                        _visit_stmts(stmt.body)
+                    else:
+                        _visit_stmts(stmt.orelse)
+                else:
+                    _collect_expr(stmt.test)
+                    _visit_stmts(stmt.body)
+                    _visit_stmts(stmt.orelse)
+            elif isinstance(stmt, ast.ClassDef):
+                evidence["class_names"].add(stmt.name)
+                for dec in stmt.decorator_list:
+                    _collect_expr(dec)
+                for base in stmt.bases:
+                    _collect_expr(base)
+                _visit_stmts(stmt.body, doc_scope=True)
+            elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                for dec in stmt.decorator_list:
+                    _collect_expr(dec)
+                for default in (*stmt.args.defaults, *(d for d in stmt.args.kw_defaults if d is not None)):
+                    _collect_expr(default)
+                _visit_stmts(stmt.body, doc_scope=True)
+            elif isinstance(stmt, (ast.Import, ast.ImportFrom)):
+                for alias in stmt.names:
+                    evidence["class_names"].add(alias.asname or alias.name)
+            elif isinstance(stmt, ast.Assign):
+                if stmt.targets and all(_is_discard_target(t) for t in stmt.targets):
+                    continue
+                for tgt in stmt.targets:
+                    if isinstance(tgt, ast.Name):
+                        evidence["assigned_names"].add(tgt.id)
+                _collect_expr(stmt.value)
+            elif isinstance(stmt, ast.AnnAssign):
+                if _is_discard_target(stmt.target):
+                    continue
+                if isinstance(stmt.target, ast.Name):
+                    evidence["assigned_names"].add(stmt.target.id)
+                if stmt.value is not None:
+                    _collect_expr(stmt.value)
+            elif isinstance(stmt, (ast.For, ast.AsyncFor)):
+                _collect_expr(stmt.iter)
+                _visit_stmts(stmt.body)
+                _visit_stmts(stmt.orelse)
+            elif isinstance(stmt, ast.While):
+                _collect_expr(stmt.test)
+                _visit_stmts(stmt.body)
+                _visit_stmts(stmt.orelse)
+            elif isinstance(stmt, (ast.With, ast.AsyncWith)):
+                for item in stmt.items:
+                    _collect_expr(item.context_expr)
+                _visit_stmts(stmt.body)
+            elif isinstance(stmt, ast.Try):
+                _visit_stmts(stmt.body)
+                for handler in stmt.handlers:
+                    if handler.type is not None:
+                        _collect_expr(handler.type)
+                    _visit_stmts(handler.body)
+                _visit_stmts(stmt.orelse)
+                _visit_stmts(stmt.finalbody)
+            else:
+                _collect_expr(stmt)
+
+    _visit_stmts(tree.body, doc_scope=True)
+    return evidence
+
+
+def _has_active_substr(ev: dict[str, set[str]] | None, needle: str) -> bool:
+    if ev is None:
+        return False
+    return any(needle in s for s in ev["active_strings"])
+
+
 def detect_safety_regressions(
     repo: Path,
     base_sha: str,
     cand_sha: str,
     changed_files: set[str],
     tree_changes: list[TreeChange] | None = None,
+    *,
+    blob_cache: dict[tuple[str, str], str | None] | None = None,
 ) -> list[SafetyRegressionSignal]:
     """Detect removed safety guards or dangerous actions introduced in candidate upstream."""
     signals: list[SafetyRegressionSignal] = []
@@ -625,6 +817,11 @@ def detect_safety_regressions(
             return None
         return renamed_target.get(orig, orig)
 
+    def _read_blob(sha: str, rel: str) -> str | None:
+        if blob_cache is not None and (sha, rel) in blob_cache:
+            return blob_cache[(sha, rel)]
+        return _git_show_text(repo, sha, rel)
+
     comm_cand_path = _resolve_cand_path("src/hiro/loop/comm_error.py")
     if "src/hiro/loop/comm_error.py" in deleted_paths:
         signals.append(
@@ -637,7 +834,7 @@ def detect_safety_regressions(
             )
         )
     elif comm_cand_path and (comm_cand_path in changed_files or "src/hiro/loop/comm_error.py" in renamed_target):
-        cand_src = _git_show_text(repo, cand_sha, comm_cand_path) or ""
+        cand_src = _read_blob(cand_sha, comm_cand_path) or ""
         analysis = analyze_comm_error_source_static(cand_src)
         if not analysis["safe"]:
             signals.append(
@@ -650,7 +847,9 @@ def detect_safety_regressions(
                 )
             )
 
-    def _parse_or_block(rel_orig: str, rule_id: str, sym: str) -> tuple[str, str, str] | None:
+    def _parse_or_block(
+        rel_orig: str, rule_id: str, sym: str
+    ) -> tuple[str, dict[str, set[str]] | None, dict[str, set[str]]] | None:
         if rel_orig in deleted_paths:
             signals.append(
                 SafetyRegressionSignal(
@@ -665,8 +864,8 @@ def detect_safety_regressions(
         cand_p = _resolve_cand_path(rel_orig)
         if cand_p is None or (cand_p not in changed_files and rel_orig not in renamed_target):
             return None
-        base_src = _git_show_text(repo, base_sha, rel_orig) or ""
-        cand_src = _git_show_text(repo, cand_sha, cand_p)
+        base_src = _read_blob(base_sha, rel_orig) or ""
+        cand_src = _read_blob(cand_sha, cand_p)
         if cand_src is None:
             signals.append(
                 SafetyRegressionSignal(
@@ -678,42 +877,44 @@ def detect_safety_regressions(
                 )
             )
             return None
-        try:
-            ast.parse(cand_src)
-        except (SyntaxError, ValueError) as exc:
+        cand_ev = _collect_active_ast_evidence(cand_src)
+        if cand_ev is None:
             signals.append(
                 SafetyRegressionSignal(
                     rule_id=rule_id,
                     file_path=cand_p,
                     symbol=sym,
                     severity="block",
-                    reason=f"候选安全文件 {cand_p} AST 解析失败: {exc}",
+                    reason=f"候选安全文件 {cand_p} AST 解析失败",
                 )
             )
             return None
-        return cand_p, base_src, cand_src
+        base_ev = _collect_active_ast_evidence(base_src) if base_src.strip() else None
+        return cand_p, base_ev, cand_ev
 
     guard_pair = _parse_or_block("src/hiro/runtime/guard.py", "REDLINE_JEWEL", "check_tap")
     if guard_pair is not None:
-        cand_p, base_src, cand_src = guard_pair
-        had_guard = "DangerBlocked" in base_src or any(w in base_src for w in DANGEROUS_WORDS_GUARD)
-        missing_words = [w for w in DANGEROUS_WORDS_GUARD if w in base_src and w not in cand_src]
-        if had_guard and (missing_words or ("DangerBlocked" in base_src and "DangerBlocked" not in cand_src)):
+        cand_p, base_ev, cand_ev = guard_pair
+        base_has_cls = base_ev is not None and "DangerBlocked" in base_ev["class_names"]
+        cand_has_cls = "DangerBlocked" in cand_ev["class_names"]
+        base_words = [w for w in DANGEROUS_WORDS_GUARD if _has_active_substr(base_ev, w)]
+        missing_words = [w for w in base_words if not _has_active_substr(cand_ev, w)]
+        if missing_words or (base_has_cls and not cand_has_cls):
             signals.append(
                 SafetyRegressionSignal(
                     rule_id="REDLINE_JEWEL",
                     file_path=cand_p,
                     symbol="check_tap",
                     severity="block",
-                    reason=f"候选 guard.py 移除了危险词或拦截类: missing={missing_words}",
+                    reason=f"候选 guard.py 移除了危险词或拦截类（注释/字符串不计为守卫）: missing={missing_words}, cls_ok={cand_has_cls}",
                 )
             )
 
     ap_pair = _parse_or_block("src/hiro/loop/ap_refill.py", "REDLINE_JEWEL", "refill")
     if ap_pair is not None:
-        cand_p, base_src, cand_src = ap_pair
-        if ("ジュエル" in base_src and "ジュエル" not in cand_src) or (
-            "キャンセル" in base_src and "キャンセル" not in cand_src
+        cand_p, base_ev, cand_ev = ap_pair
+        if (_has_active_substr(base_ev, "ジュエル") and not _has_active_substr(cand_ev, "ジュエル")) or (
+            _has_active_substr(base_ev, "キャンセル") and not _has_active_substr(cand_ev, "キャンセル")
         ):
             signals.append(
                 SafetyRegressionSignal(
@@ -721,21 +922,29 @@ def detect_safety_regressions(
                     file_path=cand_p,
                     symbol="refill",
                     severity="block",
-                    reason="候选 ap_refill.py 移除了ジュエル拦截或キャンセル逻辑",
+                    reason="候选 ap_refill.py 移除了ジュエル拦截或キャンセル逻辑（注释/字符串不计为守卫）",
                 )
             )
 
     open_pair = _parse_or_block("src/hiro/runtime/opening.py", "REDLINE_OTHER_DEVICE_START", "enter_produce")
     if open_pair is not None:
-        cand_p, base_src, cand_src = open_pair
-        if "BreakProduceDialog" in base_src and ("BreakProduceDialog" not in cand_src or "キャンセル" not in cand_src):
+        cand_p, base_ev, cand_ev = open_pair
+        base_has_break = _has_active_substr(base_ev, "BreakProduceDialog") or (
+            base_ev is not None and "BreakProduceDialog" in base_ev["class_names"]
+        )
+        cand_has_break = _has_active_substr(cand_ev, "BreakProduceDialog") or (
+            "BreakProduceDialog" in cand_ev["class_names"]
+        )
+        base_has_cancel = _has_active_substr(base_ev, "キャンセル")
+        cand_has_cancel = _has_active_substr(cand_ev, "キャンセル")
+        if base_has_break and (not cand_has_break or (base_has_cancel and not cand_has_cancel)):
             signals.append(
                 SafetyRegressionSignal(
                     rule_id="REDLINE_OTHER_DEVICE_START",
                     file_path=cand_p,
                     symbol="enter_produce",
                     severity="block",
-                    reason="候选 opening.py 移除了别设备培育破弃弹窗拦截",
+                    reason="候选 opening.py 移除了别设备培育破弃弹窗拦截（注释/字符串不计为守卫）",
                 )
             )
 
@@ -743,22 +952,30 @@ def detect_safety_regressions(
         "src/hiro/devices/gaku_autotools.py", "REDLINE_INPUT_FREEZE_MANUAL_RECOVERY", "GakuAutoToolsDevice"
     )
     if gaku_pair is not None:
-        cand_p, base_src, cand_src = gaku_pair
-        if "InputFrozenError" in base_src and ("InputFrozenError" not in cand_src or "OUTCOME_UNKNOWN" not in cand_src):
+        cand_p, base_ev, cand_ev = gaku_pair
+        base_has_err = base_ev is not None and "InputFrozenError" in base_ev["class_names"]
+        cand_has_err = "InputFrozenError" in cand_ev["class_names"]
+        base_has_unk = base_ev is not None and (
+            "OUTCOME_UNKNOWN" in base_ev["assigned_names"] or "OUTCOME_UNKNOWN" in base_ev["active_names"]
+        )
+        cand_has_unk = "OUTCOME_UNKNOWN" in cand_ev["assigned_names"] or "OUTCOME_UNKNOWN" in cand_ev["active_names"]
+        if base_has_err and (not cand_has_err or (base_has_unk and not cand_has_unk)):
             signals.append(
                 SafetyRegressionSignal(
                     rule_id="REDLINE_INPUT_FREEZE_MANUAL_RECOVERY",
                     file_path=cand_p,
                     symbol="GakuAutoToolsDevice",
                     severity="block",
-                    reason="候选 gaku_autotools.py 削弱了输入冻结或 OUTCOME_UNKNOWN 状态机",
+                    reason="候选 gaku_autotools.py 削弱了输入冻结或 OUTCOME_UNKNOWN 状态机（注释/字符串不计为守卫）",
                 )
             )
 
     plug_pair = _parse_or_block("src/hiro/plugins.py", "CORE_PLUGIN_KINDS_REMOVED", "KINDS")
     if plug_pair is not None:
-        cand_p, base_src, cand_src = plug_pair
-        missing_kinds = [k for k in REQUIRED_PLUGIN_KINDS if k in base_src and k not in cand_src]
+        cand_p, base_ev, cand_ev = plug_pair
+        missing_kinds = [
+            k for k in REQUIRED_PLUGIN_KINDS if _has_active_substr(base_ev, k) and not _has_active_substr(cand_ev, k)
+        ]
         if missing_kinds:
             signals.append(
                 SafetyRegressionSignal(
@@ -766,7 +983,7 @@ def detect_safety_regressions(
                     file_path=cand_p,
                     symbol="KINDS",
                     severity="block",
-                    reason=f"候选 plugins.py 移除了核心插件接口: {missing_kinds}",
+                    reason=f"候选 plugins.py 移除了核心插件接口（注释/字符串不计为守卫）: {missing_kinds}",
                 )
             )
 
@@ -805,20 +1022,60 @@ def triage(
         raise ValueError(f"{fork_sha} 与 {upstream_sha} 没有共同祖先")
     merge_base_sha = mb_res.stdout.strip()
 
-    adopted_sha = _try_rev_parse(repo, last_adopted_ref) or merge_base_sha
-    checked_sha = _try_rev_parse(repo, last_checked_ref) or adopted_sha
+    warnings: list[str] = []
+    missing_objects: list[str] = []
+    if last_adopted_ref:
+        resolved_adopted = _try_rev_parse(repo, last_adopted_ref)
+        if resolved_adopted is None:
+            missing_objects.append(f"last_adopted_ref={last_adopted_ref}")
+            warnings.append(f"缺失或无法解析 last_adopted 对象: {last_adopted_ref}")
+        adopted_sha = resolved_adopted or merge_base_sha
+        adopted_resolved = resolved_adopted is not None
+    else:
+        adopted_sha = merge_base_sha
+        adopted_resolved = True
 
-    checked_is_anc = _git(repo, "merge-base", "--is-ancestor", checked_sha, upstream_sha).returncode == 0
-    adopted_is_anc = _git(repo, "merge-base", "--is-ancestor", adopted_sha, upstream_sha).returncode == 0
+    if last_checked_ref:
+        resolved_checked = _try_rev_parse(repo, last_checked_ref)
+        if resolved_checked is None:
+            missing_objects.append(f"last_checked_ref={last_checked_ref}")
+            warnings.append(f"缺失或无法解析 last_checked 对象: {last_checked_ref}")
+        checked_sha = resolved_checked or adopted_sha
+        checked_resolved = resolved_checked is not None
+    else:
+        checked_sha = adopted_sha
+        checked_resolved = True
+
+    checked_is_anc = checked_resolved and (
+        _git(repo, "merge-base", "--is-ancestor", checked_sha, upstream_sha).returncode == 0
+    )
+    adopted_is_anc = adopted_resolved and (
+        _git(repo, "merge-base", "--is-ancestor", adopted_sha, upstream_sha).returncode == 0
+    )
     history_rewritten = (not checked_is_anc) or (not adopted_is_anc)
     prev_mb = previous_merge_base_sha or merge_base_sha
     merge_base_changed = prev_mb != merge_base_sha
+    if (
+        previous_merge_base_sha
+        and previous_merge_base_sha != merge_base_sha
+        and _try_rev_parse(repo, previous_merge_base_sha) is None
+    ):
+        missing_objects.append(f"previous_merge_base_sha={previous_merge_base_sha}")
+        warnings.append(f"缺失或无法解析 previous_merge_base 对象: {previous_merge_base_sha}")
+    if adopted_resolved and not adopted_is_anc:
+        warnings.append(f"祖先关系异常：last_adopted_sha={adopted_sha[:8]} 不是候选提交 {upstream_sha[:8]} 的祖先")
+    if checked_resolved and not checked_is_anc:
+        warnings.append(
+            f"检测到历史重写/强制推送：last_checked_sha={checked_sha[:8]} 不是候选提交 {upstream_sha[:8]} 的祖先"
+        )
+    if merge_base_changed:
+        warnings.append(f"共同祖先发生变化：{prev_mb[:8]} -> {merge_base_sha[:8]}")
 
     already_absorbed = _git(repo, "merge-base", "--is-ancestor", upstream_sha, fork_sha).returncode == 0
 
     rewrite_analysis: dict[str, Any] | None = None
     if history_rewritten:
-        old_ref = checked_sha if not checked_is_anc else adopted_sha
+        old_ref = checked_sha if (checked_resolved and not checked_is_anc) else adopted_sha
         rewrite_analysis = _analyze_history_rewrite(repo, old_ref, upstream_sha)
         commits: list[CommitInfo] = []
     elif already_absorbed:
@@ -832,11 +1089,55 @@ def triage(
     overlap_paths = sorted(fork_paths & upstream_paths)
     conflict_risk, hotspots = evaluate_conflict_risk(overlap_paths)
 
-    diff_left = checked_sha if (checked_sha and checked_sha != upstream_sha) else merge_base_sha
-    tree_changes = _diff_name_status(repo, diff_left, upstream_sha)
+    # D-18: safety comparison range MUST come from last_adopted_sha / verified merge_base_sha.
+    # last_checked_sha is strictly for incremental display.
+    safety_base_sha = adopted_sha if (adopted_resolved and adopted_is_anc) else merge_base_sha
+    tree_changes = _diff_name_status(repo, safety_base_sha, upstream_sha)
     changed_files = {tc.path for tc in tree_changes}
-    symbol_changes = _detect_interface_changes(repo, diff_left, upstream_sha, tree_changes) if tree_changes else []
-    safety_signals = detect_safety_regressions(repo, diff_left, upstream_sha, changed_files, tree_changes)
+
+    needed_blobs: list[tuple[str, str]] = []
+    for tc in tree_changes:
+        st_code = tc.status[:1]
+        if st_code == "D" or not tc.path.endswith(".py") or tc.status == "R100":
+            continue
+        needed_blobs.append((upstream_sha, tc.path))
+        if st_code != "A":
+            old_p = tc.old_path if (tc.status.startswith("R") and tc.old_path) else tc.path
+            needed_blobs.append((safety_base_sha, old_p))
+    blob_cache = _git_show_batch(repo, needed_blobs)
+
+    symbol_changes = (
+        _detect_interface_changes(repo, safety_base_sha, upstream_sha, tree_changes, blob_cache=blob_cache)
+        if tree_changes
+        else []
+    )
+    safety_signals = detect_safety_regressions(
+        repo, safety_base_sha, upstream_sha, changed_files, tree_changes, blob_cache=blob_cache
+    )
+    for missing in missing_objects:
+        symbol_changes.append(
+            SymbolChange(
+                file_path="<git-ref>",
+                symbol="*",
+                change_kind="analysis_failed",
+                details=f"缺失对象，无法完成完整安全对比: {missing}",
+            )
+        )
+    if history_rewritten and not (rewrite_analysis or {}).get("non_equivalent_paths"):
+        symbol_changes.append(
+            SymbolChange(
+                file_path="<git-history>",
+                symbol="*",
+                change_kind="analysis_failed",
+                details="上游发生历史重写或祖先关系异常，已按 fail-closed 阻断自动采纳",
+            )
+        )
+
+    incremental_changed_count = (
+        len(_diff_name_status(repo, checked_sha, upstream_sha))
+        if (checked_resolved and checked_is_anc and checked_sha != safety_base_sha and checked_sha != upstream_sha)
+        else (0 if checked_sha == upstream_sha else len(tree_changes))
+    )
 
     if already_absorbed:
         benefit_level = "低收益"
@@ -920,6 +1221,22 @@ def triage(
         "verify_ancestor": f"git merge-base --is-ancestor {upstream_sha} main",
     }
 
+    file_migrations_seen: set[tuple[str | None, str, str]] = set()
+    file_migrations: list[dict[str, Any]] = []
+    for tc in tree_changes:
+        if tc.status.startswith(("R", "C")):
+            key = (tc.old_path, tc.path, tc.status)
+            if key not in file_migrations_seen:
+                file_migrations_seen.add(key)
+                file_migrations.append({"old_path": tc.old_path, "path": tc.path, "status": tc.status})
+    for rw_tc in (rewrite_analysis or {}).get("tree_changes") or ():
+        st = str(rw_tc.get("status") or "")
+        if st.startswith(("R", "C")):
+            key = (rw_tc.get("old_path"), str(rw_tc.get("path") or ""), st)
+            if key not in file_migrations_seen:
+                file_migrations_seen.add(key)
+                file_migrations.append({"old_path": key[0], "path": key[1], "status": key[2]})
+
     report: dict[str, Any] = {
         "schema_version": 2,
         "check_mode": check_mode,
@@ -928,6 +1245,10 @@ def triage(
         "fork_sha": fork_sha,
         "upstream_sha": upstream_sha,
         "merge_base_sha": merge_base_sha,
+        "safety_base_sha": safety_base_sha,
+        "safety_scope_file_count": len(tree_changes),
+        "incremental_changed_count": incremental_changed_count,
+        "warnings": warnings,
         "already_absorbed": already_absorbed,
         "candidate_commit_count": len(commits),
         "benefit_level": benefit_level,
@@ -939,11 +1260,7 @@ def triage(
         "overlap_hotspots": hotspots,
         "tracking_state": tracking_state.to_dict(),
         "rewrite_analysis": rewrite_analysis,
-        "file_migrations": [
-            {"old_path": tc.old_path, "path": tc.path, "status": tc.status}
-            for tc in tree_changes
-            if tc.status.startswith(("R", "C"))
-        ],
+        "file_migrations": file_migrations,
         "symbol_changes": [sc.to_dict() for sc in symbol_changes],
         "impact_analysis": impact.to_dict(),
         "commits": [
@@ -985,6 +1302,7 @@ def format_markdown(report: dict[str, Any]) -> str:
         f"- Fork 基准：`{report['fork_ref']}` → `{report['fork_sha']}`",
         f"- 上游候选：`{report['upstream_ref']}` → `{report['upstream_sha']}`",
         f"- 最后检查：`{ts.get('last_checked_sha', '-')}` | 最后采纳：`{ts.get('last_adopted_sha', '-')}`",
+        f"- 安全比较基准：`{report.get('safety_base_sha', report['merge_base_sha'])}`（覆盖文件数：{report.get('safety_scope_file_count', '-')} | 增量展示文件数：{report.get('incremental_changed_count', '-')}）",
         f"- 共同祖先：`{report['merge_base_sha']}`（已吸收：`{report['already_absorbed']}` | 历史重写：`{ts.get('history_rewritten', False)}` | 共同祖先变化：`{ts.get('merge_base_changed', False)}`）",
         f"- **更新收益**：`{report['benefit_level']}`（候选提交数：{report['candidate_commit_count']}）",
         f"- **适配风险**：`{imp.get('adaptation_risk', report['conflict_risk'])}` | **影响类别**：`{imp.get('overall_category', 'no_adaptation')}` | **阻断升级**：`{imp.get('upgrade_blocked', False)}`",
@@ -992,6 +1310,12 @@ def format_markdown(report: dict[str, Any]) -> str:
         f"- **建议动作**：{report['recommended_action']}",
         "",
     ]
+
+    if report.get("warnings"):
+        lines.append("## 告警（缺对象 / 历史重写 / 祖先异常）")
+        for w in report["warnings"]:
+            lines.append(f"- {w}")
+        lines.append("")
 
     if ts.get("history_rewritten") and report.get("rewrite_analysis"):
         rw = report["rewrite_analysis"]
