@@ -50,7 +50,6 @@ DISCARD_TEXT = ("捨てる",)
 DISCARD_TAP = (606, 890)  # 考试详情框里「捨てる」的位置（OCR 找不到时的兜底）
 CONFIRM_TEXTS = ("はい", "決定", "OK")  # 丢弃确认框「廃棄確認」：いいえ / はい（q8-r1 calib 03 帧），按文字点底部右侧
 CONFIRM_TITLE = ("廃棄確認",)
-CONFIRM_RETAPS = 2  # 「廃棄確認」点了「はい」框没关（第一下没被接收）时最多补点几次（N155）
 DIALOG_BUTTONS = (360, 1080, 720, 1240)  # 弹窗底部右侧按钮区（キャンセル 在左，确认在右）
 # 溢出页
 OVERFLOW_HEADER = ("手持ち",)

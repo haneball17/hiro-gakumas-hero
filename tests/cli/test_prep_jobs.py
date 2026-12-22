@@ -8,7 +8,7 @@ from hiro.cli.jobs import KINDS
 def test_write_formation_argv_and_flags(hiro_home, tmp_path):
     k = KINDS["write-formation"]
     argv = k.argv({"scenario": "hajime", "dry_run": True, "what": "memory"}, tmp_path)
-    assert argv[1].endswith("tools/write_formation.py")
+    assert argv[1].replace("\\", "/").endswith("tools/write_formation.py")
     assert argv[2:] == ["--mode", "hajime", "--what", "memory", "--dry-run"]
     assert k.argv({}, tmp_path)[2:] == [
         "--mode",
@@ -47,7 +47,10 @@ def test_write_formation_without_plan_is_refused_before_confirm(run_cli):
 def test_check_settings_writes_json_for_ingest(tmp_path):
     k = KINDS["check-settings"]
     argv = k.argv({}, tmp_path)
-    assert argv[1].endswith("tools/check_settings.py") and argv[2:] == ["--json", str(tmp_path / "out.json")]
+    assert argv[1].replace("\\", "/").endswith("tools/check_settings.py") and argv[2:] == [
+        "--json",
+        str(tmp_path / "out.json"),
+    ]
     assert k.output == "game_settings" and k.pausable is False
     assert "检查游戏设置" in k.summary({})
     fix = k.argv({"fix": True}, tmp_path)

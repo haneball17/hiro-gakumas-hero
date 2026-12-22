@@ -1286,8 +1286,9 @@ class Job:
             return
         self.flag.unlink(missing_ok=True)
         # 结束整个进程组 / 进程树：一键全收集、开局前补扫多套了一层进程，只结束直接子进程时下一层还会接着点游戏（终审 I1）
-        _signal_tree(proc, kill=False)
+        # Windows 上 taskkill /T /F 可能同步结束子进程，先记「已发结束信号」避免晚于 reader 线程的「进程已退出」
         self.emit("log", f"已发结束信号（进程 {proc.pid}）", control="stop")
+        _signal_tree(proc, kill=False)
         try:
             proc.wait(STOP_GRACE)
         except subprocess.TimeoutExpired:

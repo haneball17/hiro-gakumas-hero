@@ -15,9 +15,9 @@ on:
         description: "可选：将任意 unverified 视为失败"
         required: false
         default: "false"
-  # 定时自动检查仅在合入 main 并获维护者显式批准后取消下方注释启用；当前保持关闭状态。
-  # schedule:
-  #   - cron: "0 2 * * *"
+  # 已获维护者 2026-12-22 授权启用每日只读上游兼容性检测（仅生成报告产物，绝不自动合并、部署或启动游戏）。
+  schedule:
+    - cron: "0 2 * * *"
 
 permissions:
   contents: read
@@ -29,6 +29,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.10"
@@ -83,7 +84,7 @@ jobs:
 
       - name: 运行 ADR-0003 M4 兼容矩阵与自动影响分析（只读离线，含 TLC，不跳过）
         env:
-          CHECK_MODE: ${{ inputs.check_mode }}
+          CHECK_MODE: ${{ github.event_name == 'schedule' && 'scheduled' || inputs.check_mode }}
           CANDIDATE_UPSTREAM: ${{ inputs.candidate_upstream }}
           STRICT_UNVERIFIED: ${{ inputs.strict_unverified }}
         run: |

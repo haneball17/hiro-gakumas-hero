@@ -402,7 +402,11 @@ def test_repair_current_version_builds_aside_then_switches(env):
         assert (env["data"] / C1).is_dir()
         from gakumas_exam.catalog import Catalog
 
-        assert Catalog().info["commit"] == C2
+        cat = Catalog()
+        try:
+            assert cat.info["commit"] == C2
+        finally:
+            cat.db.close()
         assert master_update.status()["game_db_ready"] is True
     # 修好之后的下一次正常更新：上一版记成修好的那一版，修复目录当上一版留着
     c3 = "3" * 40
