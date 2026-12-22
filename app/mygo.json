@@ -11,8 +11,8 @@
     "installerInclude": "installer.nsh"
   },
   "updates": {
-    "publicKey": "9pzjd5/o4uxLEz3DOK4F3fefzn/KzSgPmv9rP0TD0NU=",
-    "github": "matto49/hiro-gakumas-hero",
+    "publicKey": "HO6ZfoE4c3xxfmAXPGHcSXPivWMfugGvGx6x4r0Ew3M=",
+    "github": "haneball17/hiro-gakumas-hero",
     "tagPrefix": "desktop-v"
   }
 }

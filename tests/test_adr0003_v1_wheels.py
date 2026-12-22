@@ -15,7 +15,7 @@ def test_exported_status_cannot_borrow_synthetic_capabilities():
     fixtures = ROOT / "compat/fixtures"
     bundle = json.loads((fixtures / "r4g_protocol_vectors.json").read_text(encoding="utf-8"))
     observed = exported_candidate(cfg, bundle, active_hiro_key="candidate_h")
-    assert observed["gaku"]["candidate_g"]["plugin_version"] == "0.2.0-candidate"
+    assert observed["gaku"]["candidate_g"]["plugin_version"] == "0.2.0"
     assert "formation_rename_text" not in observed["gaku"]["candidate_g"]["declared_capabilities"]
     assert "input_text" in observed["gaku"]["candidate_g"]["declared_capabilities"]
     assert "input_backspace" in observed["gaku"]["candidate_g"]["declared_capabilities"]

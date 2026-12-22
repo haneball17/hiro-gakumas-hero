@@ -11,7 +11,7 @@
     "r2_exam_direct"
   ],
   "plugin": "gaku.autotools",
-  "pluginVersion": "0.2.0-candidate",
+  "pluginVersion": "0.2.0",
   "protocolVersion": "v1",
   "redactionRules": {
     "agent.failedRequests": 0,
@@ -86,7 +86,7 @@
         "textInputReady": true,
         "ticks": 0,
         "toolCount": 15,
-        "version": "0.2.0-candidate",
+        "version": "0.2.0",
         "virtualInputHooks": true,
         "virtualInputReady": true,
         "windowFound": true,
@@ -144,7 +144,7 @@
         "port": 17199,
         "runtimeReady": false,
         "ticks": 0,
-        "version": "0.2.0-candidate",
+        "version": "0.2.0",
         "virtualInputHooks": true,
         "windowFound": true
       },
@@ -537,7 +537,7 @@
         "textInputReady": true,
         "ticks": 0,
         "toolCount": 15,
-        "version": "0.2.0-candidate",
+        "version": "0.2.0",
         "virtualInputHooks": true,
         "virtualInputReady": true,
         "windowFound": true,

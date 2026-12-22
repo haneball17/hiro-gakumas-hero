@@ -57,9 +57,9 @@ def test_r4g_bundle_provenance_and_real_parsers_pass() -> None:
     assert res["sample_count"] == 23
     assert res["parsed_positive"] >= 10
     assert res["parsed_rejected"] >= 10
-    assert res["provenance"]["sourceSha"] == "ecfd519bce91f8389a7bc07073094d4b3d0202fa"
+    assert res["provenance"]["sourceSha"] == "1bebf49276af243dc319144b755c0f625a3c888d"
     assert (
-        res["provenance"]["canonicalBundleSha256"] == "d1caff1ee29830d361830a94372567df1f69601ee380218b7bebbcf9cebb8cdc"
+        res["provenance"]["canonicalBundleSha256"] == "3a57038515e85352f533daf01a7d643bdf5660d01b012ff749f0d1bb28f1155d"
     )
 
     compat_res = check_protocol_vectors(LEGACY_VECTORS, gaku_repo=None)
@@ -86,7 +86,7 @@ def test_r4g_status_capabilities_versions_and_unknown_fields() -> None:
     bundle, _ = _load_r4g()
     status_body = _sample_by_id(bundle, "status.ok")["body"]
     st = parse_status_v1(status_body)
-    assert st.version == "0.2.0-candidate"
+    assert st.version == "0.2.0"
     assert st.legacy_decoder_id == "gaku_6fc355e"
     assert st.readiness is False
     assert set(bundle["declaredCapabilities"]) <= st.capabilities
