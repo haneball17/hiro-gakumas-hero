@@ -108,10 +108,12 @@ def normalize_install_dir(path: str | Path | None) -> str:
     """规范化游戏安装目录路径，用于跨进程与会话归属比对。"""
     if not path:
         return ""
-    raw = str(path).strip().strip('"')
+    raw = str(path).strip().strip('"').strip("'")
     if not raw:
         return ""
-    if os.name != "nt" and ((len(raw) >= 3 and raw[0].isalpha() and raw[1] == ":" and raw[2] in "\\/") or raw.startswith("\\\\")):
+    if os.name != "nt" and (
+        (len(raw) >= 3 and raw[0].isalpha() and raw[1] == ":" and raw[2] in "\\/") or raw.startswith("\\\\")
+    ):
         return normalize_scope_key(raw)
     norm = os.path.normpath(os.path.abspath(raw))
     return normalize_scope_key(norm)

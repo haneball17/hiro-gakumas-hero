@@ -22,7 +22,7 @@ flowchart TB
 
 1. `packages/hiro_local_core/` 不导入 `hiro`、`hiro_local`、`os`、`pathlib`、`subprocess`、`socket`、`urllib` 或第三方网络库。
 2. `src/hiro_local/gaku_client/` 与 `src/hiro_local/store/` 不导入 `hiro`。
-3. 宿主中所有与本地 DMM 栈耦合的模块必须在 `compat/patches.toml` 登记（当前 49 处，Python 45、Go 4），由 `compat_verify.py` 的 AST 审计守卫。
+3. 宿主中所有与本地 DMM 栈耦合的模块必须在 `compat/patches.toml` 登记（当前 51 处，Python 47、Go 4），由 `compat_verify.py` 的 AST 审计守卫。
 
 ## 2. 日常维护手册
 
@@ -58,8 +58,8 @@ flowchart TB
 | 保存分诊离线重放快照 | `python tools/upstream_triage.py --state compat/upstream_state.toml --save-replay %TEMP%/triage-replay.json` |
 | 全量 M0–M4 兼容验证 | `python tools/compat_verify.py --gaku-repo D:/code/GakuAutoTools --base-ref main --out-md %TEMP%/compat.md --out-json %TEMP%/compat.json --save-replay %TEMP%/compat-replay.json` |
 | 离线确定性重放复验 | `python tools/compat_verify.py --offline-replay %TEMP%/compat-replay.json` |
-| 独立核心脱离 Hiro 单测 | `PYTHONPATH=packages/hiro_local_core/src python -B -m unittest discover -s packages/hiro_local_core/tests -v` |
-| TLA+ 形式化模型检验 | `python tools/formal/run_tlc.py --spec formal/dmm_input_freeze/GakuInputFreeze.tla` |
+| 独立核心脱离 Hiro 单测 | `python -m pip wheel --no-deps --no-build-isolation packages/hiro_local_core -w <dist>` 后在干净 venv 安装运行 `python -B -m unittest discover -s packages/hiro_local_core/tests -v` |
+| TLA+ 形式化模型检验 | `python tools/formal/run_tlc.py --check-freshness && python tools/formal/run_tlc.py --suite` |
 | Go 桌面端契约测试 | `go -C app test ./...` |
 | pstack 统一离线门禁 | `python tools/pstack_gate.py --base-ref main` |
 
@@ -69,9 +69,9 @@ flowchart TB
 
 | 组合 ID | Hiro 基线 | GakuAutoTools 基线 | 基线类型 | 预期行为 | 实测行为 | 拒绝格写请求 |
 |---|---|---|---|---|---|---:|
-| `current_h_x_current_g` | `feat/adr0003-m3-components` (`0.2.0`) | `feat/dmm-candidate` (`d97cc20`) | `test_baseline` | 视觉可用，R2 直读拒绝 | `vision_only_r2_rejected` | 0 |
-| `current_h_x_candidate_g` | `feat/adr0003-m3-components` (`0.2.0`) | `fix/dmm-r2-live-recovery` (`6fc355e`) | `test_baseline` | 全能力兼容，R2 直读可用 | `compatible_full` | 0 |
-| `candidate_h_x_current_g` | `feat/adr0003-m4-compat-matrix` (`0.2.0-candidate`) | `feat/dmm-candidate` (`d97cc20`) | `test_baseline` | 视觉可用，R2 直读拒绝 | `vision_only_r2_rejected` | 0 |
-| `candidate_h_x_candidate_g` | `feat/adr0003-m4-compat-matrix` (`0.2.0-candidate`) | `fix/dmm-r2-live-recovery` (`6fc355e`) | `test_baseline` | 全能力兼容，R2 直读可用 | `compatible_full` | 0 |
-| `current_h_x_legacy_g_v0_1_0` | `feat/adr0003-m3-components` (`0.2.0`) | `main` (`25ffe01`) | `test_baseline` | 负对照阻断 | `blocked` | 0 |
-| `current_h_x_incompatible_proto_v2` | `feat/adr0003-m3-components` (`0.2.0`) | `synthetic-proto-v2` | `test_baseline` | 负对照阻断 | `blocked` | 0 |
+| `current_h_x_current_g` | `bd94080a` (`0.2.0`) | `feat/dmm-candidate` (`d97cc20`) | `test_baseline` | 视觉可用，R2 直读拒绝 | `vision_only_r2_rejected` | 0 |
+| `current_h_x_candidate_g` | `bd94080a` (`0.2.0`) | `codex/adr0003-v1-headers` (`ecfd519`) | `test_baseline` | 缺失改名能力阻断 | `blocked` | 0 |
+| `candidate_h_x_current_g` | `codex/adr0003-v1-closeout` (`HEAD`) | `feat/dmm-candidate` (`d97cc20`) | `test_baseline` | 视觉可用，R2 直读拒绝 | `vision_only_r2_rejected` | 0 |
+| `candidate_h_x_candidate_g` | `codex/adr0003-v1-closeout` (`HEAD`) | `codex/adr0003-v1-headers` (`ecfd519`) | `test_baseline` | 全能力兼容，R2 直读可用 | `compatible_full` | 0 |
+| `current_h_x_legacy_g_v0_1_0` | `bd94080a` (`0.2.0`) | `main` (`25ffe01`) | `test_baseline` | 负对照阻断 | `blocked` | 0 |
+| `current_h_x_incompatible_proto_v2` | `bd94080a` (`0.2.0`) | `synthetic-proto-v2` | `test_baseline` | 负对照阻断 | `blocked` | 0 |

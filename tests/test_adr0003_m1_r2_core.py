@@ -50,48 +50,100 @@ def _load_vectors() -> dict[str, Any]:
 
 def test_core_installs_and_passes_detached_from_hiro_repo(tmp_path: Path) -> None:
     uv_exe = shutil.which("uv")
-    assert uv_exe is not None, "离线打包测试需要 uv"
 
     detached_pkg = tmp_path / "detached_core"
     shutil.copytree(ROOT / "packages" / "hiro_local_core", detached_pkg)
 
     dist_dir = tmp_path / "dist"
-    build = subprocess.run(
-        [uv_exe, "build", "--wheel", "--offline", "--out-dir", str(dist_dir)],
-        cwd=detached_pkg,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        check=False,
-    )
-    assert build.returncode == 0, build.stdout + "\n" + build.stderr
-    wheels = list(dist_dir.glob("hiro_local_core-*.whl"))
-    assert len(wheels) == 1, f"expected 1 wheel, got {wheels}"
+    dist_dir.mkdir(parents=True, exist_ok=True)
+    import importlib.util
 
+    has_setuptools = importlib.util.find_spec("setuptools") is not None
+    use_pip = has_setuptools and importlib.util.find_spec("pip") is not None
     venv_dir = tmp_path / "bare-venv"
-    mk_venv = subprocess.run(
-        [uv_exe, "venv", "--offline", "--python", sys.executable, str(venv_dir)],
-        cwd=tmp_path,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert mk_venv.returncode == 0, mk_venv.stderr
-
     venv_py = venv_dir / "Scripts" / "python.exe"
-    if not venv_py.is_file():
-        venv_py = venv_dir / "bin" / "python"
+    if use_pip:
+        build = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "pip",
+                "wheel",
+                "--no-index",
+                "--no-cache-dir",
+                "--no-deps",
+                "--no-build-isolation",
+                "-w",
+                str(dist_dir),
+                ".",
+            ],
+            cwd=detached_pkg,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+        assert build.returncode == 0, build.stdout + "\n" + build.stderr
+        wheels = list(dist_dir.glob("hiro_local_core-*.whl"))
+        assert len(wheels) == 1, f"expected 1 wheel, got {wheels}"
 
-    inst = subprocess.run(
-        [uv_exe, "pip", "install", "--offline", "--no-deps", "--python", str(venv_py), str(wheels[0])],
-        cwd=tmp_path,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        check=False,
-    )
+        mk_venv = subprocess.run(
+            [sys.executable, "-m", "venv", str(venv_dir)],
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert mk_venv.returncode == 0, mk_venv.stderr
+        if not venv_py.is_file():
+            venv_py = venv_dir / "bin" / "python"
+
+        inst = subprocess.run(
+            [str(venv_py), "-m", "pip", "install", "--no-index", "--no-cache-dir", "--no-deps", str(wheels[0])],
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+    elif uv_exe is not None:
+        build = subprocess.run(
+            [uv_exe, "build", "--wheel", "--offline", "--out-dir", str(dist_dir)],
+            cwd=detached_pkg,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+        assert build.returncode == 0, build.stdout + "\n" + build.stderr
+        wheels = list(dist_dir.glob("hiro_local_core-*.whl"))
+        assert len(wheels) == 1, f"expected 1 wheel, got {wheels}"
+
+        mk_venv = subprocess.run(
+            [uv_exe, "venv", "--offline", "--python", sys.executable, str(venv_dir)],
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert mk_venv.returncode == 0, mk_venv.stderr
+        if not venv_py.is_file():
+            venv_py = venv_dir / "bin" / "python"
+
+        inst = subprocess.run(
+            [uv_exe, "pip", "install", "--offline", "--no-deps", "--python", str(venv_py), str(wheels[0])],
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+    else:
+        raise AssertionError("离线打包测试需要 setuptools+pip 或 uv")
     assert inst.returncode == 0, inst.stdout + "\n" + inst.stderr
 
     # 确认脱离 Hiro：import hiro 必须失败

@@ -70,6 +70,19 @@ def _survey(mode: str, kinds=("support", "memory")) -> dict:
     return survey(dev, mode, kinds=tuple(kinds), read_formation=read_support_formation, stop_at_blank=True)
 
 
+def _cleanup_device(dev: object, lease: object, prefix: str) -> None:
+    try:
+        if callable(close := getattr(dev, "close", None)):
+            close()
+    except Exception as close_exc:  # noqa: BLE001
+        logger.warning("%s关闭设备失败：%s", prefix, close_exc)
+    if lease is not None:
+        try:
+            lease.release()  # type: ignore[attr-defined]
+        except Exception as rel_exc:  # noqa: BLE001
+            logger.warning("%s释放租约失败：%s", prefix, rel_exc)
+
+
 def _go_home() -> None:
     """停下前把游戏退回首页（N48，G2 11-26：读完编成位发现全满停下时游戏留在「メモリー編成」页，下一个任务得从那里起步）。
     尽力而为：退不回去只记警告，不盖掉停下的原因。"""
@@ -83,9 +96,7 @@ def _go_home() -> None:
         try:
             nav.goto_home(make_runtime(dev, popup=Popup()))
         finally:
-            dev.close()
-            if lease is not None:
-                lease.release()
+            _cleanup_device(dev, lease, "停下前")
     except Exception as e:  # noqa: BLE001
         logger.warning("停下前退回首页没成功：%s", e)
 
@@ -96,6 +107,8 @@ def _ensure_home() -> str | None:
     登录奖励 / 公告点掉、要データ連携就停下）；已经在首页时立刻返回。尽力而为：回不去只记警告，交给后面的编成菜单照旧报错。
     例外是该停下的信号：要データ連携（DataLinkBlocked）、危险弹窗（DangerBlocked）——这时继续写编成会点掉「閉じる」，
     越权操作。返回停下的原因交给 main 停；没事返回 None。"""
+    from hiro.devices.dmm_components import PendingVerificationBlockedError
+    from hiro.devices.gaku_autotools import InputFrozenError
     from hiro.loop.date_change import DataLinkBlocked
     from hiro.runtime.guard import DangerBlocked
 
@@ -109,12 +122,10 @@ def _ensure_home() -> str | None:
         try:
             nav.goto_home(make_runtime(dev, popup=Popup()))
         finally:
-            dev.close()
-            if lease is not None:
-                lease.release()
-    except (DataLinkBlocked, DangerBlocked) as e:
-        logger.warning("开局前准备：先回首页时遇到要玩家处理的界面（%s），不再往下", e)
-        return f"回首页时遇到要玩家处理的界面（{e}），没有读 / 写编成，也没有开局"
+            _cleanup_device(dev, lease, "开局前准备：")
+    except (DataLinkBlocked, DangerBlocked, InputFrozenError, PendingVerificationBlockedError) as e:
+        logger.warning("开局前准备：先回首页时遇到必须停机的条件（%s），不再往下", e)
+        return f"回首页时遇到要玩家处理或未解除冻结/待验证的条件（{e}），没有读 / 写编成，也没有开局"
     except Exception as e:  # noqa: BLE001
         logger.warning("开局前准备：先回首页没成功（%s），照旧进编成菜单", e)
     return None
