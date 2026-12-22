@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import sys
 import time
 from pathlib import Path
 
@@ -19,7 +18,7 @@ class FileLock:
         t0 = time.monotonic()
         while True:
             try:
-                if sys.platform == "win32":
+                if os.name == "nt":
                     import msvcrt
 
                     os.lseek(fd, 0, 0)
@@ -40,7 +39,7 @@ class FileLock:
         if self.fd is None:
             return
         try:
-            if sys.platform == "win32":
+            if os.name == "nt":
                 import msvcrt
 
                 os.lseek(self.fd, 0, 0)

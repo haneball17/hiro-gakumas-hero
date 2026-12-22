@@ -20,7 +20,13 @@ jobs:
           python-version: ${{ matrix.python }}
           cache: pip                          # 按 pyproject.toml 缓存下载的包
           cache-dependency-path: pyproject.toml
-      - run: pip install -e ".[dev]"
+      - run: python -m pip install setuptools wheel uv -e ".[dev]"
+      - name: Fetch pinned upstream commit for offline adapter test
+        shell: bash
+        run: |
+          if ! git cat-file -e 15ecc6ba6a7ac13efcc860f04689b2b7ef9b1e2d^{commit} 2>/dev/null; then
+            git fetch --no-tags --depth=1 https://github.com/matto49/hiro-gakumas-hero 15ecc6ba6a7ac13efcc860f04689b2b7ef9b1e2d
+          fi
       - name: pytest（带覆盖率）
         run: PYTHONPATH=src python -m pytest -q tests --cov=hiro --cov-report=term:skip-covered --cov-report=markdown:coverage.md
       - name: 覆盖率写进摘要页

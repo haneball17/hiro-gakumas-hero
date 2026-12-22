@@ -367,6 +367,37 @@ def test_ensure_home_stop_signal_stops_before_survey_and_write(home, calls, monk
         assert "停下：" in capsys.readouterr().err
 
 
+def test_ensure_home_close_error_does_not_mask_danger_and_releases_lease(monkeypatch):
+    """dev.close() 抛错时绝不能覆盖 DangerBlocked 停机信号，且租约仍须释放。"""
+    import hiro.daily
+    import hiro.devices
+    import hiro.runtime.nav as nav
+    from hiro.runtime.guard import DangerBlocked
+
+    released = []
+
+    class _Dev:
+        def connect(self):
+            pass
+
+        def close(self):
+            raise OSError("close boom")
+
+    class _Lease:
+        def release(self):
+            released.append(1)
+
+    monkeypatch.setattr(ps, "_ensure_home", _REAL_ENSURE_HOME)
+    monkeypatch.setattr(hiro.devices, "open_device", lambda: _Dev())
+    monkeypatch.setattr(hiro.devices, "prepare_task_device", lambda dev, owner_prefix="": _Lease())
+    monkeypatch.setattr(hiro.daily, "make_runtime", lambda dev, popup=None: object())
+    monkeypatch.setattr(nav, "goto_home", lambda rt: (_ for _ in ()).throw(DangerBlocked("危险弹窗")))
+
+    reason = ps._ensure_home()
+    assert reason is not None and "危险弹窗" in reason
+    assert released == [1]
+
+
 def test_goto_home_closes_paid_pack_popup_on_real_frame():
     """N153 第二种（12-02 Windows）：上一局结算完回首页，首页又弹付费礼包「【72時間限定】プロデュースアイドルピースパック（清夏）
     有償 2,000」，写编成认不出首页就停。开局前先 nav.goto_home：认不出首页、用 home_button 点底部 ✕；点击拦截器只拦落在

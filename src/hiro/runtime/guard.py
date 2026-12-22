@@ -73,6 +73,8 @@ def _check_danger_dialog(f: Frame, x: int, y: int, word: str | None, dialog_word
 
 def check_tap(screen: Screen, x: int, y: int, dialog_words: tuple[str, ...] = ()) -> None:
     """(x, y) 能不能点；不能就抛 DangerBlocked。dialog_words：模式自带的弹窗危险词（见模块说明第 3 条）。"""
+    if screen is None:
+        raise RuntimeError("GuardedDevice 需要有效的 Screen 才能执行点击安全检查")
     f = screen.frame
     if f is None or screen.clock() - f.t > FRESH_S:
         f = screen.shot()
@@ -85,6 +87,8 @@ def check_tap(screen: Screen, x: int, y: int, dialog_words: tuple[str, ...] = ()
 def check_swipe(screen: Screen, x1: int, y1: int, x2: int, y2: int, dialog_words: tuple[str, ...] = ()) -> None:
     """滑动前检查危险弹窗与起点危险词。"""
     del x2, y2
+    if screen is None:
+        raise RuntimeError("GuardedDevice 需要有效的 Screen 才能执行点击安全检查")
     f = screen.frame
     if f is None or screen.clock() - f.t > FRESH_S:
         f = screen.shot()
@@ -96,6 +100,8 @@ def check_swipe(screen: Screen, x1: int, y1: int, x2: int, y2: int, dialog_words
 
 def check_text_input(screen: Screen, dialog_words: tuple[str, ...] = ()) -> None:
     """文本/退格输入前检查危险弹窗。"""
+    if screen is None:
+        raise RuntimeError("GuardedDevice 需要有效的 Screen 才能执行点击安全检查")
     f = screen.frame
     if f is None or screen.clock() - f.t > FRESH_S:
         f = screen.shot()
@@ -141,6 +147,10 @@ class GuardedDevice:
             device, "real_tap"
         ):  # 只有 MaaToolsDevice 有（PlayCover 真实鼠标兜底）；调用方按 getattr(dev, "real_tap", None) 判断
             self.real_tap = self._real_tap
+        if callable(getattr(device, "type_text", None)):
+            self.type_text = self._type_text
+        if callable(getattr(device, "backspace", None)):
+            self.backspace = self._backspace
 
     def _require_fresh_observation(self) -> None:
         if getattr(self._device, "requires_fresh_observation", False):
@@ -189,7 +199,7 @@ class GuardedDevice:
         finally:
             self._screen.frame = None
 
-    def type_text(self, text: str) -> None:
+    def _type_text(self, text: str) -> None:
         self._require_fresh_observation()
         check_text_input(self._screen, self._dialog_words)
         try:
@@ -201,7 +211,7 @@ class GuardedDevice:
         finally:
             self._screen.frame = None
 
-    def backspace(self, n: int = 1) -> None:
+    def _backspace(self, n: int = 1) -> None:
         self._require_fresh_observation()
         check_text_input(self._screen, self._dialog_words)
         try:

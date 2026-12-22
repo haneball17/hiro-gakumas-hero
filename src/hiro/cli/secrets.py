@@ -19,6 +19,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 
 from hiro.cli.home import ensure_home
 from hiro.cli.registry import Arg, CliError, Risk, command
@@ -41,16 +42,19 @@ class FileBackend:
         lock = self._path().with_name("game-secrets.lock")
         fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
         try:
-            if sys.platform == "win32":
+            if os.name == "nt":
                 import msvcrt
 
-                os.lseek(fd, 0, os.SEEK_SET)
+                t0 = time.monotonic()
                 while True:
                     try:
-                        msvcrt.locking(fd, msvcrt.LK_LOCK, 1)  # 拿不到会自己重试 10 秒再报错
+                        os.lseek(fd, 0, os.SEEK_SET)
+                        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
                         break
-                    except OSError:
-                        continue
+                    except OSError as exc:
+                        if time.monotonic() - t0 > 30.0:
+                            raise TimeoutError(f"等待密码文件锁超时：{lock}") from exc
+                        time.sleep(0.05)
             else:
                 import fcntl
 

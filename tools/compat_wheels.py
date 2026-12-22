@@ -144,6 +144,24 @@ def _worker() -> None:
 
     vectors = Path(request["vectors"])
     gaku = Path(request["gaku"])
+    if os.name != "nt" and request.get("hiro_key") == "current_h":
+        vec_data = json.loads(vectors.read_text(encoding="utf-8"))
+        synth_id = dict(vec_data.get("synthetic_identity") or {})
+        raw_dir = str(synth_id.get("install_dir") or "")
+        if len(raw_dir) >= 3 and raw_dir[0].isalpha() and raw_dir[1] == ":" and raw_dir[2] in "\\/":
+            # Historical baseline wheel (bd94080a) lacks the POSIX Windows-drive guard in normalize_install_dir.
+            # Rewrite only for current_h into a distinct file so candidate_h (HEAD) still tests Windows drive paths.
+            game_dir = dest / "synthetic-game"
+            game_dir.mkdir(parents=True, exist_ok=True)
+            synth_id["install_dir"] = str(game_dir.resolve())
+            vec_data["synthetic_identity"] = synth_id
+            local_vectors = dest / "worker_vectors.json"
+            local_vectors.write_text(json.dumps(vec_data, ensure_ascii=False, indent=2), encoding="utf-8")
+            for sibling in ("r4g_protocol_vectors.json", "gaku_protocol_manifest.json"):
+                src_sib = vectors.with_name(sibling)
+                if src_sib.is_file():
+                    (dest / sibling).write_bytes(src_sib.read_bytes())
+            vectors = local_vectors
     protocol = verify_r4g_protocol_bundle(
         vectors.with_name("r4g_protocol_vectors.json"), vectors.with_name("gaku_protocol_manifest.json"), gaku
     )

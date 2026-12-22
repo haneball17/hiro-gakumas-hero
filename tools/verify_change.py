@@ -334,6 +334,11 @@ def build_plan(
             "tests/test_ap_refill.py",
             "tests/test_dmm_boundary_acceptance.py",
             "tests/test_pstack_runtime_behavior.py",
+            "tests/test_adr0003_r2_runtime_safety.py",
+            "tests/test_guard_typing.py",
+            "tests/test_prepare_start.py",
+            "tests/test_discard_confirm_retap.py",
+            "tests/test_idol_select_by_name.py",
         )
         if rt_tests:
             add(
@@ -393,6 +398,9 @@ def build_plan(
             for cand in (f"tests/test_{Path(p).stem}.py",)
             if (ROOT / cand).is_file()
         ]
+        if any(p in {"tools/compat_wheels.py", "tools/compat_matrix.py"} for p in all_match_paths):
+            extra = _existing_tests("tests/test_adr0003_v1_wheels.py")
+            tool_tests.extend(extra)
         if tool_tests:
             add(
                 VerificationStep(

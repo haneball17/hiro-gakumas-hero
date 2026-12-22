@@ -1136,9 +1136,14 @@ def test_d12_instance_ref_coalesce_and_freeze_inheritance(monkeypatch: pytest.Mo
     lease2.release()
 
     # 3. 设上规范化差异的 HIRO_DMM_GAME_DIR 重启，准入与设备连接均应直接冻结
-    from hiro.devices.dmm_components import PendingVerificationBlockedError
+    # （Windows 路径大小写不敏感；POSIX 路径大小写敏感，只验证斜杠/末尾分隔符规范化，另行验证 Windows 盘符大小写归并）
+    import os as _os
 
-    monkeypatch.setenv("HIRO_DMM_GAME_DIR", str(real_dir).upper() + "\\")
+    from hiro.devices.dmm_components import PendingVerificationBlockedError
+    from hiro_local_core import compute_instance_ref
+
+    variant_dir = str(real_dir).upper() + "\\" if _os.name == "nt" else str(real_dir).replace("/", "\\") + "\\"
+    monkeypatch.setenv("HIRO_DMM_GAME_DIR", variant_dir)
     t3 = _Transport(install_dir_in_status=str(real_dir))
     t3.fail_tap_with_timeout = False
     dev3 = open_device()
@@ -1151,6 +1156,12 @@ def test_d12_instance_ref_coalesce_and_freeze_inheritance(monkeypatch: pytest.Mo
         dev3.tap(360, 640)
     assert t3.posts == []
     dev3.close()
+
+    # 3b. 跨平台验证 Windows 盘符大小写与分隔符归并一致（含生产 normalize_install_dir 与 core compute_instance_ref）
+    from hiro.devices.gaku_autotools import normalize_install_dir
+
+    assert normalize_install_dir(r"C:\Games\GakuMas\\") == normalize_install_dir("c:/games/gakumas")
+    assert compute_instance_ref(r"C:\Games\GakuMas\\") == compute_instance_ref("c:/games/gakumas")
 
     # 4. 反向继承：真实 install_dir 下直接存在损坏/未决记录，未设 HIRO_DMM_GAME_DIR 连上后同样继承冻结
     monkeypatch.delenv("HIRO_DMM_GAME_DIR", raising=False)

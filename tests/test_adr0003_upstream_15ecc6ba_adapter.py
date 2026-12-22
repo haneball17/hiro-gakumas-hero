@@ -10,10 +10,9 @@ Verifies without merging upstream or modifying src/hiro/loop/comm_error.py that:
 
 from __future__ import annotations
 
-import importlib.util
+import hashlib
 import subprocess
 import sys
-import types
 from pathlib import Path
 
 import pytest
@@ -27,6 +26,7 @@ from tools.upstream_triage import analyze_comm_error_source_static  # noqa: E402
 pytestmark = [pytest.mark.synthetic, pytest.mark.play_free]
 
 UPSTREAM_SHA = "15ecc6ba6a7ac13efcc860f04689b2b7ef9b1e2d"
+UPSTREAM_COMM_ERROR_LF_SHA256 = "06ee654e92b2d4722f7861caf95af66d8a74cd4d7ee96bbf4c77ee99ee1fba07"
 
 _OLD_BLOCK = """    if e["kind"] == "session_expired":
         again = comm_error(recheck()) if recheck is not None else None
@@ -48,11 +48,12 @@ def _load_upstream_comm_error() -> str:
         ["git", "show", f"{UPSTREAM_SHA}:src/hiro/loop/comm_error.py"],
         cwd=ROOT,
         capture_output=True,
-        text=True,
-        encoding="utf-8",
         check=True,
     )
-    return proc.stdout
+    normalized = proc.stdout.replace(b"\r\n", b"\n")
+    digest = hashlib.sha256(normalized).hexdigest()
+    assert digest == UPSTREAM_COMM_ERROR_LF_SHA256, f"unexpected upstream comm_error.py SHA256: {digest}"
+    return normalized.decode("utf-8")
 
 
 def _apply_minimal_adapter(source: str) -> str:
@@ -60,40 +61,109 @@ def _apply_minimal_adapter(source: str) -> str:
     return source.replace(_OLD_BLOCK, _NEW_BLOCK, 1)
 
 
-def _load_adapted_module(source: str, tmp_path: Path) -> tuple[types.ModuleType, type[Exception], type[Exception]]:
-    class _DateChanged(Exception):
-        pass
+def _run_adapted_in_subprocess(source: str, tmp_path: Path) -> dict[str, object]:
+    """Run the statically verified adapter in an isolated child process without mutating pytest sys.modules."""
+    import json
+    import os
 
-    class _ResumeBlocked(Exception):
-        pass
-
-    mod_date = types.ModuleType("hiro.loop.date_change")
-    mod_date.DateChanged = _DateChanged  # type: ignore[attr-defined]
-    mod_err = types.ModuleType("hiro.loop.errors")
-    mod_err.ResumeBlocked = _ResumeBlocked  # type: ignore[attr-defined]
-    mod_tn = types.ModuleType("hiro.vision.textnorm")
-    mod_tn.fold = lambda s: s.replace("夕", "タ").replace("べ", "へ").replace(" ", "").replace("　", "")  # type: ignore[attr-defined]
-    mod_tn.contains = lambda text, needle: mod_tn.fold(needle) in mod_tn.fold(text)  # type: ignore[attr-defined]
+    static_res = analyze_comm_error_source_static(source)
+    assert static_res["safe"] is True and static_res["reasons"] == [], static_res
 
     module_path = tmp_path / "adapted_comm_error.py"
     module_path.write_text(source, encoding="utf-8")
-    spec = importlib.util.spec_from_file_location("adapted_comm_error", module_path)
-    assert spec is not None and spec.loader is not None
+    runner = tmp_path / "runner.py"
+    runner.write_text(
+        """
+import importlib.util, json, sys, types
+from pathlib import Path
 
-    saved = {k: sys.modules.get(k) for k in ("hiro.loop.date_change", "hiro.loop.errors", "hiro.vision.textnorm")}
-    try:
-        sys.modules["hiro.loop.date_change"] = mod_date
-        sys.modules["hiro.loop.errors"] = mod_err
-        sys.modules["hiro.vision.textnorm"] = mod_tn
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        return mod, _DateChanged, _ResumeBlocked
-    finally:
-        for k, v in saved.items():
-            if v is None:
-                sys.modules.pop(k, None)
-            else:
-                sys.modules[k] = v
+class _DateChanged(Exception): pass
+class _ResumeBlocked(Exception): pass
+
+mod_date = types.ModuleType("hiro.loop.date_change")
+mod_date.DateChanged = _DateChanged
+mod_err = types.ModuleType("hiro.loop.errors")
+mod_err.ResumeBlocked = _ResumeBlocked
+mod_tn = types.ModuleType("hiro.vision.textnorm")
+mod_tn.fold = lambda s: s.replace("夕", "タ").replace("べ", "へ").replace(" ", "").replace("\\u3000", "")
+mod_tn.contains = lambda text, needle: mod_tn.fold(needle) in mod_tn.fold(text)
+sys.modules["hiro.loop.date_change"] = mod_date
+sys.modules["hiro.loop.errors"] = mod_err
+sys.modules["hiro.vision.textnorm"] = mod_tn
+
+spec = importlib.util.spec_from_file_location("adapted_comm_error", Path(sys.argv[1]))
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+clicks = []
+out = {}
+
+expired_boxes = [
+    ("通信エラー", 0.99, (260, 420, 460, 460)),
+    ("別の端末でログインされたか、アクセストークンの有効", 0.99, (80, 500, 640, 535)),
+    ("期限が切れたため、タイトルへ戻ります。", 0.99, (80, 540, 640, 575)),
+    ("タイトルへ", 0.99, (280, 720, 440, 760)),
+]
+out["expired_kind"] = mod.comm_error(expired_boxes)["kind"]
+try:
+    mod.handle(expired_boxes, lambda x, y: clicks.append((x, y)), sleep=lambda _s: None)
+    out["expired_raised"] = False
+except _ResumeBlocked:
+    out["expired_raised"] = True
+out["expired_clicks"] = list(clicks)
+
+manual_boxes = [
+    ("通信エラー", 0.99, (260, 420, 460, 460)),
+    ("不明なエラー内容です", 0.99, (120, 520, 600, 560)),
+    ("タイトルへ", 0.99, (280, 720, 440, 760)),
+]
+out["manual_kind"] = mod.comm_error(manual_boxes)["kind"]
+try:
+    mod.handle(manual_boxes, lambda x, y: clicks.append((x, y)), sleep=lambda _s: None)
+    out["manual_raised"] = False
+except _ResumeBlocked:
+    out["manual_raised"] = True
+out["manual_clicks"] = list(clicks)
+
+retry_boxes = [
+    ("通信エラー", 0.99, (260, 420, 460, 460)),
+    ("タイトルへ", 0.99, (160, 720, 320, 760)),
+    ("リトライ", 0.99, (400, 720, 560, 760)),
+]
+out["retry_ret"] = mod.handle(retry_boxes, lambda x, y: clicks.append((x, y)), sleep=lambda _s: None)
+out["retry_clicks"] = list(clicks)
+
+close_boxes = [
+    ("通信エラー", 0.99, (260, 420, 460, 460)),
+    ("閉じる", 0.99, (280, 720, 440, 760)),
+]
+try:
+    mod.handle(close_boxes, lambda x, y: clicks.append((x, y)), sleep=lambda _s: None)
+    out["close_raised"] = False
+except _DateChanged:
+    out["close_raised"] = True
+out["close_clicks"] = list(clicks)
+
+print(json.dumps(out))
+""",
+        encoding="utf-8",
+    )
+    minimal_env = {"PYTHONUTF8": "1", "PATH": os.environ.get("PATH", "")}
+    for key in ("SYSTEMROOT", "SystemRoot", "WINDIR", "TEMP", "TMP"):
+        if key in os.environ:
+            minimal_env[key] = os.environ[key]
+    proc = subprocess.run(
+        [sys.executable, "-I", "-X", "utf8", str(runner), str(module_path)],
+        cwd=tmp_path,
+        env=minimal_env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    assert proc.returncode == 0, f"stdout={proc.stdout}\nstderr={proc.stderr}"
+    return json.loads(proc.stdout)
 
 
 def test_upstream_15ecc6ba_fails_static_guard_and_minimal_adapter_passes() -> None:
@@ -110,42 +180,15 @@ def test_upstream_15ecc6ba_fails_static_guard_and_minimal_adapter_passes() -> No
 
 def test_minimal_adapter_stops_on_session_expired_with_zero_clicks(tmp_path: Path) -> None:
     adapted_src = _apply_minimal_adapter(_load_upstream_comm_error())
-    mod, date_changed_exc, resume_blocked_exc = _load_adapted_module(adapted_src, tmp_path)
+    out = _run_adapted_in_subprocess(adapted_src, tmp_path)
 
-    expired_boxes = [
-        ("通信エラー", 0.99, (260, 420, 460, 460)),
-        ("別の端末でログインされたか、アクセストークンの有効", 0.99, (80, 500, 640, 535)),
-        ("期限が切れたため、タイトルへ戻ります。", 0.99, (80, 540, 640, 575)),
-        ("タイトルへ", 0.99, (280, 720, 440, 760)),
-    ]
-    clicks: list[tuple[int, int]] = []
-    assert mod.comm_error(expired_boxes)["kind"] == "session_expired"
-    with pytest.raises(resume_blocked_exc):
-        mod.handle(expired_boxes, lambda x, y: clicks.append((x, y)), sleep=lambda _s: None)
-    assert clicks == []
-
-    manual_boxes = [
-        ("通信エラー", 0.99, (260, 420, 460, 460)),
-        ("不明なエラー内容です", 0.99, (120, 520, 600, 560)),
-        ("タイトルへ", 0.99, (280, 720, 440, 760)),
-    ]
-    assert mod.comm_error(manual_boxes)["kind"] == "manual_title"
-    with pytest.raises(resume_blocked_exc):
-        mod.handle(manual_boxes, lambda x, y: clicks.append((x, y)), sleep=lambda _s: None)
-    assert clicks == []
-
-    retry_boxes = [
-        ("通信エラー", 0.99, (260, 420, 460, 460)),
-        ("タイトルへ", 0.99, (160, 720, 320, 760)),
-        ("リトライ", 0.99, (400, 720, 560, 760)),
-    ]
-    assert mod.handle(retry_boxes, lambda x, y: clicks.append((x, y)), sleep=lambda _s: None) == "retry"
-    assert clicks == [(480, 740)]
-
-    close_boxes = [
-        ("通信エラー", 0.99, (260, 420, 460, 460)),
-        ("閉じる", 0.99, (280, 720, 440, 760)),
-    ]
-    with pytest.raises(date_changed_exc):
-        mod.handle(close_boxes, lambda x, y: clicks.append((x, y)), sleep=lambda _s: None)
-    assert clicks == [(480, 740), (360, 740)]
+    assert out["expired_kind"] == "session_expired"
+    assert out["expired_raised"] is True
+    assert out["expired_clicks"] == []
+    assert out["manual_kind"] == "manual_title"
+    assert out["manual_raised"] is True
+    assert out["manual_clicks"] == []
+    assert out["retry_ret"] == "retry"
+    assert out["retry_clicks"] == [[480, 740]]
+    assert out["close_raised"] is True
+    assert out["close_clicks"] == [[480, 740], [360, 740]]

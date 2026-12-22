@@ -82,15 +82,23 @@ def test_guarded_device_forwards_typing():
         def backspace(self, n=1):
             pass
 
+    from hiro.runtime.frame import Frame, Screen
+
+    class _ScrDev:
+        def screenshot(self):
+            return np.zeros((1280, 720, 3), dtype=np.uint8)
+
     dev = Dev()
-    g = GuardedDevice(dev, screen=None)
+    scr = Screen(_ScrDev(), lambda: 0.0)
+    scr.frame = Frame(np.zeros((1280, 720, 3), dtype=np.uint8), 0.0)
+    g = GuardedDevice(dev, screen=scr)
     g.type_text("Mao Hajime Vo")
-    assert dev.typed == ["Mao Hajime Vo"] and callable(g.backspace)
+    assert dev.typed == ["Mao Hajime Vo"] and callable(g.backspace) and scr.frame is None
 
     class Bare:
         name = "x"
 
-    assert getattr(GuardedDevice(Bare(), screen=None), "type_text", None) is None  # 设备不会打字：照旧跳过改名
+    assert getattr(GuardedDevice(Bare(), screen=scr), "type_text", None) is None  # 设备不会打字：照旧跳过改名
 
 
 def test_locate_falls_back_to_names_when_image_never_matches(monkeypatch):

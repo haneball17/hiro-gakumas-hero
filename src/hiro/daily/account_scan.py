@@ -138,9 +138,16 @@ def main(argv: list[str] | None = None) -> int:
         # 走 rt.device（带危险点击拦截，终审 Important 4），不用裸设备
         result["unlocks"] = read_unlocks_safe(rt.device, go_home=lambda: nav.goto_home(rt))
     finally:
-        dev.close()
+        try:
+            if callable(close := getattr(dev, "close", None)):
+                close()
+        except Exception as close_exc:  # noqa: BLE001
+            logger.warning("读首页数值：关闭设备失败：%s", close_exc)
         if lease is not None:
-            lease.release()
+            try:
+                lease.release()
+            except Exception as rel_exc:  # noqa: BLE001
+                logger.warning("读首页数值：释放租约失败：%s", rel_exc)
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     Path(args.out).write_text(
         json.dumps({"scanned_at": time.strftime("%Y-%m-%d %H:%M:%S"), **result}, ensure_ascii=False), encoding="utf-8"

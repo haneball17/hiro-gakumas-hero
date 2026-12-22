@@ -250,7 +250,7 @@ def test_claim_pass_scrolls_until_bottom(monkeypatch):
     assert mission_reward.claim_pass(rig.rt) == 0
     assert len(rig.dev.swipes) == 2  # 到底（position 1.0）就不再拖
     (x1, y1, x2, y2), kw = rig.dev.swipes[0]
-    assert x1 == x2 == 703 and y1 == 328 + 50 and y2 == y1 + 60 and kw == {"duration": 0.3}
+    assert x1 == x2 == 703 and y1 == 328 + 50 and y2 == y1 + 60 and kw == {"duration": 0.3, "hold": 0.0}
 
 
 def test_claim_pass_stops_when_bar_does_not_move(monkeypatch):

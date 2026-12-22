@@ -1,6 +1,5 @@
-"""N155（12-02 Windows 花海咲季 job 20261202-171120-439c）：饮料满要丢一瓶，点「廃棄確認」的「はい」后 3 秒框没关——DMM 第一下
-点击没被接收；没配真实鼠标时 tap_confirmed 不再点，直接报「先丢再领没完成」停机。现在框和「はい」都还在就补点，最多
-CONFIRM_RETAPS 次；框已经变了就不补点。"""
+"""「廃棄確認」弹窗单次提交安全契约：点「はい」后结果不明或弹窗未关时，禁止自动补点重复提交（M2/D-13 安全加固）；
+延迟生效关闭场景也同样只提交一次「はい」。"""
 
 from hiro.contracts.action import Action
 from hiro.produce import drink_swap
@@ -68,17 +67,20 @@ def _run(g, monkeypatch):
     )
 
 
-def test_first_yes_ignored_retaps_and_succeeds(monkeypatch):
+def test_first_yes_ignored_stops_without_duplicate_submit(monkeypatch):
+    """「廃棄確認」点一次「はい」后弹窗未关：结果不明，禁止自动重复提交（不补点第二次）。"""
     g = Game(ignore=1)
-    assert drink_swap.discard_owned(_run(g, monkeypatch), 0) is None
-    assert g.taps.count(YES) == 2 and g.state == "closed"
+    err = drink_swap.discard_owned(_run(g, monkeypatch), 0)
+    assert err and "弹窗没关" in err and "结果不明，禁止重复提交" in err
+    assert g.taps.count(YES) == 1 and g.state == "confirm"
 
 
-def test_gives_up_after_retap_limit(monkeypatch):
+def test_gives_up_without_retap_when_confirm_stuck(monkeypatch):
+    """弹窗一直不关时：只提交一次「はい」，返回结果不明错误，禁止重复提交。"""
     g = Game(ignore=99)
     err = drink_swap.discard_owned(_run(g, monkeypatch), 0)
-    assert err and "弹窗没关" in err and f"补点 {drink_swap.CONFIRM_RETAPS} 次" in err
-    assert g.taps.count(YES) == 1 + drink_swap.CONFIRM_RETAPS
+    assert err and "弹窗没关" in err and "结果不明，禁止重复提交" in err
+    assert g.taps.count(YES) == 1
 
 
 def test_late_close_not_retapped(monkeypatch):
