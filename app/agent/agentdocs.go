@@ -16,9 +16,13 @@ import (
 //go:embed AGENTS.md skills
 var files embed.FS
 
+func normalizeLF(text string) string {
+	return strings.ReplaceAll(text, "\r\n", "\n")
+}
+
 func agentsMD() string {
 	b, _ := files.ReadFile("AGENTS.md")
-	return string(b)
+	return normalizeLF(string(b))
 }
 
 // Skill 是一个 skill 的名字和一句话说明（SKILL.md 的 frontmatter）。
@@ -45,6 +49,7 @@ func Skills() []Skill {
 }
 
 func frontValue(text, key string) string {
+	text = normalizeLF(text)
 	if !strings.HasPrefix(text, "---\n") {
 		return ""
 	}
@@ -93,7 +98,7 @@ func Sync(home string) error {
 		if err != nil {
 			return err
 		}
-		return os.WriteFile(filepath.Join(root, "skills", filepath.FromSlash(rel)), b, 0o644)
+		return os.WriteFile(filepath.Join(root, "skills", filepath.FromSlash(rel)), []byte(normalizeLF(string(b))), 0o644)
 	})
 	if err != nil {
 		return err
