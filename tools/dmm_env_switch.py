@@ -161,9 +161,7 @@ def switch_mode(
     if st["mode"] == "unknown":
         raise RuntimeError(f"Refusing to overwrite unknown version.dll sha256={st['version_dll_sha256']}")
     if st["plugin_dll_sha256"] and not st["plugin_known"]:
-        raise RuntimeError(
-            f"Refusing to overwrite unknown GakuAutoTools.dll sha256={st['plugin_dll_sha256']}"
-        )
+        raise RuntimeError(f"Refusing to overwrite unknown GakuAutoTools.dll sha256={st['plugin_dll_sha256']}")
 
     game_dir = Path(cfg["game_dir"])
     ver_dll = game_dir / "version.dll"
