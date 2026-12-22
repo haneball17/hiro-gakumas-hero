@@ -57,7 +57,7 @@ const needFree = 3 << 30
 const installedMarker = ".hiro-installed"
 
 const (
-	defaultRepoURL = "https://github.com/matto49/hiro-gakumas-hero"
+	defaultRepoURL = "https://github.com/haneball17/hiro-gakumas-hero"
 	mirrorIndex    = "https://pypi.tuna.tsinghua.edu.cn/simple"
 	mirrorPython   = "https://registry.npmmirror.com/-/binary/python-build-standalone"
 )

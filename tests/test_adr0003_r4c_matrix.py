@@ -86,8 +86,8 @@ def test_r4c_matrix_observes_allowed_and_rejected_writes_with_explicit_digests()
 
     # Candidate G binds R4-G artifact digests explicitly.
     cand_digests = by_id["candidate_h_x_candidate_g"].artifact_digests
-    assert cand_digests["r4g_dll_sha256"] == "ddbec63e0d859b62"
-    assert cand_digests["r4g_canonical_bundle_sha256"] == "d1caff1ee29830d3"
+    assert cand_digests["r4g_dll_sha256"] == "e2b68ecf8944b5ef"
+    assert cand_digests["r4g_canonical_bundle_sha256"] == "3a57038515e85352"
     assert by_id["current_h_x_current_g"].artifact_digests["hiro_sha"] != cand_digests["hiro_sha"]
     assert by_id["current_h_x_current_g"].artifact_digests["gaku_sha"] != cand_digests["gaku_sha"]
 

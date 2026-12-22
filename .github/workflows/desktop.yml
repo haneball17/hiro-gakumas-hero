@@ -17,19 +17,100 @@ on:
       - "app/**"
       - ".github/workflows/desktop.yml"
   workflow_dispatch:
+    inputs:
+      platforms:
+        description: "Build target platforms (all | windows)"
+        required: false
+        default: "windows"
 
 permissions:
   contents: read
 
 jobs:
+  test-ubuntu:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          go-version-file: app/go.mod
+          cache-dependency-path: app/go.sum
+      - name: 版本满足游戏数据的版本要求（发版时查：不满足的安装包会拒绝自己的数据更新）
+        if: startsWith(github.ref, 'refs/tags/desktop-v')
+        working-directory: .
+        run: PYTHONPATH=src python3 -m hiro.version --check-app app/mygo.json
+      - run: go vet ./...
+      - run: go test ./...
+
+  build-windows:
+    needs: test-ubuntu
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          go-version-file: app/go.mod
+          cache-dependency-path: app/go.sum
+      - name: NSIS（Windows 安装程序）
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq nsis
+      - name: 随安装包带的 uv
+        run: go run ./scripts/fetchuv windows-amd64
+      - name: 标签构建要有更新签名密钥
+        if: startsWith(github.ref, 'refs/tags/desktop-v')
+        env:
+          KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
+        run: |
+          if [ -z "$KEY" ]; then
+            echo "::error::缺仓库密钥 MYGO_UPDATER_PRIVATE_KEY：发出去的包不能应用内更新"
+            exit 1
+          fi
+      - name: 标签和 app/mygo.json 的版本要一致
+        if: startsWith(github.ref, 'refs/tags/desktop-v')
+        run: |
+          want="${GITHUB_REF_NAME#desktop-v}"
+          have=$(python3 -c 'import json; print(json.load(open("mygo.json"))["version"])')
+          if [ "$want" != "$have" ]; then
+            echo "::error::标签是 $want，app/mygo.json 的 version 是 $have：先改 mygo.json 再打标签"
+            exit 1
+          fi
+      - name: 构建 Windows 安装包
+        env:
+          LC_ALL: en_US.UTF-8
+          LANG: en_US.UTF-8
+          GH_TOKEN: ${{ github.token }}
+          MYGO_UPDATER_PRIVATE_KEY: ${{ startsWith(github.ref, 'refs/tags/desktop-v') && secrets.MYGO_UPDATER_PRIVATE_KEY || '' }}
+        run: go tool mygo build -platform windows/amd64
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: desktop-windows-amd64
+          path: |
+            app/build/windows-amd64/*-setup-*.exe
+            app/build/windows-amd64/*.tar.gz
+            app/build/windows-amd64/*.delta
+            app/build/windows-amd64/update-*.json
+          if-no-files-found: error
+
   test:
-    # 原生界面的测试（ui.NewTester 离屏画）和后端测试；mac 上跑，和开发环境一致
+    # macOS 原生测试；仅在 PR / macOS 标签或显式请求 platforms=all 时运行，不阻塞 Windows 构建。
+    if: github.event_name != 'workflow_dispatch' || inputs.platforms == 'all'
     runs-on: macos-latest
     defaults:
       run:
         working-directory: app
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
         with:
           go-version-file: app/go.mod
@@ -43,15 +124,11 @@ jobs:
 
   build:
     needs: test
+    if: github.event_name != 'workflow_dispatch' || inputs.platforms == 'all'
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
-            platform: windows/amd64
-            uv: windows-amd64
-            out: build/windows-amd64/*-setup-*.exe
-            name: windows-amd64
           - os: macos-latest
             platform: darwin/universal
             uv: "darwin-arm64 darwin-amd64"
@@ -163,8 +240,8 @@ jobs:
           if-no-files-found: error
 
   release:
-    needs: build
-    if: startsWith(github.ref, 'refs/tags/desktop-v')
+    needs: [build-windows, build]
+    if: always() && startsWith(github.ref, 'refs/tags/desktop-v') && needs.build-windows.result == 'success' && (needs.build.result == 'success' || needs.build.result == 'skipped')
     runs-on: ubuntu-latest
     permissions:
       contents: write

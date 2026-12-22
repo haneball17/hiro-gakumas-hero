@@ -72,14 +72,14 @@ master_schema_version = "1"
 assets_version = "1"
 
 [gaku.candidate_g]
-label = "候选 GakuAutoTools (ecfd519)"
-ref = "ecfd519bce91f8389a7bc07073094d4b3d0202fa"
-sha = "ecfd519bce91f8389a7bc07073094d4b3d0202fa"
-r4g_dll_sha256 = "ddbec63e0d859b6265c08b0835f1f3162df49d1c06165b64a092cc3165372774"
-r4g_canonical_bundle_sha256 = "d1caff1ee29830d361830a94372567df1f69601ee380218b7bebbcf9cebb8cdc"
+label = "整合后 GakuAutoTools main (1bebf49)"
+ref = "1bebf49276af243dc319144b755c0f625a3c888d"
+sha = "1bebf49276af243dc319144b755c0f625a3c888d"
+r4g_dll_sha256 = "e2b68ecf8944b5efa548484a6f794870df78144356221f9428bfd2c9c77eb96d"
+r4g_canonical_bundle_sha256 = "3a57038515e85352f533daf01a7d643bdf5660d01b012ff749f0d1bb28f1155d"
 vector_key = "g_r2_recovery_6fc355e"
-plugin_version = "0.2.0-r2"
-loader_version = "v1.1.0"
+plugin_version = "0.2.0"
+loader_version = "v1.2.0"
 protocol_ranges = [[1, 0, 1]]
 declared_capabilities = [
     "present_capture",

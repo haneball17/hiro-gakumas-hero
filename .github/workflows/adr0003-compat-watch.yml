@@ -49,7 +49,7 @@ jobs:
         run: |
           g="$RUNNER_TEMP/GakuAutoTools"
           git init -q "$g"
-          git -C "$g" fetch --no-tags https://github.com/haneball17/GakuAutoTools.git ecfd519bce91f8389a7bc07073094d4b3d0202fa
+          git -C "$g" fetch --no-tags https://github.com/haneball17/GakuAutoTools.git 1bebf49276af243dc319144b755c0f625a3c888d
           git -C "$g" checkout -q --detach FETCH_HEAD
           echo "HIRO_GAKU_REPO=$g" >> "$GITHUB_ENV"
           python - <<'PY'

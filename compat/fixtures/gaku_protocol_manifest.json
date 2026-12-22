@@ -1,7 +1,7 @@
 {
   "bundleFile": "gaku_protocol_vectors.json",
-  "bundleFileSha256": "ce7a20942a83ad9b16898000688bff1a95d0b8d50ef893888f0777c94b17ede9",
-  "canonicalBundleSha256": "d1caff1ee29830d361830a94372567df1f69601ee380218b7bebbcf9cebb8cdc",
+  "bundleFileSha256": "0d09bf70f04dd0851f169824dbca65c9734b6269db94e9aa69131ef471feb1fe",
+  "canonicalBundleSha256": "3a57038515e85352f533daf01a7d643bdf5660d01b012ff749f0d1bb28f1155d",
   "capabilityCoverage": {
     "bound_graceful_exit": [
       "positive",
@@ -51,26 +51,26 @@
     "ui_snapshot_seq",
     "r2_exam_direct"
   ],
-  "dllSha256": "ddbec63e0d859b6265c08b0835f1f3162df49d1c06165b64a092cc3165372774",
+  "dllSha256": "e2b68ecf8944b5efa548484a6f794870df78144356221f9428bfd2c9c77eb96d",
   "generatorCommand": "python tests/export_protocol_vectors.py --out-dir <out_dir> --perf-runs 20",
   "hiroOnPath": false,
   "perf": {
     "measuredRuns": 20,
-    "statusHttpLoopbackMedianUs": 194,
-    "statusHttpLoopbackP90Us": 266.0,
-    "uiSnapshotToJsonMedianUs": 1,
+    "statusHttpLoopbackMedianUs": 170,
+    "statusHttpLoopbackP90Us": 270.0,
+    "uiSnapshotToJsonMedianUs": 2,
     "uiSnapshotToJsonP90Us": 2.0,
     "warmupRuns": 5
   },
-  "pluginVersion": "0.2.0-candidate",
+  "pluginVersion": "0.2.0",
   "protocolVersion": "v1",
   "sampleCount": 23,
   "schema": "gaku.autotools.protocol_vectors.manifest.v1",
   "serializerDigests": {
-    "src/DesktopUiPanel.hpp": "022e9eb35476f930c4c832fb08409f76099cd30756766c8f8408e5264ba89fac",
-    "src/GakuAutoToolsPlugin.cpp": "c3a572803e9c8513300aa5133e135b2c95d833545fccc60b08d11d026a7c9c98",
-    "src/Il2CppUiProbe.hpp": "2d0747437bffa6750e77dc802ea3483fbc39c47b836258413cccf3efbcbd3c6d",
+    "src/DesktopUiPanel.hpp": "a69f28424e0fc169b84e79eb9ca16fc28ba6afe575dfc5c4f5295fe25a3d94f3",
+    "src/GakuAutoToolsPlugin.cpp": "bc883c3aa9fc54148109930c3ae56b36152f47d9b1315381836bbc99a7c986f0",
+    "src/Il2CppUiProbe.hpp": "8aacc25bc689d5564a524e23109254c708ed6d39996f8f0e71b6b12ee018f342",
     "src/JsonWriter.hpp": "49175f8ff4544d0750c51d4243daad60981d5284fbb776cf0ac1c510f7ff9fc0"
   },
-  "sourceSha": "ecfd519bce91f8389a7bc07073094d4b3d0202fa"
+  "sourceSha": "1bebf49276af243dc319144b755c0f625a3c888d"
 }
