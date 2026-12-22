@@ -5,7 +5,7 @@ stage = "M4"
 approved_live_combination = false
 default_check_mode = "manual"
 scheduled_remote_enabled = true
-note = "Tracks checked, adopted, and candidate upstream SHAs separately; never auto-merges or enables remote cron."
+note = "Tracks checked, adopted, and candidate upstream SHAs separately; never auto-merges. Daily read-only scheduled compat-watch enabled per maintainer 2026-12-22 authorization."
 
 [upstream]
 repo = "matto49/hiro-gakumas-hero"
@@ -20,4 +20,4 @@ rewritten_to_sha = "45bfabc2a8757ccf00c752a086139e7ebe6e37fe"
 
 [fork]
 ref = "main"
-sha = "01311b4abdf79e8209ddfeb2dc83e3f39f7fa9d2"
+sha = "72b06bb6f02691e0a2707245a71786037132294e"
