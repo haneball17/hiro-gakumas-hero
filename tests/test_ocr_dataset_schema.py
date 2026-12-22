@@ -108,23 +108,55 @@ def test_validate_dir_catches_sha_orphans_and_duplicates(tmp_path):
 
 def test_skeleton_validator_runs_standalone(tmp_path):
     """数据仓库 CI 只有 Python 标准库：骨架里的 tools/validate.py 不 import hiro / 主仓库也能跑。"""
+    import os
+
     root = _dataset(tmp_path)
+    env = {**os.environ, "PYTHONUTF8": "1"}
     r = subprocess.run(
-        [sys.executable, "-I", str(root / "tools" / "validate.py"), str(root)], capture_output=True, text=True
+        [sys.executable, "-I", str(root / "tools" / "validate.py"), str(root)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=env,
     )
     assert r.returncode == 0, r.stdout + r.stderr
     (root / "core" / "orphan.png").write_bytes(b"x")
     r = subprocess.run(
-        [sys.executable, "-I", str(root / "tools" / "validate.py"), str(root)], capture_output=True, text=True
+        [sys.executable, "-I", str(root / "tools" / "validate.py"), str(root)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=env,
     )
     assert r.returncode == 1 and "orphan.png" in r.stdout
 
 
 def test_cli_init_and_validate(tmp_path):
+    import os
+
     env_py = [sys.executable, "-m", "tools.ocr_dataset"]
-    r = subprocess.run([*env_py, "init", str(tmp_path / "x")], capture_output=True, text=True, cwd=ROOT)
+    env = {**os.environ, "PYTHONUTF8": "1"}
+    r = subprocess.run(
+        [*env_py, "init", str(tmp_path / "x")],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        cwd=ROOT,
+        env=env,
+    )
     assert r.returncode == 0, r.stderr
-    r = subprocess.run([*env_py, "validate", str(tmp_path / "x")], capture_output=True, text=True, cwd=ROOT)
+    r = subprocess.run(
+        [*env_py, "validate", str(tmp_path / "x")],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        cwd=ROOT,
+        env=env,
+    )
     assert r.returncode == 0 and "0 个问题" in r.stdout, r.stdout + r.stderr
 
 

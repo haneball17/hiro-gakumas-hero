@@ -4,7 +4,7 @@ adr = "ADR-0003"
 stage = "M4"
 approved_live_combination = false
 default_check_mode = "manual"
-scheduled_remote_enabled = false
+scheduled_remote_enabled = true
 note = "Tracks checked, adopted, and candidate upstream SHAs separately; never auto-merges or enables remote cron."
 
 [upstream]
@@ -20,4 +20,4 @@ rewritten_to_sha = "45bfabc2a8757ccf00c752a086139e7ebe6e37fe"
 
 [fork]
 ref = "main"
-sha = "6ce3d7ce74246f4ff5025620d0e606001c28a9d8"
+sha = "01311b4abdf79e8209ddfeb2dc83e3f39f7fa9d2"

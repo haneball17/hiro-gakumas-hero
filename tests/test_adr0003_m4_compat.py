@@ -233,10 +233,15 @@ def test_gate_blocks_unverified_required_and_replay_is_deterministic(tmp_path: P
         verify_offline_replay(replay_path)
 
 
-def test_compat_watch_workflow_is_readonly_and_schedule_disabled() -> None:
+def test_compat_watch_workflow_is_readonly_and_scheduled() -> None:
     wf = (ROOT / ".github" / "workflows" / "adr0003-compat-watch.yml").read_text(encoding="utf-8")
     assert "contents: read" in wf
+    assert "contents: write" not in wf
+    assert "pull-requests: write" not in wf
+    assert "persist-credentials: false" in wf
     assert "workflow_dispatch:" in wf
-    assert "\n  schedule:" not in wf
+    assert "\n  schedule:" in wf
+    assert "'scheduled'" in wf
     assert "git push" not in wf
     assert "git merge" not in wf
+    assert "gh pr merge" not in wf

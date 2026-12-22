@@ -31,10 +31,14 @@ class Catalog:
         self.path=self.root/self.pointer.get('database',self.pointer['commit']+'/catalog.sqlite')
         self.directory=self.path.parent
         self.db=sqlite3.connect(self.path.as_uri()+'?mode=ro',uri=True)
-        self._cache={}
-        self._hashes={}
-        self.info=json.loads(self.db.execute("SELECT value FROM metadata WHERE key='snapshot'").fetchone()[0])
-        if self.info['commit']!=self.pointer['commit']:raise Unsupported('Catalog/pointer version mismatch')
+        try:
+            self._cache={}
+            self._hashes={}
+            self.info=json.loads(self.db.execute("SELECT value FROM metadata WHERE key='snapshot'").fetchone()[0])
+            if self.info['commit']!=self.pointer['commit']:raise Unsupported('Catalog/pointer version mismatch')
+        except BaseException:
+            self.db.close()
+            raise
 
     def table_hashes(self,tables):
         """这几张表的内容哈希（gakumas_exam.tables）：库里记着就用，没有就当场算；同一实例内缓存。"""

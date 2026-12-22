@@ -113,7 +113,7 @@ class GuardedDevice:
     其余只转发白名单里的（截图、滑动、连接、状态）；别的方法一律不给，免得新加的点击方法绕过检查。
     AdbDevice.shell 不转发（能 input tap）：拉起游戏这类窄用途直接用 Runtime.raw_device。"""
 
-    # type_text / backspace：往已经点开的输入框打字（编成改名），不是点击，不经危险词拦截（11-28 原来不转发，改名一直被跳过）
+    # type_text / backspace：经 _type_text / _backspace 执行 check_text_input、单次审批并在 finally 置空 frame
     # ui_snapshot / diagnose / 冻结只读状态与核验：供 Unity 菜单与冻结恢复检查使用，绝不绕过点击守卫
     PASS = frozenset(
         {

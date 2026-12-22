@@ -200,6 +200,11 @@ def test_stop_kills_grandchildren(hiro_home, tmp_path):
             os.kill(gpid, 0)
         except ProcessLookupError:
             break
+        except OSError as exc:
+            # Windows 上对已退出 PID 调 os.kill(pid, 0) 抛 WinError 87（参数错误）
+            if os.name == "nt" and getattr(exc, "winerror", None) == 87:
+                break
+            raise
         time.sleep(0.1)
     else:
         os.kill(gpid, 9)

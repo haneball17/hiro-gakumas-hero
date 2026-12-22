@@ -31,7 +31,7 @@ flowchart TB
 1. 配置位于 `compat/upstream_state.toml`，分别锁定 `last_adopted_sha`、`last_checked_sha`、`candidate_sha` 与 `previous_merge_base_sha`。
 2. 常规增量演进时，运行 `tools/upstream_triage.py` 或 `tools/compat_verify.py` 获取更新收益、适配风险与五类影响结论（`no_adaptation`、`adapter_only`、`core_contract_change`、`safety_conflict`、`indeterminate`）。
 3. 触发 `safety_conflict`、`core_contract_change` 或 `indeterminate` 时，升级自动阻断，按影响明细定位受影响文件、符号、适配器和安全规则。
-4. `.github/workflows/adr0003-compat-watch.yml` 当前仅开放只读 `workflow_dispatch`，`schedule` 定时块保持注释关闭，合入 `main` 且获批准前不启用远程定时任务。
+4. `.github/workflows/adr0003-compat-watch.yml` 已于 2026-12-22 获维护者授权启用每日只读定时检测（`schedule: "0 2 * * *"`，`permissions: contents: read`，`persist-credentials: false`），仅生成兼容性报告产物；禁止自动合并、部署或启动真实游戏。
 
 ### 2.2 强制推送与历史重写处置
 
@@ -71,7 +71,7 @@ flowchart TB
 |---|---|---|---|---|---|---:|
 | `current_h_x_current_g` | `bd94080a` (`0.2.0`) | `feat/dmm-candidate` (`d97cc20`) | `test_baseline` | 视觉可用，R2 直读拒绝 | `vision_only_r2_rejected` | 0 |
 | `current_h_x_candidate_g` | `bd94080a` (`0.2.0`) | `codex/adr0003-v1-headers` (`ecfd519`) | `test_baseline` | 缺失改名能力阻断 | `blocked` | 0 |
-| `candidate_h_x_current_g` | `codex/adr0003-v1-closeout` (`HEAD`) | `feat/dmm-candidate` (`d97cc20`) | `test_baseline` | 视觉可用，R2 直读拒绝 | `vision_only_r2_rejected` | 0 |
-| `candidate_h_x_candidate_g` | `codex/adr0003-v1-closeout` (`HEAD`) | `codex/adr0003-v1-headers` (`ecfd519`) | `test_baseline` | 全能力兼容，R2 直读可用 | `compatible_full` | 0 |
+| `candidate_h_x_current_g` | `codex/adr0003-v1-closeout` (`72122e78` / merge `01311b4a`) | `feat/dmm-candidate` (`d97cc20`) | `test_baseline` | 视觉可用，R2 直读拒绝 | `vision_only_r2_rejected` | 0 |
+| `candidate_h_x_candidate_g` | `codex/adr0003-v1-closeout` (`72122e78` / merge `01311b4a`) | `codex/adr0003-v1-headers` (`ecfd519` / CI `b71c06e`) | `test_baseline` | 全能力兼容，R2 直读可用 | `compatible_full` | 0 |
 | `current_h_x_legacy_g_v0_1_0` | `bd94080a` (`0.2.0`) | `main` (`25ffe01`) | `test_baseline` | 负对照阻断 | `blocked` | 0 |
 | `current_h_x_incompatible_proto_v2` | `bd94080a` (`0.2.0`) | `synthetic-proto-v2` | `test_baseline` | 负对照阻断 | `blocked` | 0 |

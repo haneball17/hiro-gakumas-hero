@@ -63,7 +63,7 @@ def test_plan_formation_per_mode_file_and_guide_mode(run_cli, hiro_home, fake_bu
     assert json.loads(per.read_text(encoding="utf-8"))["idol"]["idol_card_id"] == KOTONE
     assert json.loads((hiro_home / "formation-plan.json").read_text(encoding="utf-8")) == json.loads(per.read_text())
     _code, env = run_cli("plan", "show", "--idol", KOTONE, "--mode", "hajime")
-    assert env["ok"] and env["data"]["path"].endswith(f"plans/hajime/{KOTONE}.json")
+    assert env["ok"] and env["data"]["path"].replace("\\", "/").endswith(f"plans/hajime/{KOTONE}.json")
 
 
 def test_start_auto_plans_for_new_idol_and_asks_to_write_first(run_cli, hiro_home, fake_build, monkeypatch):
