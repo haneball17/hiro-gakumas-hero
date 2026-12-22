@@ -377,32 +377,64 @@ def test_cli_and_go_desktop_status_contract_consistency(tmp_path: Path, capsys: 
 
 def test_detached_core_wheel_installs_and_passes_all_m1_m2_m3_suites_without_hiro(tmp_path: Path) -> None:
     """脱离 Hiro 仓库构建独立 wheel 并运行全部 core 单测（R2 + 输入安全 + 组件事务），0 反向依赖。"""
-    uv_bin = shutil.which("uv")
-    if not uv_bin:
-        pytest.skip("uv not found on PATH")
+    import importlib.util
 
     pkg_copy = tmp_path / "hiro_local_core"
     shutil.copytree(ROOT / "packages" / "hiro_local_core", pkg_copy)
     dist_dir = tmp_path / "dist"
-    subprocess.run(
-        [uv_bin, "build", "--wheel", "--offline", "--out-dir", str(dist_dir)],
-        cwd=pkg_copy,
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    wheels = list(dist_dir.glob("hiro_local_core-*.whl"))
-    assert len(wheels) == 1
-
+    dist_dir.mkdir(parents=True, exist_ok=True)
     bare_venv = tmp_path / "bare_venv"
-    venv.create(bare_venv, with_pip=False)
     bare_py = bare_venv / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
-    subprocess.run(
-        [uv_bin, "pip", "install", "--python", str(bare_py), "--offline", "--no-deps", str(wheels[0])],
-        check=True,
-        capture_output=True,
-        text=True,
-    )
+    use_pip = importlib.util.find_spec("setuptools") is not None and importlib.util.find_spec("pip") is not None
+    uv_bin = shutil.which("uv")
+    if use_pip:
+        subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "pip",
+                "wheel",
+                "--no-index",
+                "--no-cache-dir",
+                "--no-deps",
+                "--no-build-isolation",
+                "-w",
+                str(dist_dir),
+                ".",
+            ],
+            cwd=pkg_copy,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        wheels = list(dist_dir.glob("hiro_local_core-*.whl"))
+        assert len(wheels) == 1
+        venv.create(bare_venv, with_pip=True)
+        subprocess.run(
+            [str(bare_py), "-m", "pip", "install", "--no-index", "--no-cache-dir", "--no-deps", str(wheels[0])],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+    elif uv_bin:
+        subprocess.run(
+            [uv_bin, "build", "--wheel", "--offline", "--out-dir", str(dist_dir)],
+            cwd=pkg_copy,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        wheels = list(dist_dir.glob("hiro_local_core-*.whl"))
+        assert len(wheels) == 1
+        venv.create(bare_venv, with_pip=False)
+        subprocess.run(
+            [uv_bin, "pip", "install", "--python", str(bare_py), "--offline", "--no-deps", str(wheels[0])],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+    else:
+        raise AssertionError("离线打包测试需要 setuptools+pip 或 uv")
     probe = (
         "import importlib.util, unittest\n"
         "assert importlib.util.find_spec('hiro') is None\n"

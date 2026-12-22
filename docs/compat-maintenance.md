@@ -22,7 +22,7 @@ flowchart TB
 
 1. `packages/hiro_local_core/` 不导入 `hiro`、`hiro_local`、`os`、`pathlib`、`subprocess`、`socket`、`urllib` 或第三方网络库。
 2. `src/hiro_local/gaku_client/` 与 `src/hiro_local/store/` 不导入 `hiro`。
-3. 宿主中所有与本地 DMM 栈耦合的模块必须在 `compat/patches.toml` 登记（当前 50 处，Python 46、Go 4），由 `compat_verify.py` 的 AST 审计守卫。
+3. 宿主中所有与本地 DMM 栈耦合的模块必须在 `compat/patches.toml` 登记（当前 51 处，Python 47、Go 4），由 `compat_verify.py` 的 AST 审计守卫。
 
 ## 2. 日常维护手册
 

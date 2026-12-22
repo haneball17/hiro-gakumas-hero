@@ -663,6 +663,19 @@ removal_condition = "M3 aligns nested ledger decoding with core result schema."
 migration_phase = "M3"
 
 [[coupling]]
+id = "host_runtime_prepare_start"
+area = "runtime_lifecycle"
+language = "python"
+host_file = "src/hiro/runtime/prepare_start.py"
+host_symbols = ["_ensure_home", "_go_home", "_cleanup_device"]
+local_imports = ["hiro.devices.dmm_components", "hiro.devices.gaku_autotools"]
+reason = "Stops prepare_start before survey/write when InputFrozenError or PendingVerificationBlockedError is raised, without masking errors during cleanup."
+expected_call_order = "prepare_task_device -> goto_home -> _cleanup_device; stop on freeze or pending verification."
+tests = ["tests/test_prepare_start.py", "tests/test_adr0003_m0_compat.py"]
+removal_condition = "Keep minimal hard-stop guard in prepare_start."
+migration_phase = "M3"
+
+[[coupling]]
 id = "go_app_settings"
 area = "desktop_component"
 language = "go"
