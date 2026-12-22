@@ -211,8 +211,19 @@ class Manager:
     def events(self, jid: str | None, since: int) -> dict:
         job = self._job(jid)
         if job is None and jid:  # 服务重启前的任务：直接读文件
-            p = jobs_dir(self.home) / Path(jid).name / "events.jsonl"
-            rec_p = p.parent / "job.json"
+            root = jobs_dir(self.home)
+            matched = (
+                next(
+                    (d for d in root.iterdir() if d.is_dir() and not d.is_symlink() and d.name == jid),
+                    None,
+                )
+                if root.is_dir()
+                else None
+            )
+            if matched is None:
+                return _err("not_found", f"没有这个任务：{jid}", "hiro run status 看最近的任务")
+            p = matched / "events.jsonl"
+            rec_p = matched / "job.json"
             if not p.is_file():
                 return _err("not_found", f"没有这个任务：{jid}", "hiro run status 看最近的任务")
             evs = [e for e in map(json.loads, p.read_text(encoding="utf-8").splitlines()) if e["seq"] >= since]

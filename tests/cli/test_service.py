@@ -140,3 +140,10 @@ def test_short_job_still_sends_its_last_frame(run_cli, service):
     wait_state(run_cli, {"done"})
     _, env = run_cli("run", "events", "--job", job)
     assert any(e["type"] == "frame" for e in env["data"]["events"]), env["data"]["events"]
+
+
+def test_events_rejects_path_traversal_job_id(run_cli, service):
+    for bad in ("..", ".", "../secret", r"a\b", "a/b"):
+        code, env = run_cli("run", "events", "--job", bad)
+        assert code != 0 or not env["ok"], (bad, code, env)
+        assert env["error"]["code"] == "not_found", (bad, env)
