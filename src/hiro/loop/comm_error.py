@@ -77,9 +77,6 @@ def _center(b) -> tuple[int, int]:
     return (b[0] + b[2]) // 2, (b[1] + b[3]) // 2
 
 
-from hiro.loop.errors import ResumeBlocked
-from hiro.vision.textnorm import contains, fold
-
 SCREEN_CX = 360
 CENTER_TOL = 60
 SAME_BUTTON_PX = 12
