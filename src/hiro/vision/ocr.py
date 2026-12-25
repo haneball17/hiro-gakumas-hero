@@ -84,15 +84,32 @@ def engine() -> str:
     return _engine
 
 
-def _vision_raw(img: MatLike, w: int, h: int, languages) -> list[tuple[str, float, tuple[int, int, int, int]]]:
+def _current_locale(locale: str | None = None) -> str:
+    """解析 OCR 目标语言：显式参数优先，否则看 HIRO_DMM_LOCALE，缺省 'ja'（与既有行为完全一致）。"""
+    if locale is None:
+        raw = os.environ.get("HIRO_DMM_LOCALE")
+        return raw.strip() or "ja" if raw else "ja"
+    return locale.strip() or "ja"
+
+
+def _is_zh_locale(locale: str | None = None) -> bool:
+    if locale is None:
+        raw = os.environ.get("HIRO_DMM_LOCALE")
+        return bool(raw) and raw.lstrip().lower().startswith("zh")
+    return locale.lstrip().lower().startswith("zh")
+
+
+def _vision_raw(
+    img: MatLike, w: int, h: int, languages, *, translate_simplified: bool = True
+) -> list[tuple[str, float, tuple[int, int, int, int]]]:
     """img 已放大；框按归一化坐标换回原图尺寸 (w, h)。失败记进 _vision_fail（连续失败到 VISION_FALLBACK_AFTER 次换后端）。"""
-    out, err = _vision_request(img, w, h, languages)
+    out, err = _vision_request(img, w, h, languages, translate_simplified=translate_simplified)
     _note_vision(err)
     return out
 
 
 def _vision_request(
-    img: MatLike, w: int, h: int, languages
+    img: MatLike, w: int, h: int, languages, *, translate_simplified: bool = True
 ) -> tuple[list[tuple[str, float, tuple[int, int, int, int]]], str | None]:
     """跑一次 Vision 识别：返回 (结果, 错误)。不碰进程里的失败计数（Vision 子进程 hiro.vision.vision_child 也用它）。"""
     import Vision
@@ -137,7 +154,7 @@ def _vision_request(
             (
                 # macOS 27.2.1 的 Vision（ja-JP）有时把日文汉字读成简体：「審査基準」读成「審查基準」，
                 # 初的考前说明页判不出（A16 11-26，私有帧 pages/hajime-briefing-fktn.png）。按 _VISION_SIMPLIFIED 换回日文写法
-                str(cand.string()).translate(_VISION_SIMPLIFIED),
+                str(cand.string()).translate(_VISION_SIMPLIFIED) if translate_simplified else str(cand.string()),
                 float(cand.confidence()),
                 (round(x1), round(y1), round(x1 + bb.size.width * w), round(y1 + bb.size.height * h)),
             )
@@ -588,8 +605,10 @@ def _pp_engine(languages):
     return _pp["eng"]
 
 
-def _pp_raw(img: MatLike, scale: float, languages) -> list[tuple[str, float, tuple[int, int, int, int]]]:
-    """img 已放大；四点框取外接矩形、减去补白偏移、除以 scale 换回原图坐标；简体字换回日文写法。"""
+def _pp_raw(
+    img: MatLike, scale: float, languages, *, translate_simplified: bool = True
+) -> list[tuple[str, float, tuple[int, int, int, int]]]:
+    """img 已放大；四点框取外接矩形、减去补白偏移、除以 scale 换回原图坐标；日文模式将简体字换回日文写法。"""
     if img.ndim == 2:
         img = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
     padded, ox, oy = _pad_to(img, RAPID_PAD)  # 小图居中补白（同 RapidOCR）：不补白时 HUD 小框上检测不到字
@@ -601,7 +620,7 @@ def _pp_raw(img: MatLike, scale: float, languages) -> list[tuple[str, float, tup
         xs, ys = [p[0] - ox for p in box], [p[1] - oy for p in box]
         out.append(
             (
-                str(text).translate(_SIMPLIFIED),
+                str(text).translate(_SIMPLIFIED) if translate_simplified else str(text),
                 float(conf),
                 (round(min(xs) / scale), round(min(ys) / scale), round(max(xs) / scale), round(max(ys) / scale)),
             )
@@ -610,46 +629,70 @@ def _pp_raw(img: MatLike, scale: float, languages) -> list[tuple[str, float, tup
 
 
 def ocr_boxes(
-    img: MatLike, *, scale: float = 3.0, languages=("ja-JP", "en-US")
+    img: MatLike,
+    *,
+    scale: float = 3.0,
+    languages=("ja-JP", "en-US"),
+    locale: str | None = None,
 ) -> list[tuple[str, float, tuple[int, int, int, int]]]:
     """每段文字、置信度和它在 img 中的外接框 (x1, y1, x2, y2)。空图（裁剪框落到画面外）返回 []，不抛异常（Mac h8 11-15：
     弹窗标题条贴着画面底边，正文裁出空图，cv2.resize 报 !ssize.empty()，主循环崩溃）。"""
     if img is None or getattr(img, "size", 0) == 0 or min(img.shape[:2]) < 1:
         return []
+    translate_ja = not _is_zh_locale(locale)
     with _OCR_LOCK:
         eng = engine()
         if eng == "simd":
             from hiro.vision.simd_ocr import simd_engine
 
-            return simd_engine().read(img, scale=scale)
+            if translate_ja:
+                return simd_engine().read(img, scale=scale)
+            return simd_engine().read(img, scale=scale, translate_simplified=False)
         h, w = img.shape[:2]
         if scale != 1:
             img = cv2.resize(img, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
         if eng == "vision":
             if _vision_fail.get("child"):
                 return _vision_child_raw(img, w, h, languages)
-            return _vision_raw(img, w, h, languages)
+            return _vision_raw(img, w, h, languages, translate_simplified=translate_ja)
         if eng == "winocr":
             return _win_raw(img, scale, languages)
         if eng == "ppocr5":
-            return _pp_raw(img, scale, languages)
+            return _pp_raw(img, scale, languages, translate_simplified=translate_ja)
         return _rapid_raw(img, scale, languages)
 
 
-def ocr(img: MatLike, *, scale: float = 3.0, languages=("ja-JP", "en-US")) -> list[tuple[str, float]]:
-    return [(t, c) for t, c, _ in ocr_boxes(img, scale=scale, languages=languages)]
+def ocr(
+    img: MatLike,
+    *,
+    scale: float = 3.0,
+    languages=("ja-JP", "en-US"),
+    locale: str | None = None,
+) -> list[tuple[str, float]]:
+    return [(t, c) for t, c, _ in ocr_boxes(img, scale=scale, languages=languages, locale=locale)]
 
 
-def ocr_line(img: MatLike, *, scale: float = 3.0, languages=("ja-JP", "en-US")) -> str:
+def ocr_line(
+    img: MatLike,
+    *,
+    scale: float = 3.0,
+    languages=("ja-JP", "en-US"),
+    locale: str | None = None,
+) -> str:
     """已知只有一行字的框（比如 HUD 上固定位置的数字）：SIMD 后端跳过文字检测、只跑识别。"""
     if img is None or not img.size:
         return ""
+    translate_ja = not _is_zh_locale(locale)
     with _OCR_LOCK:
         if engine() == "simd":
             from hiro.vision.simd_ocr import simd_engine
 
-            return "".join(t for t, _, _ in simd_engine().read(img, scale=scale, only_rec=True))
-    return "".join(t for t, _ in ocr(img, scale=scale, languages=languages))
+            if translate_ja:
+                return "".join(t for t, _, _ in simd_engine().read(img, scale=scale, only_rec=True))
+            return "".join(
+                t for t, _, _ in simd_engine().read(img, scale=scale, only_rec=True, translate_simplified=False)
+            )
+    return "".join(t for t, _ in ocr(img, scale=scale, languages=languages, locale=locale))
 
 
 # ---------------------------------------------------------------- 整帧 / 区域文字（页面判定、找按钮）
@@ -714,7 +757,13 @@ def _xywh(rect) -> tuple[int, int, int, int]:
     return tuple(int(v) for v in (rect.xywh if hasattr(rect, "xywh") else rect))  # type: ignore[return-value]
 
 
-def screen_texts(img: MatLike | None, rect=None, *, scale: float = SCREEN_SCALE) -> list[Text]:
+def screen_texts(
+    img: MatLike | None,
+    rect=None,
+    *,
+    scale: float = SCREEN_SCALE,
+    locale: str | None = None,
+) -> list[Text]:
     """img 整帧（或 rect=(x, y, w, h) / 带 .xywh 的区域）里的文字，坐标是整帧坐标，自上而下、同行从左到右。
     img 为 None（测试替身）时返回空；识别出错由调用方处理。"""
     if img is None:
@@ -723,9 +772,123 @@ def screen_texts(img: MatLike | None, rect=None, *, scale: float = SCREEN_SCALE)
     if rect is not None:
         ox, oy, w, h = _xywh(rect)
         img = img[oy : oy + h, ox : ox + w]
+    boxes = ocr_boxes(img, scale=scale) if locale is None else ocr_boxes(img, scale=scale, locale=locale)
     out = [Text(sanitize(t), Box(ox + x1, oy + y1, ox + max(x2, x1 + 1), oy + max(y2, y1 + 1)), c)
-           for t, c, (x1, y1, x2, y2) in ocr_boxes(img, scale=scale)]  # fmt: skip
+           for t, c, (x1, y1, x2, y2) in boxes]  # fmt: skip
     return sorted(out, key=lambda b: (b.rect.center.y // 12, b.rect.center.x))
+
+
+def screen_localized_texts(
+    img: MatLike | None,
+    rect=None,
+    *,
+    scale: float = SCREEN_SCALE,
+    locale: str | None = None,
+    context=None,
+    field_scope: str = "general",
+    cache=None,
+    cache_key: str = "screen_localized_texts",
+    epoch=None,
+    frame_seq: int | None = None,
+):
+    """整帧或区域的只读本地化语义读数（``list[LocalizedTextHit]``）。
+
+    - ``ja``（非 ``zh*``）路径跳过 Hosted 词典，返回原文未命中占位记录（零中文文件读取）。
+    - ``zh*`` 路径通过活动 ``LocalifyDictionary``（``load_hosted``）做唯一命中消歧；歧义/未知不坍缩。
+    - 提供 ``cache`` 时绑定 ``(epoch, locale)``；纪元变化立即作废缓存（零陈旧命中）。
+    """
+    if img is None:
+        return []
+    eff_locale = _current_locale(locale)
+    zh = eff_locale.lower().startswith("zh")
+    crop = img
+    if rect is not None:
+        ox, oy, w, h = _xywh(rect)
+        crop = img[oy : oy + h, ox : ox + w]
+
+    eff_epoch = epoch
+    eff_epoch_key: str | None = None
+    if zh:
+        from hiro.vision.localify_dict import _epoch_fp, active_dictionary
+
+        if eff_epoch is None:
+            dic = active_dictionary(locale=eff_locale)
+            eff_epoch = dic.epoch if dic is not None else None
+            eff_epoch_key = dic._epoch_fp if dic is not None else None
+        else:
+            eff_epoch_key = _epoch_fp(eff_epoch)
+    elif eff_epoch is not None:
+        fp = getattr(eff_epoch, "fingerprint", None)
+        eff_epoch_key = str(fp()) if callable(fp) else str(eff_epoch)
+
+    def _compute():
+        texts = screen_texts(img, rect=rect, scale=scale, locale=eff_locale)
+        from hiro.contracts.localization import LocalizedTextHit, MatchStatus
+
+        if not zh:
+            return [
+                LocalizedTextHit(
+                    raw_text=t.text,
+                    normalized_text=t.text,
+                    source="ocr",
+                    rect=(int(t.rect.x1), int(t.rect.y1), int(t.rect.x2), int(t.rect.y2)),
+                    conf=t.conf,
+                    frame_seq=frame_seq,
+                    status=MatchStatus.UNKNOWN,
+                    matched=None,
+                    candidates=(),
+                    jp_label=None,
+                    master_id=None,
+                )
+                for t in texts
+            ]
+        from hiro.vision.localify_dict import match_active, normalize_display_text
+
+        hits = []
+        for t in texts:
+            box = (int(t.rect.x1), int(t.rect.y1), int(t.rect.x2), int(t.rect.y2))
+            hit = match_active(
+                t.text,
+                locale=eff_locale,
+                context=context,
+                source="ocr",
+                rect=box,
+                conf=t.conf,
+                frame_seq=frame_seq,
+                field_scope=field_scope,
+                epoch=eff_epoch_key,
+            )
+            if hit is not None:
+                hits.append(hit)
+            else:
+                norm, vars_used = normalize_display_text(t.text, field_scope=field_scope)
+                hits.append(
+                    LocalizedTextHit(
+                        raw_text=t.text,
+                        normalized_text=norm,
+                        source="ocr",
+                        rect=box,
+                        conf=t.conf,
+                        frame_seq=frame_seq,
+                        status=MatchStatus.UNKNOWN,
+                        matched=None,
+                        candidates=(),
+                        jp_label=None,
+                        master_id=None,
+                        variants_used=vars_used,
+                    )
+                )
+        return hits
+
+    if cache is None:
+        return _compute()
+    # LocalizedTextHit 与 SemanticCandidate 均为不可变 frozen dataclass，浅拷贝列表即可避免 deepcopy 开销
+    hit, got = cache.get(cache_key, crop, epoch=eff_epoch_key, locale=eff_locale)
+    if hit:
+        return list(got)
+    value = _compute()
+    cache.put(cache_key, got, value, epoch=eff_epoch_key, locale=eff_locale)
+    return list(value)
 
 
 def find_text(img: MatLike | None, match: str | Callable[[str], bool], rect=None) -> Text | None:
@@ -760,10 +923,18 @@ def ocr_int(img: MatLike, **kw) -> int | None:
     return int(m.group()) if m else None
 
 
-def ocr_batch(crops: list[MatLike], *, scale: float = 3.0, languages=("ja-JP", "en-US")) -> list[str]:
+def ocr_batch(
+    crops: list[MatLike],
+    *,
+    scale: float = 3.0,
+    languages=("ja-JP", "en-US"),
+    locale: str | None = None,
+) -> list[str]:
     """多块区域各自 OCR，返回每块按 Vision 结果顺序拼接的文字。
 
     试过把多块竖向拼成一张图只调一次 Vision：快约一半，但精度明显下降（突破线「64」读成「9A」、卡名的「+」
     读成「-十」，换放大倍数和间隔都不稳），线程并发也不会更快（Vision 内部串行）。所以仍逐块调用，
     省时间靠调用方的区域缓存（hiro.vision.region_cache）跳过没变的区域。"""
-    return ["".join(t for t, _ in ocr(c, scale=scale, languages=languages)) for c in crops]
+    if locale is None:
+        return ["".join(t for t, _ in ocr(c, scale=scale, languages=languages)) for c in crops]
+    return ["".join(t for t, _ in ocr(c, scale=scale, languages=languages, locale=locale)) for c in crops]
