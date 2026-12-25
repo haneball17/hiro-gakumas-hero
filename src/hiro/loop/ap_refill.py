@@ -410,8 +410,10 @@ def refill(shoot: Callable, click: Callable[[int, int], None], ocr: Callable, *,
         )
     else:
         t = wait_for(
-            lambda ts: any(h in s for s, _, _ in ts for h in consume_hints)
-            and _lowest_any(ts, recover_words, min_y=BUTTON_MIN_Y) is not None
+            lambda ts: (
+                any(h in s for s, _, _ in ts for h in consume_hints)
+                and _lowest_any(ts, recover_words, min_y=BUTTON_MIN_Y) is not None
+            )
         )
     if t is not None and _has_paid_word(t, locale=eff):
         return fail("AP 确认框出现ジュエル/宝石/付费字样", t)
@@ -446,8 +448,10 @@ def refill(shoot: Callable, click: Callable[[int, int], None], ocr: Callable, *,
     btn = _lowest_any(t, recover_words, min_y=BUTTON_MIN_Y)
     if btn is None:
         t = wait_for(
-            lambda ts: any(h in s for s, _, _ in ts for h in consume_hints)
-            and _lowest_any(ts, recover_words, min_y=BUTTON_MIN_Y) is not None
+            lambda ts: (
+                any(h in s for s, _, _ in ts for h in consume_hints)
+                and _lowest_any(ts, recover_words, min_y=BUTTON_MIN_Y) is not None
+            )
         )
         if t is None:
             return fail("确认框没有「回復する / 恢复」")
