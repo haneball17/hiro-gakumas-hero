@@ -4,6 +4,7 @@ package settings
 
 import (
 	"context"
+	"errors"
 	"runtime"
 	"strconv"
 	"strings"
@@ -92,6 +93,21 @@ type Settings struct {
 	BetaUpdates bool `json:"beta_updates,omitempty"`
 	// DmmGameDir：Windows DMM 版游戏安装目录。
 	DmmGameDir string `json:"dmm_game_dir,omitempty"`
+	// DmmLocale：DMM 游戏界面语言模式（"" / "ja" 缺省 = 日文原版；"zh-CN" = 已核定的 Hosted GakuLocalify 简体中文组合）。
+	DmmLocale string `json:"dmm_locale,omitempty"`
+}
+
+// NormalizeDmmLocale 校验并归一化 DMM 语言模式（"" / "ja" → "ja"，"zh-CN" → "zh-CN"），其余值报错。
+func NormalizeDmmLocale(raw string) (string, error) {
+	v := strings.TrimSpace(raw)
+	switch v {
+	case "", "ja":
+		return "ja", nil
+	case "zh-CN":
+		return "zh-CN", nil
+	default:
+		return "", errors.New("不支持的 DMM 语言模式：" + v + "（仅支持 ja 或 zh-CN）")
+	}
 }
 
 // permLevels 是「操作权限」的四档（11-25 review，参考 dsh）。
@@ -183,8 +199,63 @@ type DmmComponentStatus struct {
 	MissingCapabilities []string `json:"missing_capabilities,omitempty"`
 	PendingInputBlocked bool     `json:"pending_input_blocked,omitempty"`
 	IdempotentNoOp      bool     `json:"idempotent_noop,omitempty"`
+	Locale              string   `json:"locale,omitempty"`
+	Stage               string   `json:"stage,omitempty"`
+	StageLabel          string   `json:"stage_label,omitempty"`
+	MigrationState      string   `json:"migration_state,omitempty"`
+	BlockReason         string   `json:"block_reason,omitempty"`
+	BackupPath          string   `json:"backup_path,omitempty"`
+	VersionChanges      []string `json:"version_changes,omitempty"`
 	Error               string   `json:"error,omitempty"`
 	ErrorType           string   `json:"error_type,omitempty"`
+}
+
+var dmmStageLabels = map[string]string{
+	"not_installed":       "未安装",
+	"plugin_not_active":   "插件未激活",
+	"resources_not_ready": "翻译资源未就绪",
+	"screen_unverified":   "画面未核对",
+	"ready":               "可以运行",
+	"manual_required":     "需要人工接管",
+}
+
+// DmmStageLabel 将组件诊断状态映射为 H5 统一中文标签；未知状态一律按「需要人工接管」处理。
+func DmmStageLabel(st *DmmComponentStatus) string {
+	if st == nil {
+		return "画面未核对"
+	}
+	if st.Stage != "" {
+		if label, ok := dmmStageLabels[st.Stage]; ok {
+			return label
+		}
+		return "需要人工接管"
+	}
+	if st.PendingInputBlocked || st.RecoveryRequired || len(st.NonJpConflicts) > 0 || len(st.ModifiedPaths) > 0 {
+		return "需要人工接管"
+	}
+	switch st.Status {
+	case "committed":
+		if st.Locale == "zh-CN" {
+			return "画面未核对"
+		}
+		return "可以运行"
+	case "pending_verify":
+		return "画面未核对"
+	case "unmanaged":
+		if st.Locale == "zh-CN" {
+			return "未安装"
+		}
+		return "可以运行"
+	case "rolled_back":
+		if st.Locale == "zh-CN" {
+			return "画面未核对"
+		}
+		return "可以运行"
+	case "staged", "backed_up", "applying", "rolling_back", "blocked_recovery", "unknown_schema":
+		return "需要人工接管"
+	default:
+		return "需要人工接管"
+	}
 }
 
 var providerName = map[string]string{
@@ -1104,6 +1175,78 @@ func (s *S) dmmSection(c *ui.Context, h plugin.Host) {
 	if !s.dmmDirLoaded {
 		s.dmmDirLoaded = true
 		s.dmmDir = s.d.Settings().DmmGameDir
+	}
+	curSt := s.d.Settings()
+	curLocale, locErr := NormalizeDmmLocale(curSt.DmmLocale)
+	if locErr != nil {
+		ui.Text(c, "DMM 语言配置无效（当前值："+curSt.DmmLocale+"）："+locErr.Error()).FontSize(kit.FSmall).FontWeight(600).TextColor(kit.InkOf(kit.BadInk)).Wrap()
+		ui.Row(c).Gap(kit.S2).Wrap().Key("dmm-locale-fix").Children(func() {
+			ui.Text(c, "游戏界面语言").FontSize(kit.FSmall).TextColor(kit.Ink2)
+			for _, opt := range []struct{ label, val string }{
+				{"切换为日文原版", "ja"},
+				{"切换为简体中文（GakuLocalify）", "zh-CN"},
+			} {
+				if kit.Secondary(c, opt.label).Disabled(s.dmmBusy).Clicked() {
+					nextSt := curSt
+					nextSt.DmmLocale = opt.val
+					if err := s.d.Save(nextSt, ""); err != nil {
+						s.dmmNote, s.dmmNoteBad = err.Error(), true
+					} else {
+						curLocale, locErr = opt.val, nil
+						s.dmmNote, s.dmmNoteBad = "已修正 DMM 语言配置为 "+opt.val, false
+					}
+				}
+			}
+		})
+	} else {
+		locIdx := 0
+		if curLocale == "zh-CN" {
+			locIdx = 1
+		}
+		ui.Row(c).Gap(kit.S3).AlignItems(ui.Center).Key("dmm-locale").Children(func() {
+			ui.Text(c, "游戏界面语言").FontSize(kit.FSmall).TextColor(kit.Ink2)
+			ui.Segmented(c, &locIdx, "日文原版", "简体中文（GakuLocalify）")
+		})
+		wantLocale := "ja"
+		if locIdx == 1 {
+			wantLocale = "zh-CN"
+		}
+		// 切换语言仅保存助手配置，绝不卸载或停用玩家的汉化插件。
+		if wantLocale != curLocale && !s.dmmBusy {
+			nextSt := curSt
+			nextSt.DmmLocale = wantLocale
+			if err := s.d.Save(nextSt, ""); err != nil {
+				s.dmmNote, s.dmmNoteBad = err.Error(), true
+			} else {
+				curLocale = wantLocale
+				if wantLocale == "zh-CN" {
+					s.dmmNote, s.dmmNoteBad = "已切换为简体中文（GakuLocalify），请先运行只读检查核对组件与资源状态", false
+				} else {
+					s.dmmNote, s.dmmNoteBad = "已切换为日文原版模式（不会卸载或停用你的汉化插件；未验收中文界面仍会被拦截）", false
+				}
+			}
+		}
+	}
+	if locErr != nil {
+		ui.Text(c, "中文兼容性状态：需要人工接管").FontSize(kit.FSmall).FontWeight(600).TextColor(kit.InkOf(kit.BadInk)).Wrap()
+	} else if curLocale == "zh-CN" {
+		stageLabel := DmmStageLabel(s.dmmStatus)
+		stageCol := kit.WarnInk
+		if stageLabel == "可以运行" {
+			stageCol = kit.GoodInk
+		} else if stageLabel == "需要人工接管" {
+			stageCol = kit.BadInk
+		}
+		ui.Text(c, "中文兼容性状态："+stageLabel).FontSize(kit.FSmall).FontWeight(600).TextColor(kit.InkOf(stageCol)).Wrap()
+		kit.Note(c, "仅允许已核定的 Hosted GakuLocalify 组合（GakuLoader v1.2.2 + GakuAutoTools + GakuLocalify v3.6.2+gaku.2）。首次启用前请先点「安装前检查」查看只读迁移预览；备份位置为 HIRO_HOME/dmm-ledger/dmm-backups，绝不删除原旧版目录或个人覆盖。")
+		if s.dmmStatus != nil && s.dmmStatus.MigrationState != "" {
+			kit.Note(c, "迁移检测结果："+s.dmmStatus.MigrationState)
+		}
+		if s.dmmStatus != nil && s.dmmStatus.BackupPath != "" {
+			kit.Note(c, "备份位置："+s.dmmStatus.BackupPath)
+		}
+	} else {
+		kit.Note(c, "关闭中文自动化不会卸载或停用你的汉化插件；日文模式下检测到未验收中文界面或汉化插件时将继续拦截操作。")
 	}
 	ui.Row(c).Gap(kit.S2).Children(func() {
 		ui.TextInput(c, &s.dmmDir).Placeholder("自动读取 dmmgame.cnf，也可填游戏目录如 E:\\game\\gakumas").FontSize(kit.FSmall).Grow(1)

@@ -168,10 +168,18 @@ class Manager:
             return _err("bad_args", f"没有这种任务：{kind}", "可选：" + "、".join(KINDS))
         dev_opt = str(params.get("device") or os.environ.get("HIRO_DEVICE") or "").strip().lower()
         if sys.platform == "win32" and dev_opt not in ("mumu", "adb", "leidian", "maatools"):
+            from hiro.cli import play_prefs
             from hiro.devices.dmm_components import PendingVerificationBlockedError, assert_dmm_tasks_allowed
+            from hiro.devices.dmm_locale import resolve_dmm_locale
 
             try:
-                assert_dmm_tasks_allowed(self.home)
+                if params.get("dmm_locale"):
+                    eff_locale = resolve_dmm_locale(str(params["dmm_locale"]))
+                else:
+                    eff_locale, _loc_src = play_prefs.resolve_locale_from_settings(self.home)
+                assert_dmm_tasks_allowed(self.home, locale=eff_locale)
+            except ValueError as e:
+                return _err("bad_locale", str(e), "HIRO_DMM_LOCALE 仅支持 ja 或 zh-CN")
             except PendingVerificationBlockedError as e:
                 return _err("dmm_pending_verify", str(e), "请先完成 DMM 组件验证或回滚")
         with self.lock:

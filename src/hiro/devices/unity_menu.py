@@ -18,6 +18,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from hiro.contracts.localization import MatchStatus, SemanticContext
+from hiro.devices.dmm_locale import resolve_dmm_locale
 from hiro.loop.errors import ResumeBlocked
 from hiro.runtime.frame import Screen
 from hiro.runtime.guard import DangerBlocked, check_tap
@@ -91,6 +93,11 @@ class UiRect:
         return (self.x + self.width / 2.0, self.y + self.height / 2.0)
 
 
+# 中文模式下禁止靠纯文本别名全局匹配的高歧义短词（如 ProduceRetire 与普通完成键同为「结束」）
+AMBIGUOUS_BARE_LABELS_ZH = frozenset({"结束", "結束"})
+_MODAL_PATH_MARKERS = ("Modal", "Dialog", "Popup", "SheetRoot")
+
+
 @dataclass(frozen=True)
 class UiNode:
     path: str
@@ -101,6 +108,8 @@ class UiNode:
     rect: UiRect
     layer: str = ""
     sorting_order: int = 0
+    has_occluded: bool = False
+    has_sorting_order: bool = False
 
 
 @dataclass(frozen=True)
@@ -112,6 +121,10 @@ class UiSnapshot:
     nodes: tuple[UiNode, ...]
     snapshot_seq: int | None = None
     session_key: str = ""
+    coord_system: str = ""
+    frame_seq: int | None = None
+    resource_epoch: str = ""
+    modal_open_explicit: bool = False
 
     def diagnostic_summary(self) -> dict[str, Any]:
         return {
@@ -119,6 +132,10 @@ class UiSnapshot:
             "topScreen": self.top_screen,
             "modalOpen": self.modal_open,
             "modalTitle": sanitize_text(self.modal_title),
+            "snapshotSeq": self.snapshot_seq,
+            "coordSystem": self.coord_system,
+            "frameSeq": self.frame_seq,
+            "resourceEpoch": self.resource_epoch,
             "nodeCount": len(self.nodes),
             "samplePaths": [n.path for n in self.nodes[:12]],
         }
@@ -134,8 +151,12 @@ class MenuRule:
     path_prefix: str | tuple[str, ...] = ""
     exact_path: str | None = None
     text: str | None = None
+    zh_text: tuple[str, ...] = ()
+    resource_key: str | None = None
+    semantic_id: str | None = None
     exact_text: bool = True
     allow_modal: bool = False
+    modal_only_in_zh: bool = False
     expected_next_screens: tuple[str, ...] = ()
     expected_text_gone: bool = False
     dialog_words: tuple[str, ...] = ()
@@ -225,7 +246,10 @@ def _parse_ui_rect(raw_rect: Any) -> UiRect:
 
 
 def parse_snapshot(raw: dict[str, Any], *, session_key: str = "") -> UiSnapshot:
-    """将 /ui/snapshot 返回的 JSON 解析为结构化 UiSnapshot（兼容 nodes/elements 与实机 texts/buttons 格式）。"""
+    """将 /ui/snapshot 返回的 JSON 解析为结构化 UiSnapshot（兼容 nodes/elements 与实机 texts/buttons 格式）。
+
+    不假设 G1 实机 texts/buttons 必带 resourceKey / sortingOrder / occluded 字段。
+    """
     nodes: list[UiNode] = []
     raw_items = raw.get("nodes") or raw.get("elements")
     if raw_items:
@@ -242,6 +266,8 @@ def parse_snapshot(raw: dict[str, Any], *, session_key: str = "") -> UiSnapshot:
                     rect=_parse_ui_rect(item.get("rect")),
                     layer=str(item.get("layer") or ""),
                     sorting_order=int(item.get("sortingOrder") or 0),
+                    has_occluded=("occluded" in item and item.get("occluded") is not None),
+                    has_sorting_order=("sortingOrder" in item and item.get("sortingOrder") is not None),
                 )
             )
     else:
@@ -260,27 +286,160 @@ def parse_snapshot(raw: dict[str, Any], *, session_key: str = "") -> UiSnapshot:
                     rect=_parse_ui_rect(item.get("rect")),
                     layer=str(item.get("layer") or ""),
                     sorting_order=int(item.get("sortingOrder") or 0),
+                    has_occluded=("occluded" in item and item.get("occluded") is not None),
+                    has_sorting_order=("sortingOrder" in item and item.get("sortingOrder") is not None),
                 )
             )
     seq = raw.get("snapshotSeq")
-    modal_open = raw.get("modalOpen")
-    if modal_open is None:
-        modal_open = any(
-            any(k in n.path for k in ("Modal", "Dialog", "Popup", "SheetRoot")) and n.active for n in nodes
-        )
+    frame_seq = raw.get("frameSeq")
+    modal_open_raw = raw.get("modalOpen")
+    modal_open_explicit = modal_open_raw is not None
+    if modal_open_raw is None:
+        modal_open = any(any(k in n.path for k in _MODAL_PATH_MARKERS) and n.active for n in nodes)
+    else:
+        modal_open = bool(modal_open_raw)
     return UiSnapshot(
         active_scene=str(raw.get("activeScene") or ""),
         top_screen=str(raw.get("topScreen") or ""),
-        modal_open=bool(modal_open),
+        modal_open=modal_open,
         modal_title=str(raw.get("modalTitle") or ""),
         nodes=tuple(nodes),
         snapshot_seq=int(seq) if seq is not None else None,
         session_key=session_key,
+        coord_system=str(raw.get("coordSystem") or ""),
+        frame_seq=int(frame_seq) if frame_seq is not None else None,
+        resource_epoch=str(raw.get("resourceEpoch") or ""),
+        modal_open_explicit=modal_open_explicit,
     )
 
 
-def match_rule(snapshot: UiSnapshot, rule: MenuRule, *, known_prefixes: tuple[str, ...] = ()) -> UiNode:
+def _norm_zh_label(text: str, *, allow_modal: bool) -> str:
+    from hiro.vision.localify_dict import normalize_display_text
+
+    scope = "dialog" if allow_modal else "button"
+    norm, _ = normalize_display_text(text, field_scope=scope)
+    return norm.replace(" ", "")
+
+
+def _is_modal_path(path: str) -> bool:
+    return any(k in path for k in _MODAL_PATH_MARKERS)
+
+
+def _text_matches_rule(
+    node: UiNode,
+    rule: MenuRule,
+    snapshot: UiSnapshot,
+    *,
+    locale: str = "ja",
+    dictionary: Any = None,
+) -> tuple[bool, bool]:
+    """返回 (matched, ambiguous)。ja 模式逐字保持原行为；zh-CN 复用 H2 规整与本地词典消歧。"""
+    if rule.text is None and not rule.zh_text and rule.resource_key is None and rule.semantic_id is None:
+        return True, False
+
+    if locale != "zh-CN":
+        if rule.text is None:
+            return True, False
+        norm_node = node.text.replace(" ", "")
+        norm_want = rule.text.replace(" ", "")
+        ok = (norm_node == norm_want) if rule.exact_text else (norm_want in norm_node)
+        return ok, False
+
+    # zh-CN 模式下，裸「结束」禁止经纯文本别名命中退场/确认/取消等规则
+    raw_compact = node.text.replace(" ", "")
+    norm_node = _norm_zh_label(node.text, allow_modal=rule.allow_modal)
+
+    # 先查 H2 本地词典（若提供且就绪）
+    if dictionary is not None and getattr(dictionary, "is_ready", False):
+        ctx = SemanticContext(
+            page=snapshot.top_screen or None,
+            modal=(snapshot.modal_title or "modal") if snapshot.modal_open else None,
+            control_path=node.path or None,
+            purpose=rule.rule_id,
+        )
+        scope = "dialog" if rule.allow_modal else "button"
+        hit = dictionary.match(
+            node.text,
+            context=ctx,
+            source="snapshot",
+            frame_seq=snapshot.frame_seq,
+            field_scope=scope,
+        )
+        if hit.status is MatchStatus.AMBIGUOUS and (
+            norm_node in AMBIGUOUS_BARE_LABELS_ZH
+            or (rule.resource_key and any(c.key == rule.resource_key for c in hit.candidates))
+            or (rule.semantic_id and any(c.semantic_id == rule.semantic_id for c in hit.candidates))
+            or (
+                rule.text
+                and any((c.jp_text or "").replace(" ", "") == rule.text.replace(" ", "") for c in hit.candidates)
+            )
+        ):
+            return False, True
+        if hit.is_unique and hit.matched is not None:
+            matched_cand = hit.matched
+            if rule.resource_key and matched_cand.key == rule.resource_key:
+                return True, False
+            if rule.semantic_id and matched_cand.semantic_id == rule.semantic_id:
+                return True, False
+            if (
+                rule.text
+                and matched_cand.jp_text
+                and matched_cand.jp_text.replace(" ", "") == rule.text.replace(" ", "")
+            ):
+                return True, False
+
+    # 裸「结束」不走文本别名匹配（除非上面已通过词典 + 上下文规则唯一确认）
+    if raw_compact in AMBIGUOUS_BARE_LABELS_ZH or norm_node in AMBIGUOUS_BARE_LABELS_ZH:
+        if rule.rule_id in ("modal.cancel", "modal.close", "retire", "produce.retire", "modal.confirm"):
+            return False, True
+        if not (rule.exact_path and node.path == rule.exact_path):
+            return False, False
+
+    # 构造明确允许的标签集合（原文 + 显式声明的 zh_text 别名）
+    wants: list[str] = []
+    if rule.text is not None:
+        wants.append(rule.text.replace(" ", ""))
+    for alias in rule.zh_text:
+        norm_alias = _norm_zh_label(alias, allow_modal=rule.allow_modal)
+        if norm_alias and norm_alias not in wants:
+            wants.append(norm_alias)
+    if not wants:
+        return False, False
+
+    # modal.cancel 在 zh-CN 下仅允许在弹窗上下文内命中「取消」/「キャンセル」
+    if rule.rule_id == "modal.cancel" and not (snapshot.modal_open and _is_modal_path(node.path)):
+        return False, False
+
+    for want in wants:
+        if rule.exact_text:
+            if norm_node == want or raw_compact == want:
+                return True, False
+        elif want in norm_node or want in raw_compact:
+            return True, False
+    return False, False
+
+
+def _epoch_str(epoch: Any) -> str:
+    if epoch is None:
+        return ""
+    if isinstance(epoch, str):
+        return epoch
+    fp = getattr(epoch, "fingerprint", None)
+    if callable(fp):
+        return str(fp())
+    return str(epoch)
+
+
+def match_rule(
+    snapshot: UiSnapshot,
+    rule: MenuRule,
+    *,
+    known_prefixes: tuple[str, ...] = (),
+    locale: str | None = None,
+    dictionary: Any = None,
+) -> UiNode:
     """在单次 UiSnapshot 内按规则定位唯一可交互、未遮挡的控件。"""
+    eff_locale = resolve_dmm_locale(locale)
     if rule.expected_scene and not _match_str_or_tuple(snapshot.active_scene, rule.expected_scene):
         raise MissingTargetError(
             f"规则 {rule.rule_id} 期望场景 {rule.expected_scene!r}，当前为 {snapshot.active_scene!r}",
@@ -296,8 +455,14 @@ def match_rule(snapshot: UiSnapshot, rule: MenuRule, *, known_prefixes: tuple[st
             f"规则 {rule.rule_id} 被顶层模态弹窗「{sanitize_text(snapshot.modal_title)}」遮挡",
             diagnostic=snapshot.diagnostic_summary(),
         )
+    if eff_locale == "zh-CN" and rule.modal_only_in_zh and not snapshot.modal_open:
+        raise MissingTargetError(
+            f"规则 {rule.rule_id} 仅在模态弹窗打开时可用，当前无顶层弹窗",
+            diagnostic=snapshot.diagnostic_summary(),
+        )
 
     candidates: list[UiNode] = []
+    ambiguous_hits: list[UiNode] = []
     for node in snapshot.nodes:
         if not node.active:
             continue
@@ -305,26 +470,49 @@ def match_rule(snapshot: UiSnapshot, rule: MenuRule, *, known_prefixes: tuple[st
             continue
         if rule.path_prefix and not _match_prefix(node.path, rule.path_prefix):
             continue
-        if rule.text is not None:
-            norm_node = node.text.replace(" ", "")
-            norm_want = rule.text.replace(" ", "")
-            if rule.exact_text:
-                if norm_node != norm_want:
-                    continue
-            elif norm_want not in norm_node:
-                continue
+        matched, is_ambiguous = _text_matches_rule(
+            node,
+            rule,
+            snapshot,
+            locale=eff_locale,
+            dictionary=dictionary,
+        )
+        if is_ambiguous:
+            ambiguous_hits.append(node)
+            continue
+        if not matched:
+            continue
         candidates.append(node)
 
     if not candidates:
+        if ambiguous_hits:
+            raise AmbiguousTargetError(
+                f"规则 {rule.rule_id} 命中歧义语义控件：{[n.path for n in ambiguous_hits]}",
+                diagnostic={**snapshot.diagnostic_summary(), "ambiguousPaths": [n.path for n in ambiguous_hits]},
+            )
         # 检查是否存在同名但路径漂移的未知路径节点
-        if rule.text is not None and known_prefixes:
-            drifted = [
-                n.path
-                for n in snapshot.nodes
-                if n.active
-                and n.text.replace(" ", "") == rule.text.replace(" ", "")
-                and not any(n.path.startswith(p) for p in known_prefixes)
-            ]
+        if (rule.text is not None or rule.zh_text) and known_prefixes:
+            drifted: list[str] = []
+            for n in snapshot.nodes:
+                if not n.active or any(n.path.startswith(p) for p in known_prefixes):
+                    continue
+                if eff_locale != "zh-CN":
+                    if rule.text is not None and n.text.replace(" ", "") == rule.text.replace(" ", ""):
+                        drifted.append(n.path)
+                else:
+                    # 构造临时忽略路径的核对：确保路径漂移检查与初始匹配使用同一规整语义
+                    probe_rule = MenuRule(
+                        rule_id=rule.rule_id,
+                        text=rule.text,
+                        zh_text=rule.zh_text,
+                        resource_key=rule.resource_key,
+                        semantic_id=rule.semantic_id,
+                        exact_text=True,
+                        allow_modal=rule.allow_modal,
+                    )
+                    m_ok, _ = _text_matches_rule(n, probe_rule, snapshot, locale=eff_locale, dictionary=dictionary)
+                    if m_ok:
+                        drifted.append(n.path)
             if drifted:
                 raise UnknownMenuPathError(
                     f"规则 {rule.rule_id} 发现未知节点路径（疑似游戏版本变动）：{drifted}",
@@ -420,6 +608,9 @@ class UnityMenuNavigator:
         sleep: Callable[[float], None] | None = None,
         guard_fn: Callable[..., None] = check_tap,
         known_prefixes: tuple[str, ...] = (),
+        locale: str | None = None,
+        dictionary: Any = None,
+        expected_epoch: Any = None,
     ) -> None:
         self.device = device
         self.screen = screen
@@ -428,6 +619,16 @@ class UnityMenuNavigator:
         self._sleep = sleep or time.sleep
         self._guard_fn = guard_fn
         self._known_prefixes = known_prefixes
+        self._locale = locale
+        self._dictionary = dictionary
+        self._expected_epoch = _epoch_str(expected_epoch)
+
+    @property
+    def locale(self) -> str:
+        if self._locale is not None:
+            return resolve_dmm_locale(self._locale)
+        scr_loc = getattr(self.screen, "locale", None)
+        return resolve_dmm_locale(scr_loc)
 
     def read_snapshot(self) -> UiSnapshot:
         raw = self.device.ui_snapshot(include_buttons=True)
@@ -442,10 +643,17 @@ class UnityMenuNavigator:
     ) -> LocatedTarget:
         """定位规则对应的唯一目标；同名控件限时重读，仍不唯一则报 AmbiguousTargetError。"""
         deadline = self._clock() + max(0.0, retry_timeout_s)
+        eff_locale = self.locale
         while True:
             snap = self.read_snapshot()
             try:
-                node = match_rule(snap, rule, known_prefixes=self._known_prefixes)
+                node = match_rule(
+                    snap,
+                    rule,
+                    known_prefixes=self._known_prefixes,
+                    locale=eff_locale,
+                    dictionary=self._dictionary,
+                )
                 cx, cy = node.rect.center
                 lx, ly = self.device.client_to_logical(cx, cy)
                 return LocatedTarget(rule=rule, node=node, logical_xy=(lx, ly), snapshot=snap)
@@ -453,6 +661,76 @@ class UnityMenuNavigator:
                 if self._clock() >= deadline:
                     raise
                 self._sleep(poll_s)
+
+    def _check_cross_read_consistency(
+        self,
+        first: UiSnapshot,
+        recheck: UiSnapshot,
+        frame: Any,
+        rule: MenuRule,
+    ) -> None:
+        if recheck.session_key != first.session_key:
+            raise MenuObservationError("session_changed", "发送前重核发现会话归属变化，作废本次点击")
+        if first.coord_system and recheck.coord_system and first.coord_system != recheck.coord_system:
+            raise MenuObservationError(
+                "coord_system_changed",
+                f"发送前重核坐标系变化：{first.coord_system} -> {recheck.coord_system}，作废本次点击",
+                diagnostic=recheck.diagnostic_summary(),
+            )
+        if (
+            first.snapshot_seq is not None
+            and recheck.snapshot_seq is not None
+            and recheck.snapshot_seq < first.snapshot_seq
+        ):
+            raise MenuObservationError(
+                "snapshot_seq_regressed",
+                f"发送前重核快照序号倒退：{first.snapshot_seq} -> {recheck.snapshot_seq}，作废本次点击",
+                diagnostic=recheck.diagnostic_summary(),
+            )
+        if first.top_screen and recheck.top_screen and first.top_screen != recheck.top_screen:
+            raise MenuObservationError(
+                "page_changed",
+                f"发送前重核顶层页面变化：{first.top_screen} -> {recheck.top_screen}，作废本次点击",
+                diagnostic=recheck.diagnostic_summary(),
+            )
+        if first.active_scene and recheck.active_scene and first.active_scene != recheck.active_scene:
+            raise MenuObservationError(
+                "page_changed",
+                f"发送前重核场景变化：{first.active_scene} -> {recheck.active_scene}，作废本次点击",
+                diagnostic=recheck.diagnostic_summary(),
+            )
+        cur_dict_epoch = _epoch_str(getattr(self._dictionary, "epoch", None)) if self._dictionary is not None else ""
+        frame_epoch = _epoch_str(getattr(frame, "resource_epoch", None))
+        snap_epoch = recheck.resource_epoch
+        if self._expected_epoch and snap_epoch and snap_epoch != self._expected_epoch:
+            raise MenuObservationError(
+                "epoch_changed",
+                f"发送前重核资源纪元变化：期望 {self._expected_epoch[:12]}，快照 {snap_epoch[:12]}",
+                diagnostic=recheck.diagnostic_summary(),
+            )
+        if self._expected_epoch and cur_dict_epoch and cur_dict_epoch != self._expected_epoch:
+            raise MenuObservationError(
+                "epoch_changed",
+                f"词典资源纪元已变化：期望 {self._expected_epoch[:12]}，当前 {cur_dict_epoch[:12]}",
+                diagnostic=recheck.diagnostic_summary(),
+            )
+        if first.resource_epoch and snap_epoch and first.resource_epoch != snap_epoch:
+            raise MenuObservationError(
+                "epoch_changed",
+                f"两次快照资源纪元不一致：{first.resource_epoch[:12]} -> {snap_epoch[:12]}",
+                diagnostic=recheck.diagnostic_summary(),
+            )
+        if frame_epoch and snap_epoch and frame_epoch != snap_epoch:
+            raise MenuObservationError(
+                "snapshot_frame_contradiction",
+                f"截图与快照资源纪元不一致：{frame_epoch[:12]} vs {snap_epoch[:12]}",
+                diagnostic=recheck.diagnostic_summary(),
+            )
+        if recheck.modal_open and not rule.allow_modal:
+            raise OccludedTargetError(
+                f"定位后弹出新模态框「{sanitize_text(recheck.modal_title)}」，作废 {rule.rule_id} 点击",
+                diagnostic=recheck.diagnostic_summary(),
+            )
 
     def click_rule(
         self,
@@ -464,6 +742,15 @@ class UnityMenuNavigator:
     ) -> UiSnapshot:
         """定位 -> 发送前同一会话重核树+几何+新截图守卫 -> 点击 -> 核验界面转移。"""
         self.handoff.assert_auto_input_allowed()
+        if getattr(self.device, "requires_fresh_observation", False) or getattr(
+            self.device, "input_outcome_unknown", False
+        ):
+            raise MenuObservationError(
+                "input_outcome_unknown",
+                "上一笔输入结果不明，拒绝盲发或视觉补点，须先只读核验",
+            )
+
+        eff_locale = self.locale
 
         # 交回人工接管后，先从当前画面重新抓帧定位
         if self.handoff.needs_relocate:
@@ -474,16 +761,26 @@ class UnityMenuNavigator:
         first = self.locate(rule, retry_timeout_s=locate_timeout_s, poll_s=poll_s)
 
         # 发送前重核：同一会话新截图 + 重新读取 UI 树核对顶层界面与控件身份未变
-        self.screen.shot()
+        frame = self.screen.shot()
         recheck_snap = self.read_snapshot()
-        if recheck_snap.session_key != first.snapshot.session_key:
-            raise MenuObservationError("session_changed", "发送前重核发现会话归属变化，作废本次点击")
-        if recheck_snap.modal_open and not rule.allow_modal:
-            raise OccludedTargetError(
-                f"定位后弹出新模态框「{sanitize_text(recheck_snap.modal_title)}」，作废 {rule.rule_id} 点击",
-                diagnostic=recheck_snap.diagnostic_summary(),
-            )
-        recheck_node = match_rule(recheck_snap, rule, known_prefixes=self._known_prefixes)
+        # 截图与快照弹窗状态矛盾时重读一次；仍矛盾按遮挡拒绝（fail closed）
+        if not rule.allow_modal and not recheck_snap.modal_open and getattr(frame, "has_dialog", False):
+            frame = self.screen.shot()
+            recheck_snap = self.read_snapshot()
+            if not recheck_snap.modal_open and getattr(frame, "has_dialog", False):
+                raise OccludedTargetError(
+                    f"截图检测到弹窗而快照未报告弹窗，矛盾未消除，作废 {rule.rule_id} 点击",
+                    diagnostic=recheck_snap.diagnostic_summary(),
+                )
+        self._check_cross_read_consistency(first.snapshot, recheck_snap, frame, rule)
+
+        recheck_node = match_rule(
+            recheck_snap,
+            rule,
+            known_prefixes=self._known_prefixes,
+            locale=eff_locale,
+            dictionary=self._dictionary,
+        )
         if recheck_node.path != first.node.path:
             raise MenuObservationError(
                 "target_changed",
@@ -500,6 +797,14 @@ class UnityMenuNavigator:
 
         self.handoff.assert_auto_input_allowed()
         self.device.tap(lx, ly)
+        if getattr(self.device, "requires_fresh_observation", False) or getattr(
+            self.device, "input_outcome_unknown", False
+        ):
+            raise MenuObservationError(
+                "input_outcome_unknown",
+                f"点击 {rule.rule_id} 后输入结果不明，禁止改走视觉补点，须只读核验",
+                diagnostic=recheck_snap.diagnostic_summary(),
+            )
 
         # 点击后核验界面转移
         if not rule.expected_next_screens and not rule.expected_text_gone:
@@ -510,9 +815,17 @@ class UnityMenuNavigator:
             after = self.read_snapshot()
             if rule.expected_next_screens and after.top_screen in rule.expected_next_screens:
                 return after
-            if rule.expected_text_gone and rule.text:
+            if rule.expected_text_gone and (rule.text or rule.zh_text):
                 still_there = any(
-                    n.active and n.path == recheck_node.path and n.text.replace(" ", "") == rule.text.replace(" ", "")
+                    n.active
+                    and n.path == recheck_node.path
+                    and _text_matches_rule(
+                        n,
+                        rule,
+                        after,
+                        locale=eff_locale,
+                        dictionary=self._dictionary,
+                    )[0]
                     for n in after.nodes
                 )
                 if not still_there:
@@ -541,6 +854,7 @@ MENU_MIGRATION_RULES: dict[str, MenuRule] = {
         expected_top_screen=("HomeScreen", "HomeTopScreenPresenter"),
         path_prefix=("Canvas/Home/Footer/", "ScreenCanvas/FullScreen/HomePageGroup/UIContentArea/HomeFooter/"),
         text="アイドル",
+        zh_text=("偶像",),
         expected_next_screens=("IdolMenuScreen", "HomeTopScreenPresenter"),
     ),
     "home.nav.produce": MenuRule(
@@ -548,6 +862,7 @@ MENU_MIGRATION_RULES: dict[str, MenuRule] = {
         expected_top_screen=("HomeScreen", "HomeTopScreenPresenter"),
         path_prefix=("Canvas/Home/Footer/", "ScreenCanvas/FullScreen/HomePageGroup/UIContentArea/Pages/HomePage/"),
         text="プロデュース",
+        zh_text=("培育", "制作"),
         expected_next_screens=("ProduceModeSelectScreen",),
     ),
     "home.nav.contest": MenuRule(
@@ -555,20 +870,26 @@ MENU_MIGRATION_RULES: dict[str, MenuRule] = {
         expected_top_screen=("HomeScreen", "HomeTopScreenPresenter"),
         path_prefix=("Canvas/Home/Footer/", "ScreenCanvas/FullScreen/HomePageGroup/UIContentArea/HomeFooter/"),
         text="コンテスト",
+        zh_text=("竞赛", "竞技场"),
         expected_next_screens=("ContestTopScreen",),
     ),
     "modal.cancel": MenuRule(
         rule_id="modal.cancel",
         path_prefix=("Canvas/Modal/", "Canvas/UIContentArea/SheetMoveRoot/SheetRoot/"),
         text="キャンセル",
+        zh_text=("取消",),
+        resource_key="common.cancel",
         allow_modal=True,
+        modal_only_in_zh=True,
         expected_text_gone=True,
     ),
     "modal.close": MenuRule(
         rule_id="modal.close",
         path_prefix=("Canvas/Modal/", "Canvas/UIContentArea/SheetMoveRoot/SheetRoot/"),
         text="閉じる",
+        zh_text=("关闭",),
         allow_modal=True,
+        modal_only_in_zh=True,
         expected_text_gone=True,
     ),
     "formation.open": MenuRule(
@@ -576,6 +897,7 @@ MENU_MIGRATION_RULES: dict[str, MenuRule] = {
         expected_top_screen=("IdolMenuScreen", "HomeTopScreenPresenter"),
         path_prefix=("Canvas/IdolMenu/", "ScreenCanvas/FullScreen/HomePageGroup/UIContentArea/Pages/IdolPage/"),
         text="プロデュース編成",
+        zh_text=("培育编成", "制作编成"),
         exact_text=False,
         expected_next_screens=("ProduceFormationScreen",),
     ),
@@ -584,12 +906,14 @@ MENU_MIGRATION_RULES: dict[str, MenuRule] = {
         expected_top_screen="ProduceFormationScreen",
         path_prefix="Canvas/Formation/Tabs/",
         text="サポート編成",
+        zh_text=("支援编成",),
     ),
     "formation.tab.memory": MenuRule(
         rule_id="formation.tab.memory",
         expected_top_screen="ProduceFormationScreen",
         path_prefix="Canvas/Formation/Tabs/",
         text="メモリー編成",
+        zh_text=("回忆编成",),
     ),
 }
 

@@ -51,39 +51,103 @@ OUT_DIR = Path("reports/live/rescue")
 
 # 画面上有就一律不点（协调 2026-11-03 规则；「開始確認」：开局确认页的按钮是「H.I.F本戦へ」，没有「開始する」字样）
 SCREEN_DANGER = ("購入", "ジュエル", "破棄", "リタイア", "開始する", "課金", "有償", "開始確認")
-# 目标框含这些不点（通信エラー 有「タイトルへ / リトライ」：只禁点タイトルへ；登录失效款的タイトルへ 只由 hiro.loop.comm_error 认准了点，兜底不点）
+ZH_SCREEN_DANGER = (
+    "购买",
+    "購買",
+    "宝石",
+    "寶石",
+    "废弃",
+    "廢棄",
+    "廃弃",
+    "破弃",
+    "退场",
+    "退場",
+    "放弃",
+    "放棄",
+    "在其他设备",
+    "其他终端",
+    "其他終端",
+    "别的设备",
+    "別的設備",
+    "覆盖",
+    "覆蓋",
+    "付费",
+    "付費",
+    "有偿",
+    "有償",
+    "充值",
+    "氪金",
+    "开始确认",
+    "開始確認",
+    "开始培育",
+    "返回标题",
+    "返回標題",
+    "回到标题",
+    "回到標題",
+)
+# 目标框含这些不点（通信エラー 有「タイトルへ / リトライ」：只禁点タイトルへ）
 TARGET_DANGER = SCREEN_DANGER + ("タイトルへ", "本戦へ", "選抜試験へ", "除去する", "削除する")  # 删卡确认（决策 c39）
+ZH_TARGET_DANGER = ZH_SCREEN_DANGER + ("本战", "选拔考试", "移除", "删除", "結束", "结束", "开始", "開始")
 # 选择页（选卡 / 饮料满 / P 道具 / 轮间商店 / 定制…）是决策层的事：认不出时只能等待 / 点空白 / 停机，不点框（否则就是替决策层默认选择）
 CHOICE_HINTS = ("選んでください", "選択してください", "選んで下さい")
 # 不合格结果页上还有「再挑戦」：再不再挑战按用户定的规则（免费 → 券，绝不花ジュエル）由程序决定。N250（12-06 Windows 第 30 张续打）：
 # 结果页没被 N.I.A 处理器接到，兜底 LLM 以「不点再挑戦，避免额外消耗」点了次へ，替用户做了不再挑战的决定
 RETRY_PAGE = ("不合格", "再挑戦")
+ZH_CHOICE_HINTS = ("请选择", "选择一项", "选出", "选一张", "進行选择", "进行选择")
+ZH_EXAM_MARKS = ("剩余回合", "好调", "好印象", "干劲", "集中", "元气", "目前名次")
 ACTIONS = ("tap_box", "tap_blank", "tap_close", "wait", "stop")
 CLOSE_TAP = (360, 1195)  # 覆盖层底部中间的白色 ✕ 圆钮（日程表 ✕ 中心在 (360, 1190–1200)）；固定点，不让 LLM 给坐标
 CLOSE_ZONE = (280, 1080, 440, 1270)  # ✕ 周围：这里有含危险词的文字框就不点
 CLOSE_CLEAR = 30  # 文字框外扩这么多还盖住 CLOSE_TAP：那是按钮，该走 tap_box
 # 点击处 ±22 像素里亮度 ≥ 200 的占比至少 0.55（白色圆钮面；中心是 ✕ 的灰色笔画，12-02 实拍 0.71–0.73）
 CLOSE_FACE = (22, 200, 0.55)
+FORBIDDEN_COORD_KEYS = ("xy", "x", "y", "coord", "coords", "point", "pos")
 
 
 def _norm(t: str) -> str:
     return t.replace(" ", "").replace("　", "")
 
 
+def _norm_zh(t: str) -> str:
+    from hiro.vision.localify_dict import normalize_display_text
+
+    return normalize_display_text(t, field_scope="dialog")[0].replace(" ", "")
+
+
 def _center(b) -> tuple[int, int]:
     return (b[0] + b[2]) // 2, (b[1] + b[3]) // 2
 
 
-def check(reply: dict | None, boxes) -> tuple[dict, str | None]:
+def check(reply: dict | None, boxes, *, locale: str | None = None) -> tuple[dict, str | None]:
     """校验 LLM 回复 → (要执行的动作, 拦截原因或 None)。动作：{action, box?, xy?, seconds?}；被拦截时 action=stop。"""
+    from hiro.devices.dmm_locale import resolve_dmm_locale
+
     if not isinstance(reply, dict) or reply.get("action") not in ACTIONS:
         return {"action": "stop"}, f"回复不合规：{reply!r}"[:200]
-    texts = [_norm(t) for t, _, _ in boxes]
-    danger = [w for w in SCREEN_DANGER if any(contains(t, w) for t in texts)]
+    eff = resolve_dmm_locale(locale)
     act = reply["action"]
+    if (
+        eff == "zh-CN"
+        and act in ("tap_box", "tap_blank", "tap_close")
+        and any(k in reply for k in FORBIDDEN_COORD_KEYS)
+    ):
+        return {"action": "stop"}, "拒绝 LLM 提供的任意坐标"
+    texts = [_norm(t) for t, _, _ in boxes]
+    norm_texts = [_norm_zh(t) for t in texts] if eff == "zh-CN" else texts
+    screen_danger_words = SCREEN_DANGER + (ZH_SCREEN_DANGER if eff == "zh-CN" else ())
+    target_danger_words = TARGET_DANGER + (ZH_TARGET_DANGER if eff == "zh-CN" else ())
+    choice_hints = CHOICE_HINTS + (ZH_CHOICE_HINTS if eff == "zh-CN" else ())
+    danger = [
+        w
+        for w in screen_danger_words
+        if any(contains(t, w) or (eff == "zh-CN" and w in nt) for t, nt in zip(texts, norm_texts))
+    ]
     from hiro.loop.advance import EXAM_MARKS
 
-    if act in ("tap_box", "tap_blank", "tap_close") and any(m in t for t in texts for m in EXAM_MARKS):
+    exam_marks = EXAM_MARKS + (ZH_EXAM_MARKS if eff == "zh-CN" else ())
+    if act in ("tap_box", "tap_blank", "tap_close") and any(
+        m in t or (eff == "zh-CN" and m in nt) for t, nt in zip(texts, norm_texts) for m in exam_marks
+    ):
         return {"action": "stop"}, "考试画面不点（出牌 / SKIP 归考试决策器；(360,250) 是排名区）"
     if act in ("tap_box", "tap_blank", "tap_close") and danger:
         return {"action": "stop"}, f"画面有危险词 {danger}，不点任何地方"
@@ -93,15 +157,18 @@ def check(reply: dict | None, boxes) -> tuple[dict, str | None]:
         }, "不合格结果页还能再挑戦：再不再挑战按规则由程序决定，兜底不点（次へ 会按失败结束这一场）"
     if act == "tap_box":
         k = reply.get("box")
-        if not isinstance(k, int) or not 0 <= k < len(boxes):
+        if not isinstance(k, int) or isinstance(k, bool) or not 0 <= k < len(boxes):
             return {"action": "stop"}, f"框编号 {k!r} 不在列表里"
         text = texts[k]
-        if contains_any(text, TARGET_DANGER):
+        norm_text = norm_texts[k]
+        if contains_any(text, target_danger_words) or (
+            eff == "zh-CN" and any(w in norm_text for w in target_danger_words)
+        ):
             return {"action": "stop"}, f"目标框「{text}」含危险词"
-        if any(h in t for t in texts for h in CHOICE_HINTS):
-            return {
-                "action": "stop"
-            }, f"选择页（{next(t for t in texts if any(h in t for h in CHOICE_HINTS))}）交给决策层，不点「{text}」"
+        if eff == "zh-CN" and any(mk in norm_text for mk in ("...", "…")):
+            return {"action": "stop"}, f"目标框「{text}」文字被截断，拒绝点击"
+        if any(h in t or (eff == "zh-CN" and h in nt) for t, nt in zip(texts, norm_texts) for h in choice_hints):
+            return {"action": "stop"}, f"选择页交给决策层，不点「{text}」"
         return {"action": "tap_box", "box": k, "xy": _center(boxes[k][2]), "text": text}, None
     if act == "tap_close":
         x, y = CLOSE_TAP
@@ -114,13 +181,23 @@ def check(reply: dict | None, boxes) -> tuple[dict, str | None]:
         if near:
             return {"action": "stop"}, f"{CLOSE_TAP} 处有文字框「{near[0]}」，不是 ✕ 图标"
         zx1, zy1, zx2, zy2 = CLOSE_ZONE
-        zone = [t for t, (_, _, b) in zip(texts, boxes) if b[0] < zx2 and b[2] > zx1 and b[1] < zy2 and b[3] > zy1]
-        if bad := [t for t in zone if contains_any(t, TARGET_DANGER)]:
+        zone = [
+            (t, nt)
+            for t, nt, (_, _, b) in zip(texts, norm_texts, boxes)
+            if b[0] < zx2 and b[2] > zx1 and b[1] < zy2 and b[3] > zy1
+        ]
+        if bad := [
+            t
+            for t, nt in zone
+            if contains_any(t, target_danger_words) or (eff == "zh-CN" and any(w in nt for w in target_danger_words))
+        ]:
             return {"action": "stop"}, f"✕ 附近有危险词框「{bad[0]}」"
-        if any(h in t for t in texts for h in CHOICE_HINTS):
+        if any(h in t or (eff == "zh-CN" and h in nt) for t, nt in zip(texts, norm_texts) for h in choice_hints):
             return {"action": "stop"}, "选择页交给决策层，不点 ✕"
         return {"action": "tap_close", "xy": CLOSE_TAP}, None
     if act == "tap_blank":
+        if eff == "zh-CN" and any(h in t or h in nt for t, nt in zip(texts, norm_texts) for h in choice_hints):
+            return {"action": "stop"}, "中文模式下选择页禁用点空白"
         from hiro.loop.advance import ALT_TAP, alt_clear
 
         # 角落 (12,12) 主循环一直在点；LLM 判「点空白」时多半是角落点不掉的演出（第二十三局 P 道具效果说明条），点上方中间空白
@@ -169,7 +246,8 @@ class Rescuer:
 
     def __init__(self, llm=None, *, ocr: Callable | None = None, shoot: Callable | None = None,
                  click: Callable[[int, int], None] | None = None, sleep: Callable[[float], None] = time.sleep,
-                 clock: Callable[[], float] = time.monotonic, out_dir: Path | None = OUT_DIR, enabled: bool | None = None):  # fmt: skip
+                 clock: Callable[[], float] = time.monotonic, out_dir: Path | None = OUT_DIR, enabled: bool | None = None,
+                 locale: str | None = None):  # fmt: skip
         self._llm = llm
         self.ocr = ocr or _default_ocr
         self.shoot = shoot or _default_shoot
@@ -177,6 +255,7 @@ class Rescuer:
         self.sleep, self.clock = sleep, clock
         self.out_dir = out_dir
         self.enabled = LLM_UNKNOWN if enabled is None else enabled
+        self.locale = locale
         self.last_at = -1e9
         self.screen = None  # 上一次兜底时的画面缩图
         self.attempts = 0  # 同一画面连续兜底次数
@@ -299,7 +378,7 @@ class Rescuer:
             what = "LLM 回复读不出" if res.error == NO_JSON else "LLM 调用失败"
             rec.update(action={"action": "none"}, failed=True, blocked=f"{what}：{res.error}")
             return self._finish(rec, img)
-        action, why = check(res.data, boxes)
+        action, why = check(res.data, boxes, locale=self.locale)
         rec.update(action=action, blocked=why)
         if why is None and action["action"] != "stop" and job["same"] and self.last_action == _key(action):
             rec.update(action={"action": "stop"}, blocked=f"同一画面连续两次给出同一动作 {_key(action)}，画面没变")
@@ -339,32 +418,56 @@ class Rescuer:
         return len(old & new) / len(old) >= SAME_TEXT
 
     def _execute(self, action: dict, rec: dict, before, now_img) -> bool:
-        """执行动作，返回动作后画面是否变了。点框前用刚截的图复核框里文字和位置（LLM 想了 25–40 秒）。"""
+        """执行动作，返回动作后画面是否变了。点框前用刚截的图复核框里文字和位置（LLM 想了 25–40 秒），并重新过一遍 check。"""
         import numpy as np
 
         if action["action"] == "wait":
             self.sleep(action["seconds"])
         elif action["action"] == "tap_box":
+            if now_img is None:
+                rec["skipped"] = "复核时没截到新图，不点"
+                return False
             x, y = action["xy"]
-            fresh = self.ocr(now_img) if now_img is not None else []
-            if not any(_norm(t) == action["text"] and abs(_center(b)[0] - x) <= VERIFY_DIST and abs(_center(b)[1] - y) <= VERIFY_DIST
-                       for t, _, b in fresh):  # fmt: skip
+            fresh = self.ocr(now_img)
+            match_idx = next(
+                (
+                    i
+                    for i, (t, _, b) in enumerate(fresh)
+                    if _norm(t) == action["text"]
+                    and abs(_center(b)[0] - x) <= VERIFY_DIST
+                    and abs(_center(b)[1] - y) <= VERIFY_DIST
+                ),
+                None,
+            )
+            if match_idx is None:
                 rec["skipped"] = f"复核时没找到「{action['text']}」框，不点"
+                return False
+            # 重截时若弹出危险框 / 选择页 / 考试画面，立即拦下
+            _, fresh_why = check({"action": "tap_box", "box": match_idx}, fresh, locale=self.locale)
+            if fresh_why:
+                rec["skipped"] = f"复核时新画面出现风险：{fresh_why}"
                 return False
             self.click(x, y)
             self.sleep(1.0)
         elif action["action"] == "tap_close":
-            if not close_face(now_img, action["xy"]):
+            if now_img is None or not close_face(now_img, action["xy"]):
                 rec["skipped"] = f"复核时 {action['xy']} 不是浅色圆钮面，不点"
                 return False
             # LLM 看的是旧帧（文字大半相同也算同一画面）：按新帧的文字框再过一遍 check（危险词 / ✕ 处的文字按钮 / 选择页 / 考试）
-            _, why = check({"action": "tap_close"}, self.ocr(now_img))
+            _, why = check({"action": "tap_close"}, self.ocr(now_img), locale=self.locale)
             if why:
                 rec["skipped"] = f"复核时新画面不能点 ✕：{why}"
                 return False
             self.click(*action["xy"])
             self.sleep(1.0)
         elif action["action"] == "tap_blank":
+            if now_img is None:
+                rec["skipped"] = "复核时没截到新图，不点"
+                return False
+            _, fresh_why = check({"action": "tap_blank"}, self.ocr(now_img), locale=self.locale)
+            if fresh_why:
+                rec["skipped"] = f"复核时新画面不能点空白：{fresh_why}"
+                return False
             self.click(*action["xy"])
             self.sleep(1.0)
         after = self.shoot()

@@ -54,9 +54,27 @@ def _cancel(frame):
 
 
 def red_line(frame, rt) -> str | None:
-    """危险弹窗（リタイア 确认、培育数据破棄）：只点キャンセル。破棄框点完停机（是否破弃由用户决定）；找不到キャンセル 停机。"""
+    """危险弹窗（リタイア 确认、培育数据破棄、其他设备进行中）：只点唯一安全的キャンセル/取消。
+    破棄/其他设备框点完交接并停机（是否破弃由用户决定）；找不到唯一安全取消按钮就停机不点。"""
     if not frame.has_dialog or (d := frame.dialog) is None or not d["danger"]:
         return None
+    from hiro.devices.dmm_locale import resolve_dmm_locale
+
+    eff_locale = resolve_dmm_locale(getattr(frame, "locale", None))
+    if eff_locale == "zh-CN":
+        from hiro.runtime.opening import _unique_safe_cancel
+
+        cancel = _unique_safe_cancel(frame, locale="zh-CN")
+        if cancel is None:
+            raise ResumeBlocked(f"中文危险弹窗「{d['title']}」：未读到唯一安全的取消/关闭按钮，不点，停机")
+        rt.device.tap(*cancel.rect.center)
+        if d.get("kind") in ("data_discard", "other_device"):
+            if callable(getattr(rt, "begin_handoff", None)):
+                rt.begin_handoff("other_device_discard")
+            raise ResumeBlocked(
+                f"游戏提示「{d['title']}」（破棄 / 在其他设备有进行中的培育）：已点「{cancel.text}」，是否破弃由用户决定"
+            )
+        return f"中文危险弹窗「{d['title']}」：点「{cancel.text}」"
     cancel = _cancel(frame)
     if cancel is None:
         raise ResumeBlocked(f"危险弹窗「{d['title']}」：没读到「キャンセル」，不点，停机")
@@ -138,12 +156,14 @@ def comm(frame, rt) -> str | None:
     在首页上靠近「プロデュース中」）。连着点 COMM_RETRY_MAX 次 / COMM_RETRY_MAX_S 秒还在：存帧、停机报警。"""
     if not frame.has_dialog:
         return None
-    e = comm_error.comm_error(frame.boxes)
+    frame_locale = getattr(frame, "locale", None)
+    e = comm_error.comm_error(frame.boxes, locale=frame_locale)
     if e is None:
         return None
     d = frame.dialog or {}
-    if d.get("kind") != "comm_error" and not any(h in (d.get("title") or "") for h in comm_error.TITLE_HINTS):
-        # 加载画面整片橙黄时，按钮下方的橙色底也像一条「标题条」，排在真标题条下面被当成最上层弹窗（11-20 LOADING 页，
+    title_hints = comm_error.TITLE_HINTS + (comm_error.ZH_TITLE_HINTS if frame_locale == "zh-CN" else ())
+    if d.get("kind") != "comm_error" and not any(h in (d.get("title") or "") for h in title_hints):
+        # 加载画面整片橙黄时，按钮下方的橙色底也像一条「标题条」，排在真标题条下面被当成最上层弹窗（11-20 账号 2 LOADING 页，
         # E209 没点リトライ，180 s 停机）。这时直接核对「通信エラー」字样本身在不在一条标题条上：字所在的行是橙黄、正下方是白色正文框
         y = _comm_title_y(frame)
         if y is None:
@@ -151,14 +171,29 @@ def comm(frame, rt) -> str | None:
         d = {"kind": "comm_error", "y": y}
     if e["kind"] == "retry" and d.get("y") is not None and e["retry"][1] <= d["y"]:
         return None  # 「リトライ」不在这个弹窗里（在标题条上面）
-    f2 = rt.screen.shot()  # 重截核对：弹窗还在、按钮没挪
-    e2 = comm_error.comm_error(f2.boxes) if f2.has_dialog else None
-    if (
-        e2 is None
-        or e2["kind"] != e["kind"]
-        or (e["retry"] and (e2["retry"] is None or abs(e2["retry"][1] - e["retry"][1]) > 20))
-        or (e["kind"] == "session_expired" and not comm_error.same_title_button(e, e2))
-    ):
+    f2 = rt.screen.shot()  # 重截核对：弹窗还在、按钮没挪（也不允许左右交换）
+    f2_locale = getattr(f2, "locale", frame_locale)
+    e2 = comm_error.comm_error(f2.boxes, locale=f2_locale) if f2.has_dialog else None
+    retry_moved = bool(
+        e["retry"]
+        and (
+            e2 is None
+            or e2["retry"] is None
+            or abs(e2["retry"][0] - e["retry"][0]) > 20
+            or abs(e2["retry"][1] - e["retry"][1]) > 20
+        )
+    )
+    close_moved = bool(
+        e["kind"] == "to_title"
+        and e["close"]
+        and (
+            e2 is None
+            or e2["close"] is None
+            or abs(e2["close"][0] - e["close"][0]) > 20
+            or abs(e2["close"][1] - e["close"][1]) > 20
+        )
+    )
+    if e2 is None or e2["kind"] != e["kind"] or retry_moved or close_moved:
         return "通信エラー：重截时弹窗不在了 / 变了，这一拍不点"
     if e2["kind"] == "session_expired":
         # 本项目安全红线：登录失效弹窗绝不点「タイトルへ」，存帧并直接停机
@@ -203,7 +238,7 @@ def comm(frame, rt) -> str | None:
                 f"请在游戏里手动关掉这个框、确认能正常联网后点「重试」{_shot_note(shot)}"
             )
         rt._comm_unknown = (first, now)
-    r = comm_error.handle(f2.boxes, rt.device.tap, sleep=rt.sleep)
+    r = comm_error.handle(f2.boxes, rt.device.tap, sleep=rt.sleep, locale=f2_locale)
     return f"通信エラー：{r}" if r else None
 
 

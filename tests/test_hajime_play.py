@@ -155,7 +155,9 @@ def test_retry_when_rank_below_three(monkeypatch):
     btn = NS(text="再挑戦", rect=NS(center=NS(x=100, y=1150)))
     import hiro.devices.active as act
 
-    monkeypatch.setattr(act, "device", NS(screenshot=lambda: None))
+    import numpy as np
+
+    monkeypatch.setattr(act, "device", NS(screenshot=lambda: np.zeros((10, 10, 3), dtype=np.uint8)))
     monkeypatch.setattr("hiro.vision.ocr.screen_texts", lambda img: [btn])
     monkeypatch.setattr(hv, "exam_rank", lambda img: {"rank": 3, "score": 500, "retry": None})
     assert core._retry_if_failed("hajime-mid1") is False and not clicked

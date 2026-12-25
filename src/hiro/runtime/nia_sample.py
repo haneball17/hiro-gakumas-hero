@@ -600,10 +600,12 @@ def nia_core(scenario_mode: str):
             if not self.retry_allowed():
                 sess.note(f"{label} 不合格（{res.get('score')} Pt），还能再挑戦，HIRO_NIA_RETRY=0，不用")
                 return False
+            from hiro.devices.dmm_locale import resolve_dmm_locale
             from hiro.produce.ops import button_text
             from hiro.vision.ocr import screen_texts
 
-            texts = screen_texts(img)
+            eff_locale = resolve_dmm_locale()
+            texts = screen_texts(img) if eff_locale == "ja" else screen_texts(img, locale=eff_locale)
             btn = next((t for t in texts if button_text(t.text, "再挑戦") and t.rect.center.y > 900), None)
             if btn is None:
                 return False
@@ -622,12 +624,16 @@ def nia_core(scenario_mode: str):
                 again = (now or {}).get("retry") or {}
                 if now is None or not now.get("failed") or not again.get("left"):
                     return False
-                texts = screen_texts(img)
+                texts = screen_texts(img) if eff_locale == "ja" else screen_texts(img, locale=eff_locale)
                 btn = next((t for t in texts if button_text(t.text, "再挑戦") and t.rect.center.y > 900), None)
                 if btn is None:
                     return False
             # 用户 12-03 下午改定（N199）：免费用完也用再挑戦チケット（同 H.I.F）；要花ジュエル的照旧在 _click_retry 里取消
-            kind = self._click_retry(label, btn, texts, require_cost=True)  # 读不出花免费还是券就不点确认
+            kind = (
+                self._click_retry(label, btn, texts, require_cost=True)
+                if eff_locale == "ja"
+                else self._click_retry(label, btn, texts, require_cost=True, locale=eff_locale)
+            )  # 读不出花免费还是券就不点确认
             if kind is None or not self._retry_took_effect(label):
                 if kind is not None and self._retry_interrupted:
                     # N221：点了「決定」紧接着日切换：没生效、不记次数；这一场的标签记着（回到结果页再判断时用；万一其实重开了，
@@ -938,12 +944,18 @@ def run(args) -> int:
     Core.next_exam_file = Path(args.out) / "next-exam.json"
     nia_pages = NiaPages(core, persist=Core.next_exam_file)
     from hiro.devices import device_name
-    from hiro.devices.dmm_components import PendingVerificationBlockedError, assert_dmm_tasks_allowed
+    from hiro.devices.dmm_components import (
+        PendingVerificationBlockedError,
+        assert_dmm_tasks_allowed,
+        discover_dmm_game_dir,
+        resolve_dmm_locale,
+    )
     from hiro.devices.dmm_lifecycle import ManualInterventionRequired, prepare_gaku_task_device
 
     if device_name() in ("dmm", "dmm-gaku"):
         try:
-            assert_dmm_tasks_allowed()
+            eff_locale = resolve_dmm_locale()
+            assert_dmm_tasks_allowed(game_dir=discover_dmm_game_dir(), locale=eff_locale)
         except PendingVerificationBlockedError as e:
             logger.error("%s", e)
             print(str(e))

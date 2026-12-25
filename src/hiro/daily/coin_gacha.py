@@ -82,19 +82,33 @@ def goto_coin_gacha(rt) -> bool:
     return bool(rt.drive(step, TIMEOUT, "进硬币扭蛋页", every=0.8))
 
 
-def count(f) -> int | None:
-    """确认框里「ガシャ回数: N回」的 N。SIMD OCR 有时把「0回」整个漏掉、只剩「ガシャ回数:」：那一行没有数字也没有别的字时算 0。"""
+def count(f, *, locale: str | None = None) -> int | None:
+    """确认框里「ガシャ回数: N回 / 抽卡次数: N次」的 N。SIMD OCR 有时把「0回」整个漏掉、只剩「ガシャ回数:」：那一行没有数字也没有别的字时算 0。"""
+    from hiro.devices.dmm_locale import resolve_dmm_locale
+
+    eff = resolve_dmm_locale(locale if locale is not None else getattr(f, "locale", None))
     for t in f.texts:
-        if "回数" not in t.text:
+        raw = t.text
+        if eff == "zh-CN":
+            from hiro.vision.localify_dict import normalize_display_text
+
+            raw = normalize_display_text(raw, field_scope="dialog")[0]
+        if "回数" not in raw and not (eff == "zh-CN" and "次数" in raw):
             continue
-        if m := re.search(r"(\d+)\s*回\s*$", t.text):
+        unit = r"(?:回|次)" if eff == "zh-CN" else r"回"
+        if m := re.search(rf"(\d+)\s*{unit}\s*$", raw):
             return int(m.group(1))
-        if re.fullmatch(r".*回数\s*[:：]?\s*", t.text):
+        if re.fullmatch(r".*(?:回数|次数)\s*[:：]?\s*", raw):
             # 标签和「N回」可能分成两个框：同一行右边找（CodeRabbit #198）；那一行右边什么都没有才算 0
             right = [o for o in f.texts if o is not t and abs(o.rect.center.y - t.rect.center.y) < 20
                      and o.rect.center.x > t.rect.center.x]  # fmt: skip
             for o in sorted(right, key=lambda o: o.rect.center.x):
-                if m := re.fullmatch(r"\s*(\d+)\s*回\s*", o.text):
+                ot = o.text
+                if eff == "zh-CN":
+                    from hiro.vision.localify_dict import normalize_display_text
+
+                    ot = normalize_display_text(ot, field_scope="dialog")[0]
+                if m := re.fullmatch(rf"\s*(\d+)\s*{unit}\s*", ot):
                     return int(m.group(1))
             return 0 if not right else None
     return None
@@ -187,13 +201,27 @@ def draw(rt, pool: str, times: int) -> int:
     return n
 
 
-def _draw_in_dialog(rt, pool: str, times: int, g) -> int:
+def _draw_in_dialog(rt, pool: str, times: int, g, *, locale: str | None = None) -> int:
+    from hiro.devices.dmm_locale import resolve_dmm_locale
+
+    eff = resolve_dmm_locale(locale if locale is not None else getattr(g, "locale", None))
     texts = " ".join(t.text for t in g.texts)
-    if "ジュエル" in texts or "コインを消費" not in texts.replace(" ", ""):
+    if eff == "zh-CN":
+        from hiro.daily.shop import ZH_JEWEL_WORDS
+        from hiro.vision.localify_dict import normalize_display_text
+
+        norm = normalize_display_text(texts, field_scope="dialog")[0].replace(" ", "")
+        has_paid = any(pw in texts or pw in norm for pw in ZH_JEWEL_WORDS)
+        has_coin = "コインを消費" in texts.replace(" ", "") or ("硬币" in norm and "消耗" in norm)
+        if has_paid or not has_coin:
+            logger.warning("扭蛋确认框不是用硬币的（或含宝石/付费），不抽：%s", texts[:120])
+            _cancel(rt, g)
+            return 0
+    elif "ジュエル" in texts or "コインを消費" not in texts.replace(" ", ""):
         logger.warning("扭蛋确认框不是用硬币的，不抽：%s", texts[:120])
         _cancel(rt, g)
         return 0
-    line = text_at(g, "回数")
+    line = text_at(g, "回数") or (text_at(g, "次数") if eff == "zh-CN" else None)
     if line is None:
         _state["missed"].append(pool)  # 读不到次数：不是币不够（CodeRabbit #122 / #138）
         _cancel(rt, g)

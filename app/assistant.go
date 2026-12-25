@@ -144,6 +144,21 @@ type Settings struct {
 	BetaUpdates bool `json:"beta_updates,omitempty"`
 	// DmmGameDir：Windows DMM 版游戏目录，供启动引导、组件事务管理与回滚使用。
 	DmmGameDir string `json:"dmm_game_dir,omitempty"`
+	// DmmLocale：DMM 游戏界面语言模式（"" / "ja" 缺省 = 日文原版；"zh-CN" = 已核定的 Hosted GakuLocalify 简体中文组合）。
+	DmmLocale string `json:"dmm_locale,omitempty"`
+}
+
+// NormalizeDmmLocale 校验并归一化 DMM 语言模式（"" / "ja" → "ja"，"zh-CN" → "zh-CN"），其余值报错。
+func NormalizeDmmLocale(raw string) (string, error) {
+	v := strings.TrimSpace(raw)
+	switch v {
+	case "", "ja":
+		return "ja", nil
+	case "zh-CN":
+		return "zh-CN", nil
+	default:
+		return "", fmt.Errorf("不支持的 DMM 语言模式 %q（仅支持 ja 或 zh-CN）", v)
+	}
 }
 
 // DefaultDeepSeek 是 DeepSeek 的缺省地址和模型。
@@ -289,25 +304,44 @@ func (a *Assistant) apiConfig() (url, model, key string, err error) {
 // API 服务商配好了 → OpenAI 兼容接口；Claude / Codex → 本机命令行；不用模型或没配好 → off（只用规则和算法）。
 func (a *Assistant) jobEnv() []string {
 	s := a.Settings()
+	var env []string
 	if s.ProduceAIOff { // 关了「育成兜底」：育成里只用规则和算法（设计 2026-12-04）
-		return []string{"HIRO_LLM=off"}
+		env = []string{"HIRO_LLM=off"}
+	} else {
+		switch s.Provider {
+		case "claude":
+			env = []string{"HIRO_LLM=claude:sonnet"}
+		case "codex":
+			env = []string{"HIRO_LLM=codex"}
+		default:
+			if url, model, key, err := a.apiConfig(); err == nil {
+				env = []string{"HIRO_LLM=openai:" + model, "OPENAI_BASE_URL=" + url, "OPENAI_API_KEY=" + key}
+			} else {
+				env = []string{"HIRO_LLM=off"}
+			}
+		}
 	}
-	switch s.Provider {
-	case "claude":
-		return []string{"HIRO_LLM=claude:sonnet"}
-	case "codex":
-		return []string{"HIRO_LLM=codex"}
+	// 显式环境变量 HIRO_DMM_LOCALE 优先于桌面设置；缺省 ja 时不额外附加，保持与 llm_env_cases.json 一致。
+	// 若 env 或 settings 中写了非法值，原样透传给下层校验拒绝，不静默降级为 ja。
+	if envLoc := strings.TrimSpace(os.Getenv("HIRO_DMM_LOCALE")); envLoc != "" {
+		env = append(env, "HIRO_DMM_LOCALE="+envLoc)
+	} else if sLoc := strings.TrimSpace(s.DmmLocale); sLoc != "" && sLoc != "ja" {
+		env = append(env, "HIRO_DMM_LOCALE="+sLoc)
 	}
-	if url, model, key, err := a.apiConfig(); err == nil {
-		return []string{"HIRO_LLM=openai:" + model, "OPENAI_BASE_URL=" + url, "OPENAI_API_KEY=" + key}
-	}
-	return []string{"HIRO_LLM=off"}
+	return env
 }
 
 // Save 保存模型设置；key 非空时存进这家服务商的 Key（model-keys.json；空的不动已存的）。
 func (a *Assistant) Save(s Settings, key string) error {
 	if s.Provider != "" && !isAPI(s.Provider) && s.Provider != "codex" && s.Provider != "claude" && s.Provider != "none" {
 		return fmt.Errorf("不认识的服务商 %q", s.Provider)
+	}
+	if s.DmmLocale != "" {
+		normLoc, err := NormalizeDmmLocale(s.DmmLocale)
+		if err != nil {
+			return err
+		}
+		s.DmmLocale = normLoc
 	}
 	if s.Provider == "" {
 		s.Provider = "deepseek"

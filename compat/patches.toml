@@ -687,3 +687,135 @@ expected_call_order = "Settings panel queries DmmComponent and renders status wi
 tests = ["app/plugins/settings/settings_test.go"]
 removal_condition = "M3 locks Go command result schema."
 migration_phase = "M3"
+
+# --- Z1 / Z2 localization, migration, and task handoff coupling points ---
+
+[[coupling]]
+id = "z1_contracts_localization"
+area = "zh_localization"
+language = "python"
+host_file = "src/hiro/contracts/localization.py"
+host_symbols = ["MatchStatus", "LocalizationSourceKind", "DictionaryState", "SemanticContext", "SemanticCandidate", "LocalizedTextHit", "ResourceEpoch"]
+local_imports = []
+reason = "Read-only localization contracts preserving raw OCR text, unique/ambiguous/unknown semantics, and resource epoch fingerprints."
+expected_call_order = "Used by LocalifyDictionary, RegionCache, and OCR localized readers."
+tests = ["tests/test_localify_dict.py"]
+removal_condition = "Permanent until upstream adopts equivalent contracts."
+migration_phase = "Z1"
+
+[[coupling]]
+id = "z1_vision_localify_dict"
+area = "zh_localization"
+language = "python"
+host_file = "src/hiro/vision/localify_dict.py"
+host_symbols = ["LocalifyDictionary", "normalize_display_text", "configure_hosted_dictionary", "set_active_dictionary", "active_dictionary", "match_active", "is_zh_locale"]
+local_imports = ["hiro.contracts.localization"]
+reason = "Hosted dictionary loader, disambiguation matcher, and active-dict seam wired into runtime OCR/Frame readers (Risk #4)."
+expected_call_order = "configure_hosted_dictionary (non-ja only) -> match_active / normalize_display_text."
+tests = ["tests/test_localify_dict.py", "tests/test_zh_h4_routes.py"]
+removal_condition = "Re-evaluate if upstream PR #559 merges."
+migration_phase = "Z1"
+
+[[coupling]]
+id = "z1_vision_ocr"
+area = "zh_localization"
+language = "python"
+host_file = "src/hiro/vision/ocr.py"
+host_symbols = ["ocr_boxes", "ocr", "ocr_line", "screen_texts", "screen_localized_texts", "ocr_batch"]
+local_imports = ["hiro.vision.localify_dict", "hiro.vision.region_cache"]
+reason = "Adds read-only locale kwarg and screen_localized_texts seam backed by active Hosted dictionary and epoch-bound RegionCache."
+expected_call_order = "screen_texts -> match_active -> epoch-bound RegionCache."
+tests = ["tests/test_localify_dict.py"]
+removal_condition = "Re-evaluate if upstream exposes equivalent localized OCR hook."
+migration_phase = "Z1"
+
+[[coupling]]
+id = "z1_vision_simd_ocr"
+area = "zh_localization"
+language = "python"
+host_file = "src/hiro/vision/simd_ocr.py"
+host_symbols = ["SimdOcr"]
+local_imports = []
+reason = "Allows disabling simplified translation flag for ja path while supporting zh-CN reads."
+expected_call_order = "Called by vision/ocr.py."
+tests = ["tests/test_localify_dict.py"]
+removal_condition = "Remove if upstream SIMD wrapper supports translate_simplified natively."
+migration_phase = "Z1"
+
+[[coupling]]
+id = "z1_vision_region_cache"
+area = "zh_localization"
+language = "python"
+host_file = "src/hiro/vision/region_cache.py"
+host_symbols = ["RegionCache", "cached"]
+local_imports = []
+reason = "Invalidates cached OCR/localized hits whenever resource epoch or locale changes (0 stale hits)."
+expected_call_order = "bind_epoch -> get/put."
+tests = ["tests/test_localify_dict.py"]
+removal_condition = "Permanent while zh resource hot-reload exists."
+migration_phase = "Z1"
+
+[[coupling]]
+id = "z1_audit_localify_coverage"
+area = "zh_localization"
+language = "python"
+host_file = "tools/audit/localify_coverage.py"
+host_symbols = ["build_report", "render_markdown", "main"]
+local_imports = ["hiro.contracts.localization", "hiro.vision.localify_dict"]
+reason = "Offline read-only coverage and conflict audit CLI for Hosted/legacy Localify dictionaries."
+expected_call_order = "CLI invokes LocalifyDictionary.load_hosted or load_legacy_probe."
+tests = ["tests/test_localify_dict.py"]
+removal_condition = "Permanent diagnostic tool."
+migration_phase = "Z1"
+
+[[coupling]]
+id = "z2_devices_dmm_locale"
+area = "zh_coexistence"
+language = "python"
+host_file = "src/hiro/devices/dmm_locale.py"
+host_symbols = ["resolve_dmm_locale"]
+local_imports = ["hiro_local_core"]
+reason = "Thin wrapper resolving HIRO_DMM_LOCALE ('ja' default, 'zh-CN') via hiro_local_core."
+expected_call_order = "Called at task entry, guard, and page readers."
+tests = ["tests/test_zh_h5_config.py"]
+removal_condition = "Permanent ADR-0003 locale boundary."
+migration_phase = "Z2"
+
+[[coupling]]
+id = "z2_devices_localify_migration"
+area = "zh_coexistence"
+language = "python"
+host_file = "src/hiro/devices/localify_migration.py"
+host_symbols = ["GAKULOADER_V1_2_2_LOADER_SHA256", "GAKULOCALIFY_HOSTED_V3_6_2_GAKU2_DLL_SHA256", "LOCALIFY_DATA_TOOL_SHA256", "classify_localify_installation"]
+local_imports = []
+reason = "Pins verified GakuLoader/Hosted/DataTool SHA256 digests and classifies legacy vs Hosted installs."
+expected_call_order = "Called by dmm_components.py under exclusive operation lease."
+tests = ["tests/test_localify_migration.py", "tests/test_zh_h5_config.py"]
+removal_condition = "Permanent while Hosted migration is supported."
+migration_phase = "Z2"
+
+[[coupling]]
+id = "z2_cli_jobs_handoff"
+area = "zh_coexistence"
+language = "python"
+host_file = "src/hiro/cli/jobs.py"
+host_symbols = ["CHAIN_MAIN_KEEP", "chain_main_params", "resume_chain", "Job"]
+local_imports = ["hiro.devices.dmm_locale"]
+reason = "Pins dmm_locale on Job and inherits dmm_locale/device/dmm_backend across resume_chain and H.I.F qualify->main handoff without copying permits."
+expected_call_order = "chain_main_params -> fresh Job with new session/lease verification."
+tests = ["tests/test_hif_then_main.py", "tests/test_zh_h5_config.py"]
+removal_condition = "Keep until upstream inherits locale/device/backend across chained tasks."
+migration_phase = "Z2"
+
+[[coupling]]
+id = "h2_loop_events_atomic_r2"
+area = "r2_exam_direct"
+language = "python"
+host_file = "src/hiro/loop/events.py"
+host_symbols = ["builtin_invariants"]
+local_imports = []
+reason = "Drops the entire atomic R2 triple (score, remaining_turns, hp) when score_monotonic trips on an r2_direct/r2_vision sample."
+expected_call_order = "Called during Session.observe invariant gating."
+tests = ["tests/test_dmm_r2_direct.py"]
+removal_condition = "Keep while atomic R2 triples share score_monotonic checks."
+migration_phase = "H2"

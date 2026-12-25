@@ -24,7 +24,12 @@ user_wait（11-28 用户）：原来这几处各管各的（剧情 / LIVE / 再�
 from __future__ import annotations
 
 import json
+import os
+from collections.abc import Mapping
 from pathlib import Path
+
+from hiro.devices.dmm_locale import resolve_dmm_locale
+from hiro_local_core import DmmLocale
 
 USER_WAIT_CHOICES = ("30", "60", "120", "180", "300")
 USER_WAIT_DEFAULT = "60"
@@ -48,12 +53,26 @@ def _flag(v) -> str:
     return "1" if v is True or str(v).lower() in ("1", "true", "on") else "0"
 
 
-def _settings(home: Path) -> dict:
+def _read_settings_checked(home: Path) -> tuple[dict, str | None]:
+    settings_path = Path(home) / "settings.json"
     try:
-        s = json.loads((Path(home) / "settings.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    return s if isinstance(s, dict) else {}
+        raw = settings_path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {}, None
+    except OSError as exc:
+        return {}, f"settings.json 无法读取：{exc}"
+    try:
+        s = json.loads(raw)
+    except ValueError as exc:
+        return {}, f"settings.json JSON 损坏：{exc}"
+    if not isinstance(s, dict):
+        return {}, "settings.json 顶层必须是 JSON 对象"
+    return s, None
+
+
+def _settings(home: Path) -> dict:
+    s, _err = _read_settings_checked(home)
+    return s
 
 
 def uinet_settings(home: Path) -> tuple[bool, bool]:
@@ -62,9 +81,32 @@ def uinet_settings(home: Path) -> tuple[bool, bool]:
     return use, use and s.get("exam_uinet_resident") is True
 
 
-def env_from_settings(home: Path) -> dict[str, str]:
-    """settings.json 里「培育」那几项对应的环境变量；没有 settings.json、某项没设或写了认不出的值时按缺省。"""
-    s = _settings(home)
+def _read_settings_dict(home: Path) -> dict:
+    s, _err = _read_settings_checked(home)
+    return s
+
+
+def resolve_locale_from_settings(home: Path, *, environ: Mapping[str, str] | None = None) -> tuple[DmmLocale, str]:
+    """解析 HIRO_DMM_LOCALE：显式环境变量优先于 settings.json，缺省 'ja'；损坏配置或非法值抛 ValueError。"""
+    source = environ if environ is not None else os.environ
+    raw_env = source.get("HIRO_DMM_LOCALE")
+    if raw_env is not None and str(raw_env).strip() != "":
+        return resolve_dmm_locale(str(raw_env)), "env"
+    s, err = _read_settings_checked(home)
+    if err is not None:
+        raise ValueError(f"无法读取 HIRO_DMM_LOCALE（{err}）")
+    raw_setting = s.get("dmm_locale")
+    if raw_setting is not None and str(raw_setting).strip() != "":
+        return resolve_dmm_locale(str(raw_setting)), "settings"
+    return "ja", "default"
+
+
+def env_from_settings(home: Path, *, environ: Mapping[str, str] | None = None) -> dict[str, str]:
+    """settings.json 里「培育」那几项对应的环境变量；没有 settings.json、某项没设或写了认不出的值时按缺省。
+
+    HIRO_DMM_LOCALE 与其他培育开关不同：显式环境变量优先于 settings.json，且非法值直接抛 ValueError 拒绝静默回退。
+    """
+    s = _read_settings_dict(home)
     env: dict[str, str] = {}
     env.update(LIVE.get(str(s.get("live") or "play"), LIVE["play"]))
     env["HIRO_UNREAD_STORY"] = u if (u := s.get("unread_story")) in ("skip", "stop") else "skip"
@@ -92,4 +134,6 @@ def env_from_settings(home: Path) -> dict[str, str]:
     wait = w if (w := str(s.get("user_wait", ""))) in USER_WAIT_CHOICES else USER_WAIT_DEFAULT
     for var in USER_WAIT_VARS:  # 所有「等你」统一一个时间
         env[var] = wait
+    loc, _src = resolve_locale_from_settings(home, environ=environ)
+    env["HIRO_DMM_LOCALE"] = loc
     return env

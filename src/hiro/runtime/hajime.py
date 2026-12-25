@@ -460,12 +460,19 @@ def hajime_core(scenario_mode: str):
             )
             if passed:
                 return False
-            texts = screen_texts(img)
+            from hiro.devices.dmm_locale import resolve_dmm_locale
+
+            eff_locale = resolve_dmm_locale()
+            texts = screen_texts(img) if eff_locale == "ja" else screen_texts(img, locale=eff_locale)
             btn = next((t for t in texts if button_text(t.text, "再挑戦") and t.rect.center.y > 900), None)
             if btn is None:
                 self.s.note(f"{label} 第 {res['rank']} 名没进前 {need}，没有再挑戦按钮，继续")
                 return False
-            kind = self._click_retry(label, btn, texts)
+            kind = (
+                self._click_retry(label, btn, texts)
+                if eff_locale == "ja"
+                else self._click_retry(label, btn, texts, locale=eff_locale)
+            )
             if kind is None:
                 return False
             # 初不核对考试有没有重开：点了「決定」就记账（同原来；_click_retry 只记「点了決定」）
@@ -562,12 +569,18 @@ def run(args) -> int:
     core = Core(scenario="qualify", idol=args.idol)
     set_mode(session, mode)
     from hiro.devices import device_name
-    from hiro.devices.dmm_components import PendingVerificationBlockedError, assert_dmm_tasks_allowed
+    from hiro.devices.dmm_components import (
+        PendingVerificationBlockedError,
+        assert_dmm_tasks_allowed,
+        discover_dmm_game_dir,
+        resolve_dmm_locale,
+    )
     from hiro.devices.dmm_lifecycle import ManualInterventionRequired, prepare_gaku_task_device
 
     if device_name() in ("dmm", "dmm-gaku"):
         try:
-            assert_dmm_tasks_allowed()
+            eff_locale = resolve_dmm_locale()
+            assert_dmm_tasks_allowed(game_dir=discover_dmm_game_dir(), locale=eff_locale)
         except PendingVerificationBlockedError as e:
             logger.error("%s", e)
             print(str(e))

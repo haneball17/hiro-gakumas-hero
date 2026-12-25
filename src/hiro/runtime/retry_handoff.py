@@ -34,6 +34,50 @@ PASS_POLLS = 2  # 你打完回到结算页，连着这么多拍读到「突破�
 RESULT_PAGES = ("result", "passed", "failed")
 
 
+def classify_result_outcome(texts, *, locale: str | None = None) -> str | None:
+    """结算页玩家行结果标签识别（ja：「突破/優勝/準優勝/敗退」；zh-CN 另认「败退/优胜/准优胜」）。
+    同时出现矛盾标签时返回 None（fail closed）。"""
+    from hiro.devices.dmm_locale import resolve_dmm_locale
+
+    eff_locale = resolve_dmm_locale(locale)
+    raw = [t.replace(" ", "") for t in texts]
+    passed = any(t in ("突破", "優勝", "準優勝") for t in raw)
+    failed = any(t == "敗退" for t in raw)
+    if eff_locale == "zh-CN":
+        from hiro.vision.localify_dict import normalize_display_text
+
+        norm = [normalize_display_text(t, field_scope="general")[0].replace(" ", "") for t in raw]
+        passed = passed or any(t in ("突破", "优胜", "准优胜") for t in norm)
+        failed = failed or any(t in ("败退", "敗退") for t in norm)
+    if passed and failed:
+        return None
+    if passed:
+        return "passed"
+    if failed:
+        return "failed"
+    return None
+
+
+def result_button_kind(text: str, *, locale: str | None = None) -> str | None:
+    """结算页底部按钮语义分类：'retry'（再挑戦/再挑战）| 'next'（次へ/下一步）| None。"""
+    from hiro.devices.dmm_locale import resolve_dmm_locale
+
+    raw = text.replace(" ", "")
+    if raw == "再挑戦":
+        return "retry"
+    if raw == "次へ":
+        return "next"
+    if resolve_dmm_locale(locale) == "zh-CN":
+        from hiro.vision.localify_dict import normalize_display_text
+
+        norm = normalize_display_text(raw, field_scope="button")[0].replace(" ", "")
+        if norm in ("再挑战", "再挑戦"):
+            return "retry"
+        if norm in ("下一步", "次へ"):
+            return "next"
+    return None
+
+
 def enabled(env: Mapping[str, str] | None = None) -> bool:
     return (env if env is not None else os.environ).get("HIRO_RETRY_HANDOFF", "0") == "1"
 

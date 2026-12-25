@@ -308,6 +308,12 @@ def builtin_invariants(state: GameState, obs: Observation) -> list[Check]:
         elif path == "exam.score" and v < old:
             out.append(Check(seq=obs.seq, field=path, predicted={"min": old}, observed=v, verdict="read_error", rule="score_monotonic",
                              action="discard_reread"))  # fmt: skip
+            score_meta = (getattr(obs, "field_meta", None) or {}).get("score")
+            if getattr(score_meta, "method", None) in ("r2_direct", "r2_vision"):
+                for sibling in ("exam.remaining_turns", "exam.hp"):
+                    if sibling in flat and sibling != path:
+                        out.append(Check(seq=obs.seq, field=sibling, predicted={"atomic_r2_with": path}, observed=flat[sibling], verdict="read_error", rule="score_monotonic",
+                                         action="discard_reread"))  # fmt: skip
         elif (
             path in ("produce.produce_point", "produce.star")
             and old >= 100

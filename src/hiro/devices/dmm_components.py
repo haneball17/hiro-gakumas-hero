@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import configparser
 import contextlib
 import importlib.metadata
 import json
@@ -16,21 +15,31 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
+from hiro.devices.dmm_locale import resolve_dmm_locale
 from hiro.devices.gaku_autotools import ReadinessReport, normalize_install_dir
+from hiro.devices.localify_migration import (
+    GAKULOADER_V1_2_2_LOADER_SHA256,
+    GAKULOCALIFY_HOSTED_V3_6_2_GAKU2_DLL_SHA256,
+    LOCALIFY_DATA_TOOL_SHA256,
+    classify_localify_installation,
+)
 from hiro_local.bridge.components_bridge import build_status_result, inspect_component_directory
 from hiro_local.store.component_store import (
     LEDGER_FILENAME,
     ComponentStorePathError,
+    IniFormatError,
     JsonLedgerStore,
     compute_disk_and_backup_state,
     copy_file_atomic,
     has_active_pending_input,
-    load_ini,
+    is_pe_x64,
+    read_ini_document,
+    restore_ini_keys_atomic,
     safe_extract_zip,
     safe_target_path,
     sha256_file,
     split_cfg_key,
-    write_ini_atomic,
+    update_ini_keys_atomic,
 )
 from hiro_local_core import (
     KNOWN_COMPONENT_PHASES,
@@ -42,6 +51,8 @@ from hiro_local_core import (
     CombinationManifest,
     ComponentAssetDigest,
     ComponentCommandResult,
+    ConflictFinding,
+    DmmLocale,
     ProtocolRange,
     evaluate_combination_compatibility,
     evaluate_mutation_preconditions,
@@ -162,13 +173,266 @@ BASELINE_MANIFEST_V0_1_0 = ComponentManifest(
     capabilities=frozenset({"present_capture", "unity_ui_snapshot", "virtual_input"}),
 )
 
+HOSTED_GAKULOADER_VERSION = "v1.2.2"
+HOSTED_GAKULOADER_V1_2_2_ZIP_SHA256 = "6dc140296b29630180e6e4dc11938a53c44229044467a163340564d492026d87"
+HOSTED_GAKULOADER_V1_2_2_FILES: dict[str, str] = {
+    "version.dll": GAKULOADER_V1_2_2_LOADER_SHA256,
+    "WebView2Loader.dll": "d3fce90bdeecb08596e377dea6a316354dd8949e32ff09b89d51be00c14e21b6",
+    "GakuLoader/tools/GakuUpdater.exe": "b0f91baf3d9a02cf8cbe3345db187e01cdcd63a3551fd4f45ed76dc2d1f49596",
+}
+
+HOSTED_GAKULOCALIFY_PLUGIN_ID = "gakumas.localify"
+HOSTED_GAKULOCALIFY_VERSION = "v3.6.2+gaku.2"
+HOSTED_GAKULOCALIFY_REL_PATH = "GakuLoader/plugins/GakuLocalify.dll"
+HOSTED_GAKULOCALIFY_V3_6_2_GAKU2_ZIP_SHA256 = "03bfef9a978e1c7417bb95470ddf71a27f961df5c0ebf9150ce04acf3d8670cf"
+HOSTED_GAKULOCALIFY_V3_6_2_GAKU2_DLL_SHA256 = GAKULOCALIFY_HOSTED_V3_6_2_GAKU2_DLL_SHA256
+
+HOSTED_LOCALIFY_DATA_TOOL_SHA256 = LOCALIFY_DATA_TOOL_SHA256
+
+# Verified G1 local build of GakuAutoTools.dll (commit 3d888fa (integrate/upstream-dmm-zh-g1) in D:\code\zh-coexist\GakuAutoTools,
+# 13/13 native tests PASS; size 799232 bytes). download_url stays empty until official release is published.
+GAKU_AUTOTOOLS_ZH_VERSION = "3d888fa"
+GAKU_AUTOTOOLS_ZH_DLL_SIZE = 799232
+GAKU_AUTOTOOLS_ZH_DLL_SHA256 = "3d9a96259feb0bc18ef267c3243d812916b00601de2930c63a2f2c80ec207094"
+
+GAKU_AUTOTOOLS_ZH_CANDIDATE_ASSET = AssetSpec(
+    name="GakuAutoTools",
+    version=GAKU_AUTOTOOLS_ZH_VERSION,
+    asset_filename="GakuAutoTools.dll",
+    sha256=GAKU_AUTOTOOLS_ZH_DLL_SHA256,
+    download_url="",  # Local G1 build provenance: commit 3d888fa (integrate/upstream-dmm-zh-g1) (no official release URL yet)
+    target_files={"": "GakuLoader/plugins/GakuAutoTools.dll"},
+)
+
+HOSTED_GAKULOADER_INI_REL = "GakuLoader/Configs/gakuloader.ini"
+HOSTED_GAKULOADER_INI_UPDATES: dict[str, dict[str, str]] = {
+    HOSTED_GAKULOADER_INI_REL: {
+        "plugins.GakuAutoTools.dll": "true",
+        "plugins.GakuLocalify.dll": "true",
+    }
+}
+
+APPROVED_HOSTED_LOADER_SHA256S: frozenset[str] = frozenset({GAKULOADER_V1_2_2_LOADER_SHA256})
+APPROVED_HOSTED_LOCALIFY_SHA256S: frozenset[str] = frozenset({HOSTED_GAKULOCALIFY_V3_6_2_GAKU2_DLL_SHA256})
+
+HOSTED_GAKULOADER_V1_2_2_ASSET = AssetSpec(
+    name="GakuLoader",
+    version=HOSTED_GAKULOADER_VERSION,
+    asset_filename="GakuLoader-v1.2.2-win-x64.zip",
+    sha256=HOSTED_GAKULOADER_V1_2_2_ZIP_SHA256,
+    download_url="https://github.com/Gaku-Mod-Tools/GakuLoader/releases/download/v1.2.2/GakuLoader-v1.2.2-win-x64.zip",
+    target_files={
+        "version.dll": "version.dll",
+        "WebView2Loader.dll": "WebView2Loader.dll",
+        "GakuLoader/tools/GakuUpdater.exe": "GakuLoader/tools/GakuUpdater.exe",
+    },
+)
+
+HOSTED_GAKULOCALIFY_V3_6_2_GAKU2_ASSET = AssetSpec(
+    name="GakuLocalify",
+    version=HOSTED_GAKULOCALIFY_VERSION,
+    asset_filename="GakuLocalify-v3.6.2+gaku.2-win-x64.zip",
+    sha256=HOSTED_GAKULOCALIFY_V3_6_2_GAKU2_ZIP_SHA256,
+    download_url="https://gitee.com/Abstergo_Ezios/gkms-localify-dmm/releases/download/v3.6.2+gaku.2/GakuLocalify-v3.6.2+gaku.2-win-x64.zip",
+    target_files={
+        "GakuLoader/plugins/GakuLocalify.dll": HOSTED_GAKULOCALIFY_REL_PATH,
+    },
+)
+
+
+def build_hosted_zh_manifest(
+    *,
+    gaku_autotools_asset: AssetSpec | None = None,
+    manifest_id: str = "dmm-hosted-zh-gl1.2.2-loc3.6.2gaku2",
+    runtime_version: str = "hosted-zh-candidate",
+    capabilities: frozenset[str] = frozenset({"present_capture", "unity_ui_snapshot", "virtual_input"}),
+    ini_rel_path: str = HOSTED_GAKULOADER_INI_REL,
+) -> ComponentManifest:
+    """Build the verified Hosted GakuLoader v1.2.2 + GakuLocalify v3.6.2+gaku.2 candidate manifest."""
+    assets: list[AssetSpec] = [HOSTED_GAKULOADER_V1_2_2_ASSET, HOSTED_GAKULOCALIFY_V3_6_2_GAKU2_ASSET]
+    if gaku_autotools_asset is not None:
+        assets.insert(1, gaku_autotools_asset)
+    return ComponentManifest(
+        manifest_id=manifest_id,
+        runtime_version=runtime_version,
+        assets=tuple(assets),
+        capabilities=capabilities,
+        config_updates={
+            ini_rel_path: {
+                "plugins.GakuAutoTools.dll": "true",
+                "plugins.GakuLocalify.dll": "true",
+            }
+        },
+    )
+
+
+HOSTED_ZH_CANDIDATE_MANIFEST = build_hosted_zh_manifest()
+
+HOSTED_ZH_FULL_CANDIDATE_MANIFEST = build_hosted_zh_manifest(
+    gaku_autotools_asset=GAKU_AUTOTOOLS_ZH_CANDIDATE_ASSET,
+    manifest_id="dmm-hosted-zh-gl1.2.2-gat3d888fa-loc3.6.2gaku2",
+)
+
+DMM_STAGE_LABELS: dict[str, str] = {
+    "not_installed": "未安装",
+    "plugin_not_active": "插件未激活",
+    "resources_not_ready": "翻译资源未就绪",
+    "screen_unverified": "画面未核对",
+    "ready": "可以运行",
+    "manual_required": "需要人工接管",
+}
+
+_SENSITIVE_KEY_MARKERS: frozenset[str] = frozenset(
+    {
+        "token",
+        "secret",
+        "api_key",
+        "apikey",
+        "password",
+        "passwd",
+        "authorization",
+        "cookie",
+        "account",
+        "account_id",
+        "screenshot",
+        "screenshots",
+        "snapshot",
+        "raw_snapshot",
+        "translation_pack",
+        "master_db",
+        "game_db",
+    }
+)
+
+
+def redact_path_for_log(raw: str | Path | None) -> str:
+    """Replace absolute Windows/POSIX user paths with redacted placeholders."""
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    norm = text.replace("\\", "/")
+    # Strip Windows drive letters or POSIX home prefixes, keeping only at most the last 2 segments.
+    if len(norm) >= 2 and norm[1] == ":" and norm[0].isalpha():
+        parts = [p for p in norm[2:].split("/") if p]
+        tail = "/".join(parts[-2:]) if len(parts) >= 2 else (parts[-1] if parts else "")
+        return f"<PATH>/{tail}" if tail else "<PATH>"
+    if norm.startswith("/"):
+        parts = [p for p in norm.split("/") if p]
+        tail = "/".join(parts[-2:]) if len(parts) >= 2 else (parts[-1] if parts else "")
+        return f"<PATH>/{tail}" if tail else "<PATH>"
+    return text
+
+
+def redact_diagnostic_payload(value: Any) -> Any:
+    """Recursively strip secrets, raw snapshots, account IDs, and full user paths."""
+    if isinstance(value, Mapping):
+        out: dict[str, Any] = {}
+        for k, v in value.items():
+            key = str(k)
+            low = key.lower()
+            if any(marker in low for marker in _SENSITIVE_KEY_MARKERS):
+                continue
+            if low in ("path", "game_dir", "ledger_dir", "backup_path", "log_path", "root", "user_dir"):
+                out[key] = redact_path_for_log(v)
+            elif low == "modified_paths" and isinstance(v, Sequence) and not isinstance(v, (str, bytes)):
+                out[key] = [redact_path_for_log(item) for item in v]
+            else:
+                out[key] = redact_diagnostic_payload(v)
+        return out
+    if isinstance(value, (list, tuple)):
+        return [redact_diagnostic_payload(item) for item in value]
+    if isinstance(value, str):
+        # Mask obvious absolute Windows paths embedded in messages (e.g. C:\Users\alice\...)
+        import re
+
+        redacted = re.sub(
+            r"[A-Za-z]:[\\/](?:[^\\/\s\"'（）()]+[\\/])+[^\\/\s\"'（）()]*",
+            lambda m: redact_path_for_log(m.group(0)),
+            value,
+        )
+        redacted = re.sub(
+            r"/(?:Users|home|var|tmp|opt|mnt)/[^\s\"'（）()]+",
+            lambda m: redact_path_for_log(m.group(0)),
+            redacted,
+        )
+        return redacted
+    return value
+
+
+def classify_dmm_stage(
+    *,
+    phase: str,
+    locale: str = "ja",
+    tasks_allowed: bool = True,
+    recovery_required: bool = False,
+    pending_input_blocked: bool = False,
+    plugin_active: bool | None = None,
+    resources_ready: bool | None = None,
+    screen_verified: bool | None = None,
+    has_conflicts: bool = False,
+    migration_state: str = "",
+) -> tuple[str, str]:
+    """Map DMM installation/session/task status into one of the 6 H5 stage codes & labels.
+
+    Unknown phases or inconsistent flags ALWAYS fail closed to ('manual_required', '需要人工接管').
+    """
+    if phase not in KNOWN_COMPONENT_PHASES:
+        return "manual_required", DMM_STAGE_LABELS["manual_required"]
+    if pending_input_blocked or recovery_required or phase in ("blocked_recovery", "rolling_back"):
+        return "manual_required", DMM_STAGE_LABELS["manual_required"]
+    if has_conflicts:
+        return "manual_required", DMM_STAGE_LABELS["manual_required"]
+    if phase in ("staged", "backed_up", "applying"):
+        return "manual_required", DMM_STAGE_LABELS["manual_required"]
+    if phase == "pending_verify":
+        return "screen_unverified", DMM_STAGE_LABELS["screen_unverified"]
+    if not tasks_allowed:
+        return "manual_required", DMM_STAGE_LABELS["manual_required"]
+    if phase == "unmanaged":
+        if locale == "zh-CN":
+            if migration_state == "fresh_install" or not migration_state:
+                return "not_installed", DMM_STAGE_LABELS["not_installed"]
+            if migration_state in ("legacy_standalone", "coexisting_both", "interrupted_migration"):
+                return "manual_required", DMM_STAGE_LABELS["manual_required"]
+        else:
+            if not migration_state or migration_state == "fresh_install":
+                return "ready", DMM_STAGE_LABELS["ready"]
+            return "manual_required", DMM_STAGE_LABELS["manual_required"]
+    if locale == "zh-CN":
+        if resources_ready is False:
+            return "resources_not_ready", DMM_STAGE_LABELS["resources_not_ready"]
+        if plugin_active is False:
+            return "plugin_not_active", DMM_STAGE_LABELS["plugin_not_active"]
+        if screen_verified is False:
+            return "screen_unverified", DMM_STAGE_LABELS["screen_unverified"]
+        if plugin_active is None or resources_ready is None or screen_verified is None:
+            return "screen_unverified", DMM_STAGE_LABELS["screen_unverified"]
+    elif plugin_active is False or screen_verified is False:
+        return "screen_unverified", DMM_STAGE_LABELS["screen_unverified"]
+    return "ready", DMM_STAGE_LABELS["ready"]
+
+
+def _is_hosted_zh_manifest(manifest: ComponentManifest) -> bool:
+    for asset in manifest.assets:
+        if asset.name.lower() == "gakulocalify" or HOSTED_GAKULOCALIFY_REL_PATH.lower() in {
+            v.lower() for v in asset.target_files.values()
+        }:
+            return True
+    return False
+
 
 @dataclass
 class PreflightResult:
     game_dir: str
     conflicts: list[str] = field(default_factory=list)
     non_jp_conflicts: list[str] = field(default_factory=list)
+    conflict_details: list[ConflictFinding] = field(default_factory=list)
     existing_managed: list[str] = field(default_factory=list)
+    approved_hosted_plugins: list[str] = field(default_factory=list)
+    locale: str = "ja"
+    migration_state: str = "fresh_install"
+    index_rebuilt: bool = False
+    index_cache_hit: bool = False
 
     @property
     def has_conflicts(self) -> bool:
@@ -194,12 +458,29 @@ def default_ledger_dir(home: Path | None = None) -> Path:
     return base / "dmm-ledger"
 
 
-def assert_dmm_tasks_allowed(home: Path | None = None, game_dir: Path | None = None) -> None:
-    """若存在未收口组件事务、损坏账本或 M2 未决输入，阻止普通自动任务启动。"""
+def assert_dmm_tasks_allowed(
+    home: Path | None = None,
+    game_dir: Path | None = None,
+    *,
+    allow_verify: bool = False,
+    locale: str | None = None,
+) -> None:
+    """若存在未收口组件事务、损坏账本、M2 未决输入或语言模式冲突，阻止普通自动任务启动。
+
+    当 allow_verify=True 且账本处于 pending_verify（无 M2 未决输入、账本未损坏）时，仅放行专用只读验证入口。
+    """
+    resolve_dmm_locale(locale)
     ledger_dir = default_ledger_dir(home)
-    resolved_game = game_dir or Path(os.environ.get("HIRO_DMM_GAME_DIR") or "")
+    resolved_game = game_dir if game_dir is not None else Path(os.environ.get("HIRO_DMM_GAME_DIR") or "")
     insp, _raw = inspect_component_directory(ledger_dir, resolved_game)
     if not insp.tasks_allowed:
+        if (
+            allow_verify
+            and insp.phase == "pending_verify"
+            and insp.reason != "pending_input_active"
+            and not str(insp.reason or "").startswith(("unsupported_ledger_schema", "corrupt_ledger", "json_decode:"))
+        ):
+            return
         raise PendingVerificationBlockedError(
             f"DMM 组件处于 {insp.phase} 状态（{insp.reason or insp.recovery_action}），请先完成验证或恢复"
         )
@@ -286,6 +567,61 @@ class DmmComponentManager:
         self._ledger_store = JsonLedgerStore(self.state_dir, LEDGER_FILENAME)
         self.ledger_path = self._ledger_store.ledger_path
         self.backup_root = self.state_dir / "dmm-backups"
+        self._preflight_cache_path = self.state_dir / "dmm-preflight-cache.json"
+        self._stat_cache: dict[str, tuple[int, int, str, bool]] = {}
+        self._stat_cache_loaded = False
+
+    def _load_preflight_cache(self) -> None:
+        if self._stat_cache_loaded:
+            return
+        self._stat_cache_loaded = True
+        if not self._preflight_cache_path.is_file():
+            return
+        try:
+            raw = json.loads(self._preflight_cache_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        if not isinstance(raw, Mapping) or raw.get("schema_version") != 1:
+            return
+        entries = raw.get("entries")
+        if not isinstance(entries, Mapping):
+            return
+        for key, rec in entries.items():
+            if (
+                isinstance(rec, list)
+                and len(rec) == 4
+                and isinstance(rec[0], int)
+                and isinstance(rec[1], int)
+                and isinstance(rec[2], str)
+                and isinstance(rec[3], bool)
+            ):
+                self._stat_cache[str(key)] = (rec[0], rec[1], rec[2], rec[3])
+
+    def _save_preflight_cache(self) -> None:
+        try:
+            self.state_dir.mkdir(parents=True, exist_ok=True)
+            payload = {
+                "schema_version": 1,
+                "entries": {k: list(v) for k, v in self._stat_cache.items()},
+            }
+            part = self._preflight_cache_path.with_name(self._preflight_cache_path.name + ".tmp")
+            part.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+            os.replace(part, self._preflight_cache_path)
+        except OSError:
+            pass
+
+    def _cached_digest_and_arch(self, path: Path) -> tuple[str, bool, bool]:
+        """Return (sha256, is_x64, cache_hit) keyed on resolved path + size + mtime_ns."""
+        self._load_preflight_cache()
+        st = path.stat()
+        key = str(path.resolve())
+        cached = self._stat_cache.get(key)
+        if cached is not None and cached[0] == st.st_size and cached[1] == st.st_mtime_ns:
+            return cached[2], cached[3], True
+        digest = sha256_file(path)
+        x64 = is_pe_x64(path)
+        self._stat_cache[key] = (st.st_size, st.st_mtime_ns, digest, x64)
+        return digest, x64, False
 
     def _lease(self, owner_token: str | None = None):
         from hiro.devices.dmm_lifecycle import DmmOperationLease
@@ -441,8 +777,11 @@ class DmmComponentManager:
         manifest: ComponentManifest,
         *,
         is_game_or_task_running: Callable[[], bool] | None = None,
+        locale: str | None = None,
+        allow_hosted_localify: bool = False,
     ) -> PreflightResult:
         """安装前检查：确认游戏与任务已退出，清点第三方 Loader、同名插件与非原版日文冲突。"""
+        eff_locale: DmmLocale = resolve_dmm_locale(locale)
         running = (
             is_game_or_task_running() if is_game_or_task_running is not None else _is_dmm_game_running(self.game_dir)
         )
@@ -457,22 +796,180 @@ class DmmComponentManager:
             raise PendingVerificationBlockedError(f"组件账本状态异常（{insp.reason or insp.phase}），拒绝安装前检查")
         managed_hashes = self._managed_file_hashes(ledger)
 
-        res = PreflightResult(game_dir=normalize_install_dir(self.game_dir))
-        for cand in list(self.game_dir.glob("*.dll")) + list((self.game_dir / "GakuLoader" / "plugins").glob("*.dll")):
+        cache_dirty = False
+        any_cache_hit = False
+        any_cache_miss = False
+
+        def _hash_and_arch(p: Path) -> tuple[str, bool]:
+            nonlocal cache_dirty, any_cache_hit, any_cache_miss
+            d, x, h = self._cached_digest_and_arch(p)
+            any_cache_hit = any_cache_hit or h
+            any_cache_miss = any_cache_miss or (not h)
+            cache_dirty = cache_dirty or (not h)
+            return d, x
+
+        mig_state, _mig_reasons = classify_localify_installation(
+            self.game_dir,
+            approved_loader_sha256s=APPROVED_HOSTED_LOADER_SHA256S,
+            approved_hosted_dll_sha256s=APPROVED_HOSTED_LOCALIFY_SHA256S,
+            hash_and_arch=_hash_and_arch,
+        )
+        res = PreflightResult(
+            game_dir=normalize_install_dir(self.game_dir),
+            locale=eff_locale,
+            migration_state=mig_state,
+        )
+
+        hosted_allowed = eff_locale == "zh-CN" and (allow_hosted_localify or _is_hosted_zh_manifest(manifest))
+        root_dlls = sorted(p for p in self.game_dir.iterdir() if p.is_file() and p.suffix.lower() == ".dll")
+        plugins_dir = self.game_dir / "GakuLoader" / "plugins"
+        plugin_dlls = (
+            sorted(p for p in plugins_dir.iterdir() if p.is_file() and p.suffix.lower() == ".dll")
+            if plugins_dir.is_dir()
+            else []
+        )
+
+        # Detect root proxy conflicts in zh-CN Hosted mode (unknown/standalone version.dll or wrong arch)
+        root_proxy_conflict = False
+        for cand in root_dlls:
+            if cand.name.lower() == "version.dll":
+                cur_sha, x64_ok, hit = self._cached_digest_and_arch(cand)
+                any_cache_hit = any_cache_hit or hit
+                any_cache_miss = any_cache_miss or (not hit)
+                cache_dirty = cache_dirty or (not hit)
+                if eff_locale == "zh-CN" and (cur_sha not in APPROVED_HOSTED_LOADER_SHA256S or not x64_ok):
+                    rel = cand.relative_to(self.game_dir).as_posix()
+                    root_proxy_conflict = True
+                    res.non_jp_conflicts.append(rel)
+                    res.conflict_details.append(
+                        ConflictFinding(
+                            path=rel,
+                            classification="wrong_arch" if not x64_ok else "legacy_proxy",
+                            reason=(
+                                "根目录 version.dll 不是 x64 PE"
+                                if not x64_ok
+                                else "根目录 version.dll 与已核定 GakuLoader v1.2.2 摘要不一致（疑似独立代理或旧版）"
+                            ),
+                            action="备份后先迁移/移除独立代理，再安装已核定 GakuLoader v1.2.2；禁止改名放入 plugins/",
+                            needs_manual=True,
+                            blocking=True,
+                        )
+                    )
+
+        # Detect duplicate localify-related plugins across root + plugins (case-insensitive)
+        localify_candidates: list[Path] = []
+        seen_plugin_names: dict[str, list[Path]] = {}
+        for cand in plugin_dlls:
+            seen_plugin_names.setdefault(cand.name.lower(), []).append(cand)
+        for low_name, group in seen_plugin_names.items():
+            if len(group) > 1:
+                for dup in group:
+                    rel = dup.relative_to(self.game_dir).as_posix()
+                    if rel not in res.non_jp_conflicts:
+                        res.non_jp_conflicts.append(rel)
+                    res.conflict_details.append(
+                        ConflictFinding(
+                            path=rel,
+                            classification="duplicate_plugin",
+                            reason=f"plugins 目录存在大小写重复插件：{low_name}",
+                            action="仅保留一份已核定插件，手动清理重复副本",
+                            needs_manual=True,
+                            blocking=True,
+                        )
+                    )
+
+        for cand in root_dlls + plugin_dlls:
             stem = cand.stem.lower()
-            if any(marker in stem for marker in KNOWN_NON_JP_CONFLICTS):
-                res.non_jp_conflicts.append(cand.relative_to(self.game_dir).as_posix())
+            if any(marker in stem for marker in KNOWN_NON_JP_CONFLICTS) or cand.name.lower() == "gakulocalify.dll":
+                localify_candidates.append(cand)
+
+        duplicate_localify = len(localify_candidates) > 1
+        for cand in localify_candidates:
+            rel = cand.relative_to(self.game_dir).as_posix()
+            in_plugins = cand.parent == plugins_dir
+            cur_sha, x64_ok, hit = self._cached_digest_and_arch(cand)
+            any_cache_hit = any_cache_hit or hit
+            any_cache_miss = any_cache_miss or (not hit)
+            cache_dirty = cache_dirty or (not hit)
+
+            exact_approved_hosted = (
+                hosted_allowed
+                and in_plugins
+                and cand.name.lower() == "gakulocalify.dll"
+                and x64_ok
+                and cur_sha in APPROVED_HOSTED_LOCALIFY_SHA256S
+                and not root_proxy_conflict
+                and not duplicate_localify
+            )
+            if exact_approved_hosted:
+                res.approved_hosted_plugins.append(rel)
+                res.conflict_details.append(
+                    ConflictFinding(
+                        path=rel,
+                        classification="approved_hosted_plugin",
+                        reason=f"已核定 Hosted {HOSTED_GAKULOCALIFY_PLUGIN_ID} {HOSTED_GAKULOCALIFY_VERSION}（x64 + SHA256 匹配）",
+                        action="allow_hosted_zh",
+                        needs_manual=False,
+                        blocking=False,
+                    )
+                )
+                continue
+
+            if rel not in res.non_jp_conflicts:
+                res.non_jp_conflicts.append(rel)
+            if duplicate_localify:
+                classification = "duplicate_plugin"
+                reason = "检测到多个 Localify/改字插件并存"
+                action = "仅保留唯一已核定 Hosted GakuLocalify.dll，移除其余副本或独立代理"
+            elif not x64_ok:
+                classification = "wrong_arch"
+                reason = "插件不是有效的 x64 PE 文件"
+                action = "移除损坏或错误架构的 DLL，重新获取已核定 x64 候选包"
+            elif not in_plugins:
+                classification = "legacy_proxy"
+                reason = "游戏根目录存在独立汉化代理或改字 DLL"
+                action = "保留原始数据并执行迁移流程，禁止把旧代理改名放入 plugins/"
+            elif eff_locale == "ja":
+                classification = "non_jp_plugin"
+                reason = "当前为日文模式（HIRO_DMM_LOCALE=ja），检测到汉化/改字插件"
+                action = "若需日文自动化请先停用/移除汉化插件；若需中文请显式切换并核定 HIRO_DMM_LOCALE=zh-CN"
+            elif root_proxy_conflict:
+                classification = "incompatible_combination"
+                reason = "根目录代理冲突导致 Hosted 插件组合不兼容"
+                action = "先清理/迁移根目录非托管 version.dll 再重新预检"
+            else:
+                classification = "unrecognized_proxy"
+                reason = "GakuLoader/plugins/ 下插件摘要与已核定 Hosted 清单不一致"
+                action = "替换为已核定版本与 SHA256 的 Hosted GakuLocalify.dll 或切回日文模式"
+            res.conflict_details.append(
+                ConflictFinding(
+                    path=rel,
+                    classification=classification,
+                    reason=reason,
+                    action=action,
+                    needs_manual=True,
+                    blocking=True,
+                )
+            )
 
         for asset in manifest.assets:
             for rel in asset.target_files.values():
                 target = _safe_target(self.game_dir, rel)
                 if not target.exists():
                     continue
-                cur_sha = sha256_file(target)
-                if rel in managed_hashes and managed_hashes[rel] == cur_sha:
+                cur_sha, _x64_ok, hit = self._cached_digest_and_arch(target)
+                any_cache_hit = any_cache_hit or hit
+                any_cache_miss = any_cache_miss or (not hit)
+                cache_dirty = cache_dirty or (not hit)
+                if rel in res.approved_hosted_plugins or (rel in managed_hashes and managed_hashes[rel] == cur_sha):
                     res.existing_managed.append(rel)
                 else:
                     res.conflicts.append(rel)
+
+        if cache_dirty:
+            self._save_preflight_cache()
+        res.index_cache_hit = any_cache_hit and not any_cache_miss
+        res.index_rebuilt = any_cache_miss
         return res
 
     def stage_and_install(
@@ -491,6 +988,9 @@ class DmmComponentManager:
         required_capabilities: frozenset[str] | None = None,
         host_hiro_version: str | None = None,
         host_core_version: str | None = None,
+        locale: str | None = None,
+        migration_id: str = "",
+        require_pe_x64: bool = False,
     ) -> dict[str, Any]:
         """校验后暂存安装，持久化分阶段账本与完整备份，落地后标记为 pending_verify。"""
         with self._lease():
@@ -508,6 +1008,9 @@ class DmmComponentManager:
                 required_capabilities=required_capabilities,
                 host_hiro_version=host_hiro_version,
                 host_core_version=host_core_version,
+                locale=locale,
+                migration_id=migration_id,
+                require_pe_x64=require_pe_x64,
             )
 
     def _stage_and_install_locked(
@@ -526,7 +1029,11 @@ class DmmComponentManager:
         required_capabilities: frozenset[str] | None = None,
         host_hiro_version: str | None = None,
         host_core_version: str | None = None,
+        locale: str | None = None,
+        migration_id: str = "",
+        require_pe_x64: bool = False,
     ) -> dict[str, Any]:
+        eff_locale = resolve_dmm_locale(locale)
         insp, prev_ledger = inspect_component_directory(self.state_dir, self.game_dir, pending_dir=self.pending_dir)
         self._assert_ledger_readable(insp, prev_ledger)
         running = (
@@ -553,10 +1060,15 @@ class DmmComponentManager:
                 )
             resolved_comb_id = verdict.combination_id
 
-        pre = self.preflight_check(manifest, is_game_or_task_running=lambda: False)
+        pre = self.preflight_check(
+            manifest,
+            is_game_or_task_running=lambda: False,
+            locale=eff_locale,
+            allow_hosted_localify=_is_hosted_zh_manifest(manifest),
+        )
         if pre.non_jp_conflicts:
             raise ThirdPartyConflictError(
-                "检测到可能修改游戏日文界面的插件，请先移除以保持原版日文界面：" + "、".join(pre.non_jp_conflicts),
+                "检测到可能修改游戏日文界面或未核定的插件，请先移除或完成迁移：" + "、".join(pre.non_jp_conflicts),
                 conflicts=pre.non_jp_conflicts,
                 non_jp_conflict=True,
             )
@@ -572,9 +1084,10 @@ class DmmComponentManager:
         tx_id = f"tx-{int(time.time() * 1000)}"
         backup_dir = self.backup_root / tx_id
         backup_dir.mkdir(parents=True, exist_ok=True)
+        enforce_x64 = require_pe_x64 or _is_hosted_zh_manifest(manifest)
 
         try:
-            # 1. 下载并校验 SHA256 与路径安全
+            # 1. 下载并校验 SHA256、架构与路径安全
             staged_files: list[tuple[Path, str]] = []
             for asset in manifest.assets:
                 downloaded = fetch_asset(asset, work_dir)
@@ -593,9 +1106,13 @@ class DmmComponentManager:
                         src = extract_dir / inner
                         if not src.is_file():
                             raise AssetChecksumError(f"压缩包缺少布局文件：{inner}")
+                        if enforce_x64 and src.suffix.lower() in (".dll", ".exe") and not is_pe_x64(src):
+                            raise AssetChecksumError(f"资产 {inner} 不是有效的 x64 PE 文件")
                         _safe_target(self.game_dir, rel)
                         staged_files.append((src, rel))
                 else:
+                    if enforce_x64 and downloaded.suffix.lower() in (".dll", ".exe") and not is_pe_x64(downloaded):
+                        raise AssetChecksumError(f"资产 {asset.asset_filename} 不是有效的 x64 PE 文件")
                     for _inner, rel in asset.target_files.items():
                         _safe_target(self.game_dir, rel)
                         staged_files.append((downloaded, rel))
@@ -628,6 +1145,8 @@ class DmmComponentManager:
                 "target_runtime_version": manifest.runtime_version,
                 "previous_runtime_version": prev_runtime,
                 "previous_manifest_id": prev_manifest,
+                "locale_mode": eff_locale,
+                "migration_id": migration_id,
                 "backup_dir": str(backup_dir),
                 "files": [],
                 "configs": [],
@@ -640,7 +1159,7 @@ class DmmComponentManager:
             if fail_at_phase == "staged":
                 raise OSError("模拟 staged 阶段崩溃")
 
-            # 2. 备份原值并记录配置前状态
+            # 2. 备份原值并校验/记录配置前状态（保留 BOM/注释/未知节，重复键在写入前拒绝）
             file_records: list[dict[str, Any]] = []
             for src, rel in staged_files:
                 dst = _safe_target(self.game_dir, rel)
@@ -667,13 +1186,16 @@ class DmmComponentManager:
             for rel_cfg, updates in (manifest.config_updates or {}).items():
                 cfg_dst = _safe_target(self.game_dir, rel_cfg)
                 existed_cfg = cfg_dst.is_file()
-                cp_before = load_ini(cfg_dst) if existed_cfg else configparser.ConfigParser(interpolation=None)
-                cp_before.optionxform = str  # type: ignore[assignment]
+                cfg_before_sha = sha256_file(cfg_dst) if existed_cfg else None
+                try:
+                    doc_before = read_ini_document(cfg_dst)
+                except IniFormatError as exc:
+                    raise ComponentError(f"配置文件 {rel_cfg} 格式异常或存在大小写重复键，已拒绝写入：{exc}") from exc
                 key_records: list[dict[str, Any]] = []
                 for full_key, new_val in updates.items():
                     sec, opt = split_cfg_key(full_key)
-                    had_key = cp_before.has_option(sec, opt)
-                    old_val = cp_before.get(sec, opt) if had_key else None
+                    had_key = doc_before.has_option(sec, opt)
+                    old_val = doc_before.get(sec, opt) if had_key else None
                     key_records.append(
                         {
                             "section": sec,
@@ -687,6 +1209,7 @@ class DmmComponentManager:
                     {
                         "rel_path": rel_cfg,
                         "existed_before": existed_cfg,
+                        "before_sha256": cfg_before_sha,
                         "keys": key_records,
                     }
                 )
@@ -720,13 +1243,8 @@ class DmmComponentManager:
 
             for cfg_entry in config_records:
                 cfg_dst = _safe_target(self.game_dir, cfg_entry["rel_path"])
-                cp = load_ini(cfg_dst)
-                for krec in cfg_entry["keys"]:
-                    sec, opt = krec["section"], krec["option"]
-                    if not cp.has_section(sec):
-                        cp.add_section(sec)
-                    cp.set(sec, opt, krec["installed_value"])
-                write_ini_atomic(cfg_dst, cp)
+                kv = {(krec["section"], krec["option"]): krec["installed_value"] for krec in cfg_entry["keys"]}
+                update_ini_keys_atomic(cfg_dst, kv)
 
             ledger["status"] = "pending_verify"
             ledger["phase"] = "pending_verify"
@@ -854,7 +1372,10 @@ class DmmComponentManager:
         if not ledger:
             raise ComponentError("没有可恢复的安装账本记录")
 
-        disk_hashes, backup_hashes, disk_cfg = compute_disk_and_backup_state(self.game_dir, ledger)
+        try:
+            disk_hashes, backup_hashes, disk_cfg = compute_disk_and_backup_state(self.game_dir, ledger)
+        except IniFormatError as exc:
+            raise UserModifiedConflictError([f"配置文件格式损坏（{exc}）"]) from exc
         ok, reason, details = verify_rollback_preconditions(
             ledger,
             disk_hashes=disk_hashes,
@@ -887,7 +1408,7 @@ class DmmComponentManager:
         if fail_during_rollback:
             raise OSError("模拟回滚中途崩溃")
 
-        # 1. 按记录逐项恢复配置键
+        # 1. 按记录逐项恢复配置键（保留 BOM、注释、未知节与用户热键）
         for cfg_entry in reversed(configs):
             rel_cfg = cfg_entry["rel_path"]
             cfg_dst = _safe_target(self.game_dir, rel_cfg)
@@ -896,18 +1417,10 @@ class DmmComponentManager:
                     cfg_dst.unlink()
                 continue
             if cfg_dst.is_file():
-                cp = load_ini(cfg_dst)
-                for krec in cfg_entry.get("keys") or []:
-                    sec, opt = krec["section"], krec["option"]
-                    if krec.get("existed_before"):
-                        if not cp.has_section(sec):
-                            cp.add_section(sec)
-                        cp.set(sec, opt, str(krec["before_value"]))
-                    elif cp.has_option(sec, opt):
-                        cp.remove_option(sec, opt)
-                        if not cp.options(sec):
-                            cp.remove_section(sec)
-                write_ini_atomic(cfg_dst, cp)
+                try:
+                    restore_ini_keys_atomic(cfg_dst, cfg_entry.get("keys") or [])
+                except IniFormatError as exc:
+                    raise UserModifiedConflictError([f"{rel_cfg}（{exc}）"]) from exc
 
         # 2. 按记录逐项恢复文件（原本不存在的文件删除，原本存在的文件从备份原子还原并核验哈希）
         for entry in reversed(files):
@@ -1140,6 +1653,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--game-version", default="", help="install：目标游戏版本（可选）")
     parser.add_argument("--allow-candidate", action="store_true", help="install：允许安装 candidate 通道组合")
     parser.add_argument("--takeover-conflicts", action="store_true", help="install：确认接管冲突的第三方文件")
+    parser.add_argument("--locale", default="", help="语言模式（ja|zh-CN，默认读 HIRO_DMM_LOCALE，缺省 ja）")
     parser.add_argument("--defer-reason", default="", help="verify：延后原因（如 uac_cancelled / login_interrupted）")
     parser.add_argument("--json", action="store_true", dest="as_json", help="输出 JSON")
     args = parser.parse_args(argv)
@@ -1170,21 +1684,71 @@ def main(argv: list[str] | None = None) -> int:
             print(res_dict if code == 0 else f"ERROR: {res_dict.get('error')}")
         return code
 
+    def _attach_stage(
+        payload: dict[str, Any],
+        *,
+        locale: str = "ja",
+        has_conflicts: bool = False,
+        migration_state: str = "",
+        plugin_active: bool | None = None,
+        resources_ready: bool | None = None,
+        screen_verified: bool | None = None,
+    ) -> dict[str, Any]:
+        phase = str(payload.get("phase") or payload.get("status") or "")
+        stage, stage_label = classify_dmm_stage(
+            phase=phase,
+            locale=locale,
+            tasks_allowed=bool(payload.get("tasks_allowed", False)),
+            recovery_required=bool(payload.get("recovery_required", False)),
+            pending_input_blocked=bool(payload.get("pending_input_blocked", False)),
+            plugin_active=plugin_active,
+            resources_ready=resources_ready,
+            screen_verified=screen_verified,
+            has_conflicts=has_conflicts,
+            migration_state=migration_state,
+        )
+        payload["stage"] = stage
+        payload["stage_label"] = stage_label
+        payload["diagnosis"] = redact_diagnostic_payload(
+            {
+                "stage": stage,
+                "stage_label": stage_label,
+                "locale": locale,
+                "phase": phase,
+                "tasks_allowed": bool(payload.get("tasks_allowed", False)),
+                "recovery_required": bool(payload.get("recovery_required", False)),
+                "recovery_action": str(payload.get("recovery_action") or "none"),
+                "counts": {
+                    "conflicts": len(payload.get("conflicts") or ()),
+                    "non_jp_conflicts": len(payload.get("non_jp_conflicts") or ()),
+                    "modified_paths": len(payload.get("modified_paths") or ()),
+                    "missing_capabilities": len(payload.get("missing_capabilities") or ()),
+                },
+            }
+        )
+        return payload
+
     try:
         manifest_arg = (args.manifest or os.environ.get("HIRO_DMM_MANIFEST") or "").strip()
+        eff_locale = resolve_dmm_locale(args.locale or None)
         if args.action == "status":
             insp, ledger = inspect_component_directory(ledger_dir, game_dir, pending_dir=pending_dir)
-            res = build_status_result(action="status", game_dir=game_dir, inspection=insp, ledger=ledger, ok=True)
+            res = build_status_result(
+                action="status", game_dir=game_dir, inspection=insp, ledger=ledger, ok=True, locale=eff_locale
+            )
             payload = res.to_dict()
             payload["baseline_missing_capabilities"] = BASELINE_MANIFEST_V0_1_0.missing_switch_capabilities()
+            payload = _attach_stage(payload, locale=eff_locale)
             return _emit(payload, 0)
 
         if args.action == "preflight":
             if manifest_arg:
                 comp_manifest, _ = load_install_manifest_file(Path(manifest_arg))
+            elif eff_locale == "zh-CN":
+                comp_manifest = HOSTED_ZH_FULL_CANDIDATE_MANIFEST
             else:
                 comp_manifest = BASELINE_MANIFEST_V0_1_0
-            pre = mgr.preflight_check(comp_manifest)
+            pre = mgr.preflight_check(comp_manifest, locale=eff_locale)
             insp, ledger = inspect_component_directory(ledger_dir, game_dir, pending_dir=pending_dir)
             res = build_status_result(
                 action="preflight",
@@ -1194,9 +1758,19 @@ def main(argv: list[str] | None = None) -> int:
                 ok=not pre.has_conflicts,
                 conflicts=tuple(pre.conflicts),
                 non_jp_conflicts=tuple(pre.non_jp_conflicts),
+                conflict_details=tuple(pre.conflict_details),
+                locale=eff_locale,
                 existing_managed=tuple(pre.existing_managed),
             )
-            return _emit(res.to_dict(), 0)
+            payload = res.to_dict()
+            payload["migration_state"] = pre.migration_state
+            payload = _attach_stage(
+                payload,
+                locale=eff_locale,
+                has_conflicts=pre.has_conflicts,
+                migration_state=pre.migration_state,
+            )
+            return _emit(payload, 0)
 
         if args.action == "install":
             if manifest_arg:
@@ -1212,6 +1786,7 @@ def main(argv: list[str] | None = None) -> int:
                 game_version=args.game_version,
                 allow_candidate=bool(args.allow_candidate),
                 required_capabilities=REQUIRED_SWITCH_CAPABILITIES,
+                locale=eff_locale,
             )
             insp, _ = inspect_component_directory(ledger_dir, game_dir, pending_dir=pending_dir)
             res = build_status_result(action="install", game_dir=game_dir, inspection=insp, ledger=ledger_res, ok=True)
@@ -1266,6 +1841,22 @@ def main(argv: list[str] | None = None) -> int:
         )
         return _emit(res.to_dict(), 0)
 
+    except ValueError as exc:
+        err_res = ComponentCommandResult(
+            ok=False,
+            action=args.action,
+            status="blocked_recovery",
+            phase="blocked_recovery",
+            tasks_allowed=False,
+            recovery_required=True,
+            recovery_action="manual_recovery_required",
+            error=str(exc),
+            error_type="InvalidLocaleError",
+        ).to_dict()
+        err_res["stage"] = "manual_required"
+        err_res["stage_label"] = DMM_STAGE_LABELS["manual_required"]
+        return _emit(err_res, 2)
+
     except ComponentError as exc:
         insp, ledger = inspect_component_directory(ledger_dir, game_dir, pending_dir=pending_dir)
         conflicts: tuple[str, ...] = ()
@@ -1297,7 +1888,8 @@ def main(argv: list[str] | None = None) -> int:
             error=str(exc),
             error_type=type(exc).__name__,
         )
-        return _emit(res.to_dict(), 1)
+        payload = _attach_stage(res.to_dict(), has_conflicts=bool(conflicts or non_jp))
+        return _emit(payload, 1)
 
 
 if __name__ == "__main__":

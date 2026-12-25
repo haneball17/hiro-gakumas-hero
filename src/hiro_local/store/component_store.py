@@ -6,9 +6,13 @@ import configparser
 import hashlib
 import json
 import os
+import re
+import stat
+import struct
 import tempfile
 import zipfile
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -17,10 +21,294 @@ from hiro_local_core import compute_instance_ref, normalize_scope_key
 from .pending_store import FilePendingRecordStore, default_pending_dir
 
 LEDGER_FILENAME = "dmm-install-ledger.json"
+PE_MACHINE_AMD64 = 0x8664
+_WIN_REPARSE_ATTR = 0x0400
+_INI_SECTION_RE = re.compile(r"^\s*\[([^\[\]]+)\]\s*$")
+_INI_KEY_RE = re.compile(r"^(\s*)([^=:#;\r\n]+?)(\s*[=:]\s*)(.*)$")
 
 
 class ComponentStorePathError(ValueError):
     """Raised when a component target path or zip entry escapes its root directory."""
+
+
+class IniFormatError(ValueError):
+    """Raised when an INI file is malformed or contains case-insensitive duplicate sections/keys."""
+
+
+def is_pe_x64(path: Path) -> bool:
+    """Return True iff path points to a valid Windows PE32/PE32+ file targeting AMD64 (0x8664)."""
+    try:
+        with path.open("rb") as fh:
+            dos = fh.read(64)
+            if len(dos) < 64 or dos[:2] != b"MZ":
+                return False
+            pe_offset = struct.unpack_from("<I", dos, 0x3C)[0]
+            if pe_offset < 64:
+                return False
+            fh.seek(pe_offset)
+            pe_header = fh.read(6)
+            if len(pe_header) < 6 or pe_header[:4] != b"PE\x00\x00":
+                return False
+            machine = struct.unpack_from("<H", pe_header, 4)[0]
+            return machine == PE_MACHINE_AMD64
+    except OSError:
+        return False
+
+
+def has_reparse_point_or_symlink(path: Path, *, stop_at: Path | None = None) -> bool:
+    """Detect symlinks or Windows reparse points (junctions) along path up to stop_at."""
+    stop_resolved = os.path.normcase(os.path.abspath(str(stop_at))) if stop_at is not None else None
+    cur = Path(os.path.abspath(str(path)))
+    while True:
+        try:
+            st = os.lstat(cur)
+        except OSError:
+            pass
+        else:
+            if stat.S_ISLNK(st.st_mode):
+                return True
+            if int(getattr(st, "st_file_attributes", 0)) & _WIN_REPARSE_ATTR:
+                return True
+        if stop_resolved is not None and os.path.normcase(str(cur)) == stop_resolved:
+            break
+        parent = cur.parent
+        if parent == cur:
+            break
+        cur = parent
+    return False
+
+
+@dataclass
+class _IniLine:
+    kind: str  # "blank" | "comment" | "section" | "entry"
+    raw: str
+    section: str = ""
+    key: str = ""
+    value: str = ""
+    prefix: str = ""
+    sep: str = ""
+
+
+@dataclass
+class IniDocument:
+    """Line-preserving INI representation that keeps BOM, comments, line endings, and unknown sections."""
+
+    has_bom: bool
+    newline: str
+    lines: list[_IniLine]
+    _sections: dict[str, str]
+    _entries: dict[tuple[str, str], _IniLine]
+
+    def has_option(self, section: str, option: str) -> bool:
+        return (section.lower(), option.lower()) in self._entries
+
+    def get(self, section: str, option: str) -> str | None:
+        line = self._entries.get((section.lower(), option.lower()))
+        return line.value if line is not None else None
+
+    def values_map(self, keys: Sequence[tuple[str, str]] | None = None) -> dict[tuple[str, str], str]:
+        if keys is None:
+            return {(line.section, line.key): line.value for line in self._entries.values()}
+        out: dict[tuple[str, str], str] = {}
+        for sec, opt in keys:
+            val = self.get(sec, opt)
+            if val is not None:
+                out[(sec, opt)] = val
+        return out
+
+    def set(self, section: str, option: str, value: str) -> bool:
+        sec_k = section.lower()
+        opt_k = option.lower()
+        val_str = str(value)
+        if "\n" in val_str or "\r" in val_str:
+            raise IniFormatError(f"INI 值不允许包含换行：{section}.{option}")
+        existing = self._entries.get((sec_k, opt_k))
+        if existing is not None:
+            if existing.value == val_str:
+                return False
+            existing.value = val_str
+            existing.raw = f"{existing.prefix}{existing.key}{existing.sep}{val_str}"
+            return True
+
+        new_line = _IniLine(
+            kind="entry",
+            raw=f"{option} = {val_str}",
+            section=self._sections.get(sec_k, section),
+            key=option,
+            value=val_str,
+            prefix="",
+            sep=" = ",
+        )
+        if sec_k in self._sections:
+            insert_at = len(self.lines)
+            for idx, ln in enumerate(self.lines):
+                if ln.kind == "section" and ln.section.lower() == sec_k:
+                    insert_at = idx + 1
+                    while insert_at < len(self.lines) and self.lines[insert_at].kind != "section":
+                        insert_at += 1
+                    # Place before trailing blank lines of this section
+                    while insert_at > idx + 1 and self.lines[insert_at - 1].kind == "blank":
+                        insert_at -= 1
+                    break
+            self.lines.insert(insert_at, new_line)
+        else:
+            if self.lines and self.lines[-1].kind != "blank":
+                self.lines.append(_IniLine(kind="blank", raw=""))
+            self._sections[sec_k] = section
+            self.lines.append(_IniLine(kind="section", raw=f"[{section}]", section=section))
+            self.lines.append(new_line)
+        self._entries[(sec_k, opt_k)] = new_line
+        return True
+
+    def remove(self, section: str, option: str) -> bool:
+        sec_k = section.lower()
+        opt_k = option.lower()
+        existing = self._entries.pop((sec_k, opt_k), None)
+        if existing is None:
+            return False
+        self.lines.remove(existing)
+        # Drop section header only if no entries and no comments remain inside it
+        sec_idx: int | None = None
+        for idx, ln in enumerate(self.lines):
+            if ln.kind == "section" and ln.section.lower() == sec_k:
+                sec_idx = idx
+                break
+        if sec_idx is not None:
+            end_idx = sec_idx + 1
+            has_content = False
+            while end_idx < len(self.lines) and self.lines[end_idx].kind != "section":
+                if self.lines[end_idx].kind in ("entry", "comment"):
+                    has_content = True
+                end_idx += 1
+            if not has_content:
+                del self.lines[sec_idx:end_idx]
+                self._sections.pop(sec_k, None)
+        return True
+
+    def to_bytes(self) -> bytes:
+        body = self.newline.join(ln.raw for ln in self.lines)
+        if self.lines:
+            body += self.newline
+        prefix = "\ufeff" if self.has_bom else ""
+        return (prefix + body).encode("utf-8")
+
+
+def parse_ini_bytes(data: bytes) -> IniDocument:
+    """Parse INI raw bytes preserving BOM/comments/line endings; reject malformed lines & case-insensitive duplicates."""
+    has_bom = data.startswith(b"\xef\xbb\xbf")
+    raw_text = (data[3:] if has_bom else data).decode("utf-8")
+    newline = "\r\n" if "\r\n" in raw_text else "\n"
+    physical = raw_text.splitlines()
+    lines: list[_IniLine] = []
+    sections: dict[str, str] = {}
+    entries: dict[tuple[str, str], _IniLine] = {}
+    cur_section = ""
+
+    for line_no, raw in enumerate(physical, start=1):
+        stripped = raw.strip()
+        if not stripped:
+            lines.append(_IniLine(kind="blank", raw=raw))
+            continue
+        if stripped.startswith((";", "#")):
+            lines.append(_IniLine(kind="comment", raw=raw, section=cur_section))
+            continue
+        msec = _INI_SECTION_RE.match(raw)
+        if msec is not None:
+            sec_name = msec.group(1).strip()
+            if not sec_name:
+                raise IniFormatError(f"INI 第 {line_no} 行节名为空")
+            sec_k = sec_name.lower()
+            if sec_k in sections:
+                raise IniFormatError(f"INI 存在大小写重复节：[{sec_name}]（第 {line_no} 行）")
+            sections[sec_k] = sec_name
+            cur_section = sec_name
+            lines.append(_IniLine(kind="section", raw=raw, section=sec_name))
+            continue
+        if not cur_section:
+            raise IniFormatError(f"INI 第 {line_no} 行存在节外内容：{raw!r}")
+        mk = _INI_KEY_RE.match(raw)
+        if mk is None:
+            raise IniFormatError(f"INI 第 {line_no} 行格式非法：{raw!r}")
+        prefix, key, sep, val = mk.group(1), mk.group(2), mk.group(3), mk.group(4)
+        key_clean = key.strip()
+        ck = (cur_section.lower(), key_clean.lower())
+        if ck in entries:
+            raise IniFormatError(f"INI 存在大小写重复键：[{cur_section}] {key_clean}（第 {line_no} 行）")
+        entry = _IniLine(
+            kind="entry",
+            raw=raw,
+            section=cur_section,
+            key=key_clean,
+            value=val,
+            prefix=prefix,
+            sep=sep,
+        )
+        entries[ck] = entry
+        lines.append(entry)
+
+    return IniDocument(has_bom=has_bom, newline=newline, lines=lines, _sections=sections, _entries=entries)
+
+
+def read_ini_document(path: Path) -> IniDocument:
+    """Read an INI file into an IniDocument (empty UTF-8 document if missing)."""
+    if not path.is_file():
+        return IniDocument(has_bom=False, newline="\n", lines=[], _sections={}, _entries={})
+    return parse_ini_bytes(path.read_bytes())
+
+
+def _write_bytes_atomic(path: Path, data: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    part = path.with_name(path.name + ".hiro.part")
+    try:
+        with part.open("wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(part, path)
+    except Exception:
+        if part.exists():
+            part.unlink(missing_ok=True)
+        raise
+
+
+def update_ini_keys_atomic(path: Path, updates: Mapping[tuple[str, str], str]) -> bool:
+    """Update INI keys preserving BOM, comments, unknown sections, and user hotkeys; return True if bytes changed."""
+    orig_bytes = path.read_bytes() if path.is_file() else None
+    doc = parse_ini_bytes(orig_bytes) if orig_bytes is not None else read_ini_document(path)
+    changed = False
+    for (sec, opt), val in updates.items():
+        if doc.set(sec, opt, str(val)):
+            changed = True
+    if orig_bytes is not None and not changed:
+        return False
+    new_bytes = doc.to_bytes()
+    if orig_bytes is not None and new_bytes == orig_bytes:
+        return False
+    _write_bytes_atomic(path, new_bytes)
+    return True
+
+
+def restore_ini_keys_atomic(path: Path, key_records: Sequence[Mapping[str, Any]]) -> bool:
+    """Restore only managed INI keys recorded in the ledger without clobbering external edits or comments."""
+    if not path.is_file():
+        return False
+    orig_bytes = path.read_bytes()
+    doc = parse_ini_bytes(orig_bytes)
+    changed = False
+    for krec in key_records:
+        sec, opt = str(krec["section"]), str(krec["option"])
+        if krec.get("existed_before"):
+            if doc.set(sec, opt, str(krec["before_value"])):
+                changed = True
+        elif doc.remove(sec, opt):
+            changed = True
+    if not changed:
+        return False
+    new_bytes = doc.to_bytes()
+    if new_bytes == orig_bytes:
+        return False
+    _write_bytes_atomic(path, new_bytes)
+    return True
 
 
 def sha256_file(path: Path) -> str:
@@ -190,9 +478,12 @@ def compute_disk_and_backup_state(
             disk_hashes[rel_cfg] = None
             continue
         disk_hashes[rel_cfg] = sha256_file(cfg_dst)
-        cp = load_ini(cfg_dst)
+        try:
+            doc = read_ini_document(cfg_dst)
+        except IniFormatError as exc:
+            raise IniFormatError(f"{rel_cfg}: {exc}") from exc
         for krec in cfg_entry.get("keys") or ():
             sec, opt = str(krec["section"]), str(krec["option"])
-            disk_config_values[(rel_cfg, sec, opt)] = cp.get(sec, opt) if cp.has_option(sec, opt) else None
+            disk_config_values[(rel_cfg, sec, opt)] = doc.get(sec, opt)
 
     return disk_hashes, backup_hashes, disk_config_values

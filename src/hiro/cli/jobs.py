@@ -986,7 +986,7 @@ def resume_chain(
         int(m.group(1)) for t in traces.glob(base + "-r*") if (m := re.fullmatch(re.escape(base) + r"-r(\d+)", t.name))
     ]
     out = {"trace": f"{base}-r{max(used, default=0) + 1}"}
-    for key in ("idol", "difficulty"):  # 调用方已给的不覆盖；难度不接上，初 LEGEND 续打会按 REGULAR 算（11-28）
+    for key in ("idol", "difficulty", "dmm_locale"):  # 调用方已给的不覆盖；难度和语言不接上会按缺省算
         if not params.get(key) and pp.get(key):
             out[key] = pp[key]
     return out
@@ -1000,6 +1000,9 @@ CHAIN_MAIN_KEEP = (
     "plugins",
     "sources",
     "boost",  # 双倍券：12-18 实机选拔勾了、接着的本战没带上（本战开始页的勾要用户自己点）
+    "dmm_locale",  # 选拔接本战必须继承原任务语言配置，重新创建会话与租约（不跨任务复制输入许可）
+    "device",
+    "dmm_backend",
 )  # 接着开的本战沿用选拔任务的这几项
 
 
@@ -1125,18 +1128,34 @@ class Job:
         self.outcome_path = self.dir / "outcome.jsonl"
         self.scrcpy_session_file: Path | None = None
         self.account, switched_at = _account_info(home)  # N205：开局时的账号，续打按它挑上一局
+        explicit_locale_param = params.get("dmm_locale")
+        explicit_locale_env = (os.environ.get("HIRO_DMM_LOCALE") or "").strip()
         if params.get("command") == "resume" and kind.name in RESUME_CHAIN:
-            self.params = params = {
-                **params,
-                **resume_chain(
-                    jobs_dir(home),
-                    self.work / "traces",
-                    kind.name,
-                    params,
-                    account=self.account,
-                    switched_at=switched_at,
-                ),
-            }
+            chained = resume_chain(
+                jobs_dir(home),
+                self.work / "traces",
+                kind.name,
+                params,
+                account=self.account,
+                switched_at=switched_at,
+            )
+            if explicit_locale_env and not explicit_locale_param:
+                # 显式环境变量优先于上一局继承的 dmm_locale
+                chained.pop("dmm_locale", None)
+            self.params = params = {**params, **chained}
+        from hiro.cli import play_prefs
+        from hiro.devices.dmm_locale import resolve_dmm_locale
+
+        if explicit_locale_param is not None and str(explicit_locale_param).strip() != "":
+            pinned_locale = resolve_dmm_locale(str(explicit_locale_param))
+        elif explicit_locale_env:
+            pinned_locale = resolve_dmm_locale(explicit_locale_env)
+        elif params.get("dmm_locale"):
+            pinned_locale = resolve_dmm_locale(str(params["dmm_locale"]))
+        else:
+            pinned_locale, _loc_src = play_prefs.resolve_locale_from_settings(home)
+        self.dmm_locale = pinned_locale
+        self.params = params = {**params, "dmm_locale": pinned_locale}
         # hif / tower / selftest 用 --trace <任务编号>；续打接上一段时是 <上一段基名>-rN（resume_chain）
         self.trace = self.work / "traces" / (params.get("trace") or self.id)
         self.state = "running"
@@ -1292,7 +1311,9 @@ class Job:
         from hiro.cli import play_prefs
 
         # 设置页「培育」那一节（LIVE / 照片 / 未读剧情 / 没过线重打 / H.I.F 攻略包和审查日程）：盖过启动环境（11-27）
-        for var, val in play_prefs.env_from_settings(self.work.parent).items():
+        # HIRO_DMM_LOCALE 固定为 Job 创建时的快照，不随运行期外部 settings.json 改动漂移
+        env["HIRO_DMM_LOCALE"] = self.dmm_locale
+        for var, val in play_prefs.env_from_settings(self.work.parent, environ=env).items():
             if val:
                 env[var] = val
             else:

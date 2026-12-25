@@ -88,7 +88,7 @@ def open_device(name: str | None = None) -> Device:
 
         pending_dir = default_pending_dir()
         game_dir = os.environ.get("HIRO_DMM_GAME_DIR")
-        blocked = has_active_pending_input(pending_dir, game_dir) if game_dir else False
+        blocked = has_active_pending_input(pending_dir, game_dir)[0] if game_dir else False
         if not blocked and pending_dir.exists():
             blocked = any(p.is_file() for p in pending_dir.glob("pending-*.json"))
         if blocked:

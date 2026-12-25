@@ -12,7 +12,9 @@
 #   -Tag         trace 名里的局号
 #   -SupportSet / -MemorySet  支援卡 / 回忆编成号（缺省 4 / 5，见 AGENTS.md「开局编成」）
 #   -Device      HIRO_DEVICE（缺省 mumu；也可 adb / leidian / dmm）。dmm = DMM 版：缺省走 GakuAutoTools（同权限，不提权），
-#                仅显式设 HIRO_DMM_BACKEND=dmm-win32（或 win32/legacy）时走旧 Win32 提权与 win_window 适配；先关掉 localify 一类改界面文字的插件
+#                仅显式设 HIRO_DMM_BACKEND=dmm-win32（或 win32/legacy）时走旧 Win32 提权与 win_window 适配
+#   -DmmLocale   HIRO_DMM_LOCALE（ja 缺省 = 日文原版；zh-CN = 已核定的 Hosted GakuLocalify 简体中文组合）。
+#                未传该参数时尊重外面已设的 HIRO_DMM_LOCALE；两者都未设时缺省 ja。非法值直接报错退出
 #   主循环只有 hiro.runtime（不用 KAA；-Device dmm 缺省走 gaku-autotools，回退 dmm-win32 时自己调 Win32）。原来的 -Runtime kaa 和 -AllowDiscard
 #   2026-11-24 随 KAA 主循环删了：别的端末有进行中的培育时开局一律停下（退出码 3），破不破弃由你在游戏里自己定
 #   -Llm         HIRO_LLM（缺省 codex；用 Claude Code 写 claude:sonnet）
@@ -51,6 +53,7 @@ param(
     [string]$SupportSet = "4",
     [string]$MemorySet = "5",
     [ValidateSet("mumu", "adb", "leidian", "dmm")][string]$Device = "mumu",
+    [ValidateSet("", "ja", "zh-CN")][string]$DmmLocale = "",
     [string]$Llm = "codex",
     [string]$Proxy = "",
     [switch]$Relaunch,
@@ -95,6 +98,17 @@ if (-not (Test-Path $Py)) { throw "没有 .venv：先跑 scripts\setup.ps1" }
 
 $env:PYTHONPATH = "src"; $env:PYTHONUTF8 = "1"; $env:PYTHONIOENCODING = "utf-8"
 $env:HIRO_DEVICE = $Device
+if ($PSBoundParameters.ContainsKey("DmmLocale") -and $DmmLocale -ne "") {
+    $env:HIRO_DMM_LOCALE = $DmmLocale
+} elseif ($env:HIRO_DMM_LOCALE) {
+    $normLoc = $env:HIRO_DMM_LOCALE.Trim()
+    if ($normLoc -notin @("ja", "zh-CN")) {
+        throw "不支持的 HIRO_DMM_LOCALE 值：'$normLoc'（仅支持 'ja' 或 'zh-CN'）"
+    }
+    $env:HIRO_DMM_LOCALE = $normLoc
+} else {
+    $env:HIRO_DMM_LOCALE = "ja"
+}
 if ($Device -eq "mumu" -and -not $env:HIRO_SCREENSHOT) { $env:HIRO_SCREENSHOT = "adb" }
 # DMM 版截图很快（PrintWindow 约 0.19s），考试稳帧 3 次读数不到 1 秒，会在两段动画之间判稳、回合没切完就决策：要求一致读数持续 1.5s
 if ($Device -eq "dmm" -and -not $env:HIRO_SETTLE_MIN_S) { $env:HIRO_SETTLE_MIN_S = "1.5" }

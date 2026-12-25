@@ -72,6 +72,63 @@ REFRESH_CANCEL, REFRESH_OK = (
     (505, 1160),
 )  # 「リフレッシュ確認」按钮（第十八局本战轮间实测）；OCR 读到时用读到的位置
 DANGER_WORDS = ("リタイア", "破棄")
+ZH_DIALOG_KINDS = (
+    ("通信错误", "comm_error"),
+    ("网络错误", "comm_error"),
+    ("网路错误", "comm_error"),
+    ("再挑战确认", "retry_confirm"),
+    ("再挑战", "retry_confirm"),
+    ("刷新确认", "refresh_confirm"),
+    ("列表更新", "refresh_confirm"),
+    ("交换确认", "exchange"),
+    ("删除", "delete"),
+    # 「继续培育」弹窗标题栏右侧可能带「退场」按钮，须先于「退场」归类为 produce_resume；
+    # read_dialog 仍会对 produce_resume 扫描所有非「退场」高危词（废弃/覆盖/其他设备/宝石/付费/返回标题等）。
+    ("重新开始", "produce_resume"),
+    ("继续培育", "produce_resume"),
+    ("退场", "retire"),
+    ("放弃培育", "retire"),
+    ("废弃", "data_discard"),
+    ("破弃", "data_discard"),
+    ("其他设备", "other_device"),
+    ("其他终端", "other_device"),
+    ("别的设备", "other_device"),
+    ("持有上限", "pdrink_max"),
+    ("跳过报酬", "reward_skip"),
+)
+ZH_DIALOG_BODY_KINDS = (
+    ("退场", "retire"),
+    ("放弃", "retire"),
+    ("废弃", "data_discard"),
+    ("破弃", "data_discard"),
+    ("其他设备", "other_device"),
+    ("其他终端", "other_device"),
+    ("别的设备", "other_device"),
+    ("覆盖", "other_device"),
+    ("删除", "delete"),
+    ("交换", "exchange"),
+    ("使用AP饮料", "ap_refill"),
+    ("消耗AP饮料", "ap_refill"),
+)
+ZH_DANGER_KINDS = {"retire", "data_discard", "other_device"}
+ZH_DANGER_WORDS = (
+    "废弃",
+    "退场",
+    "放弃",
+    "破弃",
+    "在其他设备",
+    "其他终端",
+    "别的设备",
+    "覆盖",
+    "宝石",
+    "购买",
+    "充值",
+    "付费",
+    "有偿",
+    "有償",
+    "氪金",
+)
+ZH_PAID_WORDS = ("宝石", "寶石", "购买", "購買", "充值", "付费", "付費", "有偿", "有償", "氪金", "ジュエル")
 DIALOG_BODY_KINDS = (
     ("リタイア", "retire"),
     ("破棄", "data_discard"),
@@ -249,10 +306,13 @@ def panel_mission_banner(img: MatLike) -> bool:
     )
 
 
-def read_dialog(img: MatLike) -> dict | None:
+def read_dialog(img: MatLike, *, locale: str | None = None) -> dict | None:
     """橙黄标题条的弹窗 → {kind, title, body, danger, y}（body：标题条下面的正文 OCR）。danger：リタイア / 培育数据破棄 这类绝不能确认的弹窗（标题或正文含关键字）。有多个（详情框上叠确认框）时取最下面那个（后弹出的在上层、位置靠下）。
     标题认不出关键字时 kind="other"、title 为 OCR 原文；没有标题条返回 None。"""
+    from hiro.devices.dmm_locale import resolve_dmm_locale
     from hiro.vision.ocr import ocr
+
+    eff_locale = resolve_dmm_locale(locale)
 
     for y1, y2 in reversed(_header_bands(img)):
         if not _title_white(img, y1, y2):
@@ -276,6 +336,94 @@ def read_dialog(img: MatLike) -> dict | None:
         body = (
             "".join(t for t, _ in ocr(crop)).replace(" ", "") if crop.size else ""
         )  # 标题条贴着画面底边：没有正文可读
+        if eff_locale == "zh-CN":
+            from hiro.vision.localify_dict import normalize_display_text
+
+            title_norm = normalize_display_text(title, field_scope="dialog")[0].replace(" ", "")
+            body_norm = normalize_display_text(body, field_scope="dialog")[0].replace(" ", "")
+            combined_norm = f"{title_norm}\n{body_norm}"
+            if kind == "other":
+                kind = next((k for key, k in ZH_DIALOG_KINDS if key in title_norm), "other")
+            if kind == "other":
+                kind = next((k for key, k in DIALOG_BODY_KINDS if key in body), "other")
+            if kind == "other":
+                kind = next((k for key, k in ZH_DIALOG_BODY_KINDS if key in body_norm or key in combined_norm), "other")
+            unreadable = not body.strip()
+            if kind == "produce_resume":
+                resume_jp_danger = ("破棄",)
+                resume_zh_raw_danger = (
+                    "废弃",
+                    "廢棄",
+                    "廃弃",
+                    "破弃",
+                    "破棄",
+                    "覆盖",
+                    "覆蓋",
+                    "其他设备",
+                    "其他設備",
+                    "其他终端",
+                    "其他終端",
+                    "别的设备",
+                    "別的設備",
+                    "宝石",
+                    "寶石",
+                    "付费",
+                    "付費",
+                    "购买",
+                    "購買",
+                    "充值",
+                    "有偿",
+                    "有償",
+                    "氪金",
+                    "返回标题",
+                    "返回標題",
+                    "回到标题",
+                    "回到標題",
+                )
+                resume_zh_norm_danger = (
+                    "废弃",
+                    "放弃",
+                    "破弃",
+                    "覆盖",
+                    "其他设备",
+                    "在其他设备",
+                    "其他终端",
+                    "别的设备",
+                    "宝石",
+                    "付费",
+                    "购买",
+                    "充值",
+                    "有偿",
+                    "氪金",
+                    "返回标题",
+                    "回到标题",
+                )
+                combined_raw = f"{title}\n{body}"
+                danger = (
+                    unreadable
+                    or kind in DANGER_KINDS
+                    or kind in ZH_DANGER_KINDS
+                    or any(contains(title, w) or contains(body, w) for w in resume_jp_danger)
+                    or any(w in title or w in body or w in combined_raw for w in resume_zh_raw_danger)
+                    or any(w in title_norm or w in body_norm or w in combined_norm for w in resume_zh_norm_danger)
+                )
+            else:
+                danger = (
+                    unreadable
+                    or kind in DANGER_KINDS
+                    or kind in ZH_DANGER_KINDS
+                    or any(contains(title, w) or contains(body, w) for w in DANGER_WORDS)
+                    or any(w in title_norm or w in body_norm or w in combined_norm for w in ZH_DANGER_WORDS)
+                    or (kind != "comm_error" and any(w in combined_norm for w in ("返回标题", "回到标题")))
+                )
+            return {
+                "kind": kind,
+                "title": title,
+                "body": body,
+                "danger": danger,
+                "y": int((y1 + y2) // 2),
+                "unreadable": unreadable,
+            }
         if kind == "other":
             kind = next((k for key, k in DIALOG_BODY_KINDS if key in body), "other")
         danger = kind in DANGER_KINDS or (
@@ -339,16 +487,19 @@ def _contains_near(text: str, word: str) -> bool:
     return any(sum(a != b for a, b in zip(text[i : i + n], word, strict=True)) <= 1 for i in range(len(text) - n + 1))
 
 
-_last: tuple[bytes, tuple[str, dict] | None] | None = None
+_last: tuple[tuple[str, bytes], tuple[str, dict] | None] | None = None
 
 
-def classify_page(img: MatLike) -> tuple[str, dict] | None:
-    """KAA 认不出的帧 → (页面名, 识别字段) 或 None。同一帧（缩略图相同）连续调用直接复用（scene 判页后 extract 再取字段）。"""
+def classify_page(img: MatLike, *, locale: str | None = None) -> tuple[str, dict] | None:
+    """KAA 认不出的帧 → (页面名, 识别字段) 或 None。同一帧（缩略图+语言相同）连续调用直接复用（scene 判页后 extract 再取字段）。"""
     global _last
-    key = cv2.resize(img, (45, 80), interpolation=cv2.INTER_AREA).tobytes()
+    from hiro.devices.dmm_locale import resolve_dmm_locale
+
+    eff_locale = resolve_dmm_locale(locale)
+    key = (eff_locale, cv2.resize(img, (45, 80), interpolation=cv2.INTER_AREA).tobytes())
     if _last is not None and _last[0] == key:
         return _last[1]
-    result = _classify_page(img)
+    result = _classify_page(img, locale=eff_locale)
     _last = (key, result)
     return result
 
@@ -360,13 +511,16 @@ def acquire_over(img: MatLike) -> dict | None:
     return read_acquire_popup(img)
 
 
-def page_fields(page: str, img: MatLike) -> dict:
+def page_fields(page: str, img: MatLike, *, locale: str | None = None) -> dict:
     """extract 用：本模块页面的识别字段（与 classify_page 判出的同一页面才有）。"""
+    from hiro.devices.dmm_locale import resolve_dmm_locale
+
+    eff_locale = resolve_dmm_locale(locale)
     if page == "ACQUIRE":
         acquired = acquire_over(img)
         if acquired is not None:
             return acquired
-    hit = classify_page(img)
+    hit = classify_page(img, locale=eff_locale)
     if hit is None or hit[0] != page:
         return {"error": f"画面不再是 {page}"}
     if page == "DIALOG" and hit[1].get("kind") in CONFIRM_DIALOG_KINDS:
@@ -377,14 +531,20 @@ def page_fields(page: str, img: MatLike) -> dict:
             "confirm": read_confirm_dialog(img),
         }  # 交換確認 / 削除确认：买 / 删的是哪件、价格（事件 SHOP_BUY / CARD_DELETE）
     if page == "DIALOG" and hit[1].get("kind") == "comm_error":
-        return {**hit[1], "confirm": read_comm_error(img, hit[1].get("y"))}  # 通信エラー：按钮位置 / 能不能リトライ
+        return {
+            **hit[1],
+            "confirm": read_comm_error(img, hit[1].get("y"), locale=eff_locale),
+        }  # 通信エラー：按钮位置 / 能不能リトライ
     if page == "DIALOG" and hit[1].get("kind") == "retry_confirm":
         return {
             **hit[1],
-            "confirm": read_retry_confirm(img, hit[1].get("y")),
+            "confirm": read_retry_confirm(img, hit[1].get("y"), locale=eff_locale),
         }  # 再挑戦確認：免费 / 券 / ジュエル / 剩余次数
     if page == "DIALOG" and hit[1].get("kind") == "refresh_confirm":
-        return {**hit[1], "confirm": read_refresh_confirm(img, hit[1].get("y"))}  # 刷新确认：P 前后 / ジュエル / 按钮
+        return {
+            **hit[1],
+            "confirm": read_refresh_confirm(img, hit[1].get("y"), locale=eff_locale),
+        }  # 刷新确认：P 前后 / ジュエル / 按钮
     return hit[1]
 
 
@@ -434,10 +594,12 @@ def dialog_lookalike(dialog: dict, boxes) -> str | None:
     return None
 
 
-def _classify_page(img: MatLike) -> tuple[str, dict] | None:
+def _classify_page(img: MatLike, *, locale: str | None = None) -> tuple[str, dict] | None:
+    from hiro.devices.dmm_locale import resolve_dmm_locale
     from hiro.vision.tower import tower_dialog, tower_page
 
-    dialog = read_dialog(img)
+    eff_locale = resolve_dmm_locale(locale)
+    dialog = read_dialog(img) if eff_locale == "ja" else read_dialog(img, locale=eff_locale)
     if dialog is not None:
         boxes = _texts(img)
         if (what := dialog_lookalike(dialog, boxes)) is not None:
@@ -461,6 +623,12 @@ def _classify_page(img: MatLike) -> tuple[str, dict] | None:
     if (t := tower_page(img, boxes)) is not None:
         return t
 
+    norm_boxes = boxes
+    if eff_locale == "zh-CN":
+        from hiro.vision.localify_dict import normalize_display_text
+
+        norm_boxes = [(normalize_display_text(t, field_scope="general")[0].replace(" ", ""), b) for t, b in boxes]
+
     # 获得演出：名称栏居中、精确命中卡 / 饮料 / P 道具表（hiro.vision.deck.read_acquire_popup 同一规则）
     from hiro.vision.deck import ACQUIRE_BAR, read_acquire_popup
 
@@ -470,10 +638,23 @@ def _classify_page(img: MatLike) -> tuple[str, dict] | None:
             return "ACQUIRE", acquired
     if _has(boxes, "開始確認", (0, 90)) and _has(boxes, "選抜試験メモリー") and _has(boxes, "本戦へ"):
         return "HIF_FINALS_START", read_finals_start(boxes, img)  # 本战开始确认：当前选中的选拔回忆
-    if _has(boxes, "現在順位", (100, 300)):
-        return "HIF_FINALS_RANKING", read_finals_ranking_page(img, boxes)  # 本战开考前 / 各轮之后的名次页（识别-05）
+    if (
+        eff_locale == "zh-CN"
+        and _has(norm_boxes, "开始确认", (0, 90))
+        and _has(norm_boxes, "选拔", (0, 1280))
+        and (_has(norm_boxes, "前往本战") or _has(norm_boxes, "进入本战") or _has(norm_boxes, "本战"))
+    ):
+        return "HIF_FINALS_START", read_finals_start(boxes, img)
+    if _has(boxes, "現在順位", (100, 300)) or (
+        eff_locale == "zh-CN" and (_has(norm_boxes, "当前排名", (100, 300)) or _has(norm_boxes, "当前顺位", (100, 300)))
+    ):
+        return "HIF_FINALS_RANKING", read_finals_ranking_page(img, boxes, locale=eff_locale)
     # Vision 会把大标题拆成两框、前半读歪（「不冬」「-性獲得」，A16 11-26 star_gain-00178）：后半「性獲得」在标题带里也算
-    if _has(boxes, "スター性獲得", (280, 520)) or _has(boxes, "性獲得", (280, 520)):
+    if (
+        _has(boxes, "スター性獲得", (280, 520))
+        or _has(boxes, "性獲得", (280, 520))
+        or (eff_locale == "zh-CN" and _has(norm_boxes, "星性获得", (280, 520)))
+    ):
         return "STAR_GAIN", read_star_gain(img)
     # 初 LEGEND 中間後「SELECT 獲得」：从几张 SSR 卡里选一张拿（左上标题「SELECT 獲得」、底部「SELECT 獲得」按钮，11-28 DMM）
     if any("獲得" in t and "SELECT" in t.upper() and b[3] <= 90 and b[0] < 200 for t, b in boxes) and _has(
@@ -485,20 +666,46 @@ def _classify_page(img: MatLike) -> tuple[str, dict] | None:
         t.strip().endswith("コピー") and 1100 <= (b[1] + b[3]) // 2 <= 1220 for t, b in boxes
     ):
         return "SKILL_CARD_COPY", {}
-    if (_has(boxes, "突破ライン") and _has(boxes, "合格条件")) or _has(boxes, "優勝条件"):
-        return "HIF_EXAM_BRIEFING", read_exam_briefing(img, boxes)
-    if _has(boxes, "カスタマイズ完了"):
+    if (
+        (_has(boxes, "突破ライン") and _has(boxes, "合格条件"))
+        or _has(boxes, "優勝条件")
+        or (
+            eff_locale == "zh-CN"
+            and ((_has(norm_boxes, "突破线") and _has(norm_boxes, "合格条件")) or _has(norm_boxes, "优胜条件"))
+        )
+    ):
+        return "HIF_EXAM_BRIEFING", read_exam_briefing(img, boxes, locale=eff_locale)
+    if _has(boxes, "カスタマイズ完了") or (eff_locale == "zh-CN" and _has(norm_boxes, "定制完成")):
         return "PITEM_CUSTOMIZE_DONE", {}
     if any(("カスタム" in t and "選択して" in t) for t in texts):
         return "PITEM_CUSTOMIZE", {}
     if _has(boxes, "完了", (40, 140)) and _has(boxes, "プロデュース", (0, 120)) and _has(boxes, "ファン数"):
         return "PRODUCE_END", {}
+    if (
+        eff_locale == "zh-CN"
+        and _has(norm_boxes, "完成", (40, 140))
+        and (_has(norm_boxes, "培育", (0, 120)) or _has(norm_boxes, "制作", (0, 120)))
+        and _has(norm_boxes, "粉丝数")
+    ):
+        return "PRODUCE_END", {}
     if _has(boxes, "リタイア", (900, 1200)) and (_has(boxes, "P手帳", (900, 1200)) or _has(boxes, "中断", (900, 1200))):
         return "MENU", {"kind": "produce"}  # 培育中右下「≡」菜单（中断 / P手帳 / リタイア…）：关掉即可，绝不点リタイア
+    if (
+        eff_locale == "zh-CN"
+        and (_has(norm_boxes, "退场", (900, 1200)) or _has(norm_boxes, "放弃培育", (900, 1200)))
+        and (_has(norm_boxes, "P手册", (900, 1200)) or _has(norm_boxes, "中断", (900, 1200)))
+    ):
+        return "MENU", {"kind": "produce"}
     if any(re.search(r"\d+日目$", t) and b[3] <= LOG_HEADER_MAX_Y for t, b in boxes) and _log_close(img):
         return "PRODUCE_LOG", {
             "close": list(LOG_CLOSE)
         }  # 行动记录（底栏文档图标打开）：点 ✕ 关闭；KAA 会因「Pアイテム…を獲得」判成 SELECT_PITEM
+    if (
+        eff_locale == "zh-CN"
+        and any(re.search(r"第\d+天$", t) and b[3] <= LOG_HEADER_MAX_Y for t, b in norm_boxes)
+        and _log_close(img)
+    ):
+        return "PRODUCE_LOG", {"close": list(LOG_CLOSE)}
     from hiro.vision.customize import is_special_guidance, read_customize_result, read_special_guidance
 
     done = "".join(texts)
@@ -507,9 +714,19 @@ def _classify_page(img: MatLike) -> tuple[str, dict] | None:
         return "CUSTOMIZE_RESULT", read_customize_result(
             line
         )  # 「〜をカスタマイズしました」：点一下回到定制菜单（左上标签还在，先判这个）
+    if eff_locale == "zh-CN":
+        norm_done = "".join(t for t, _ in norm_boxes)
+        if re.search(r"定制了|自定义了", norm_done):
+            return "CUSTOMIZE_RESULT", read_customize_result(norm_done)
     if is_special_guidance(boxes):
         return "SPECIAL_GUIDANCE", read_special_guidance(img, boxes)
     if _has(boxes, "プロフィール") and _has(boxes, "名刺"):
+        return "MENU", {"kind": "home"}
+    if (
+        eff_locale == "zh-CN"
+        and (_has(norm_boxes, "个人资料") or _has(norm_boxes, "简介"))
+        and _has(norm_boxes, "名片")
+    ):
         return "MENU", {"kind": "home"}
     # 箱子名牌上的偶像名是大字（OCR 实测只读到「篠澤」，「さん」常读不出）
     if _has(boxes, "差し入れ", (0, 100)) and any(
@@ -518,11 +735,15 @@ def _classify_page(img: MatLike) -> tuple[str, dict] | None:
         return "GIFT", read_gift(img)  # 差し入れ礼物箱：点发光的礼物袋开箱（第四局 r4 在此停了 63 s）
     upgraded = next((t for t in texts if t.endswith("を強化しました")), None)
     if upgraded is not None:
-        return "UPGRADE_RESULT", read_upgrade_result(upgraded)
-    kind = _transition_kind(boxes)
+        return "UPGRADE_RESULT", read_upgrade_result(upgraded, locale=eff_locale)
+    if eff_locale == "zh-CN":
+        upgraded_zh = next((t for t, _ in norm_boxes if "强化了" in t), None)
+        if upgraded_zh is not None:
+            return "UPGRADE_RESULT", read_upgrade_result(upgraded_zh, locale=eff_locale)
+    kind = _transition_kind(boxes, locale=eff_locale)
     if kind is not None:
         return "TRANSITION", {"kind": kind}
-    if (ev := event_dialogue(boxes)) is not None:
+    if (ev := event_dialogue(boxes, locale=eff_locale)) is not None:
         return "commu", ev
     return None
 
@@ -531,6 +752,21 @@ EVENT_SPEAKER_Y = (880, 980)  # 台词框左上的名字条（N.I.A 星南独白
 EVENT_LINE_Y = (960, 1130)  # 台词行
 EVENT_TAP = (360, 1030)  # 点台词框推进
 EVENT_BLOCK = ("SKIP", "早送", "AUTO", "ログ", "キャンセル", "決定", "次へ", "閉じる", "OK", "選択", "受け取")
+ZH_EVENT_BLOCK = (
+    "跳过",
+    "快进",
+    "自动",
+    "日志",
+    "取消",
+    "确定",
+    "决定",
+    "下一步",
+    "关闭",
+    "选择",
+    "领取",
+    "主页",
+    "首页",
+)
 EVENT_BUTTON_Y = (
     1070,
     1170,
@@ -563,21 +799,32 @@ def close_glyph_box(boxes) -> bool:
     return False
 
 
-def event_dialogue(boxes) -> dict | None:
+def event_dialogue(boxes, *, locale: str | None = None) -> dict | None:
     """事件台词（页头、体力 / P 点、底栏饮料都还在，台词框上方有名字条，没有 SKIP / 早送り 底栏）：协调 11-18，N.I.A 第二局选了相談后
     星南独白判 unknown，24 秒停。初 / N.I.A / H.I.F 通用：判成 commu，带快速判页格式的点击（点台词框），主循环的 advance 照点。
     有 SKIP 底栏的剧情由 commu_skip 处理，有按钮字样的不算（选项 / 弹窗另有处理）。"""
+    from hiro.devices.dmm_locale import resolve_dmm_locale
+
+    eff_locale = resolve_dmm_locale(locale)
     if any(w in t.upper() if w.isascii() else w in t for t, _ in boxes for w in EVENT_BLOCK):
         return None
+    if eff_locale == "zh-CN":
+        from hiro.vision.localify_dict import normalize_display_text
+
+        norm_all = [normalize_display_text(t, field_scope="general")[0].replace(" ", "") for t, _ in boxes]
+        if any(w in nt for nt in norm_all for w in ZH_EVENT_BLOCK):
+            return None
     if any(EVENT_BUTTON_Y[0] <= (b[1] + b[3]) // 2 <= EVENT_BUTTON_Y[1] for _, b in boxes):
         return None
     if close_glyph_box(boxes):
         return None  # 底部中间有 ✕ 圆钮：是覆盖层（首页公告 / 活动介绍横幅），不是台词（12-08 5b49）
+    speaker_max_len = 10 if eff_locale == "zh-CN" else 8
+    line_min_len = 2 if eff_locale == "zh-CN" else 6
     speaker = next(
         (
             t
             for t, b in boxes
-            if 1 <= len(t.strip()) <= 8
+            if 1 <= len(t.strip()) <= speaker_max_len
             and b[2] < 300
             and EVENT_SPEAKER_Y[0] <= (b[1] + b[3]) // 2 <= EVENT_SPEAKER_Y[1]
         ),
@@ -586,7 +833,7 @@ def event_dialogue(boxes) -> dict | None:
     lines = [
         t
         for t, b in boxes
-        if EVENT_LINE_Y[0] <= (b[1] + b[3]) // 2 <= EVENT_LINE_Y[1] and b[0] < 200 and len(t.strip()) >= 6
+        if EVENT_LINE_Y[0] <= (b[1] + b[3]) // 2 <= EVENT_LINE_Y[1] and b[0] < 200 and len(t.strip()) >= line_min_len
     ]
     if speaker is None or not lines:
         return None
@@ -594,12 +841,33 @@ def event_dialogue(boxes) -> dict | None:
     return {**fields, "_quick": {"page": "commu", "tap": list(EVENT_TAP), "dispatch": None, "fields": fields}}
 
 
-def _transition_kind(boxes) -> str | None:
+def _transition_kind(boxes, *, locale: str | None = None) -> str | None:
+    from hiro.devices.dmm_locale import resolve_dmm_locale
+
+    eff_locale = resolve_dmm_locale(locale)
     texts = [t for t, _ in boxes]
     if any("NOWLOADING" in t.upper().replace(".", "") for t in texts):
         return "loading"
     if _has(boxes, "パラメータボーナス") or _has(boxes, "親愛度ボーナス"):
         return "bonus_animation"
+    if eff_locale == "zh-CN":
+        from hiro.vision.localify_dict import normalize_display_text
+
+        norm_boxes = [(normalize_display_text(t, field_scope="general")[0].replace(" ", ""), b) for t, b in boxes]
+        if _has(norm_boxes, "属性加成") or _has(norm_boxes, "亲爱度加成") or _has(norm_boxes, "参数加成"):
+            return "bonus_animation"
+        if any(
+            ("试验" in t or "考试" in t or "本战" in t)
+            and ("距离" in t or "还有" in t)
+            and 90 <= (b[1] + b[3]) // 2 <= 200
+            for t, b in norm_boxes
+        ) and not _has(norm_boxes, "审查基准"):
+            return "day_countdown"
+        if any(
+            t in ("突破", "败退", "敗退") and b[3] - b[1] >= 60 and 820 <= (b[1] + b[3]) // 2 <= 1000
+            for t, b in norm_boxes
+        ):
+            return "exam_result_anim"
     # 换日：「選抜試験1まで 5日」大字居中（选行动页左上角的同样文字很小、在 y<80）。要求同一框里有「試験」和「まで」：
     # 台词「いつまでも続けばいいのに」也含「まで」（数据确认 00016 误判）
     if any("試験" in t and "まで" in t and 90 <= (b[1] + b[3]) // 2 <= 200 for t, b in boxes) and not _has(
@@ -698,22 +966,39 @@ def _brief_pct_merged(img: MatLike, row, cy: int) -> int | None:
     return None
 
 
-def _cut_box(text: str, end: int, b) -> tuple:
-    """OCR 框里只要前 end 个字（数字 + 「%」）：按字数比例把右边截掉；整框都要时原样返回。"""
+def _cut_box(text: str, end: int, b, *, locale: str | None = None, max_x: int | None = None) -> tuple:
+    """OCR 框裁剪：
+    - ja 模式保持原字数比例裁剪（兼容已有日文回归样本）；
+    - zh-CN 模式禁用按日文字符长度比例切中文，保留真实 OCR 框（仅按显式像素列上限 max_x 约束）。"""
+    from hiro.devices.dmm_locale import resolve_dmm_locale
+
+    if resolve_dmm_locale(locale) == "zh-CN":
+        x1, y1, x2, y2 = b
+        return (x1, y1, min(x2, max_x) if max_x is not None else x2, y2)
     if end >= len(text) or not text:
         return tuple(b)
     x1, y1, x2, y2 = b
     return (x1, y1, x1 + round((x2 - x1) * end / len(text)), y2)
 
 
-def read_exam_briefing(img: MatLike, boxes) -> dict:
+def read_exam_briefing(img: MatLike, boxes, *, locale: str | None = None) -> dict:
     """考前说明页：{exam_no, rank_line, participants, star, star_ok, params{Vo,Da,Vi}, multiplier_pct{Vo,Da,Vi}, finals}。
     选拔是「合格条件 / 突破ライン」；本战是「優勝条件 / ラウンド1,2合計スコア 1位」（finals=True，exam_no / rank_line 为 None），版式相同。
     倍率是考试里各属性回合的得分倍率（与考试画面左上的 % 一致）。突破线 OCR 常把「64」读成「04」：
     参加人数必须是突破线的 2 倍（64/128、32/64），对不上时 rank_line 为 None。"""
-    line = next((t for t, _ in boxes if "突破ライン" in t), "")
+    from hiro.devices.dmm_locale import resolve_dmm_locale
+
+    eff_locale = resolve_dmm_locale(locale)
+    norm_boxes = boxes
+    if eff_locale == "zh-CN":
+        from hiro.vision.localify_dict import normalize_display_text
+
+        norm_boxes = [(normalize_display_text(t, field_scope="general")[0].replace(" ", ""), b) for t, b in boxes]
+        line = next((t for t, _ in norm_boxes if "突破线" in t or "突破ライン" in t), "")
+    else:
+        line = next((t for t, _ in boxes if "突破ライン" in t), "")
     joined = " ".join(t for t, b in boxes if abs((b[1] + b[3]) // 2 - 635) <= 25)
-    exam = re.search(r"試験(\d)", line)
+    exam = re.search(r"(?:試験|试验|考试)\s*(\d)", line)
     m = re.search(r"(\d+)\s*/\s*(\d+)\s*人", joined)
     rank_line = participants = None
     if m:
@@ -746,10 +1031,15 @@ def read_exam_briefing(img: MatLike, boxes) -> dict:
             )
         # 「%」可能被漏认（RapidOCR：「1413%」→「1413」）；倍率列靠横坐标限定，和左边的属性值（< 230）分得开。
         # Vision 会把右边的评价标记连进同一个框（「1085%0」「1962%◎」），框也往左多框进「>>」（「21247% ◎」从 x=235 起）：
-        # 有「%」时只认到「%」为止，框按字数比例截到「%」。
-        # 「%」压在发光的倍率上会读成引号（N349，12-06 DMM / 12-07 Mac：「1070“」「766“」）：当「%」认，数字照样交 ddddocr 复核
-        hit = next(((mm.group(1), _cut_box(t.strip(), mm.end(), b)) for t, b in row
-                    if (mm := re.match(BRIEF_PCT_RE, t.strip())) and 230 <= b[0] <= 340), None)  # fmt: skip
+        # ja 有「%」时按字数比例截到「%」；zh-CN 使用真实 OCR 框与倍率列像素上限 BRIEF_PCT_COL[1]
+        hit = next(
+            (
+                (mm.group(1), _cut_box(t.strip(), mm.end(), b, locale=eff_locale, max_x=BRIEF_PCT_COL[1]))
+                for t, b in row
+                if (mm := re.match(BRIEF_PCT_RE, t.strip())) and 230 <= b[0] <= 340
+            ),
+            None,
+        )
         pct = _brief_pct(img, *hit) if hit else None
         if pct is None:
             pct = _brief_pct_merged(img, row, cy)
@@ -763,23 +1053,52 @@ def read_exam_briefing(img: MatLike, boxes) -> dict:
         None,
     )
     # 「親愛度ボーナス」演出中倍率在往上跳（314% → 471% → 1413%），这时的数不是最终值
-    animating = _has(boxes, "ボーナス") is not None
+    animating = _has(boxes, "ボーナス") is not None or (
+        eff_locale == "zh-CN" and (_has(norm_boxes, "加成") is not None or _has(norm_boxes, "奖励演出") is not None)
+    )
     if animating:
         mult = dict.fromkeys(mult)
     exam_no = int(exam.group(1)) if exam else None
     if exam_no is None and rank_line is not None:
         # RapidOCR 把「選抜試験1突破ライン」读成「選抜試験突破ライン」（q17-123）：选拔三场的参赛人数固定 128 / 64 / 32
         exam_no = BRIEF_EXAM_BY_PARTICIPANTS.get(participants)
-    return {"exam_no": exam_no, "rank_line": rank_line, "participants": participants,
-            "star": star, "star_ok": True if _has(boxes, "達成", (820, 880)) else None, "params": params, "multiplier_pct": mult,
-            "complete": not animating, "finals": _has(boxes, "優勝条件") is not None}  # fmt: skip
+    star_ok = (
+        True
+        if (_has(boxes, "達成", (820, 880)) or (eff_locale == "zh-CN" and _has(norm_boxes, "达成", (820, 880))))
+        else None
+    )
+    finals = _has(boxes, "優勝条件") is not None or (eff_locale == "zh-CN" and _has(norm_boxes, "优胜条件") is not None)
+    return {
+        "exam_no": exam_no,
+        "rank_line": rank_line,
+        "participants": participants,
+        "star": star,
+        "star_ok": star_ok,
+        "params": params,
+        "multiplier_pct": mult,
+        "complete": not animating,
+        "finals": finals,
+    }
 
 
-def read_upgrade_result(text: str) -> dict:
+def read_upgrade_result(text: str, *, locale: str | None = None) -> dict:
     """「えいえいおーを強化しました」→ 强化前的卡名、card_id 与强化后的 upgrade（= 卡名里的「+」数 + 1）。卡名认不出时都给 None。"""
+    from hiro.devices.dmm_locale import resolve_dmm_locale
     from hiro.vision.deck import card_from_name
 
+    eff_locale = resolve_dmm_locale(locale)
     name = text.removesuffix("を強化しました")
+    if eff_locale == "zh-CN" and name == text:
+        from hiro.vision.localify_dict import normalize_display_text
+
+        norm = normalize_display_text(text, field_scope="general")[0].replace(" ", "")
+        m = re.match(r"^(?:已)?强化(?:了)?(.+?)(?:了)?$", norm)
+        if norm.endswith("强化了"):
+            name = norm.removesuffix("强化了").removeprefix("已").removesuffix("已")
+        elif m:
+            name = m.group(1)
+        else:
+            return {"name": None, "card_id": None, "upgrade": None, "text": text}
     card = card_from_name(name)
     if card:  # 认出了就用主数据卡名（RapidOCR 长音读成「一」：「えいえいお一」），保留 OCR 读到的「+」
         name = card["name"] + "+" * card["upgrade"]
@@ -820,17 +1139,27 @@ def read_gift(img: MatLike) -> dict:
     return {"bag": [int(cx + x1), int(cy + y1)]}
 
 
-def read_finals_ranking_page(img: MatLike, boxes) -> dict:
+def read_finals_ranking_page(img: MatLike, boxes, *, locale: str | None = None) -> dict:
     """本战名次页「現在順位」：已演出的人按名次从上到下（大字 1st / 2nd + 右下「399,645Pt」），玩家卡是青色底；
     还没演出时玩家卡在「NEXT」下面、没有分数。
     {entries: [{rank, score, me}], next: 有「NEXT」, my_score, rank（玩家已演出才有）, finals_round: 1 / 2 / None}。
     finals_round 按 NPC 目标分落在主数据哪一轮的区间（hif.finals_round_from_npc）。"""
+    from hiro.devices.dmm_locale import resolve_dmm_locale
     from hiro.vision.hif import _result_score, finals_round_from_npc, read_retry  # noqa: F401
 
+    eff_locale = resolve_dmm_locale(locale)
     title = next((t for t, b in boxes if "ラウンド" in t and "結果" in t), None)
-    if title is not None or _has(boxes, "ログ") is not None:
+    log_hit = _has(boxes, "ログ")
+    if eff_locale == "zh-CN" and title is None:
+        from hiro.vision.localify_dict import normalize_display_text
+
+        norm_boxes = [(normalize_display_text(t, field_scope="general")[0].replace(" ", ""), b) for t, b in boxes]
+        title = next((nt for nt, _ in norm_boxes if ("回合" in nt or "轮" in nt) and "结果" in nt), None)
+        if log_hit is None:
+            log_hit = _has(norm_boxes, "日志")
+    if title is not None or log_hit is not None:
         return _read_round_result(
-            img, boxes, title
+            img, boxes, title, locale=eff_locale
         )  # 演出后的结果页（轮次结果 / R2 后的最终页）：名次数字 + 分数，玩家行带「ログ」
     rows = sorted(((b[1] + b[3]) // 2, int(re.sub(r"\D", "", m.group(1)))) for t, b in boxes
                   if (m := re.search(r"([\d,]{3,})\s*[pP][tT]", t)))  # fmt: skip
@@ -852,8 +1181,11 @@ def read_finals_ranking_page(img: MatLike, boxes) -> dict:
 GAIN_PLUS_W = 14  # 加分前的「+」号宽（ddddocr 从它右边开始读）
 
 
-def _gain_cut(img: MatLike, box, n_total: int, n_gain: int) -> int:
-    """「总分 +加分」框里加分（蓝色小字）开始的 x：框宽 35% 往右第一列蓝色像素；找不到按字数比例估。"""
+def _gain_cut(img: MatLike, box, n_total: int, n_gain: int, *, locale: str | None = None) -> int | None:
+    """「总分 +加分」框里加分（蓝色小字）开始的 x：框宽 35% 往右第一列蓝色像素；
+    ja 找不到按字数比例估；zh-CN 禁用按字数比例切中文，找不到蓝色像素边界时返回 None。"""
+    from hiro.devices.dmm_locale import resolve_dmm_locale
+
     x1, y1, x2, y2 = box
     start = x1 + (x2 - x1) * 35 // 100
     hsv = cv2.cvtColor(img[y1 + 8 : y2 - 8, start:x2], cv2.COLOR_BGR2HSV)
@@ -861,10 +1193,14 @@ def _gain_cut(img: MatLike, box, n_total: int, n_gain: int) -> int:
         axis=0
     ) >= 3
     cols = np.where(blue)[0]
-    return start + int(cols[0]) - 2 if len(cols) else x1 + round((x2 - x1) * n_total / (n_total + n_gain)) + 4
+    if len(cols):
+        return start + int(cols[0]) - 2
+    if resolve_dmm_locale(locale) == "zh-CN":
+        return None
+    return x1 + round((x2 - x1) * n_total / (n_total + n_gain)) + 4
 
 
-def _merged_gain(img: MatLike, listed: str, box, n_total: int, n_gain: int) -> int | None:
+def _merged_gain(img: MatLike, listed: str, box, n_total: int, n_gain: int, *, locale: str | None = None) -> int | None:
     """加分（蓝色小字）三票取多数：整框 OCR 的「+」后段、只裁加分段放大 OCR、ddddocr（跳过「+」号，否则「+」常读成 4）。
     单次 OCR 常错一位（第二十一局重读：373,312→573,312、236,937→256,937、356,088→350,088）。
     ddddocr 位数与整框读数一致时直接用它：另两票都是 Vision OCR，会一起把蓝色小字的 6 读成 0（第二十九局 R2：402,477 两票 vs 462,477），
@@ -875,7 +1211,9 @@ def _merged_gain(img: MatLike, listed: str, box, n_total: int, n_gain: int) -> i
     from hiro.vision.ocr import ocr
 
     _x1, y1, x2, y2 = box
-    cut = _gain_cut(img, box, n_total, n_gain)
+    cut = _gain_cut(img, box, n_total, n_gain, locale=locale)
+    if cut is None:
+        return None
     crop = img[max(0, y1 - 6) : y2 + 6, cut : min(img.shape[1], x2 + 6)]
     again = re.sub(
         r"\D",
@@ -895,7 +1233,9 @@ def _merged_gain(img: MatLike, listed: str, box, n_total: int, n_gain: int) -> i
     return int(best) if best and n >= 2 else None
 
 
-def _merged_total(img: MatLike, listed: str, box, n_total: int, n_gain: int) -> int | None:
+def _merged_total(
+    img: MatLike, listed: str, box, n_total: int, n_gain: int, *, locale: str | None = None
+) -> int | None:
     """「1,078,090+598,516」并在一个框里时的总分：整框 OCR 的总分段、只裁总分段放大 OCR（取「+」前）、ddddocr 三票取多数。"""
     from collections import Counter
 
@@ -903,9 +1243,10 @@ def _merged_total(img: MatLike, listed: str, box, n_total: int, n_gain: int) -> 
     from hiro.vision.ocr import ocr
 
     x1, y1, _x2, y2 = box
-    # 加分是蓝色小字、总分是白字：切在第一列蓝色像素之前（按字数比例估会切掉总分末位）
-    # 只看框中间几行、从框宽 35% 往右找（框边缘有进度条等蓝色，总分至少占框的三分之一）
-    cut = _gain_cut(img, box, n_total, n_gain)
+    # 加分是蓝色小字、总分是白字：切在第一列蓝色像素之前（zh-CN 找不到蓝像素边界时返回 None，不用字数比例切）
+    cut = _gain_cut(img, box, n_total, n_gain, locale=locale)
+    if cut is None:
+        return None
     crop = img[max(0, y1 - 6) : y2 + 6, max(0, x1 - 6) : cut]
     text = "".join(t for t, _ in ocr(cv2.resize(crop, None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC), scale=1))
     again = re.sub(r"\D", "", re.split(r"[+＋]", text)[0])
@@ -961,16 +1302,25 @@ def _split_gain_box(boxes, b) -> tuple[str | None, tuple]:
     return None, b
 
 
-def _read_round_result(img: MatLike, boxes, title: str | None) -> dict:
+def _read_round_result(img: MatLike, boxes, title: str | None, *, locale: str | None = None) -> dict:
     """本战演出后的名次页（结算页布局）：左侧名次数字、名字、分数（带逗号、无 Pt），玩家行白框 + 右侧「ログ」，左下再挑戦。
     - 轮次结果「H.I.F本戦 ラウンド1結果 現在順位」：每行一个分数；
     - R2 后的最终页「敗退（突破…）/ 現在順位」：每行「总分 +本轮加分」（OCR 常并成一个框「1,078,090+598,516」），final=True。
     分数（总分部分）三次读数取多数（hiro.vision.hif._result_score）；玩家行 = 与「ログ」同一行。"""
+    from hiro.devices.dmm_locale import resolve_dmm_locale
     from hiro.vision.hif import _result_score, finals_round_from_npc, read_retry
 
+    eff_locale = resolve_dmm_locale(locale)
     num = r"\d{1,3}(?:,\d{3})+"
-    m = re.search(r"ラウンド\s*(\d)", title or "")
+    m = re.search(r"(?:ラウンド|第|回合|轮)\s*(\d)", title or "")
     log = next((b for t, b in boxes if t.startswith("ログ")), None)
+    norm_boxes = boxes
+    if eff_locale == "zh-CN":
+        from hiro.vision.localify_dict import normalize_display_text
+
+        norm_boxes = [(normalize_display_text(t, field_scope="general")[0].replace(" ", ""), b) for t, b in boxes]
+        if log is None:
+            log = next((b for nt, b in norm_boxes if nt.startswith("日志")), None)
     rows = []
     final_page = m is None  # 没有「ラウンドN」：R2 后的最终页，每行「总分 +加分」
     for t, b in boxes:
@@ -991,25 +1341,34 @@ def _read_round_result(img: MatLike, boxes, title: str | None) -> dict:
         cy = (b[1] + b[3]) // 2
         rank = next((d for d, y in digits if abs(y - cy) <= 60), None) or _rank_by_row_y(cy) or i + 1
         if gain:
-            score = _merged_total(img, re.sub(r"\D", "", total), b, len(total), len(gain) + 1)
+            score = _merged_total(img, re.sub(r"\D", "", total), b, len(total), len(gain) + 1, locale=eff_locale)
         else:
             score, _ = _result_score(img, re.sub(r"\D", "", total), b)
         if score is not None and score > RESULT_SCORE_MAX:
             score = None  # Windows 第四局 r2 00219：十王 1,079,363 读成 36350791（Mac 同一帧读对，复现不了），名次照用
         me = log is not None and abs((log[1] + log[3]) // 2 - (b[1] + b[3]) // 2) <= 50
-        g = _merged_gain(img, re.sub(r"\D", "", gain), b, len(total), len(gain) + 1) if gain else None
+        g = (
+            _merged_gain(img, re.sub(r"\D", "", gain), b, len(total), len(gain) + 1, locale=eff_locale)
+            if gain
+            else None
+        )
         entries.append({"rank": rank, "name": _row_name(boxes, b), "score": score, "gain": g, "me": me,
                         "round_score": g if g is not None else (score if m and m.group(1) == "1" else None)})  # fmt: skip
     me = next((e for e in entries if e["me"]), None)
     npc = [e["score"] for e in entries if not e["me"]]
     final = m is None
     outcome = next((t for t, b in boxes if t in ("敗退", "突破", "優勝", "準優勝") and b[1] < 160), None)
+    outcome_map = {"敗退": False, "突破": True, "優勝": True, "準優勝": True}
+    if eff_locale == "zh-CN" and outcome is None:
+        zh_outcome = next((nt for nt, b in norm_boxes if nt in ("败退", "突破", "优胜", "准优胜") and b[1] < 160), None)
+        if zh_outcome is not None:
+            outcome = {"败退": "敗退", "突破": "突破", "优胜": "優勝", "准优胜": "準優勝"}[zh_outcome]
     rnd = int(m.group(1)) if m else None
     return {"kind": "round_result" if rnd else "final", "score": me["score"] if me else None, "round_score": me["round_score"] if me else None,
             "entries": entries, "next": False, "my_score": me["score"] if me else None, "rank": me["rank"] if me else None,
             "my_gain": me["gain"] if me else None, "finals_round": rnd if rnd else (2 if final else finals_round_from_npc(npc)),  # 最终页在 R2 之后
             "round_result": rnd, "final": final, "outcome": outcome, "retry": read_retry(img),
-            "passed": {"敗退": False, "突破": True, "優勝": True, "準優勝": True}.get(outcome) if outcome else None}  # fmt: skip
+            "passed": outcome_map.get(outcome) if outcome else None}  # fmt: skip
 
 
 def read_hud_resources(img: MatLike) -> dict:
@@ -1055,23 +1414,28 @@ def read_interval(img: MatLike) -> dict:
             "dialog": overlay_dialog(img)}  # fmt: skip
 
 
-def overlay_dialog(img: MatLike) -> dict | None:
+def overlay_dialog(img: MatLike, *, locale: str | None = None) -> dict | None:
     """页面上盖着的确认框：先像素判标题条（约 20 ms，没有就不 OCR），有再 read_dialog；refresh_confirm 另读 confirm。"""
+    from hiro.devices.dmm_locale import resolve_dmm_locale
+
+    eff_locale = resolve_dmm_locale(locale)
     if dialog_header(img) is None:
         return None
-    d = read_dialog(img)
+    d = read_dialog(img) if eff_locale == "ja" else read_dialog(img, locale=eff_locale)
     if d is not None and d["kind"] == "refresh_confirm":
-        d = {**d, "confirm": read_refresh_confirm(img, d["y"])}
+        d = {**d, "confirm": read_refresh_confirm(img, d["y"], locale=eff_locale)}
     return d
 
 
-def read_comm_error(img: MatLike, header_y: int | None = None) -> dict:
+def read_comm_error(img: MatLike, header_y: int | None = None, *, locale: str | None = None) -> dict:
     """「通信エラー」→ {retry, title, close, forced_title, text}：按钮中心（没有为 None）。
     - 「通信中にエラーが発生しました」：「タイトルへ」/「リトライ」→ 点リトライ（这一款不点タイトルへ；只有登录失效款例外，见 hiro.loop.comm_error）；
     - 「時間が経っているのでタイトルに戻します」：只有「閉じる」→ forced_title=True，点閉じる后走 resume（标题 → 首页 → プロデュース再開）。
     第二十二局本战轮间（12:26）：前一种挂了 195 秒没人处理（总控 2026-11-03）。"""
+    from hiro.devices.dmm_locale import resolve_dmm_locale
     from hiro.vision.ocr import ocr_boxes
 
+    eff_locale = resolve_dmm_locale(locale)
     y0 = max(0, (header_y if header_y is not None else 970) + 30)
     boxes = [
         (t.replace(" ", ""), (b[0], b[1] + y0, b[2], b[3] + y0))
@@ -1081,6 +1445,43 @@ def read_comm_error(img: MatLike, header_y: int | None = None) -> dict:
     def button(*words: str) -> list[int] | None:
         b = max((b for t, b in boxes if any(w in t for w in words)), key=lambda b: b[1], default=None)
         return [int((b[0] + b[2]) // 2), int((b[1] + b[3]) // 2)] if b else None
+
+    if eff_locale == "zh-CN":
+        from hiro.vision.localify_dict import normalize_display_text
+
+        norm_boxes = [(normalize_display_text(t, field_scope="dialog")[0].replace(" ", ""), b) for t, b in boxes]
+
+        def unique_button(*words: str, reject: tuple[str, ...] = ()) -> list[int] | None:
+            hits = [
+                b
+                for nt, b in norm_boxes
+                if any(w in nt for w in words)
+                and not any(r in nt for r in reject)
+                and len(nt) <= max(len(w) for w in words) + 2
+            ]
+            if len(hits) != 1:
+                return None
+            b = hits[0]
+            return [int((b[0] + b[2]) // 2), int((b[1] + b[3]) // 2)]
+
+        norm_text = "".join(nt for nt, _ in norm_boxes)
+        retry = unique_button("重试", "リトライ", reject=("标题", "タイトル", "请", "是否", "?", "？"))
+        close = unique_button("关闭", "閉じる", reject=("标题", "タイトル"))
+        title = button("返回标题", "返回標題", "回到标题", "回到標題", "タイトルへ", "タイトルヘ")
+        if title is None:
+            title_hits = [b for nt, b in norm_boxes if any(w in nt for w in ("返回标题", "回到标题", "タイトルへ"))]
+            if title_hits:
+                b = max(title_hits, key=lambda x: x[1])
+                title = [int((b[0] + b[2]) // 2), int((b[1] + b[3]) // 2)]
+        text = "".join(t for t, _ in boxes)
+        return {
+            "retry": retry,
+            "title": title,
+            "close": close,
+            "text": text,
+            "forced_title": retry is None
+            and (close is not None or any(k in norm_text for k in ("返回标题", "回到标题", "タイトルに戻"))),
+        }
 
     text = "".join(t for t, _ in boxes)
     retry, close = button("リトライ"), button("閉じる")
@@ -1092,12 +1493,15 @@ def read_comm_error(img: MatLike, header_y: int | None = None) -> dict:
 RETRY_CANCEL, RETRY_OK = (215, 1160), (505, 1160)  # 「再挑戦確認」按钮（第二十局实测）
 
 
-def read_retry_confirm(img: MatLike, header_y: int | None = None) -> dict:
+def read_retry_confirm(img: MatLike, header_y: int | None = None, *, locale: str | None = None) -> dict:
     """「再挑戦確認」→ {free, jewel, tickets_before, tickets_after, left, total, cancel, ok}。
     free：「本日あと1回無料」；jewel：正文出现「ジュエル」（用户规则：消耗ジュエル的再挑戦一律キャンセル）；
-    tickets：「所持 267 → 267」（免费时不减）；left / total：「残り再挑戦回数 3/3」。"""
+    tickets：「所持 267 → 267」（免费时不减）；left / total：「残り再挑戦回数 3/3」。
+    zh-CN 模式禁用缺省坐标退路：读不到按钮返回 None，绝不凭默认坐标确认费用。"""
+    from hiro.devices.dmm_locale import resolve_dmm_locale
     from hiro.vision.ocr import ocr_boxes
 
+    eff_locale = resolve_dmm_locale(locale)
     y0 = max(0, (header_y if header_y is not None else 570) + 30)
     boxes = [
         (t.replace(" ", ""), (b[0], b[1] + y0, b[2], b[3] + y0))
@@ -1105,6 +1509,51 @@ def read_retry_confirm(img: MatLike, header_y: int | None = None) -> dict:
     ]
     texts = [t for t, _ in boxes]
     own = next((b for t, b in boxes if "所持" in t), None)
+    if eff_locale == "zh-CN":
+        from hiro.vision.localify_dict import normalize_display_text
+
+        norm_boxes = [(normalize_display_text(t, field_scope="dialog")[0].replace(" ", ""), b) for t, b in boxes]
+        norm_texts = [nt for nt, _ in norm_boxes]
+        own_zh = next((b for nt, b in norm_boxes if any(k in nt for k in ("持有", "拥有", "所持"))), None)
+        nums = sorted(
+            (b[0], int(nt))
+            for nt, b in norm_boxes
+            if re.fullmatch(r"\d{1,5}", nt) and own_zh and abs((b[1] + b[3]) // 2 - (own_zh[1] + own_zh[3]) // 2) <= 25
+        )
+        # 箭头合并框：「267→267」
+        if len(nums) < 2 and own_zh is not None:
+            for nt, b in norm_boxes:
+                if abs((b[1] + b[3]) // 2 - (own_zh[1] + own_zh[3]) // 2) <= 25 and (
+                    mm := re.search(r"(\d{1,5})\s*(?:→|->)\s*(\d{1,5})", nt)
+                ):
+                    nums = [(b[0], int(mm.group(1))), (b[2], int(mm.group(2)))]
+                    break
+        frac = next((re.search(r"(\d+)/(\d+)", nt) for nt in norm_texts if re.search(r"^\d+/\d+$", nt)), None)
+
+        def unique_btn(*words: str) -> list[int] | None:
+            hits = [b for nt, b in norm_boxes if any(nt == w or nt.endswith(w) for w in words)]
+            if len(hits) != 1:
+                return None
+            b = hits[0]
+            return [int((b[0] + b[2]) // 2), int((b[1] + b[3]) // 2)]
+
+        free = any(("免费" in nt or "無料" in nt) for nt in norm_texts)
+        jewel = any(any(pw in t or pw in nt for pw in ZH_PAID_WORDS) for t, nt in zip(texts, norm_texts))
+        joined = "".join(norm_texts)
+        retry_confusion = ("重试" in joined or "リトライ" in joined) and not ("再挑战" in joined or "再挑戦" in joined)
+        return {
+            "free": free,
+            "jewel": jewel,
+            "tickets_before": nums[0][1] if len(nums) >= 2 else None,
+            "tickets_after": nums[-1][1] if len(nums) >= 2 else None,
+            "left": int(frac.group(1)) if frac else None,
+            "total": int(frac.group(2)) if frac else None,
+            "cancel": unique_btn("取消", "キャンセル"),
+            "ok": unique_btn("确定", "决定", "再挑战", "決定"),
+            "ambiguous": (free and jewel) or retry_confusion,
+            "retry_confusion": retry_confusion,
+        }
+
     nums = sorted(
         (b[0], int(t))
         for t, b in boxes
@@ -1122,16 +1571,50 @@ def read_retry_confirm(img: MatLike, header_y: int | None = None) -> dict:
             "cancel": button("キャンセル", RETRY_CANCEL), "ok": button("決定", RETRY_OK)}  # fmt: skip
 
 
-def read_refresh_confirm(img: MatLike, header_y: int | None = None) -> dict:
+def read_refresh_confirm(img: MatLike, header_y: int | None = None, *, locale: str | None = None) -> dict:
     """「リフレッシュ確認」→ {p_before, p_after, cost, jewel, cancel, ok}。
-    jewel：正文出现「ジュエル」（要花ジュエル的刷新，执行侧只能点キャンセル）；cancel / ok：「キャンセル」「更新する」按钮中心。"""
+    jewel：正文出现「ジュエル」（要花ジュエル的刷新，执行侧只能点キャンセル）；cancel / ok：「キャンセル」「更新する」按钮中心。
+    zh-CN 模式禁用缺省坐标退路：读不到按钮返回 None，绝不凭默认坐标确认费用。"""
+    from hiro.devices.dmm_locale import resolve_dmm_locale
     from hiro.vision.ocr import ocr_boxes
 
+    eff_locale = resolve_dmm_locale(locale)
     y0 = max(0, (header_y if header_y is not None else 658) + 30)
     boxes = [
         (t.replace(" ", ""), (b[0], b[1] + y0, b[2], b[3] + y0))
         for t, _, b in ocr_boxes(img[y0 : min(img.shape[0], y0 + 600)])
     ]
+    if eff_locale == "zh-CN":
+        from hiro.vision.localify_dict import normalize_display_text
+
+        norm_boxes = [(normalize_display_text(t, field_scope="dialog")[0].replace(" ", ""), b) for t, b in boxes]
+        nums = sorted(((b[0], int(nt)) for nt, b in norm_boxes if re.fullmatch(r"\d{1,5}", nt)), key=lambda x: x[0])
+        price_ambiguous = len(nums) != 2
+        before, after = (nums[0][1], nums[-1][1]) if len(nums) == 2 else (None, None)
+
+        def unique_btn(*words: str, min_y: int = 900) -> list[int] | None:
+            hits = [
+                b
+                for nt, b in norm_boxes
+                if (b[1] + b[3]) // 2 >= min_y
+                and any((nt == w or nt.endswith(w)) and len(nt) <= len(w) + 2 for w in words)
+            ]
+            if len(hits) != 1:
+                return None
+            b = hits[0]
+            return [int((b[0] + b[2]) // 2), int((b[1] + b[3]) // 2)]
+
+        jewel = any(any(pw in t or pw in nt for pw in ZH_PAID_WORDS) for (t, _), (nt, _) in zip(boxes, norm_boxes))
+        return {
+            "p_before": before,
+            "p_after": after,
+            "cost": (before - after) if before is not None and after is not None else None,
+            "jewel": jewel,
+            "cancel": unique_btn("取消", "キャンセル"),
+            "ok": unique_btn("更新", "刷新", "更新する"),
+            "price_ambiguous": price_ambiguous,
+        }
+
     nums = sorted(((b[0], int(t)) for t, b in boxes if re.fullmatch(r"\d{1,5}", t)), key=lambda x: x[0])
     before, after = (nums[0][1], nums[-1][1]) if len(nums) >= 2 else (None, None)
 

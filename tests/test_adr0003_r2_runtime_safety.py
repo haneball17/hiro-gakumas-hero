@@ -854,14 +854,15 @@ def test_d10_default_open_device_enables_write_ahead_persistence_across_restart(
     from hiro_local.store.component_store import has_active_pending_input
     from hiro_local.store.pending_store import FilePendingRecordStore
 
+    game_dir = str(tmp_path / "game")
     monkeypatch.setenv("HIRO_HOME", str(tmp_path))
     monkeypatch.delenv("HIRO_DMM_PENDING_DIR", raising=False)
     monkeypatch.setenv("HIRO_DEVICE", "dmm")
-    monkeypatch.setenv("HIRO_DMM_GAME_DIR", "E:/Game/Gakumas")
+    monkeypatch.setenv("HIRO_DMM_GAME_DIR", game_dir)
     monkeypatch.delenv("HIRO_DMM_BACKEND", raising=False)
     monkeypatch.setattr(runtime_guard, "word_at", lambda *_a, **_kw: None)
 
-    t1 = _ProdLoopbackTransport()
+    t1 = _ProdLoopbackTransport(install_dir=game_dir)
     dev1 = open_device()
     assert isinstance(dev1, GakuAutoToolsDevice)
     assert isinstance(dev1._pending_store, FilePendingRecordStore)
@@ -888,13 +889,13 @@ def test_d10_default_open_device_enables_write_ahead_persistence_across_restart(
 
     # 模拟进程崩溃重启：清空进程内内存冻结表，仅凭默认 open_device() 必须恢复冻结状态
     GakuAutoToolsDevice.clear_all_freezes()
-    active_pending, detail = has_active_pending_input(None, "E:/Game/Gakumas")
+    active_pending, detail = has_active_pending_input(None, game_dir)
     assert active_pending is True
     assert detail is not None
 
     from hiro.devices.dmm_components import PendingVerificationBlockedError
 
-    t2 = _ProdLoopbackTransport(pid=9999, start_time="t-start-2")
+    t2 = _ProdLoopbackTransport(pid=9999, start_time="t-start-2", install_dir=game_dir)
     dev2 = open_device()
     assert isinstance(dev2, GakuAutoToolsDevice)
     dev2._http = t2  # type: ignore[assignment]
@@ -929,10 +930,11 @@ def test_d11_default_cross_process_lease_and_all_inputs_guard_approval(
     from hiro.runtime import guard as runtime_guard
     from hiro.vision.ocr import Box, Text
 
+    game_dir = str(tmp_path / "game")
     monkeypatch.setenv("HIRO_HOME", str(tmp_path))
     monkeypatch.delenv("HIRO_DMM_PENDING_DIR", raising=False)
     monkeypatch.setenv("HIRO_DEVICE", "dmm")
-    monkeypatch.setenv("HIRO_DMM_GAME_DIR", "E:/Game/Gakumas")
+    monkeypatch.setenv("HIRO_DMM_GAME_DIR", game_dir)
     monkeypatch.delenv("HIRO_DMM_BACKEND", raising=False)
 
     # 1. 真实子进程持有同目录锁 -> 主进程通过默认生产入口必须被 OperationLeaseBusyError 拒绝
@@ -951,7 +953,7 @@ def test_d11_default_cross_process_lease_and_all_inputs_guard_approval(
         "lease.release()\n"
     )
     proc = subprocess.Popen(
-        [sys.executable, "-c", child_code, str(tmp_path), "e:\\game\\gakumas\\", str(ready), str(done)],
+        [sys.executable, "-c", child_code, str(tmp_path), game_dir + "\\", str(ready), str(done)],
         cwd=str(ROOT),
     )
     try:
@@ -961,7 +963,7 @@ def test_d11_default_cross_process_lease_and_all_inputs_guard_approval(
             time.sleep(0.02)
         assert ready.exists()
 
-        t_busy = _ProdLoopbackTransport()
+        t_busy = _ProdLoopbackTransport(install_dir=game_dir)
         dev_busy = open_device()
         dev_busy._http = t_busy  # type: ignore[assignment]
         with pytest.raises(OperationLeaseBusyError):
@@ -972,7 +974,7 @@ def test_d11_default_cross_process_lease_and_all_inputs_guard_approval(
         proc.wait(timeout=10)
 
     # 2. 未持有租约时，默认构造的设备必须以 lease_not_held 拒发所有写操作
-    t = _ProdLoopbackTransport()
+    t = _ProdLoopbackTransport(install_dir=game_dir)
     dev = open_device()
     assert isinstance(dev, GakuAutoToolsDevice)
     dev._http = t  # type: ignore[assignment]

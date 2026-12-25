@@ -54,6 +54,7 @@ def refresh_on() -> bool:
 # 免费刷新：右上角那行字一字不差是「リスト更新:1回無料」才点（11-25 DMM 实测 OCR 读到的就是这行，框 [446,151,676,175]）；
 # 用完以后这里会变成别的字（要花钻石等），对不上就不点
 REFRESH_FREE = "リスト更新:1回無料"
+ZH_REFRESH_FREE = "列表更新:1次免费"
 REFRESH_MAX_Y = 320  # 只认画面上方那条（列表里的商品名不会是这行字，保险起见限位置）
 DISMISS_TAP = (360, 60)  # 刷新后万一出了确认框：点框外上方空白关掉（不点「決定」「はい」）
 DIALOG_WORDS = (
@@ -70,21 +71,81 @@ DIALOG_WORDS = (
     "やめる",
     "更新する",
 )
+ZH_DIALOG_WORDS = (
+    "取消",
+    "确定",
+    "決定",
+    "是",
+    "否",
+    "宝石",
+    "寶石",
+    "确认",
+    "確認",
+    "购买",
+    "購買",
+    "消耗",
+    "关闭",
+    "關閉",
+    "放弃",
+    "放棄",
+    "更新",
+    "付费",
+    "付費",
+    "有偿",
+    "有償",
+    "充值",
+)
+ZH_JEWEL_WORDS = ("ジュエル", "宝石", "寶石", "付费", "付費", "有偿", "有償", "充值", "氪金", "购买", "購買")
 REFRESH_WATCH_S = 4.0  # 点了刷新后连看几秒有没有框（框可能弹得晚）
 REFRESH_POLL_S = 0.5
 REFRESH_CLOSE_TRIES = 3  # 点空白 1 次 + 点关闭字样 2 次，还在就停下
 REFRESH_CLOSE_WORDS = ("キャンセル", "いいえ", "閉じる", "やめる")  # 只点这些，绝不点「決定」「はい」「OK」
+ZH_REFRESH_CLOSE_WORDS = ("取消", "否", "关闭", "關閉", "放弃", "放棄")
 
 
-def _norm_refresh(text: str) -> str:
+def _shop_locale(f=None, locale: str | None = None) -> str:
+    from hiro.devices.dmm_locale import resolve_dmm_locale
+
+    if locale is not None:
+        return resolve_dmm_locale(locale)
+    if f is not None and getattr(f, "locale", None) is not None:
+        return resolve_dmm_locale(f.locale)
+    return resolve_dmm_locale()
+
+
+def _norm_refresh(text: str, *, locale: str = "ja") -> str:
     from hiro.vision.textnorm import fold
 
-    return fold(text).replace(" ", "").replace("　", "").replace("：", ":")
+    s = fold(text).replace(" ", "").replace("　", "").replace("：", ":")
+    if locale == "zh-CN":
+        from hiro.vision.localify_dict import normalize_display_text
+
+        s = normalize_display_text(s, field_scope="dialog")[0].replace(" ", "").replace("：", ":")
+    return s
 
 
-def free_refresh_label(f):
-    """右上角一字不差的「リスト更新:1回無料」（OCR 拆成「リスト更新」「1回無料」两块、在同一行也算）；没有返回 None。"""
+def free_refresh_label(f, *, locale: str | None = None):
+    """右上角一字不差的「リスト更新:1回無料」（OCR 拆成「リスト更新」「1回無料」两块、在同一行也算）；
+    zh-CN 同时要求精确「列表更新:1次免费」，零次/宝石混排一律返回 None。"""
+    eff = _shop_locale(f, locale)
     top = [t for t in f.texts if t.rect.center.y < REFRESH_MAX_Y]
+    if eff == "zh-CN":
+        joined_top = "".join(_norm_refresh(t.text, locale="zh-CN") for t in top)
+        if any(pw in joined_top for pw in ZH_JEWEL_WORDS) or "0次" in joined_top:
+            return None
+        for t in top:
+            if _norm_refresh(t.text, locale="zh-CN") in (REFRESH_FREE, ZH_REFRESH_FREE):
+                return t
+        for t in top:
+            nt = _norm_refresh(t.text, locale="zh-CN")
+            if nt in ("1回無料", "1次免费") and any(
+                _norm_refresh(o.text, locale="zh-CN") in ("リスト更新", "リスト更新:", "列表更新", "列表更新:")
+                and abs(o.rect.center.y - t.rect.center.y) < 20
+                and o.rect.center.x < t.rect.center.x
+                for o in top
+            ):
+                return t
+        return None
     for t in top:
         if _norm_refresh(t.text) == REFRESH_FREE:
             return t
@@ -99,11 +160,13 @@ def free_refresh_label(f):
     return None
 
 
-def _dialog_up(f) -> bool:
+def _dialog_up(f, *, locale: str | None = None) -> bool:
     """画面中间出了框（交換確認或任何带キャンセル / 決定 / はい / ジュエル 等字样的）。"""
-    if read_dialog(f) is not None:
+    eff = _shop_locale(f, locale)
+    if read_dialog(f, locale=eff) is not None:
         return True
-    return any(w in t.text for t in f.texts if 300 < t.rect.center.y < 1200 for w in DIALOG_WORDS)
+    words = DIALOG_WORDS + (ZH_DIALOG_WORDS if eff == "zh-CN" else ())
+    return any(w in t.text for t in f.texts if 300 < t.rect.center.y < 1200 for w in words)
 
 
 def refresh_list(rt) -> str | None:
@@ -161,14 +224,16 @@ class RefreshDialogStuck(Exception):
 
 
 def _close_refresh_dialog(rt, g) -> None:
-    """刷新后弹出的框：先点框外空白，再点キャンセル / いいえ / 閉じる；每次都重新看，关不掉就停下。绝不点「決定」「はい」「OK」。"""
+    """刷新后弹出的框：先点框外空白，再点キャンセル / いいえ / 閉じる（zh-CN 含取消 / 否 / 关闭）；每次都重新看，关不掉就停下。绝不点「決定」「はい」「OK」。"""
     logger.warning("商店：点了免费刷新出了确认框，关掉、不刷新：%s", " ".join(t.text for t in g.texts)[:160])
+    eff = _shop_locale(g)
+    close_words = REFRESH_CLOSE_WORDS + (ZH_REFRESH_CLOSE_WORDS if eff == "zh-CN" else ())
     for i in range(REFRESH_CLOSE_TRIES):
         if i == 0:
             rt.device.tap(*DISMISS_TAP)
         else:
-            for w in REFRESH_CLOSE_WORDS:
-                if tap_word(rt, g, w, y_min=600):
+            for w in close_words:
+                if tap_word(rt, g, w, y_min=600, exact=(w == "否")):
                     break
             else:
                 rt.device.tap(*DISMISS_TAP)
@@ -241,10 +306,20 @@ def can_skip(price: int | None, wants: list[str], prices: dict[str, int]) -> boo
     return bool(names) and not any(name_wanted(n, wants) for n in names)
 
 
-def text_at(f, word: str, *, y_min: int = 0, y_max: int = 1280, x_min: int = 0, x_max: int = 720):
+def text_at(
+    f,
+    word: str,
+    *,
+    y_min: int = 0,
+    y_max: int = 1280,
+    x_min: int = 0,
+    x_max: int = 720,
+    exact: bool = False,
+):
     for t in f.texts:
         x, y = t.rect.center
-        if word in t.text and y_min <= y <= y_max and x_min <= x <= x_max:
+        matched = t.text.strip().lstrip("×✕✖✗・•- ") == word if exact else word in t.text
+        if matched and y_min <= y <= y_max and x_min <= x <= x_max:
             return t
     return None
 
@@ -278,8 +353,44 @@ def tiles(f) -> list[dict]:
     return sorted(out, key=lambda d: (d["y"] // 50, d["x"]))
 
 
-def read_dialog(f) -> dict | None:
-    """交換確認框：{name, money（用マニー）, jewel（有ジュエル字样）}；不是这个框 None。"""
+def read_dialog(f, *, locale: str | None = None) -> dict | None:
+    """交換確認框：{name, money（用マニー / 金币）, jewel（有ジュエル/宝石/付费字样）}；不是这个框 None。"""
+    eff = _shop_locale(f, locale)
+    if eff == "zh-CN":
+        from hiro.vision.localify_dict import normalize_display_text
+
+        norm_items = [(normalize_display_text(t.text, field_scope="dialog")[0].replace(" ", ""), t) for t in f.texts]
+        if not any(k in nt for nt, _ in norm_items for k in ("交換確認", "交换确认")):
+            return None
+        head_item = next(
+            (
+                (nt, t)
+                for nt, t in norm_items
+                if any(k in nt for k in ("を使用して", "使用金币", "使用マニー", "使用AP", "消耗"))
+            ),
+            None,
+        )
+        head_nt = head_item[0] if head_item else ""
+        head = head_item[1] if head_item else None
+        name = None
+        if head is not None:
+            below = [
+                t for t in f.texts if 20 < t.rect.center.y - head.rect.center.y < 110 and 150 < t.rect.center.x < 650
+            ]
+            if below:
+                name = min(below, key=lambda t: t.rect.center.y).text.strip()
+        all_raw = " ".join(t.text for t in f.texts)
+        all_norm = " ".join(nt for nt, _ in norm_items)
+        jewel = any(pw in all_raw or pw in all_norm for pw in ZH_JEWEL_WORDS)
+        price_nums = [t.text.strip() for t in f.texts if 940 < t.rect.center.y < 1060 and amount(t.text) is not None]
+        price_ambiguous = len(price_nums) != 2
+        return {
+            "name": name,
+            "money": head is not None and any(k in head_nt for k in ("マニー", "金币", "金钱")),
+            "ap": head is not None and "AP" in head_nt.upper(),
+            "jewel": jewel,
+            "price_ambiguous": price_ambiguous,
+        }
     if text_at(f, "交換確認") is None:
         return None
     head = text_at(f, "を使用して")
@@ -461,7 +572,13 @@ def buy_ap(rt, keys: list[str], got: list[str] | None = None) -> list[str]:
             continue
         d = read_dialog(g)
         name = (d or {}).get("name") or ""
-        want = d is not None and d["ap"] and not d["jewel"] and any(AP_ITEMS[k] in name for k in keys)
+        want = (
+            d is not None
+            and d["ap"]
+            and not d["jewel"]
+            and not d.get("price_ambiguous")
+            and any(AP_ITEMS[k] in name for k in keys)
+        )
         if not want:
             cancel_dialog(rt, g)
             continue
@@ -504,7 +621,7 @@ def _fallback(rt, cands: list[dict]) -> tuple[str | None, str | None]:
                 return None, "最便宜那件的确认框没出来"
             d = read_dialog(g)
             c = cost(g)
-            if d is not None and d["money"] and not d["jewel"] and c == price:
+            if d is not None and d["money"] and not d["jewel"] and not d.get("price_ambiguous") and c == price:
                 r = confirm(rt, g)
                 if r == BOUGHT:
                     return d["name"] or "?", None
@@ -564,6 +681,7 @@ def _buy_round(
                 d is not None
                 and d["money"]
                 and not d["jewel"]
+                and not d.get("price_ambiguous")
                 and (m == "all" or tile["recommended"] or name_wanted(name, names))
             )
             skip.add(key)

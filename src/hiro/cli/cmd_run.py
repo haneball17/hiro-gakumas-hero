@@ -66,6 +66,7 @@ PARAMS = (
     # 不能拿上次的回答顶替（卡和 Pt 可能变了，全自动下确认卡会被自动点掉）
     "overwrite",
     "full",
+    "dmm_locale",
 )
 
 
@@ -124,11 +125,19 @@ def _precheck(a: dict) -> None:
         )
     dev_opt = str(a.get("device") or os.environ.get("HIRO_DEVICE") or "").strip().lower()
     if jobs.sys.platform == "win32" and dev_opt not in ("mumu", "adb", "leidian", "maatools", "scrcpy"):
+        from hiro.cli import play_prefs
         from hiro.cli.home import hiro_home
         from hiro.devices.dmm_components import PendingVerificationBlockedError, assert_dmm_tasks_allowed
+        from hiro.devices.dmm_locale import resolve_dmm_locale
 
         try:
-            assert_dmm_tasks_allowed(hiro_home())
+            if a.get("dmm_locale"):
+                eff_locale = resolve_dmm_locale(str(a["dmm_locale"]))
+            else:
+                eff_locale, _loc_src = play_prefs.resolve_locale_from_settings(hiro_home())
+            assert_dmm_tasks_allowed(hiro_home(), locale=eff_locale)
+        except ValueError as e:
+            raise CliError("bad_locale", str(e), "HIRO_DMM_LOCALE 仅支持 ja 或 zh-CN", exit_code=2) from e
         except PendingVerificationBlockedError as e:
             raise CliError("dmm_pending_verify", str(e), "请先完成 DMM 组件就绪验证或回滚") from e
     if a["kind"] == "write-formation":
@@ -1293,7 +1302,16 @@ def _first_reason(out: str) -> str:
 def _start(a: dict) -> dict:
     # 对局用哪个模型：跟着发起开局的这个进程的环境（桌面程序按模型设置传；终端里就是自己 shell 的 HIRO_LLM）
     llm_env = {k: os.environ[k] for k in LLM_VARS if os.environ.get(k)}
-    return client.data("start", {"kind": a["kind"], "params": _params(a), "llm_env": llm_env})
+    params = _params(a)
+    env_locale = (os.environ.get("HIRO_DMM_LOCALE") or "").strip()
+    if "dmm_locale" not in params and env_locale:
+        from hiro.devices.dmm_locale import resolve_dmm_locale
+
+        try:
+            params["dmm_locale"] = resolve_dmm_locale(env_locale)
+        except ValueError as e:
+            raise CliError("bad_locale", str(e), "HIRO_DMM_LOCALE 仅支持 ja 或 zh-CN", exit_code=2) from e
+    return client.data("start", {"kind": a["kind"], "params": params, "llm_env": llm_env})
 
 
 @command(

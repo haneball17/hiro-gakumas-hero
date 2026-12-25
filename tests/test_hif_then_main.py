@@ -137,3 +137,28 @@ def test_service_does_not_start_main_when_qualify_was_stopped_while_finishing(mo
     svc.start = lambda *a, **k: {"ok": False, "error": {"message": "已经有任务在跑"}}
     svc._chain_main(job, {"mode": "main"})
     assert "没开成" in logs[-1] and "已经有任务在跑" in logs[-1]
+
+
+def test_chain_main_params_inherits_locale_device_and_backend_without_permit():
+    """风险 #3：选拔接本战必须继承语言、设备和后端，且不跨任务复制租约或输入许可。"""
+    qual_zh = {
+        **QUAL,
+        "dmm_locale": "zh-CN",
+        "device": "dmm",
+        "dmm_backend": "gaku-autotools",
+        "permit_id": "must-not-copy",
+        "lease_token": "must-not-copy",
+    }
+    nxt = jobs.chain_main_params("hif", qual_zh, 0, "running")
+    assert nxt == {
+        "idol": IDOL,
+        "exam_search": "q3,r1,r2",
+        "boost": "on",
+        "dmm_locale": "zh-CN",
+        "device": "dmm",
+        "dmm_backend": "gaku-autotools",
+        "command": "new",
+        "mode": "main",
+        "chained": True,
+    }
+    assert "permit_id" not in nxt and "lease_token" not in nxt

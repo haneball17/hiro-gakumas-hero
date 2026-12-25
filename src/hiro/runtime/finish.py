@@ -36,10 +36,23 @@ def _texts(f) -> list[str]:
 # （11-26 C1：游戏卡死后重开，续跑 40 秒没进培育，因为不认识标题页）
 TITLE_ID_HINT = "プロデューサーID"
 TITLE_OTHER_HINTS = ("Ver.", "メニュー", "データ連携", "BANDAI")
+ZH_TITLE_ID_HINTS = ("制作人ID", "製作人ID")
+ZH_TITLE_OTHER_HINTS = ("Ver.", "菜单", "数据联动", "数据继承", "BANDAI")
 
 
-def at_title(texts: list[str]) -> bool:
-    return any(TITLE_ID_HINT in t for t in texts) and any(h in t for t in texts for h in TITLE_OTHER_HINTS)
+def at_title(texts: list[str], *, locale: str | None = None) -> bool:
+    from hiro.devices.dmm_locale import resolve_dmm_locale
+
+    if any(TITLE_ID_HINT in t for t in texts) and any(h in t for t in texts for h in TITLE_OTHER_HINTS):
+        return True
+    if resolve_dmm_locale(locale) == "zh-CN":
+        from hiro.vision.localify_dict import normalize_display_text
+
+        norm = [normalize_display_text(t, field_scope="general")[0].replace(" ", "") for t in texts]
+        return any(h in t for t in norm for h in ZH_TITLE_ID_HINTS) and any(
+            h in t for t in norm for h in ZH_TITLE_OTHER_HINTS
+        )
+    return False
 
 
 def leave_title(rt) -> None:
@@ -217,11 +230,34 @@ def finish_produce_end(rt, *, go_home: bool = False, timeout: float = FINISH_TIM
     )
 
     def first(f, words, *, exact=True, min_y=0):
+        from hiro.devices.dmm_locale import resolve_dmm_locale
+
+        eff_locale = resolve_dmm_locale(getattr(f, "locale", None))
         for b in f.texts:
             # 按钮左边的箭头图标常被 OCR 读进来（11-25 初结算总览页「→完了する」，精确比对不上，一直点空白 180 秒停机）
             s = _BUTTON_ARROWS.sub("", b.text.replace(" ", "").strip())
             if (s in words if exact else any(w in s for w in words)) and b.rect.center.y > min_y:
                 return b
+            if eff_locale == "zh-CN" and b.rect.center.y > min_y:
+                from hiro.vision.localify_dict import normalize_display_text
+
+                ns = normalize_display_text(s, field_scope="button")[0].replace(" ", "")
+                zh_words = set()
+                for w in words:
+                    if w in ("次へ",):
+                        zh_words.add("下一步")
+                    elif w in ("完了する", "完了"):
+                        zh_words.update(("完成", "完毕"))
+                    elif w in ("閉じる",):
+                        zh_words.add("关闭")
+                    elif w in ("決定",):
+                        zh_words.update(("确定", "决定"))
+                    elif w in ("OK",):
+                        zh_words.add("OK")
+                    else:
+                        zh_words.add(w)
+                if ns in zh_words if exact else any(zw in ns for zw in zh_words):
+                    return b
         return None
 
     def _note_photo_saved() -> None:

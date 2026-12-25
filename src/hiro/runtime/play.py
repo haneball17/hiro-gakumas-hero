@@ -405,8 +405,11 @@ def run(args, session) -> int:
         return 2
     if device_name() in ("dmm", "dmm-gaku"):
         try:
-            assert_dmm_tasks_allowed()
-        except PendingVerificationBlockedError as e:
+            from hiro.devices.dmm_components import discover_dmm_game_dir, resolve_dmm_locale
+
+            eff_locale = resolve_dmm_locale()
+            assert_dmm_tasks_allowed(game_dir=discover_dmm_game_dir(), locale=eff_locale)
+        except (PendingVerificationBlockedError, ValueError) as e:
             logger.error("%s", e)
             print(f"设备出错，停机：{e}")
             return 3

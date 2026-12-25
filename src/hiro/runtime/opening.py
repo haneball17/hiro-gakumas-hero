@@ -49,22 +49,91 @@ def _ocr(img):
     return [(t.text, t.conf, tuple(t.rect)) for t in screen_texts(img)]
 
 
+def _effective_opening_locale(rt=None, f=None, locale: str | None = None) -> str:
+    from hiro.devices.dmm_locale import resolve_dmm_locale
+
+    if locale is not None:
+        return resolve_dmm_locale(locale)
+    for obj in (f, getattr(rt, "screen", None)):
+        attr_loc = getattr(obj, "locale", None) if obj is not None else None
+        if attr_loc is not None:
+            return resolve_dmm_locale(attr_loc)
+    return resolve_dmm_locale()
+
+
+def _is_discard_or_other_device_dialog(f, *, locale: str) -> bool:
+    """识别破弃 / 退场 / 放弃 / 在其他设备进行中弹窗（zh-CN 同时检查标题、正文与跨框拼接）。"""
+    if nav.find(f, "Produce.BreakProduceDialog.Title") is not None:
+        return True
+    if locale != "zh-CN" or not getattr(f, "has_dialog", False):
+        return False
+    d = getattr(f, "dialog", None) or {}
+    if d.get("kind") in ("data_discard", "retire", "other_device"):
+        return True
+    from hiro.vision.localify_dict import normalize_display_text
+
+    title = str(d.get("title") or "")
+    body = str(d.get("body") or "")
+    combined = normalize_display_text(f"{title}\n{body}", field_scope="dialog")[0].replace(" ", "")
+    return any(w in combined for w in ("废弃", "破弃", "退场", "放弃", "在其他设备", "其他终端", "别的设备", "覆盖"))
+
+
+def _unique_safe_cancel(f, *, locale: str):
+    """仅返回唯一且无重叠、无危险混写的取消/关闭按钮；zh-CN 缺正文或双层/歧义框时返回 None。"""
+    from hiro.runtime.guard import ZH_ALL_SAFE_CANCEL, ZH_FORBIDDEN_CANCEL_MIX, hits_danger_word, normalize_safety_text
+
+    if locale != "zh-CN":
+        return next((t for t in f.texts if "キャンセル" in t.text), None)
+    d = getattr(f, "dialog", None) or {}
+    if d.get("unreadable") or d.get("overlap"):
+        return None
+    if not str(d.get("title") or "").strip() or not str(d.get("body") or "").strip():
+        return None
+    hits = []
+    for t in f.texts:
+        raw = t.text.strip()
+        if hits_danger_word(raw, locale="zh-CN") is not None:
+            continue
+        norm = normalize_safety_text(raw)
+        if any(bad in norm for bad in ZH_FORBIDDEN_CANCEL_MIX):
+            continue
+        cleaned = norm.lstrip("×✕✖✗xX・•- ")
+        if cleaned in ZH_ALL_SAFE_CANCEL:
+            hits.append(t)
+    if len(hits) != 1:
+        return None
+    chosen = hits[0]
+    cx, cy = chosen.rect.center
+    # 检查是否与其他文字框重叠
+    for other in f.texts:
+        if other is chosen:
+            continue
+        if other.rect.x1 - 6 <= cx <= other.rect.x2 + 6 and other.rect.y1 - 6 <= cy <= other.rect.y2 + 6:
+            return None
+    return chosen
+
+
 def enter_produce(rt, *, new: bool, timeout: float = ENTER_TIMEOUT) -> str:
     """从首页点「プロデュース中」进培育入口。返回 "new"（到了剧本选择页）或 "resume"（本机有进行中的培育，「再開する」框）。
     new=True 时看到「再開する」就停（ResumeBlocked：应改用 resume）；破弃框只点キャンセル并停。"""
     nav.goto_home(rt)
 
     def step(f):
-        if nav.find(f, "Produce.BreakProduceDialog.Title") is not None:
+        eff_locale = _effective_opening_locale(rt, f)
+        if _is_discard_or_other_device_dialog(f, locale=eff_locale):
             from hiro.devices.unity_menu import try_click_rule
 
             cancelled = False
-            try:
-                cancelled = try_click_rule(rt, "modal.cancel")
-            except Exception:  # noqa: BLE001
-                cancelled = False
-            if not cancelled and (c := next((t for t in f.texts if "キャンセル" in t.text), None)) is not None:
+            if eff_locale == "ja":
+                try:
+                    cancelled = try_click_rule(rt, "modal.cancel")
+                except Exception:  # noqa: BLE001
+                    cancelled = False
+            if not cancelled and (c := _unique_safe_cancel(f, locale=eff_locale)) is not None:
                 rt.device.tap(*c.rect.center)
+                cancelled = True
+            if eff_locale == "zh-CN" and callable(getattr(rt, "begin_handoff", None)):
+                rt.begin_handoff("other_device_discard")
             raise ResumeBlocked(DISCARD)
         if any(nav.find(f, n) is not None for n in SCENARIO_ORDER):
             return "new"

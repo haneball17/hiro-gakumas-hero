@@ -131,6 +131,7 @@
      - 游戏以管理员身份运行，普通权限的进程能截图、点击会被系统挡掉（UIPI），所以 hiro 也要以管理员身份跑。
        `scripts\play.ps1 -Device dmm` 不是管理员时会自己申请（弹一次 UAC），在新窗口里开局。
      - 游戏界面必须是日文原版：localify 之类的汉化 / 改文字插件（放在游戏目录的 `version.dll` 代理等）要先拿掉，否则 OCR 认不出页面。
+       **例外（已验收组合，需显式开启 `HIRO_DMM_LOCALE=zh-CN`）**：仅允许已核定的 Hosted 组合共存（`GakuLoader v1.2.2` + `GakuAutoTools f08dc05` + `GakuLocalify Hosted v3.6.2+gaku.2`）；缺省仍为 `ja`（日文原版），其余汉化工具、独立代理并存和未验收组合继续拦截。说明与回滚见 [docs/dmm-zh-coexistence.md](docs/dmm-zh-coexistence.md)。
      - 游戏闪退 / 窗口被关时程序会认出来并停下（按窗口标题「gakumas」判断），不会自己拉起：
        DMM 版要从 DMM Game Player 启动、每次弹管理员确认，程序点不到。重新启动游戏后 `python -m hiro.run_hif resume` 续跑。
      - 同一个账号不要同时开 MuMu 和 DMM：另一端进入培育时会弹「プロデュースデータの破棄」。

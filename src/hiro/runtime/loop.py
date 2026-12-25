@@ -231,14 +231,17 @@ class Runtime:
     _step_depth: int = field(default=0, init=False)
     handoff: Any = None  # GakuAutoTools 人工接管控制器（hiro.devices.unity_menu.HandoffController）
     menu_navigator: Any = None  # GakuAutoTools Unity 菜单导航器（按设备类型懒初始化）
+    locale: str | None = None
 
     def __post_init__(self) -> None:
         self._progress_page = ""
-        self.screen = Screen(self.raw_device, self.clock)
-        # 执行层看门狗：处理器在跑时的 [页面, 上次有进展的时刻, 那时会话的 guard.progress_t, 上次过检查点的时刻]；不在处理器里时 None
+        from hiro.devices.dmm_locale import resolve_dmm_locale
+
+        eff_locale = resolve_dmm_locale(self.locale) if self.locale is not None else None
+        self.screen = Screen(self.raw_device, self.clock, locale=eff_locale)
+        self.device = GuardedDevice(self.raw_device, self.screen, self.dialog_words, locale=eff_locale)
         self._exec: list | None = None
-        self._handbacks: dict[str, int] = {}  # 本局各类 HandBack 的累计次数
-        self.device = GuardedDevice(self.raw_device, self.screen, self.dialog_words)
+        self._handbacks: dict[str, int] = {}
         self.flow.watcher.session = self.session
         from hiro.devices import is_gaku_autotools_device
 

@@ -8,6 +8,7 @@ from typing import Any
 from hiro_local.store.component_store import JsonLedgerStore, has_active_pending_input
 from hiro_local_core import (
     ComponentCommandResult,
+    ConflictFinding,
     LedgerInspection,
     inspect_ledger_summary,
     normalize_scope_key,
@@ -49,6 +50,8 @@ def build_status_result(
     ok: bool = True,
     conflicts: tuple[str, ...] = (),
     non_jp_conflicts: tuple[str, ...] = (),
+    conflict_details: tuple[ConflictFinding, ...] = (),
+    locale: str = "",
     modified_paths: tuple[str, ...] = (),
     missing_capabilities: tuple[str, ...] = (),
     existing_managed: tuple[str, ...] = (),
@@ -72,6 +75,8 @@ def build_status_result(
         recovery_action=inspection.recovery_action,
         conflicts=conflicts,
         non_jp_conflicts=non_jp_conflicts,
+        conflict_details=conflict_details,
+        locale=locale,
         modified_paths=modified_paths,
         missing_capabilities=missing_capabilities,
         existing_managed=existing_managed,

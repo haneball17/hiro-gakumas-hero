@@ -179,11 +179,23 @@ class PageLeft(Exception):
         self.page = page
 
 
-def retry_tickets(boxes) -> tuple[int, int] | None:
-    """再挑戦确认框「所持 a → b」的 (a, b)；读不到 None。"""
+def retry_tickets(boxes, *, locale: str | None = None) -> tuple[int, int] | None:
+    """再挑戦确认框「所持 a → b / 持有 a → b」的 (a, b)；读不到 None。"""
     import re
 
-    row = next((t for t in boxes if "所持" in t.text), None)
+    from hiro.devices.dmm_locale import resolve_dmm_locale
+
+    eff = resolve_dmm_locale(locale)
+    if eff == "zh-CN":
+        from hiro.vision.localify_dict import normalize_display_text
+
+        norm_items = [(normalize_display_text(t.text, field_scope="dialog")[0].replace(" ", ""), t) for t in boxes]
+        row = next(
+            (t for nt, t in norm_items if any(k in nt for k in ("持有", "拥有", "所持"))),
+            None,
+        )
+    else:
+        row = next((t for t in boxes if "所持" in t.text), None)
     if row is None:
         return None
     y = row.rect.center.y
@@ -192,11 +204,11 @@ def retry_tickets(boxes) -> tuple[int, int] | None:
     return (nums[-2], nums[-1]) if len(nums) >= 2 else None
 
 
-def retry_cost(boxes) -> str | None:
+def retry_cost(boxes, *, locale: str | None = None) -> str | None:
     """再挑戦确认框「所持 260 → 259」：张数减少 = 用了再挑戦チケット（"ticket"），不变 = 免费（"free"），读不到 None。
     第二十五局：只看「券」字，确认框写的是「再挑戦チケット」，用了一张券（260→259）却记成 free；免费那次框里也有「チケット」，
     所以按所持数前后判断。boxes：.text / .rect.center 的 OCR 结果（kotonebot ocr）。"""
-    got = retry_tickets(boxes)
+    got = retry_tickets(boxes, locale=locale)
     if got is None:
         return None
     before, after = got
@@ -207,14 +219,24 @@ def retry_cost(boxes) -> str | None:
     return None
 
 
-def screen_retries_left(texts) -> int | None:
-    """结算页「再挑戦」按钮上方的「あと N回」→ N；读不到 None。"""
+def screen_retries_left(texts, *, locale: str | None = None) -> int | None:
+    """结算页「再挑戦」按钮上方的「あと N回」→ N；zh-CN 同时支持「剩余N次 / 还可N次」。读不到 None。"""
     import re
 
+    from hiro.devices.dmm_locale import resolve_dmm_locale
+
+    eff = resolve_dmm_locale(locale)
     for t in texts or []:
-        m = re.search(r"あと\s*(\d)\s*回", getattr(t, "text", "") or "")
+        raw = getattr(t, "text", "") or ""
+        m = re.search(r"あと\s*(\d)\s*回", raw)
         if m:
             return int(m.group(1))
+        if eff == "zh-CN":
+            from hiro.vision.localify_dict import normalize_display_text
+
+            nt = normalize_display_text(raw, field_scope="dialog")[0].replace(" ", "")
+            if m := re.search(r"(?:剩余|还剩|还可|可再挑战)\s*(\d)\s*次", nt):
+                return int(m.group(1))
     return None
 
 
@@ -3059,7 +3081,10 @@ class HifCore:
         self._on_exam_result(label, res)
         if res.get("passed") is not False:
             return False
-        texts = screen_texts(img)
+        from hiro.devices.dmm_locale import resolve_dmm_locale
+
+        eff_locale = resolve_dmm_locale()
+        texts = screen_texts(img) if eff_locale == "ja" else screen_texts(img, locale=eff_locale)
         btn = next((t for t in texts if button_text(t.text, "再挑戦") and t.rect.center.y > 900), None)
         if btn is None:
             self.s.note(f"{label} 敗退（{res.get('score')} Pt），没有再挑戦按钮，结束培育")
@@ -3077,7 +3102,7 @@ class HifCore:
                 if i:
                     sleep(1.0)
                 shot = device.screenshot()
-                texts = screen_texts(shot)
+                texts = screen_texts(shot) if eff_locale == "ja" else screen_texts(shot, locale=eff_locale)
                 btn = next((t for t in texts if button_text(t.text, "再挑戦") and t.rect.center.y > 900), None)
                 if btn is not None:
                     break
@@ -3109,7 +3134,11 @@ class HifCore:
                 return False
             if self._handoff_tried and not self._still_failed_after_play(label):
                 return False
-        kind = self._click_retry(label, btn, texts)
+        kind = (
+            self._click_retry(label, btn, texts)
+            if eff_locale == "ja"
+            else self._click_retry(label, btn, texts, locale=eff_locale)
+        )
         if kind is None:
             return False
         if not self._retry_took_effect(label):
@@ -3357,21 +3386,39 @@ class HifCore:
         return n
 
     def _click_retry(
-        self, label: str, btn, texts, *, free_only: bool = False, require_cost: bool = False
+        self,
+        label: str,
+        btn,
+        texts,
+        *,
+        free_only: bool = False,
+        require_cost: bool = False,
+        locale: str | None = None,
     ) -> str | None:
         """点「再挑戦」并处理确认框（用户 2026-11-01 授权：免费 / 再挑戦券随便用，消耗ジュエル的绝不点）。
         返回 "free" / "ticket"，没有确认或要花ジュエル（已点キャンセル）时返回 None。
         free_only：只许免费——确认框读出要用再挑戦チケット就点キャンセル、返回 None。
         require_cost：确认框上必须读到免费 / 券（花什么）才点确认；一直读不出就点キャンセル、返回 None（N.I.A，CodeRabbit #351：
-        读不出花费时照点确认，ジュエル字样也没读出来的话就可能花钻）。"""
+        读不出花费时照点确认，ジュエル字样也没读出来的话就可能花钻）。
+        zh-CN 强制 require_cost=True，并校验剩余次数、区分「重试」与「再挑战」、拦截宝石/付费词。"""
+        from hiro.devices.dmm_locale import resolve_dmm_locale
+
+        eff = resolve_dmm_locale(locale)
+        is_zh = eff == "zh-CN"
+        if is_zh:
+            require_cost = True
         self._retry_pending = None
-        left = screen_retries_left(texts)
+        left = screen_retries_left(texts) if not is_zh else screen_retries_left(texts, locale=eff)
         # 画面上「あと N回」是游戏自己的剩余次数，比数 trace 记录可靠：Windows 第七局通信エラー（ERR_AM_IDTOKEN_FAIL）期间
         # 记了 3 条没真正开始的「免费再挑戦」，按记录数会以为 3 次用完
         # 游戏上限与我们的上限（3）一致才对得上：读出的 N 比上限大（读错或规则变了）就不信，退回数 trace 记录（协调 2026-11-08）
         if left is not None and left > self.MAX_RETRIES_PER_EXAM:
             logger.warning("%s 画面「あと %d回」超过上限 %d，按 trace 记录计数", label, left, self.MAX_RETRIES_PER_EXAM)
             left = None
+        if is_zh and left is None:
+            self.s.note(f"{label} 中文模式读不到剩余再挑战次数（防跨日/误算），不点再挑战")
+            logger.warning("%s 中文模式读不到剩余再挑战次数，不点再挑战", label)
+            return None
         cap = self.retry_cap()
         if cap < self.MAX_RETRIES_PER_EXAM:
             # 收紧了上限（HIRO_RETRY_MAX）：「あと N回」是当天全局共用的次数（每天重置，用户 11-21），不代表这一场用了几次，
@@ -3389,7 +3436,7 @@ class HifCore:
             self.s.note(f"{label} 已再挑戦 {used} 次，到上限 {cap}，不再挑戦")
             logger.warning("%s 已再挑戦 %d 次（上限 %d），不再挑戦", label, used, cap)
             return None
-        free_hint = any("無料" in t.text for t in texts)
+        free_hint = any(("無料" in t.text or (is_zh and "免费" in t.text)) for t in texts)
         try:
             greyed = retry_button_greyed(device.screenshot(), btn.rect)
         except Exception:  # noqa: BLE001  判不了就当不灰：照常点，交给「没弹确认框 → 不算再挑戦」兜底
@@ -3403,38 +3450,69 @@ class HifCore:
         device.click(*btn.rect.center)
         # 确认框可能晚弹（第二十局 04:06 日期切换后：6 秒窗口过了才弹，没点「決定」就当成已再挑戦，主循环 UNKNOWN 60 秒）
         end = time.monotonic() + self.RETRY_CONFIRM_WAIT
-        kind = "free" if free_hint else None
+        kind = "free" if (free_hint and not is_zh) else None
         dialog_kind = None  # 确认框上读到的花费（require_cost 只认它；结果页的「無料」不算，CodeRabbit #351）
         clicks, last, tickets = 0, -1e9, None
+        cancel_words = ("キャンセル", "取消") if is_zh else ("キャンセル",)
+        confirm_words = self.RETRY_CONFIRM + (("再挑战", "确定", "决定") if is_zh else ())
+        jewel_words = self.RETRY_JEWEL + (
+            ("宝石", "寶石", "付费", "付費", "有偿", "有償", "购买", "購買", "充值", "氪金") if is_zh else ()
+        )
         while time.monotonic() < end:
             sleep(0.8)
-            boxes = screen_texts(device.screenshot())
+            shot = device.screenshot()
+            boxes = screen_texts(shot) if not is_zh else screen_texts(shot, locale=eff)
             words = " ".join(t.text for t in boxes)
-            if "通信" in words and ("エラー" in words or "リトライ" in words):
+            words_norm = words
+            if is_zh:
+                from hiro.vision.localify_dict import normalize_display_text
+
+                words_norm = normalize_display_text(words, field_scope="dialog")[0].replace(" ", "")
+            if ("通信" in words and ("エラー" in words or "リトライ" in words)) or (
+                is_zh and any(k in words_norm for k in ("通信错误", "网络错误", "网路错误"))
+            ):
                 # 点了再挑戦却弹出通信エラー（Windows 第七局 ERR_AM_IDTOKEN_FAIL）：这次没开始，不记账；弹窗交给 comm_error 处理
                 self.s.note(f"{label} 点再挑戦后出现通信エラー：这次不算再挑戦")
                 logger.warning("%s 点再挑戦后出现通信エラー，这次不算再挑戦", label)
                 self._retry_comm_error = True  # 不是「决定不再挑戦」：恢复后同一页还要再判断
                 return None
-            if any(contains(words, j) for j in self.RETRY_JEWEL):
-                cancel = next((t for t in boxes if "キャンセル" in t.text), None)
+            if any(contains(words, j) or (is_zh and j in words_norm) for j in jewel_words):
+                cancel = next((t for t in boxes if any(cw in t.text for cw in cancel_words)), None)
                 if cancel is not None:
                     device.click(*cancel.rect.center)
-                self.s.note(f"{label} 再挑戦要消耗ジュエル：已取消（用户规则：不用ジュエル）")
-                logger.warning("%s 再挑戦要消耗ジュエル，已取消", label)
+                self.s.note(f"{label} 再挑戦要消耗ジュエル/宝石：已取消（用户规则：不用ジュエル/宝石）")
+                logger.warning("%s 再挑戦要消耗ジュエル/宝石，已取消", label)
                 return None
-            cost = retry_cost(boxes)
+            if is_zh and "重试" in words_norm and "再挑战" not in words_norm and "再挑戦" not in words:
+                # 严防把「重试」确认框误认成「再挑战」
+                cancel = next((t for t in boxes if any(cw in t.text for cw in cancel_words)), None)
+                if cancel is not None:
+                    device.click(*cancel.rect.center)
+                self.s.note(f"{label} 确认框出现「重试」而非明确「再挑战」，拒绝确认")
+                logger.warning("%s 确认框出现「重试」而非明确「再挑战」，已取消", label)
+                return None
+            cost = retry_cost(boxes, locale=eff)
+            has_free = ("無料" in words) or (is_zh and "免费" in words_norm)
+            has_ticket_word = bool(("券" in words) or re.search(r"チ[ケヶ]ット", words))
+            has_zh_ticket = is_zh and ("再挑战券" in words_norm or "再挑戦チケット" in words or has_ticket_word)
             if cost is not None:
-                kind, tickets = cost, retry_tickets(boxes)
-            elif "無料" in words:
-                kind = "free"
-            elif "券" in words or re.search(r"チ[ケヶ]ット", words):
-                # 所持张数没读到、只读到「再挑戦チケット」：是用券（免费那次框里也有这句，但有「無料」，上一支先认）
-                kind = "ticket"
-            if cost is not None or "無料" in words or kind == "ticket":
+                kind, tickets = cost, retry_tickets(boxes, locale=eff)
                 dialog_kind = kind
+            elif is_zh:
+                if has_zh_ticket:
+                    # 中文模式下出现券/再挑战券字样但无法通过前后持有量核实（即使同时出现「免费」也不放行），视为花费歧义拒绝确认
+                    continue
+                if has_free:
+                    kind = "free"
+                    dialog_kind = "free"
+            elif has_ticket_word and "無料" not in words:
+                kind = "ticket"
+                dialog_kind = "ticket"
+            elif has_free:
+                kind = "free"
+                dialog_kind = "free"
             if free_only and kind == "ticket":
-                cancel = next((t for t in boxes if "キャンセル" in t.text), None)
+                cancel = next((t for t in boxes if any(cw in t.text for cw in cancel_words)), None)
                 if cancel is not None:
                     device.click(*cancel.rect.center)
                 if self.s is not None:
@@ -3442,7 +3520,7 @@ class HifCore:
                 logger.warning("%s 再挑戦要用再挑戦チケット，只用免费次数，已取消", label)
                 return None
             hit = next(
-                (t for t in boxes if any(button_text(t.text, w) for w in self.RETRY_CONFIRM) and t.rect.center.y > 600),
+                (t for t in boxes if any(button_text(t.text, w) for w in confirm_words) and t.rect.center.y > 600),
                 None,
             )
             if hit is None:
@@ -3461,7 +3539,12 @@ class HifCore:
         if require_cost and not clicks:
             # 一次「決定」都没点到（读不出花费，或读到了但没找到确认键）：不算再挑戦，取消（CodeRabbit #351：原来读到花费就返回
             # 成功，调用方只看结果页「再挑戦」按钮消失就记成已再挑戦）
-            cancel = next((t for t in screen_texts(device.screenshot()) if "キャンセル" in t.text), None)
+            shot = device.screenshot()
+            cancel_texts = screen_texts(shot) if not is_zh else screen_texts(shot, locale=eff)
+            cancel = next(
+                (t for t in cancel_texts if any(cw in t.text for cw in cancel_words)),
+                None,
+            )
             if cancel is not None:
                 device.click(*cancel.rect.center)
             why = "读不出要用免费还是券" if dialog_kind is None else "没找到确认键"
@@ -3530,7 +3613,10 @@ class HifCore:
                 logger.warning("本战最终页再挑戦判断失败：%s", e)
             if self._retry_interrupted:
                 return  # N221：再挑戦被日切换打断，弹窗还在：不在它下面点「次へ」，交中断层
-        texts = screen_texts(img)
+        from hiro.devices.dmm_locale import resolve_dmm_locale
+
+        eff_locale = resolve_dmm_locale()
+        texts = screen_texts(img) if eff_locale == "ja" else screen_texts(img, locale=eff_locale)
         btn = next(
             (t for t in texts if button_text(t.text, "次へ") and t.rect.center.y > 900), None
         )  # R1 / R2 结果页「→次へ」
@@ -3574,12 +3660,19 @@ class HifCore:
             logger.info("本战离第 1 差 %s（本轮分的 %.0f%%），差距太大，不再挑戦", f"{need:,}", ratio * 100)
             self._decline_retry(page_key, f"离第 1 差 {need:,}（本轮分的 {ratio:.0%}），差距太大")
             return False
-        texts = screen_texts(img)
+        from hiro.devices.dmm_locale import resolve_dmm_locale
+
+        eff_locale = resolve_dmm_locale()
+        texts = screen_texts(img) if eff_locale == "ja" else screen_texts(img, locale=eff_locale)
         btn = next((t for t in texts if button_text(t.text, "再挑戦") and t.rect.center.y > 900), None)
         if btn is None:
             return False
         self._retry_comm_error = False
-        kind = self._click_retry(label, btn, texts)
+        kind = (
+            self._click_retry(label, btn, texts)
+            if eff_locale == "ja"
+            else self._click_retry(label, btn, texts, locale=eff_locale)
+        )
         if kind is not None and not self._retry_took_effect(label):
             if not self._retry_interrupted:  # 日切换打断（N221）不算决定不再挑戦：回来后同一页还要再判断
                 # 点了没生效（点击丢了）是没做成、不是决定不打：停机说明照旧说「没有点上」、要补逻辑

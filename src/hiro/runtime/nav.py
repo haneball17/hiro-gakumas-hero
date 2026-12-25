@@ -32,12 +32,33 @@ def at_home(f) -> bool:
 
 
 TOWER_BACK = "一覧に戻る"  # 偶像之路结果页 / 不合格名次页底部：回层选择页（那里有左下首页按钮）
+ZH_TOWER_BACK = ("返回列表", "回到列表")
 
 
-def tower_back(f):
+def _frame_locale(f, locale: str | None = None) -> str:
+    from hiro.devices.dmm_locale import resolve_dmm_locale
+
+    if locale is not None:
+        return resolve_dmm_locale(locale)
+    return resolve_dmm_locale(getattr(f, "locale", None))
+
+
+def tower_back(f, *, locale: str | None = None):
     """偶像之路结果页 / 不合格名次页的「一覧に戻る」按钮（底部）；没有返回 None。这两页没有首页按钮（11-17 Mac：
     run_hif new 起跑时停在第 19 层 PERFECT 结果页，结算收尾一直点空白，180 秒超时）。旁边的「再挑戦」绝不点。"""
-    return next((t for t in f.texts if TOWER_BACK in t.text.replace(" ", "") and t.rect.center.y > 1000), None)
+    hit = next((t for t in f.texts if TOWER_BACK in t.text.replace(" ", "") and t.rect.center.y > 1000), None)
+    if hit is not None:
+        return hit
+    if _frame_locale(f, locale) == "zh-CN":
+        from hiro.vision.localify_dict import normalize_display_text
+
+        for t in f.texts:
+            if t.rect.center.y <= 1000:
+                continue
+            norm = normalize_display_text(t.text, field_scope="button")[0].replace(" ", "")
+            if any(w in norm for w in ZH_TOWER_BACK):
+                return t
+    return None
 
 
 def _tower_ranking_next(f):
@@ -95,15 +116,23 @@ def home_button(f):
 _TITLE = object()  # goto_home 的 step 认出标题页时返回它（交给 finish.leave_title，不在 drive 的计时里走）
 
 
-def at_title_screen(f) -> bool:
+def at_title_screen(f, *, locale: str | None = None) -> bool:
     """游戏刚打开的标题页（背景是视频，下面「TAP TO START」一明一暗地闪）。按不闪的字认：左上「プロデューサーID: タップで表示」
     + 「Ver.」/「メニュー」等（finish.at_title）；要求「タップで表示」或读到 TAP TO START，免得把プロフィール页（也有プロデューサーID）认成标题页。"""
     from hiro.runtime.finish import at_title
 
+    eff_locale = _frame_locale(f, locale)
     texts = [t.text for t in f.texts]
-    if not at_title(texts):
+    if not at_title(texts, locale=eff_locale):
         return False
-    return any("タップで表示" in t for t in texts) or any("TAPTOSTART" in t.upper().replace(" ", "") for t in texts)
+    if any("タップで表示" in t for t in texts) or any("TAPTOSTART" in t.upper().replace(" ", "") for t in texts):
+        return True
+    if eff_locale == "zh-CN":
+        from hiro.vision.localify_dict import normalize_display_text
+
+        norm = [normalize_display_text(t, field_scope="general")[0].replace(" ", "") for t in texts]
+        return any("点击显示" in t or "轻触显示" in t for t in norm)
+    return False
 
 
 def goto_home(rt, timeout: float = HOME_TIMEOUT):
@@ -202,15 +231,21 @@ def _home_move_ok(f):
     return tuple(ok.rect.center) if ok is not None else HOME_MOVE_OK
 
 
-def _login_bonus_step(f):
+def _login_bonus_step(f, *, locale: str | None = None):
     """每日登录奖励页（ログインボーナス，送マニー / ジュエル 等，没有按钮）：点上方空白翻页。N130（12-01 Mac）：换日后会话过期，
     回标题再进来停在这一页，回首页只认首页按钮 / ✕，60 秒「回首页没完成」。有购买类字样（購入 / 円 / ガシャ / パック / 引く）不点。"""
     from hiro.loop.date_change import BLANK_TAP, is_login_bonus
     from hiro.vision.quick import has_purchase_words
 
+    eff_locale = _frame_locale(f, locale)
     texts = [t.text.replace(" ", "") for t in f.texts]
-    # N320（12-13 MuMu）：Windows 缺省 OCR（SIMD）把标题读成「ログインボーナズ」，原来精确匹配不点、60 秒停
-    if not any(is_login_bonus(t) for t in texts) or has_purchase_words(texts):
+    is_login = any(is_login_bonus(t) for t in texts)
+    if not is_login and eff_locale == "zh-CN":
+        from hiro.vision.localify_dict import normalize_display_text
+
+        norm = [normalize_display_text(t, field_scope="general")[0].replace(" ", "") for t in texts]
+        is_login = any("登录奖励" in t or "登入奖励" in t for t in norm)
+    if not is_login or has_purchase_words(texts, locale=eff_locale):
         return None
     return BLANK_TAP
 
@@ -218,11 +253,12 @@ def _login_bonus_step(f):
 _PHOTO_SAVING = (-1, -1)  # _photo_step：照片在保存，等着别点
 
 
-def _photo_step(f):
+def _photo_step(f, *, locale: str | None = None):
     """上一局结算停在选回忆照片页 / 保存确认框时（N50：G3 第 3 轮收尾没走完，下一个任务回首页 60 秒失败）：
     用已选中的那张（缺省第一张）点「次へ」，确认框点「決定」。玩家设了自己选照片（HIRO_PHOTO_PICK=stop / HIRO_LIVE=watch|pick）就不替他点。"""
     from hiro.runtime import photo_pick
 
+    eff_locale = _frame_locale(f, locale)
     texts = [t.text.replace(" ", "") for t in f.texts]
     if photo_pick.mode() == "stop":
         return None
@@ -230,9 +266,37 @@ def _photo_step(f):
         return _PHOTO_SAVING  # N163：照片在保存（转圈），这一拍不点
     if photo_pick.is_photo_confirm(texts):
         ok = next((t for t in f.texts if "決定" in t.text and t.rect.center.y > 1000), None)
+        if ok is None and eff_locale == "zh-CN":
+            from hiro.vision.localify_dict import normalize_display_text
+
+            ok = next(
+                (
+                    t
+                    for t in f.texts
+                    if t.rect.center.y > 1000
+                    and any(
+                        w in normalize_display_text(t.text, field_scope="dialog")[0].replace(" ", "")
+                        for w in ("确定", "决定", "決定")
+                    )
+                ),
+                None,
+            )
+            return ok.rect.center if ok is not None else None
         return ok.rect.center if ok is not None else (500, 1157)
     if photo_pick.is_photo_page(texts):
         nxt = next((t for t in f.texts if t.text.replace(" ", "") == "次へ"), None)
+        if nxt is None and eff_locale == "zh-CN":
+            from hiro.vision.localify_dict import normalize_display_text
+
+            nxt = next(
+                (
+                    t
+                    for t in f.texts
+                    if normalize_display_text(t.text, field_scope="button")[0].replace(" ", "") == "下一步"
+                ),
+                None,
+            )
+            return nxt.rect.center if nxt is not None else None
         return nxt.rect.center if nxt is not None else (360, 1157)
     return None
 

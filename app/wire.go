@@ -327,6 +327,15 @@ func isKnownDmmComponentPhase(phase string) bool {
 	}
 }
 
+func isKnownDmmStage(stage string) bool {
+	switch stage {
+	case "not_installed", "plugin_not_active", "resources_not_ready", "screen_unverified", "ready", "manual_required":
+		return true
+	default:
+		return false
+	}
+}
+
 func isSafeDmmComponentPhase(phase string) bool {
 	return phase == "committed" || phase == "unmanaged" || phase == "rolled_back"
 }
@@ -432,6 +441,14 @@ func decodeDmmComponentStatus(out []byte, cmdErr error) (settings.DmmComponentSt
 		if st.PendingInputBlocked {
 			failCloseDmmComponentStatus(&st, "DMM 存在未决输入，任务已阻断")
 		}
+		if st.Stage != "" && !isKnownDmmStage(st.Stage) {
+			st.Stage = "manual_required"
+			st.StageLabel = "需要人工接管"
+			failCloseDmmComponentStatus(&st, "DMM 组件返回未知阶段状态，已阻断")
+		}
+		if st.StageLabel == "" && st.Stage != "" {
+			st.StageLabel = settings.DmmStageLabel(&st)
+		}
 		if !st.OK {
 			st.TasksAllowed = false
 			st.RecoveryRequired = true
@@ -472,6 +489,11 @@ func dmmComponentFunc(home string) func(context.Context, string, string, bool) (
 			return settings.DmmComponentStatus{}, errors.New("运行环境尚未安装，请先在「运行环境」完成初始化")
 		}
 		argv := []string{"-m", "hiro.devices.dmm_components", action, "--ledger-dir", filepath.Join(home, "dmm-ledger"), "--json"}
+		loc := readDmmLocale(home)
+		if loc == "" {
+			loc = "ja"
+		}
+		argv = append(argv, "--locale", loc)
 		if dir := strings.TrimSpace(gameDir); dir != "" {
 			argv = append(argv, "--game-dir", dir)
 		}
@@ -481,7 +503,7 @@ func dmmComponentFunc(home string) func(context.Context, string, string, bool) (
 		src := filepath.Join(home, "src")
 		cmd := exec.CommandContext(ctx, py, argv...)
 		cmd.Dir = src
-		cmd.Env = append(os.Environ(), "PYTHONUTF8=1", "HIRO_HOME="+home)
+		cmd.Env = append(os.Environ(), "PYTHONUTF8=1", "HIRO_HOME="+home, "HIRO_DMM_LOCALE="+loc)
 		out, err := cmd.CombinedOutput()
 		return decodeDmmComponentStatus(out, err)
 	}
