@@ -24,7 +24,7 @@
 
 ## 3. 历史重写与隐私清理核对（`9ca980a8..2b4d062d`）
 
-13 个文件、29 插入 / 29 删除，上游已做账号标识脱敏（如 `LHLB56ZP` → `ZXCV9012`）：
+13 个文件、29 插入 / 29 删除，上游已做账号标识脱敏（如 `<redacted-pre-rewrite-id>` → `ZXCV9012`）：
 
 - `app/plugins/start/start.go`、`app/plugins/start/start_test.go`
 - `docs/ryugi/specs/2026-12-03-low-level-account-fallback-design.md`

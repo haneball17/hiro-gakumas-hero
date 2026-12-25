@@ -21,11 +21,10 @@ import os
 import subprocess
 import sys
 from collections.abc import Callable, Mapping
+from typing import Any
 
 from hiro.devices.mumu import BASE_PORT as MUMU_BASE_PORT  # MuMu 12 实例 N 的 adb 端口 = 16384 + 32·N
 from hiro.devices.mumu import PORT_STEP as MUMU_PORT_STEP
-from pathlib import Path
-from typing import Any
 
 logger = logging.getLogger(__name__)
 

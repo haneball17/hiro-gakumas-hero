@@ -107,12 +107,18 @@ def resume_produce(rt, timeout: float = RESUME_TIMEOUT) -> str:
             return "resumed"
         if not home:
             texts = [t.text for t in f.texts]
-            if any(h in t for t in texts for h in comm_error.TITLE_HINTS):  # noqa: SIM102
-                # 通信エラー（E209 资源下载失败等）：有リトライ 只点リトライ。11-19：续跑入口没认这个框，判 unknown 9 秒后把
-                # 「X タイトルへ」上的 X 当成关闭图标点了，游戏回标题（违反「通信错误一般不点タイトルへ」）。
-                # 登录失效款由 handle 重截一帧核对后点一次タイトルへ 再停机；认不出款式的只有タイトルへ 不点、停机
+            frame_locale = getattr(f, "locale", None)
+            title_hints = comm_error.TITLE_HINTS + (comm_error.ZH_TITLE_HINTS if frame_locale == "zh-CN" else ())
+            if any(h in t for t in texts for h in title_hints):  # noqa: SIM102
+                # 通信エラー（E209 资源下载失败等）：有リトライ 只点リトライ；按安全红线绝不点击「タイトルへ」。
                 if (
-                    comm_error.handle(f.boxes, rt.device.tap, sleep=rt.sleep, recheck=lambda: rt.screen.shot().boxes)
+                    comm_error.handle(
+                        f.boxes,
+                        rt.device.tap,
+                        sleep=rt.sleep,
+                        recheck=lambda: rt.screen.shot().boxes,
+                        locale=frame_locale,
+                    )
                     is not None
                 ):
                     state["unknown_since"] = None

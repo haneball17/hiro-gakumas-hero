@@ -162,3 +162,30 @@ def test_chain_main_params_inherits_locale_device_and_backend_without_permit():
         "chained": True,
     }
     assert "permit_id" not in nxt and "lease_token" not in nxt
+
+
+def test_job_child_env_pins_chained_device_and_backend(tmp_path, monkeypatch):
+    """HIGH-1：Job 创建时快照 dmm_locale / device / dmm_backend，后续外部环境变量变化不得劫持本战。"""
+    monkeypatch.setenv("HIRO_DEVICE", "mumu")
+    monkeypatch.setenv("HIRO_DMM_BACKEND", "legacy")
+    j = jobs.Job(
+        tmp_path,
+        jobs.KINDS["hif"],
+        {
+            "command": "new",
+            "mode": "main",
+            "chained": True,
+            "idol": IDOL,
+            "dmm_locale": "zh-CN",
+            "device": "dmm",
+            "dmm_backend": "gaku-autotools",
+        },
+        llm_env={},
+    )
+    # 模拟排队/交接期间外部环境变量改变
+    monkeypatch.setenv("HIRO_DEVICE", "adb")
+    monkeypatch.setenv("HIRO_DMM_BACKEND", "dmm-win32")
+    env = j.child_env()
+    assert env["HIRO_DMM_LOCALE"] == "zh-CN"
+    assert env["HIRO_DEVICE"] == "dmm"
+    assert env["HIRO_DMM_BACKEND"] == "gaku-autotools"

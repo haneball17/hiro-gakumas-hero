@@ -84,15 +84,23 @@ def open_device(name: str | None = None) -> Device:
         from hiro_local.store.component_store import has_active_pending_input
         from hiro_local.store.pending_store import default_pending_dir
 
+        from .dmm_components import PendingVerificationBlockedError, assert_dmm_tasks_allowed
         from .gaku_autotools import InputFrozenError
 
         pending_dir = default_pending_dir()
         game_dir = os.environ.get("HIRO_DMM_GAME_DIR")
-        blocked = has_active_pending_input(pending_dir, game_dir)[0] if game_dir else False
-        if not blocked and pending_dir.exists():
-            blocked = any(p.is_file() for p in pending_dir.glob("pending-*.json"))
+        try:
+            blocked = has_active_pending_input(pending_dir, game_dir)[0] if game_dir else False
+            if not blocked and pending_dir.exists():
+                blocked = any(p.is_file() for p in pending_dir.glob("pending-*.json"))
+        except OSError as exc:
+            raise InputFrozenError(f"无法检查 DMM 输入冻结目录，拒绝切换到 dmm-win32：{exc}") from exc
         if blocked:
             raise InputFrozenError("检测到活跃或损坏的 DMM 输入冻结记录，严禁切换到 dmm-win32 后端绕过冻结")
+        try:
+            assert_dmm_tasks_allowed(os.environ.get("HIRO_HOME") or None)
+        except PendingVerificationBlockedError as exc:
+            raise InputFrozenError(f"DMM 组件处于未收口/待恢复状态，拒绝切换到 dmm-win32：{exc}") from exc
 
         from .dmm_win32 import DmmWin32Device
 

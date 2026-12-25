@@ -134,8 +134,9 @@ def _comm_title_y(frame) -> int | None:
 
     import cv2
 
+    title_hints = comm_error.TITLE_HINTS + comm_error.ZH_TITLE_HINTS
     for t in frame.texts:
-        if not any(h in t.text.replace(" ", "") for h in comm_error.TITLE_HINTS):
+        if not any(h in t.text.replace(" ", "") for h in title_hints):
             continue
         y1, y2 = int(t.rect.y1), int(t.rect.y2)
         band = frame.img[max(0, y1) : max(y1 + 1, y2), pages.HEADER_X[0] : pages.HEADER_X[1]]
@@ -171,6 +172,8 @@ def comm(frame, rt) -> str | None:
         d = {"kind": "comm_error", "y": y}
     if e["kind"] == "retry" and d.get("y") is not None and e["retry"][1] <= d["y"]:
         return None  # 「リトライ」不在这个弹窗里（在标题条上面）
+    if e["kind"] == "to_title" and d.get("y") is not None and e["close"][1] <= d["y"]:
+        return None  # 「閉じる」不在这个弹窗里（在标题条上面）
     f2 = rt.screen.shot()  # 重截核对：弹窗还在、按钮没挪（也不允许左右交换）
     f2_locale = getattr(f2, "locale", frame_locale)
     e2 = comm_error.comm_error(f2.boxes, locale=f2_locale) if f2.has_dialog else None

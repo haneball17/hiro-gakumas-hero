@@ -79,7 +79,7 @@ r4g_dll_sha256 = "3d9a96259feb0bc18ef267c3243d812916b00601de2930c63a2f2c80ec2070
 r4g_canonical_bundle_sha256 = "3a57038515e85352f533daf01a7d643bdf5660d01b012ff749f0d1bb28f1155d"
 vector_key = "g_r2_recovery_6fc355e"
 plugin_version = "0.2.0"
-loader_version = "v1.2.0"
+loader_version = "v1.2.2"
 protocol_ranges = [[1, 0, 1]]
 declared_capabilities = [
     "present_capture",

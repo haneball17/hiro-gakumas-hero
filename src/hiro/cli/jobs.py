@@ -1156,6 +1156,11 @@ class Job:
             pinned_locale, _loc_src = play_prefs.resolve_locale_from_settings(home)
         self.dmm_locale = pinned_locale
         self.params = params = {**params, "dmm_locale": pinned_locale}
+        # 固定 device / dmm_backend 快照，避免选拔接本战或排队期间外部环境变化劫持设备或后端
+        raw_dev = str(params.get("device") or os.environ.get("HIRO_DEVICE") or "").strip().lower()
+        raw_backend = str(params.get("dmm_backend") or os.environ.get("HIRO_DMM_BACKEND") or "").strip().lower()
+        self.pinned_device = raw_dev or None
+        self.pinned_dmm_backend = raw_backend or None
         # hif / tower / selftest 用 --trace <任务编号>；续打接上一段时是 <上一段基名>-rN（resume_chain）
         self.trace = self.work / "traces" / (params.get("trace") or self.id)
         self.state = "running"
@@ -1311,8 +1316,12 @@ class Job:
         from hiro.cli import play_prefs
 
         # 设置页「培育」那一节（LIVE / 照片 / 未读剧情 / 没过线重打 / H.I.F 攻略包和审查日程）：盖过启动环境（11-27）
-        # HIRO_DMM_LOCALE 固定为 Job 创建时的快照，不随运行期外部 settings.json 改动漂移
+        # HIRO_DMM_LOCALE / HIRO_DEVICE / HIRO_DMM_BACKEND 固定为 Job 创建时的快照，不随运行期外部 settings.json/环境改动漂移
         env["HIRO_DMM_LOCALE"] = self.dmm_locale
+        if self.pinned_device:
+            env["HIRO_DEVICE"] = self.pinned_device
+        if self.pinned_dmm_backend:
+            env["HIRO_DMM_BACKEND"] = self.pinned_dmm_backend
         for var, val in play_prefs.env_from_settings(self.work.parent, environ=env).items():
             if val:
                 env[var] = val

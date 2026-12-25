@@ -167,7 +167,7 @@ class Manager:
         if kind not in KINDS:
             return _err("bad_args", f"没有这种任务：{kind}", "可选：" + "、".join(KINDS))
         dev_opt = str(params.get("device") or os.environ.get("HIRO_DEVICE") or "").strip().lower()
-        if sys.platform == "win32" and dev_opt not in ("mumu", "adb", "leidian", "maatools"):
+        if sys.platform == "win32" and dev_opt not in ("mumu", "adb", "leidian", "maatools", "scrcpy"):
             from hiro.cli import play_prefs
             from hiro.devices.dmm_components import PendingVerificationBlockedError, assert_dmm_tasks_allowed
             from hiro.devices.dmm_locale import resolve_dmm_locale

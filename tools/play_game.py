@@ -85,8 +85,18 @@ def parse_memory_img(img, boxes, ocr) -> tuple[int, int, int] | None:
     import cv2
 
     def read(x1, y1, x2, y2) -> str:
+        if x2 - x1 <= 20 or y2 <= y1:
+            return ""
         crop = cv2.resize(img[int(y1) : int(y2), int(x1) : int(x2)], None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
-        return "".join(re.sub(r"\D", "", tt) for tt, _, _ in ocr(crop))
+        parts = [tt.replace(",", "").replace(" ", "") for tt, _, _ in ocr(crop)]
+        if any("%" in p or "." in p for p in parts):
+            return ""
+        return "".join(re.sub(r"\D", "", p) for p in parts)
+
+    def _icon_right_edge(box) -> int | None:
+        x1, y1, x2, y2 = (int(v) for v in box)
+        spans = icon_spans(img, (x1, y1, min(x2, x1 + ICON_SCAN), y2))
+        return spans[0][1] if spans else None
 
     fixed = []
     for t, c, (x1, y1, x2, y2) in boxes:
@@ -103,7 +113,7 @@ def parse_memory_img(img, boxes, ocr) -> tuple[int, int, int] | None:
                     fixed.append((digits, c, (b + 1, y1, e, y2)))
             continue
         if PARAM_BAND[0] <= cy <= PARAM_BAND[1] and x1 > 330:
-            edge = icon_right_edge(img, (x1, y1, x2, y2))
+            edge = _icon_right_edge((x1, y1, x2, y2))
             if edge is not None and x2 - edge > 20:
                 digits = read(edge + 1, y1, x2, y2)
                 if 3 <= len(digits) <= 4:
@@ -117,8 +127,8 @@ def parse_memory_img(img, boxes, ocr) -> tuple[int, int, int] | None:
         vals: list[int] = []
         for idx, (_, right_edge) in enumerate(band_spans):
             seg_right = band_spans[idx + 1][0] if idx + 1 < len(band_spans) else img.shape[1]
-            digits = _ocr_digits_in_crop(img, ocr, right_edge + 1, PARAM_BAND[0], seg_right, PARAM_BAND[1])
-            if digits is None:
+            digits = read(right_edge + 1, PARAM_BAND[0], seg_right, PARAM_BAND[1])
+            if not (3 <= len(digits) <= 4):
                 return None
             vals.append(int(digits))
         return tuple(vals)

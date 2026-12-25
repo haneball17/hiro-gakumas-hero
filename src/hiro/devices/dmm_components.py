@@ -189,7 +189,7 @@ HOSTED_GAKULOCALIFY_V3_6_2_GAKU2_DLL_SHA256 = GAKULOCALIFY_HOSTED_V3_6_2_GAKU2_D
 
 HOSTED_LOCALIFY_DATA_TOOL_SHA256 = LOCALIFY_DATA_TOOL_SHA256
 
-# Verified G1 local build of GakuAutoTools.dll (commit 3d888fa (integrate/upstream-dmm-zh-g1) in D:\code\zh-coexist\GakuAutoTools,
+# Verified G1 local build of GakuAutoTools.dll (commit 3d888fa (integrate/upstream-dmm-zh-g1) in D:\code\hiro-migration\GakuAutoTools,
 # 13/13 native tests PASS; size 799232 bytes). download_url stays empty until official release is published.
 GAKU_AUTOTOOLS_ZH_VERSION = "3d888fa"
 GAKU_AUTOTOOLS_ZH_DLL_SIZE = 799232
