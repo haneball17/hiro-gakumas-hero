@@ -129,3 +129,59 @@ def test_get_by_id_unknown_is_none():
 def test_new_kinds_have_no_default():
     assert plugins.get("produce_advisor") is None
     assert plugins.get("observation_source") is None
+
+
+def test_id_plugin_resolution_order_and_shadowing(monkeypatch):
+    class ProduceBundled(ProduceA):
+        id = "same"
+        version = "bundled"
+
+    class ProduceEP(ProduceA):
+        id = "same"
+        version = "ep"
+
+    class ProduceReg(ProduceA):
+        id = "same"
+        version = "reg"
+
+    class ProduceExt(ProduceA):
+        id = "same"
+        version = "ext"
+
+    class EP:
+        name = "produce_advisor.same"
+
+        def load(self):
+            return ProduceEP
+
+    from hiro import plugins_external
+
+    monkeypatch.setattr(plugins, "entry_points", lambda group: [EP()])
+    monkeypatch.setattr(plugins_external, "external_ids", lambda kind: {"same": {"id": "same"}} if kind == "produce_advisor" else {})
+    monkeypatch.setattr(plugins_external, "make_proxy", lambda kind, ext: ProduceExt())
+
+    # 1. external only (no bundled/register/ep)
+    monkeypatch.setattr(plugins, "entry_points", lambda group: [])
+    assert plugins.get_by_id("produce_advisor", "same").version == "ext"
+    (info,) = plugins.available("produce_advisor")
+    assert (info.id, info.origin, info.warning) == ("same", "external", None)
+
+    # 2. entry_point shadows external
+    plugins.reset()
+    monkeypatch.setattr(plugins, "entry_points", lambda group: [EP()])
+    assert plugins.get_by_id("produce_advisor", "same").version == "ep"
+    (info,) = plugins.available("produce_advisor")
+    assert info.origin == "entry_point" and info.warning and "entry_point" in info.warning
+
+    # 3. bundled shadows entry_point and external
+    plugins.reset()
+    monkeypatch.setitem(plugins.BUNDLED, ("produce_advisor", "same"), ProduceBundled)
+    assert plugins.get_by_id("produce_advisor", "same").version == "bundled"
+    (info,) = plugins.available("produce_advisor")
+    assert info.origin == "bundled" and info.warning and "bundled" in info.warning
+
+    # 4. register shadows bundled, entry_point, and external
+    plugins.register("produce_advisor", ProduceReg, id="same")
+    assert plugins.get_by_id("produce_advisor", "same").version == "reg"
+    (info,) = plugins.available("produce_advisor")
+    assert info.origin == "register" and info.warning and "register" in info.warning

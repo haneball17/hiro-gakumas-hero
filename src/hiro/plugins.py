@@ -352,13 +352,13 @@ def available(kind: str) -> list[PluginInfo]:
     for k, i in _registered_ids:
         if k == kind:
             ids[i] = "register"
-    for i in _id_entry_points(kind):
-        ids.setdefault(i, "entry_point")
     for k, i in BUNDLED:
         if k == kind:
             ids.setdefault(i, "bundled")
+    for i in _id_entry_points(kind):
+        ids.setdefault(i, "entry_point")
     external = _external_ids(kind)
-    shadowed = {i for i in external if i in ids}  # 同 id：代码注册 / 入口点 / 随包优先
+    shadowed = {i for i in external if i in ids}  # 同 id：代码注册 / 随包 / 入口点优先
     for i in external:
         ids.setdefault(i, "external")
     out = []

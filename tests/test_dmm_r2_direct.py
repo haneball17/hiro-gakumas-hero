@@ -1696,3 +1696,124 @@ def test_run_hif_main_same_trace_new_gets_fresh_r2_fault_run_id_and_resumes(monk
     assert run_records[-1]["env_rid"] is None
     off_meta = json.loads((traces_root / "fault-off" / "run.json").read_text(encoding="utf-8"))
     assert "r2_fault_run_id" not in off_meta
+
+
+def test_r2_atomic_triple_bypasses_n352_turn_hold_and_clears_sample_cache(monkeypatch, tmp_path) -> None:
+    """R2 原子三项在 direct <-> vision 切换且回合数跳变时，Session.state.exam 与 BattleState 都不混源；换场清 sample_id 缓存。"""
+    from types import SimpleNamespace
+
+    from hiro.brain.state import ExamMemory
+    from hiro.contracts import TraceWriter
+    from hiro.defaults import exam_state
+    from hiro.loop.session import Session
+
+    import numpy as np
+
+    def fake_read_screen(_img, *, skip_fields: frozenset[str] = frozenset()) -> dict:
+        return {
+            "remaining_turns": None if "remaining_turns" in skip_fields else 18,
+            "hp": None if "hp" in skip_fields else 77,
+            "my_score": None if "score" in skip_fields else 1555,
+            "score": None if "score" in skip_fields else 1555,
+            "genki": 5,
+            "hand": [],
+            "drinks": [],
+        }
+
+    monkeypatch.setattr(exam_state, "read_screen", fake_read_screen)
+
+    snaps = [
+        {
+            "snapshotSeq": 1,
+            "modalOpen": False,
+            "examState": {
+                "available": True,
+                "sourceKind": "runtime_model",
+                "examInstanceId": "inst-atom",
+                "stateSeq": 1,
+                "remainingTurns": 9,
+                "hp": 30,
+                "score": 1000,
+                "stable": True,
+                "occluded": False,
+                "actionReflected": True,
+            },
+        },
+        {
+            "snapshotSeq": 2,
+            "modalOpen": False,
+            "examState": {
+                "available": True,
+                "sourceKind": "runtime_model",
+                "examInstanceId": "inst-atom",
+                "stateSeq": 2,
+                "remainingTurns": 18,
+                "hp": 77,
+                "score": 1555,
+                "stable": False,  # 回退视觉（9 -> 18 跳变）
+                "occluded": False,
+                "actionReflected": True,
+            },
+        },
+        {
+            "snapshotSeq": 3,
+            "modalOpen": False,
+            "examState": {
+                "available": True,
+                "sourceKind": "runtime_model",
+                "examInstanceId": "inst-atom",
+                "stateSeq": 3,
+                "remainingTurns": 6,  # 切回直读（18 -> 6 大跳）
+                "hp": 28,
+                "score": 3000,
+                "stable": True,
+                "occluded": False,
+                "actionReflected": True,
+            },
+        },
+    ]
+
+    session = Session(TraceWriter(root=tmp_path, name="r2atom"), shoot=lambda: np.zeros((16, 16, 3), np.uint8))
+    seen: list[tuple] = []
+    session.listeners.append(
+        lambda st: seen.append((st.exam.get("remaining_turns"), st.exam.get("hp"), st.exam.get("score")))
+    )
+
+    src = exam_state.ScreenExamStateSource()
+    src.begin(
+        {
+            "exam": "r2",
+            "session": session,
+            "direct_provider": lambda dp: snaps[dp - 1],
+            "session_key": "pid=1|dir=e:/game",
+            "dual_compare": False,
+        }
+    )
+    mem = ExamMemory(exam="r2")
+    img = np.zeros((16, 16, 3), dtype=np.uint8)
+
+    f1 = SimpleNamespace(img=img, cards=[], drinks=[], remaining=None, hp=None, genki=5, raw=None)
+    st1, _ = src.read(f1, mem)
+    assert (st1.remaining_turns, st1.hp, st1.score) == (9, 30, 1000)
+    assert session.last.field_meta["remaining_turns"].method == "r2_direct"
+
+    src.executed("play_card", None)
+    f2 = SimpleNamespace(img=img, cards=[], drinks=[], remaining=18, hp=77, genki=5, raw=None)
+    st2, _ = src.read(f2, mem)
+    assert (st2.remaining_turns, st2.hp, st2.score) == (18, 77, 1555)
+    assert session.last.field_meta["remaining_turns"].method == "r2_vision"
+
+    src.executed("play_card", None)
+    f3 = SimpleNamespace(img=img, cards=[], drinks=[], remaining=None, hp=None, genki=5, raw=None)
+    st3, _ = src.read(f3, mem)
+    assert (st3.remaining_turns, st3.hp, st3.score) == (6, 28, 3000)
+    assert session.last.field_meta["remaining_turns"].method == "r2_direct"
+
+    assert seen == [(9, 30, 1000), (18, 77, 1555), (6, 28, 3000)]
+
+    # end() / begin() 必须清理 Session sample_id 缓存
+    session._last_sample_key = ("HIF_EXAM", "stale-sample")
+    session._last_sample_obs = session.last
+    src.end(None)
+    assert session._last_sample_key is None and session._last_sample_obs is None
+    session.trace.close()

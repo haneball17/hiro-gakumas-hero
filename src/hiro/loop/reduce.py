@@ -278,8 +278,16 @@ def _hold_remaining(s: GameState, obs: Observation, origin: str) -> bool:
     """剩余回合读数和上一次采信的对不上（N352）：返回 True = 这一拍不写 exam.remaining_turns、不算换回合，读数记进
     exam_session.pending_remaining 等下一拍确认。存档等比画面高档的来源直接采信。超过 REMAINING_MAX 的读数同样不写，按没读到计数；
     数据来源插件的观测（同一张截图的补充）不计没读到。
-    采信后清掉 left_exam（上跳的依据只用一次）。"""
+    采信后清掉 left_exam（上跳的依据只用一次）。
+    R2 原子三项（method 为 r2_direct / r2_vision）已完成整组选源，必须与 hp/score 一起原子写入，不被单字段挂起拆分混源。"""
     es, new = s.exam_session, obs.fields.get("remaining_turns")
+    meta = obs.field_meta.get("remaining_turns")
+    if meta is not None and meta.method in ("r2_direct", "r2_vision"):
+        if isinstance(new, int) and not isinstance(new, bool):
+            es.pending_remaining = None
+            es.unread_remaining = 0
+            es.left_exam = False
+        return False
     got, es.pending_remaining, why = plausible_remaining(
         es.last_remaining, new, es.pending_remaining,
         resync=PRIORITY.get(origin, 0) > PRIORITY["screen"], unread=es.unread_remaining, left_exam=es.left_exam,

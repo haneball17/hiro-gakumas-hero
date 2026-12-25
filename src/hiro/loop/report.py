@@ -109,7 +109,11 @@ def summarize(steps: list[Step], run_meta: dict | None = None) -> dict:
     # observations_before（最終之后是 #442 补写的一步）。挂到它之前最近的一场考试上，再挑戦时取最后一次（#444，N266 续）
     last_label = None
     for s in steps:
-        for o in [*s.observations_before, s.observation, *s.observations_after]:
+        for o in [
+            *(getattr(s, "observations_before", None) or ()),
+            s.observation,
+            *(getattr(s, "observations_after", None) or ()),
+        ]:
             if o is None or o.page.name != "HIF_EXAM_RESULT":
                 continue
             f = o.fields or {}

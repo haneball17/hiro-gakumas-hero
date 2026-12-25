@@ -42,6 +42,7 @@ def screen_fields(
     *,
     lock_fields: frozenset[str] = frozenset(),
     sample_id: str | None = None,
+    field_meta_overrides: dict[str, Any] | None = None,
 ) -> dict:
     """识别读数 → GameState.exam（契约字段）。有 session 时写进主循环状态，只取这一帧写进去的字段（旧值不冒充本帧读数）。"""
     if session is not None:
@@ -53,6 +54,8 @@ def screen_fields(
             extra_kw["lock_fields"] = lock_fields
         if "sample_id" in params:
             extra_kw["sample_id"] = sample_id
+        if field_meta_overrides and "field_meta_overrides" in params:
+            extra_kw["field_meta_overrides"] = field_meta_overrides
         obs = session.observe(scene="HIF_EXAM", area="produce", img=img, fields=raw, **extra_kw)
         st = session.state
         return {
@@ -64,7 +67,10 @@ def screen_fields(
     from hiro.loop.reduce import reduce
     from hiro.vision.observe import observation
 
-    st = reduce(GameState(), observation(0, time.time(), "HIF_EXAM", raw, area="produce"))
+    obs = observation(0, time.time(), "HIF_EXAM", raw, area="produce")
+    if field_meta_overrides:
+        obs.field_meta.update(field_meta_overrides)
+    st = reduce(GameState(), obs)
     return dict(st.exam or {})
 
 
@@ -109,8 +115,9 @@ def gate_remaining(memory: ExamMemory, candidates: list, conflicts: list[str] | 
 
 
 def screen_state(memory: ExamMemory, profile, exam_fields: dict, frame=None, *, target_score: int | None = None,
-                 conflicts: list[str] | None = None) -> BattleState:  # fmt: skip
-    """GameState.exam（+ 执行器的帧）→ BattleState（截图来源）。"""
+                 conflicts: list[str] | None = None, atomic_r2: bool = False) -> BattleState:  # fmt: skip
+    """GameState.exam（+ 执行器的帧）→ BattleState（截图来源）。atomic_r2=True 时三项数值已由 R2Selector 原子选定，
+    不再单独对 remaining_turns 做 gate_remaining，避免拆组混源或把合成/直读值改成旧值/None。"""
     kw = exam_kwargs(exam_fields)
     if frame is not None:
         loc_hand = [
@@ -134,9 +141,12 @@ def screen_state(memory: ExamMemory, profile, exam_fields: dict, frame=None, *, 
         for k, v in (("hp", frame.hp), ("genki", frame.genki)):
             if kw[k] is None:
                 kw[k] = v
-    kw["remaining_turns"] = gate_remaining(
-        memory, [kw["remaining_turns"], getattr(frame, "remaining", None) if frame is not None else None], conflicts
-    )
+    if not atomic_r2:
+        kw["remaining_turns"] = gate_remaining(
+            memory, [kw["remaining_turns"], getattr(frame, "remaining", None) if frame is not None else None], conflicts
+        )
+    elif kw["remaining_turns"] is None and frame is not None:
+        kw["remaining_turns"] = getattr(frame, "remaining", None)
     memory.observe_turn(kw["remaining_turns"])
     return BattleState.build(memory, profile, target_score=target_score, source="screen", **kw)
 
@@ -270,6 +280,8 @@ class ScreenExamStateSource:
         self.profile = ctx.get("profile")
         self.target_score = ctx.get("target_score")
         self.session = ctx.get("session")
+        if self.session is not None and callable(getattr(self.session, "clear_sample_cache", None)):
+            self.session.clear_sample_cache()
         self.exam_label = ctx.get("exam")
         self._r2_observer = None
         self._r2_provider = None
@@ -543,6 +555,7 @@ class ScreenExamStateSource:
 
         raw_for_observe: dict[str, Any] = dict(raw) if isinstance(raw, dict) else {}
         lock_fields: frozenset[str] = frozenset()
+        field_meta_overrides: dict[str, Any] | None = None
 
         if obs is not None and bridge is not None:
             self._r2_decision_point = max(self._r2_decision_point, decision_point)
@@ -603,16 +616,39 @@ class ScreenExamStateSource:
                 frame.hp = resolved_fields["hp"]
                 frame.score = resolved_fields["score"]
             lock_fields = frozenset(R2_FIELDS)
+            from hiro.contracts import FieldMeta
 
-        fields = screen_fields(
-            raw_for_observe,
-            self.session,
-            img=getattr(frame, "img", None),
-            lock_fields=lock_fields,
-            sample_id=sample_id,
-        )
+            meta = FieldMeta(method=f"r2_{res.source}")
+            field_meta_overrides = dict.fromkeys(R2_FIELDS, meta)
+
+        fields_kw: dict[str, Any] = {
+            "img": getattr(frame, "img", None),
+            "lock_fields": lock_fields,
+            "sample_id": sample_id,
+        }
+        if field_meta_overrides is not None:
+            fields_kw["field_meta_overrides"] = field_meta_overrides
+        fields = screen_fields(raw_for_observe, self.session, **fields_kw)
         conflicts = self.session.state.conflicts if self.session is not None else None
-        state = screen_state(memory, self.profile, fields, frame, target_score=self.target_score, conflicts=conflicts)
+        if lock_fields:
+            state = screen_state(
+                memory,
+                self.profile,
+                fields,
+                frame,
+                target_score=self.target_score,
+                conflicts=conflicts,
+                atomic_r2=True,
+            )
+        else:
+            state = screen_state(
+                memory,
+                self.profile,
+                fields,
+                frame,
+                target_score=self.target_score,
+                conflicts=conflicts,
+            )
         if was_explicit_prep or has_stable_id:
             with contextlib.suppress(Exception):
                 frame._resolved_r2 = {
@@ -648,4 +684,7 @@ class ScreenExamStateSource:
             and hasattr(self.session, "note")
         ):
             self.session.note(self.r2_stats.summary_text())
+        if self.session is not None and callable(getattr(self.session, "clear_sample_cache", None)):
+            self.session.clear_sample_cache()
+        self._r2_bridge = None
         self.last_raw = None
