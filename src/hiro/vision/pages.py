@@ -8,6 +8,7 @@
 """
 
 import re
+import unicodedata
 from functools import cache
 
 from hiro.vision.textnorm import contains  # OCR 容错匹配（用户 11-21）
@@ -53,6 +54,7 @@ DIALOG_KINDS = (
         "comm_error",
     ),  # 「通信エラー」：confirm = read_comm_error（リトライ可选 / 时间太久只能閉じる回标题）
     ("通信工ラー", "comm_error"),  # OCR 常把「エ」读成「工」
+    ("再抽選確認", "reroll_confirm"),  # 「スキルカード再抽選確認」：处理见 interrupts.reroll_confirm（按标题字样认）
     (
         "再挑戦",
         "retry_confirm",
@@ -116,7 +118,7 @@ HEADER_ON_ORANGE_H = 65  # 整片橙黄背景上的弹窗：从白色框体上�
 
 
 def _header_on_orange(img: MatLike, frac: np.ndarray) -> list[tuple[int, int]]:
-    """资源下载的加载画面整片橙黄，弹窗标题条和背景连成一片、超高被丢（11-19 账号 2：E209 通信エラー 认不出，中断层没点リトライ，
+    """资源下载的加载画面整片橙黄，弹窗标题条和背景连成一片、超高被丢（11-19：E209 通信エラー 认不出，中断层没点リトライ，
     180 s 停机）。改从白色框体的上沿找：上一行还是橙黄、这一行起连续 40 行近白，往上取 HEADER_ON_ORANGE_H 行，要有白色标题字。"""
     hsv = cv2.cvtColor(img[:, HEADER_X[0] : HEADER_X[1]], cv2.COLOR_BGR2HSV)
     wh = ((hsv[:, :, 1] < 40) & (hsv[:, :, 2] > 225)).mean(axis=1)
@@ -170,6 +172,83 @@ def reward_skip_on_top(img: MatLike | None) -> bool:
     return d is not None and d.get("kind") == "reward_skip" and not d.get("danger")
 
 
+def daily_login_calendar(img: MatLike) -> bool:
+    """全屏登录日历（非弹窗）：双语页头、登录天数和剩余天数必须同时匹配。"""
+    import re
+
+    from hiro.loop.date_change import is_login_bonus
+    from hiro.vision.ocr import screen_texts
+    from hiro.vision.quick import has_purchase_words
+
+    texts = screen_texts(img)
+    header = [t.text.replace(" ", "") for t in texts if t.rect.center.y < 210]
+    lines = [t.text.replace(" ", "") for t in texts]
+    joined = "".join(lines)
+    return (
+        "LOGINBONUS" in header
+        and any(is_login_bonus(t) for t in header)
+        and bool(re.search(r"[0-9]+日ログインまで", joined))
+        and bool(re.search(r"あと[0-9]+日", joined))
+        and not has_purchase_words(lines)
+        and not any(
+            w in joined
+            for w in (
+                "消費",
+                "有償",
+                "課金",
+                "ショップ",
+                "交換",
+                "確認",
+                "決定",
+                "キャンセル",
+                "破棄",
+                "リタイア",
+                "別の端末",
+                "他の端末",
+                "通信エラー",
+                "データ連携",
+            )
+        )
+    )
+
+
+def panel_mission_banner(img: MatLike) -> bool:
+    """面板任务宣传图底部橙色奖励说明并非弹窗标题。"""
+    from hiro.loop.date_change import banner_close_button
+    from hiro.vision.ocr import ocr_boxes
+    from hiro.vision.quick import has_purchase_words
+
+    boxes = ocr_boxes(img)
+    lines = [t.replace(" ", "") for t, _, _ in boxes]
+    text = "".join(lines)
+    return (
+        "パネルミッション" in lines
+        and "イベントへ" in lines
+        and "パネル全クリアで" in text
+        and "もらえる" in text
+        and not has_purchase_words(lines)
+        and not any(
+            w in text
+            for w in (
+                "消費",
+                "有償",
+                "課金",
+                "交換",
+                "確認",
+                "決定",
+                "キャンセル",
+                "破棄",
+                "リタイア",
+                "別の端末",
+                "他の端末",
+                "通信エラー",
+                "データ連携",
+            )
+        )
+        and banner_close_button(img, boxes) is not None
+    )
+
+
 def read_dialog(img: MatLike) -> dict | None:
     """橙黄标题条的弹窗 → {kind, title, body, danger, y}（body：标题条下面的正文 OCR）。danger：リタイア / 培育数据破棄 这类绝不能确认的弹窗（标题或正文含关键字）。有多个（详情框上叠确认框）时取最下面那个（后弹出的在上层、位置靠下）。
     标题认不出关键字时 kind="other"、title 为 OCR 原文；没有标题条返回 None。"""
@@ -179,12 +258,18 @@ def read_dialog(img: MatLike) -> dict | None:
         if not _title_white(img, y1, y2):
             continue  # 没有白色标题字：获得演出的金色名称栏、橙色背景的场景
         title = "".join(t for t, _ in ocr(img[max(0, y1 - 4) : y2 + 4, 20:560])).replace(" ", "")
-        if not title and y2 - y1 < TITLE_RETRY_H:
-            # 标题条被大号白字切成两段时只认出下半截（「スキルカード再抽選確認」：条 635–695，认出 670–695），字被裁掉读空：往上多裁一截再读
-            title = "".join(t for t, _ in ocr(img[max(0, y1 - TITLE_RETRY_UP) : y2 + 4, 20:560])).replace(" ", "")
+        kind = next((k for key, k in DIALOG_KINDS if key in title), "other")
+        if kind == "other" and y2 - y1 < TITLE_RETRY_H:
+            # 标题条被大号白字切成两段时只认出下半截（「スキルカード再抽選確認」：条 635–695，认出 670–695；
+            # 「インターバル終了確認」：753–786 / 787–816 两段，取的是下面那段），字被裁掉上半：往上多裁一截再读。
+            # 原来只在读空时重读：Vision / RapidOCR 读半截字给空串，SIMD 会读出乱码（「1ノターパル終了確認」
+            # 「Xキ力一个書描送唯読」），不重读就认不出框、实机卡住。现在没认出关键字就重读，重读认出了才换
+            tall = "".join(t for t, _ in ocr(img[max(0, y1 - TITLE_RETRY_UP) : y2 + 4, 20:560])).replace(" ", "")
+            tall_kind = next((k for key, k in DIALOG_KINDS if key in tall), "other")
+            if tall_kind != "other" or not title:
+                title, kind = tall, tall_kind
         if not title:
             continue
-        kind = next((k for key, k in DIALOG_KINDS if key in title), "other")
         # 正文总要读：标题 OCR 偶尔乱码（实测「プロデュース・リタイア確認」→「ーメリダイノ唯談」），
         # 危险弹窗不能只靠标题。danger=True 时执行侧一律只点キャンセル（不依赖 kind 判没判对）
         crop = img[y2 : min(img.shape[0], y2 + 450), 20:700]
@@ -196,6 +281,23 @@ def read_dialog(img: MatLike) -> dict | None:
         danger = kind in DANGER_KINDS or (
             kind != "produce_resume" and any(contains(title, w) or contains(body, w) for w in DANGER_WORDS)
         )
+        # 日历的橙色页头也会匹配标题条。真正的弹窗和危险内容仍由原逻辑处理。
+        if (
+            kind == "other"
+            and not danger
+            and y2 < 220
+            and ("インボーナ" in title or "LOGINBONUS" in title)
+            and daily_login_calendar(img)
+        ):
+            continue
+        if (
+            kind == "other"
+            and not danger
+            and 800 < y1 < 940
+            and title.startswith("パネル全クリアで")
+            and panel_mission_banner(img)
+        ):
+            continue
         return {"kind": kind, "title": title, "body": body, "danger": danger, "y": int((y1 + y2) // 2)}
     return None
 
@@ -286,13 +388,73 @@ def page_fields(page: str, img: MatLike) -> dict:
     return hit[1]
 
 
+# N348：不是弹窗、被 read_dialog 当成弹窗（kind=other）的演出帧。画面上有这些字（按钮 / 危险操作）就不认成演出，照旧当弹窗
+# （宁可交 LLM，也不把真弹窗当演出点掉）。同 hiro.loop.advance.BLOCK_WORDS，再加几个弹窗按钮
+LOOKALIKE_STOP = ("購入", "ジュエル", "破棄", "リタイア", "キャンセル", "決定", "使う", "受け取る", "はい", "いいえ", "閉じる",
+                  "次へ", "終了", "交換", "強化", "削除", "チェンジ", "実行", "リトライ", "タイトルへ", "選択してください",
+                  "開始確認", "開始する", "OK", "スキップ", "使用")  # fmt: skip
+LOOKALIKE_BONUS_DY = 45  # 「パラメータボーナス」大字中心和「标题条」中线（read_dialog 的 y）最多差这么多（实测 20）
+LOOKALIKE_CLEAR_MAX_Y = 320  # 「オーディションクリア」「試験クリア」标题在画面上方（实测 y≈228）
+LOOKALIKE_CLEAR = re.compile(r"(オーディショ|[試式]験).{0,2}リア")
+LOOKALIKE_TAG_MIN_Y = 700  # 被当成标题条的名牌在台词框上（实测 y≈929）
+
+
+def _stop_norm(t: str) -> str:
+    """比停止词前的归一化：NFKC（全角「ＯＫ」→「OK」）+ 大写（「ok」→「OK」）+ 去空格。"""
+    return unicodedata.normalize("NFKC", t).upper().replace(" ", "")
+
+
+_LOOKALIKE_STOP_NORM = tuple(_stop_norm(w) for w in LOOKALIKE_STOP)
+
+
+def lookalike_blocked(texts) -> str | None:
+    """画面上有 LOOKALIKE_STOP 的字（按钮 / 危险操作）就返回命中的词：判页（dialog_lookalike）和 play.advance 的复核共用。"""
+    norm = [_stop_norm(t) for t in texts]
+    return next((w for w, n in zip(LOOKALIKE_STOP, _LOOKALIKE_STOP_NORM) if any(n in t for t in norm)), None)
+
+
+def dialog_lookalike(dialog: dict, boxes) -> str | None:
+    """read_dialog 认出的「弹窗」其实是演出（N348，12-15 DMM c3c9：9 次 DIALOG 里 8 次是这样，每次空等 3–5 s 交 LLM，LLM 都回 tap_blank）：
+    - param_bonus：自主レッスン 后的「パラメータボーナス」发光大字，橙色描边被当成标题条（大字就在那一行）；
+    - exam_clear：选拔「オーディションクリア」/ 初 的中间・最终「試験クリア」（画面上方）1 位，台词框上的名牌（「星南」「ことね」）
+      被当成标题条（Mac 12-01–12-07 也交了 LLM 7 次）。
+    只看 kind=other、不危险的；画面上有 LOOKALIKE_STOP 的字（lookalike_blocked，NFKC + 大写后比）就不算。boxes 是整帧 (文字, (x1, y1, x2, y2))。不是返回 None。"""
+    if dialog.get("kind") != "other" or dialog.get("danger"):
+        return None
+    if lookalike_blocked(t for t, _ in boxes) is not None:
+        return None
+    texts = [(t.replace(" ", ""), (b[1] + b[3]) // 2) for t, b in boxes]
+    y = int(dialog.get("y") or 0)
+    if any(t.startswith("パラメータボーナス") and abs(cy - y) <= LOOKALIKE_BONUS_DY for t, cy in texts):
+        return "param_bonus"
+    if y >= LOOKALIKE_TAG_MIN_Y and any(
+        LOOKALIKE_CLEAR.search(t) and cy <= LOOKALIKE_CLEAR_MAX_Y for t, cy in texts
+    ):  # 常读错：「オーディショ父クリア」「オーディショ父タリア」（RapidOCR 同一张帧两次读法不同）、「式験クリア」
+        return "exam_clear"
+    return None
+
+
 def _classify_page(img: MatLike) -> tuple[str, dict] | None:
     from hiro.vision.tower import tower_dialog, tower_page
 
     dialog = read_dialog(img)
     if dialog is not None:
-        if (t := tower_dialog(dialog, _texts(img))) is not None:
+        boxes = _texts(img)
+        if (what := dialog_lookalike(dialog, boxes)) is not None:
+            return "TRANSITION", {"kind": "dialog_lookalike", "what": what, "title": dialog.get("title")}
+        if (t := tower_dialog(dialog, boxes)) is not None:
             return t  # 偶像之路：层详情「条件」/ 再挑戦确认（和 H.I.F 的再挑戦確認同标题，按正文分开）
+        if (
+            "審査基準" in (dialog.get("title") or "")
+            and (t := tower_page(img, boxes)) is not None
+            and t[0] == "TOWER_FORMATION"
+        ):
+            # N228（12-05 Mac）：偶像之路空编成页上的橙色「審査基準」条下面是白底，白字占比在门槛边上，
+            # 实机帧被当成弹窗标题条 → DIALOG，没有处理器、LLM 兜底说 stop，60 s 停机。只认空编成页（处理器只会停下说明、不点不写进度）；
+            # 别的偶像之路页（结果页 / 名次页会记成绩、写进度）照旧走弹窗，免得真弹窗盖在上面时先写了进度（CodeRabbit #399）。
+            # 12-08 Mac 66a1：编成已填好的出战编成页同样被当成弹窗（LLM 兜底判成「开始确认」stop，60 s 停机；早上 8fad 那次
+            # LLM 点了挑戦する、loadout 没读到）。也放过：标题就是「審査基準」橙条本身，真弹窗有自己的标题，不会走到这里
+            return t
         return "DIALOG", dialog
     boxes = _texts(img)
     texts = [t for t, _ in boxes]
@@ -375,6 +537,32 @@ EVENT_BUTTON_Y = (
 )  # 台词框下面按钮的位置：这里有字（淡入中的「受け取る」等）就不是单纯台词，不点（点台词框会落在弹窗的勾选框附近）
 
 
+CLOSE_GLYPHS = frozenset("×XxＸ✕✖✗")  # OCR 把覆盖层底部白色圆钮里的 ✕ 读成的字
+CLOSE_GLYPH_XY = (360, 1190)  # 覆盖层底部中间 ✕ 圆钮的中心（同 rescue.CLOSE_TAP 一带）
+CLOSE_GLYPH_TOL = 35  # 中心离 CLOSE_GLYPH_XY 这么近、框不超过 70 像素见方才算
+
+
+def close_glyph_box(boxes) -> bool:
+    """OCR 结果里有没有覆盖层底部中间 ✕ 圆钮读成的单字框（「×」「X」…，小框、中心在 CLOSE_GLYPH_XY 附近）。
+    12-08 Windows DMM 本战续跑 5b49：首页「思ひ出衣装」活动介绍横幅，✕ 被读成文字框「×」——LLM 兜底把它当文字按钮拦了 tap_close，
+    event_dialogue 又把横幅判成台词。boxes：[(text, box)] 或 [(text, conf, box)]。"""
+    x0, y0 = CLOSE_GLYPH_XY
+    for item in boxes:
+        t, b = item[0], item[-1]
+        t = str(t).replace(" ", "").replace("　", "")
+        if len(t) != 1 or t not in CLOSE_GLYPHS:
+            continue
+        cx, cy = (b[0] + b[2]) // 2, (b[1] + b[3]) // 2
+        if (
+            abs(cx - x0) <= CLOSE_GLYPH_TOL
+            and abs(cy - y0) <= CLOSE_GLYPH_TOL
+            and b[2] - b[0] <= 70
+            and b[3] - b[1] <= 70
+        ):
+            return True
+    return False
+
+
 def event_dialogue(boxes) -> dict | None:
     """事件台词（页头、体力 / P 点、底栏饮料都还在，台词框上方有名字条，没有 SKIP / 早送り 底栏）：协调 11-18，N.I.A 第二局选了相談后
     星南独白判 unknown，24 秒停。初 / N.I.A / H.I.F 通用：判成 commu，带快速判页格式的点击（点台词框），主循环的 advance 照点。
@@ -383,6 +571,8 @@ def event_dialogue(boxes) -> dict | None:
         return None
     if any(EVENT_BUTTON_Y[0] <= (b[1] + b[3]) // 2 <= EVENT_BUTTON_Y[1] for _, b in boxes):
         return None
+    if close_glyph_box(boxes):
+        return None  # 底部中间有 ✕ 圆钮：是覆盖层（首页公告 / 活动介绍横幅），不是台词（12-08 5b49）
     speaker = next(
         (
             t
@@ -481,7 +671,9 @@ def _brief_pct(img: MatLike, digits: str, b) -> int | None:
     return next((int(c) for c in (digits, digits[1:]) if len(c) >= 2 and any(r.startswith(c) for r in reads)), None)
 
 
+BRIEF_ICON_X2 = 130  # 属性图标列右缘（图标框实测 x 76–113；属性值框右缘 ≥ 195）
 BRIEF_PCT_COL = (296, 466)  # 倍率列的横坐标（「1413%」框 x 300–461）
+BRIEF_PCT_RE = r"(\d{2,6})(?:[%“”\"]|$)"  # 倍率框：数字 +「%」（或读成引号的「%」）/ 行尾
 
 
 def _brief_pct_merged(img: MatLike, row, cy: int) -> int | None:
@@ -489,15 +681,16 @@ def _brief_pct_merged(img: MatLike, row, cy: int) -> int | None:
     取「%」前面那串数字，在倍率列的固定位置用 ddddocr 再读；取 ddddocr 读数开头对得上的最长后缀（至少两位）。"""
     from hiro.vision.digits import read_dddd
 
-    runs = [mm.group(1) for t, b in row if b[0] < BRIEF_PCT_COL[1] and b[2] > BRIEF_PCT_COL[0]
+    runs = [(mm.group(1), b) for t, b in row if b[0] < BRIEF_PCT_COL[1] and b[2] > BRIEF_PCT_COL[0]
             and (mm := re.search(r"(\d{2,})%", t))]  # fmt: skip
-    if not runs:
-        return None
-    dddd = read_dddd(img, (BRIEF_PCT_COL[0], max(0, cy - 30), BRIEF_PCT_COL[1], cy + 30))
-    if dddd is None:
-        return None
-    reads = (str(dddd), str(dddd)[1:])
-    for digits in runs:
+    for digits, b in runs:
+        # 按这个框自己的纵向中心读，不用固定行位置：整页往下偏十几像素时（12-07 SIMD 初 ことね：Vo 框中心 944、BRIEF_ROWS 930）
+        # 固定窗口切掉半行，ddddocr 读成「2」
+        mid = (b[1] + b[3]) // 2 if b[3] > b[1] else cy
+        dddd = read_dddd(img, (BRIEF_PCT_COL[0], max(0, mid - 30), BRIEF_PCT_COL[1], mid + 30))
+        if dddd is None:
+            continue
+        reads = (str(dddd), str(dddd)[1:])
         for k in range(min(len(digits), 6), 1, -1):
             c = digits[-k:]
             if not c.startswith("0") and any(r.startswith(c) for r in reads):
@@ -530,13 +723,33 @@ def read_exam_briefing(img: MatLike, boxes) -> dict:
     params, mult = {}, {}
     for attr, cy in BRIEF_ROWS.items():
         row = [(t, b) for t, b in boxes if abs((b[1] + b[3]) // 2 - cy) <= 30]
-        # macOS 27.2.1 的 Vision 会把属性图标读成一个字粘在数字前（「县879」，A16 11-26 briefing-2）
-        p = next((int(mm.group(1)) for t, b in row if (mm := re.fullmatch(r"\D?(\d{2,4})", t)) and b[0] < 230), None)
+        # macOS 27.2.1 的 Vision 会把属性图标读成一个字粘在数字前（「县879」，A16 11-26 briefing-2）。
+        # 框右缘要越过图标列（BRIEF_ICON_X2）：SIMD 会把属性图标单独读成数字（「82」框 x 79–106，q17-121），不是属性值
+        p = next(
+            (
+                int(mm.group(1))
+                for t, b in row
+                if (mm := re.fullmatch(r"\D?(\d{2,4})", t)) and b[0] < 230 and b[2] > BRIEF_ICON_X2
+            ),
+            None,
+        )
+        if p is None:
+            # SIMD 把属性值、「>>」和倍率连成一个框（「568>>1413%」从 x=107 起，briefing-1；dmm qualifydmm1 00252 / 00468 同样）：
+            # 取「>>」前面那串数字（倍率由下面的 _brief_pct_merged 另读）
+            p = next(
+                (
+                    int(mm.group(1))
+                    for t, b in row
+                    if (mm := re.match(r"\D?(\d{2,4})\s*[>＞]", t.strip())) and b[0] < 230
+                ),
+                None,
+            )
         # 「%」可能被漏认（RapidOCR：「1413%」→「1413」）；倍率列靠横坐标限定，和左边的属性值（< 230）分得开。
         # Vision 会把右边的评价标记连进同一个框（「1085%0」「1962%◎」），框也往左多框进「>>」（「21247% ◎」从 x=235 起）：
-        # 有「%」时只认到「%」为止，框按字数比例截到「%」
+        # 有「%」时只认到「%」为止，框按字数比例截到「%」。
+        # 「%」压在发光的倍率上会读成引号（N349，12-06 DMM / 12-07 Mac：「1070“」「766“」）：当「%」认，数字照样交 ddddocr 复核
         hit = next(((mm.group(1), _cut_box(t.strip(), mm.end(), b)) for t, b in row
-                    if (mm := re.match(r"(\d{2,6})(?:%|$)", t.strip())) and 230 <= b[0] <= 340), None)  # fmt: skip
+                    if (mm := re.match(BRIEF_PCT_RE, t.strip())) and 230 <= b[0] <= 340), None)  # fmt: skip
         pct = _brief_pct(img, *hit) if hit else None
         if pct is None:
             pct = _brief_pct_merged(img, row, cy)
@@ -854,7 +1067,7 @@ def overlay_dialog(img: MatLike) -> dict | None:
 
 def read_comm_error(img: MatLike, header_y: int | None = None) -> dict:
     """「通信エラー」→ {retry, title, close, forced_title, text}：按钮中心（没有为 None）。
-    - 「通信中にエラーが発生しました」：「タイトルへ」/「リトライ」→ 点リトライ（用户规则：绝不点タイトルへ）；
+    - 「通信中にエラーが発生しました」：「タイトルへ」/「リトライ」→ 点リトライ（这一款不点タイトルへ；只有登录失效款例外，见 hiro.loop.comm_error）；
     - 「時間が経っているのでタイトルに戻します」：只有「閉じる」→ forced_title=True，点閉じる后走 resume（标题 → 首页 → プロデュース再開）。
     第二十二局本战轮间（12:26）：前一种挂了 195 秒没人处理（总控 2026-11-03）。"""
     from hiro.vision.ocr import ocr_boxes
@@ -941,6 +1154,58 @@ def _growth_pct(text: str) -> float | None:
     return None
 
 
+def icon_runs(img: MatLike, box) -> list[tuple[int, int]]:
+    """框里所有属性图标（粉 / 蓝 / 橙的实心圆：高饱和高亮的整列连成 ≥ 8 像素宽的一段）的 (左缘, 右缘) x，从左到右。
+    判据同 tools/play_game.icon_right_edge。"""
+    x1, y1, x2, y2 = (int(v) for v in box)
+    roi = img[max(0, y1) : y2, max(0, x1) : x2]
+    if roi.size == 0:
+        return []
+    hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
+    colored = ((hsv[:, :, 1] >= 120) & (hsv[:, :, 2] >= 150)).sum(axis=0) >= max(4, roi.shape[0] // 4)
+    runs, start = [], None
+    for i, on in enumerate([*colored.tolist(), False]):
+        if on and start is None:
+            start = i
+        elif not on and start is not None:
+            if i - start >= 8:
+                runs.append((x1 + start, x1 + i - 1))
+            start = None
+    return runs
+
+
+def _split_param_row(img: MatLike, box) -> list[tuple[int, int]]:
+    """SIMD 把开始确认页相邻几项属性值连成一个框（「18281011」= 1828 + 1011，q16；「21451698731」整行三项，boost-dmm 12-08）：
+    按框里的属性图标切开，每段（图标右缘到下一个图标左缘）单独 OCR。→ [(段中心 x, 值)]，读不出 2–4 位数的段不给。"""
+    from hiro.vision.ocr import ocr
+
+    x2, (y1, y2) = int(box[2]), (int(box[1]), int(box[3]))
+    runs = icon_runs(img, box)
+    ends = [a for a, _ in runs[1:]] + [x2]
+    out = []
+    for (_, b), e in zip(runs, ends):
+        digits = "".join(re.sub(r"\D", "", t) for t, _ in ocr(img[y1:y2, b + 1 : e], scale=2))
+        if 2 <= len(digits) <= 4:
+            out.append(((b + 1 + e) // 2, int(digits)))
+    return out
+
+
+START_STAR_X0 = 484  # 开始确认页星数第一位的左缘（左边橙色圆形图标在 x 448–480，SIMD 的框会从 449 起把图标框进来）
+
+
+def _star_cut_badge(img: MatLike, box: tuple[int, int, int, int]) -> tuple[int, int, int, int]:
+    """星数右边紧挨着红色星形徽章（里面一个白色数字）。框的右半边里有红色整列时，框截到徽章左缘前、左缘不早于星数起点；
+    没有徽章（Vision / RapidOCR 的框只框数字）原样返回。"""
+    x1, y1, x2, y2 = box
+    mid = (x1 + x2) // 2
+    hsv = cv2.cvtColor(img[y1:y2, mid:x2], cv2.COLOR_BGR2HSV)
+    red = ((hsv[:, :, 0] <= 8) | (hsv[:, :, 0] >= 170)) & (hsv[:, :, 1] >= 140) & (hsv[:, :, 2] >= 140)
+    cols = np.flatnonzero(red.mean(axis=0) >= 0.25)
+    if not len(cols):
+        return box
+    return (max(x1, START_STAR_X0), y1, mid + int(cols[0]) - 2, y2)
+
+
 def read_finals_start(boxes, img: MatLike | None = None) -> dict:
     """本战「開始確認」页（H.I.F本戦へ 之前）：当前选中的那份选拔回忆的概要。
     {selected_memory: {idol, star, params{Vo,Da,Vi}, growth_pct{Vo,Da,Vi}, deck: None, pitems: None}, qualify_memories: None}。
@@ -954,12 +1219,19 @@ def read_finals_start(boxes, img: MatLike | None = None) -> dict:
         )
 
     nums = [int(re.sub(r"\D", "", t)) for _, t in row(482, 512, r"^\D?\d{2,4}$")]
+    if len(nums) != 3 and img is not None:
+        cells = [(x, int(re.sub(r"\D", "", t))) for x, t in row(482, 512, r"^\D?\d{2,4}$")]
+        for t, b in boxes:
+            if 482 <= (b[1] + b[3]) // 2 <= 512 and len(re.sub(r"\D", "", t)) > 4:
+                cells += _split_param_row(img, b)
+        nums = [v for _, v in sorted(cells)]
     pcts = [v for _, t in row(514, 540, r"\d") if (v := _growth_pct(t)) is not None]
+    # 星数框允许多一位：SIMD 会把右边红色星形徽章里的「7」连进来（「701」→「7017」，下面按徽章截框重读）
     star_box = next(
         (
             b
             for t, b in boxes
-            if 430 <= (b[1] + b[3]) // 2 <= 465 and re.fullmatch(r"\d{2,4}", t) and 440 <= (b[0] + b[2]) // 2 <= 600
+            if 430 <= (b[1] + b[3]) // 2 <= 465 and re.fullmatch(r"\d{2,5}", t) and 440 <= (b[0] + b[2]) // 2 <= 600
         ),
         None,
     )
@@ -970,8 +1242,12 @@ def read_finals_start(boxes, img: MatLike | None = None) -> dict:
         # RapidOCR 把「759」读成「159」（start-confirm-540）：同一框 ddddocr 再读，读得出就以它为准
         from hiro.vision.digits import read_dddd
 
-        d = read_dddd(img, tuple(star_box))
-        star = d if d is not None and 10 <= d <= 9999 else star
+        cut = _star_cut_badge(img, tuple(star_box))
+        d = read_dddd(img, cut)
+        if d is not None and 10 <= d <= 9999:
+            star = d
+        elif cut != tuple(star_box):
+            star = None  # 框里连进了徽章、截框后又读不出：OCR 原文带着徽章的字，不能用
     idol = next(
         (t for t, b in boxes if b[0] >= 480 and 150 <= (b[1] + b[3]) // 2 <= 230 and not re.search(r"\d", t)), None
     )

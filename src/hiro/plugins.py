@@ -196,6 +196,11 @@ def default_spec(kind: str) -> str | None:
 BY_ID = frozenset(k for k, (_p, env, _d) in KINDS.items() if env is None)  # 只能按 id 取用的种类
 BUILTIN = "builtin"  # 内置实现的 id，保留不给插件用
 GROUP = "hiro_gakumas.plugins"
+# 随包插件：仓库里自带、不用另装入口点的实现（种类, id）→ "模块:类" 或工厂。创建时抛异常 = 本机用不了（原因进 available()）
+BUNDLED: dict[tuple[str, str], Any] = {
+    ("produce_advisor", "tops_priority"): "hiro.brain.tops_hooks:PriorityAdvisor",
+    ("produce_advisor", "gkms"): "hiro.gkms.advisor:GkmsProduceAdvisor",
+}
 _registered: dict[str, Callable[[], Any]] = {}
 _registered_ids: dict[tuple[str, str], Callable[[], Any]] = {}
 _cache: dict[str, Any] = {}
@@ -209,12 +214,13 @@ class PluginInfo:
 
     id: str
     kind: str
-    origin: str  # register / entry_point
+    origin: str  # register / entry_point / bundled
     ok: bool
     version: str | None = None
     error: str | None = None
     pages: list[str] | None = None
     trust: str | None = None
+    warning: str | None = None  # 同 id 的外部插件（advisors.json）被盖掉之类
 
 
 def register(kind: str, factory: Callable[[], Any], id: str | None = None) -> None:
@@ -283,6 +289,14 @@ def label(obj: Any) -> str:
     return f"{getattr(obj, 'id', type(obj).__name__)}@{getattr(obj, 'version', '?')}"
 
 
+def _external_ids(kind: str) -> dict[str, Any]:
+    if kind not in BY_ID and kind != "exam_advisor":
+        return {}
+    from hiro.plugins_external import external_ids
+
+    return external_ids(kind)
+
+
 def get_by_id(kind: str, id: str) -> Any | None:
     """按 id 取插件实例（进程内单例）。builtin、没装、加载失败、契约不符都返回 None，原因见 available()。"""
     if kind not in KINDS:
@@ -295,15 +309,28 @@ def get_by_id(kind: str, id: str) -> Any | None:
     if key in _errors:
         return None
     factory = _registered_ids.get(key)
+    if factory is None and key in BUNDLED:
+        b = BUNDLED[key]
+        try:
+            factory = _load(b) if isinstance(b, str) else b
+        except Exception as e:  # noqa: BLE001
+            _errors[key] = f"加载失败：{type(e).__name__}: {e}"
+            return None
     if factory is None:
         ep = _id_entry_points(kind).get(id)
         if ep is None:
-            return None
-        try:
-            factory = ep.load()
-        except Exception as e:  # noqa: BLE001  装坏的插件只记原因
-            _errors[key] = f"加载失败：{type(e).__name__}: {e}"
-            return None
+            ext = _external_ids(kind).get(id)  # 第三个来源：初星助手装的外部插件（advisors.json）
+            if ext is None:
+                return None
+            from hiro.plugins_external import make_proxy
+
+            factory = lambda: make_proxy(kind, ext)  # noqa: E731  代理不起进程
+        else:
+            try:
+                factory = ep.load()
+            except Exception as e:  # noqa: BLE001  装坏的插件只记原因
+                _errors[key] = f"加载失败：{type(e).__name__}: {e}"
+                return None
     try:
         obj = factory()
     except Exception as e:  # noqa: BLE001
@@ -327,6 +354,13 @@ def available(kind: str) -> list[PluginInfo]:
             ids[i] = "register"
     for i in _id_entry_points(kind):
         ids.setdefault(i, "entry_point")
+    for k, i in BUNDLED:
+        if k == kind:
+            ids.setdefault(i, "bundled")
+    external = _external_ids(kind)
+    shadowed = {i for i in external if i in ids}  # 同 id：代码注册 / 入口点 / 随包优先
+    for i in external:
+        ids.setdefault(i, "external")
     out = []
     for i, origin in sorted(ids.items()):
         obj = get_by_id(kind, i)
@@ -341,6 +375,7 @@ def available(kind: str) -> list[PluginInfo]:
                 error=None if obj is not None else _errors.get((kind, i), "没装"),
                 pages=sorted(pages) if pages else None,
                 trust=getattr(obj, "trust", None),
+                warning=f"advisors.json 里有同 id 的外部插件，用的是 {origin} 这一个" if i in shadowed else None,
             )
         )
     return out

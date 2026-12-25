@@ -27,6 +27,7 @@ SCROLL_REGION, SCROLL_X = (0, 625, 720, 1000), 702  # 卡格右侧滑块：刚�
 LABEL_BOX = (20, 20, 210, 80)  # 左上角行动标签「特別指導」
 MENU_COLS = ((30, 250), (250, 470), (470, 690))
 DETAIL_NAME_Y = (165, 220)  # 选中卡 / 当前卡的卡名
+DETAIL_NAME_MIN_H = 18  # 卡名框高（实测 30–32）；右边小图标的框高约 11
 CURSOR_MIN_PX = 500  # 选中格四角的橙色角框（141 像素卡格）
 
 
@@ -120,6 +121,11 @@ def _fold_kana(text: str) -> str:
     return re.sub(r"[ー一－\-\s]", "", text.translate(_SMALL_KANA))
 
 
+def _menu_glyph(t: str) -> str:
+    """定制项名末尾的「+」单独成框时 SIMD 读成「十」「x」（q10「元気分パラメータ」+「十」）：单字框按「+」算。"""
+    return "+" if t in ("十", "x", "×", "＋") else t
+
+
 def read_menu(img: MatLike, boxes) -> dict | None:
     """「カスタマイズメニュー」→ {items: [{item_index, name, price, left, maxed, available, selected, center}], total_left}；没有菜单时 None。"""
     hdr = next((b for t, b in boxes if "カスタマイズメニュー" in t), None)
@@ -146,15 +152,24 @@ def read_menu(img: MatLike, boxes) -> dict | None:
     items = []
     for _k, (x1, x2) in enumerate(MENU_COLS):
         col = sorted(
-            ((t.replace(" ", ""), b) for t, b in boxes if x1 <= _cx(b) < x2 and hy + 10 <= _cy(b) <= hy + 165),
+            (
+                (_menu_glyph(t.replace(" ", "")), b)
+                for t, b in boxes
+                if x1 <= _cx(b) < x2 and hy + 10 <= _cy(b) <= hy + 165
+            ),
             key=lambda tb: (_cy(tb[1]), tb[1][0]),
         )
         if not col:
             continue
         left = next((int(m.group(1)) for t, _ in col if (m := re.search(r"あと(\d+)回", t))), None)
         maxed = any("上限" in t for t, _ in col)
-        price = next((int(t) for t, b in col if re.fullmatch(r"\d{2,3}", t) and _cy(b) >= hy + 85), None)
-        name = "".join(t for t, b in col if not re.search(r"あと\d+回|上限|^\d+$|^P$", t) and _cy(b) < hy + 100) or None
+        # 价格前的 P 图标：Vision / RapidOCR 单独成框「P」，SIMD 和数字连成一框「P40」（q10-done2）
+        price = next(
+            (int(m.group(1)) for t, b in col if (m := re.fullmatch(r"P?(\d{2,3})", t)) and _cy(b) >= hy + 85), None
+        )
+        name = (
+            "".join(t for t, b in col if not re.search(r"あと\d+回|上限|^P?\d+$|^P$", t) and _cy(b) < hy + 100) or None
+        )
         if name is None and price is None:
             continue
         top, bottom = hy + 22, hy + 140
@@ -185,8 +200,14 @@ def read_special_guidance(img: MatLike, boxes=None) -> dict:
         boxes = _texts(img)
     texts = [t.replace(" ", "") for t, _ in boxes]
     view = "menu" if any("一覧に戻る" in t for t in texts) else "select"
+    # 卡名右边的小图标（约 10×11 像素）会被 SIMD 读成一个字拼进卡名（「きらきら紙吹雪+4」「…+金」，q10）：框高不到
+    # DETAIL_NAME_MIN_H 的碎片不算卡名
     name = (
-        "".join(t for t, b in boxes if DETAIL_NAME_Y[0] <= _cy(b) <= DETAIL_NAME_Y[1] and b[0] >= 180)
+        "".join(
+            t
+            for t, b in boxes
+            if DETAIL_NAME_Y[0] <= _cy(b) <= DETAIL_NAME_Y[1] and b[0] >= 180 and b[3] - b[1] >= DETAIL_NAME_MIN_H
+        )
         .replace("＋", "+")
         .replace(" ", "")
     )

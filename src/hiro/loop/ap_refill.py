@@ -23,6 +23,10 @@ AP_PER_DRINK = 20
 MAX_DRINKS = 3  # 一次最多喝几瓶（整局 40 AP = 2 瓶；多给 1 瓶余量）
 PLUS_TAP = (584, 1033)  # 确认框滑条右端「＋」（参考图 3）
 STEP_TIMEOUT = 6.0
+# 当前这层弹窗的按钮行（キャンセル / 回復する / 閉じる y≈1158）；上面叠着的旧框按钮（淡出中 y≈174）不点
+BUTTON_MIN_Y = 1000
+# 失败时取消只点画面下半的キャンセル / 閉じる（N276：原来点到了顶上正在淡出那个框的キャンセル）
+CANCEL_MIN_Y = 600
 POLL = 0.5
 JEWEL = "ジュエル"
 
@@ -251,7 +255,7 @@ def refill(shoot: Callable, click: Callable[[int, int], None], ocr: Callable, *,
     def fail(why, texts=None):
         out["error"] = why
         texts = texts or look()
-        btn = _lowest(texts, "キャンセル") or _lowest(texts, "閉じる")
+        btn = _lowest(texts, "キャンセル", min_y=CANCEL_MIN_Y) or _lowest(texts, "閉じる", min_y=CANCEL_MIN_Y)
         if btn:
             click(*btn)
         log(f"AP 补充失败：{why}，已取消")
@@ -282,11 +286,14 @@ def refill(shoot: Callable, click: Callable[[int, int], None], ocr: Callable, *,
 
     # 3. 确认框：等滑入稳定后再加到 need 瓶，点击前重读确认框，核对无ジュエル且使用数明确等于 need 才提交
     t, _ = wait_stable_pos(
-        lambda ts: _lowest(ts, "回復する", min_y=1000),
+        lambda ts: _lowest(ts, "回復する", min_y=BUTTON_MIN_Y),
         lambda ts: any("APドリンクを消費" in s for s, _, _ in ts),
     )
     if t is None:
-        return fail("没看到「APドリンクを消費して…」确认框")
+        last = look()
+        if any("APドリンクを消費" in s for s, _, _ in last):
+            return fail("确认框没有「回復する」", last)
+        return fail("没看到「APドリンクを消費して…」确认框", last)
     for _ in range(need - 1):
         click(*PLUS_TAP)
         sleep(0.3)
@@ -306,7 +313,7 @@ def refill(shoot: Callable, click: Callable[[int, int], None], ocr: Callable, *,
     if n != need or n < 1 or n > max_drinks:
         return fail(f"使用数读到 {n}，与预期 {need} 瓶不符（可能受库存或上限 {max_drinks} 限制）", t)
     before_ap, expected_ap = _confirm_ap_transition(t)
-    btn = _lowest(t, "回復する", min_y=1000)
+    btn = _lowest(t, "回復する", min_y=BUTTON_MIN_Y)
     if btn is None:
         return fail("确认框没有「回復する」", t)
     click(*btn)  # 只提交一次；若抛出输入冻结等异常直接向上传播，不重试

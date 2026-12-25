@@ -55,6 +55,10 @@ def normalize_idols(inv: dict) -> list[dict]:
         from hiro.produce.idol_scan import attach_ids
 
         inv = attach_ids({**inv, "idols": [dict(c) for c in inv["idols"]]})
+    else:  # 都对上了也按编号去重一次：N254 修之前的扫描结果里同一张卡可能有两条
+        from hiro.produce.idol_scan import dedupe_ids
+
+        inv = {**inv, "idols": dedupe_ids(list(inv.get("idols") or []))}
     out = []
     for c in inv.get("idols") or []:
         title, chara = c.get("title") or "", c.get("character") or ""
@@ -64,8 +68,11 @@ def normalize_idols(inv: dict) -> list[dict]:
 
 
 def normalize_formations(inv: dict) -> list[dict]:
-    """编成位现状（hiro.produce.formation_survey）→ 每个编成号一行（模式写在每行里，换模式读会覆盖整份）。"""
-    return [{"mode": r.get("mode") or inv.get("mode"), "kind": r.get("kind"), "set": r.get("set"), "filled": r.get("filled"), "cards": r.get("cards")}
+    """编成位现状（hiro.produce.formation_survey）→ 每个编成号一行（模式写在每行里，换模式读会覆盖整份）。
+    read_at：这一行是什么时候读的（N345：分级刷新时没读的号沿用上次的行，carried=True，read_at 是上次的时间）。"""
+    at = inv.get("scanned_at")
+    return [{"mode": r.get("mode") or inv.get("mode"), "kind": r.get("kind"), "set": r.get("set"), "filled": r.get("filled"), "cards": r.get("cards"),
+             "read_at": r.get("read_at") or at, **({"carried": True} if r.get("carried") else {})}
             for r in inv.get("sets") or []]  # fmt: skip
 
 
@@ -145,10 +152,34 @@ def _merge_idols(st, inv: dict) -> dict:
     return {**inv, "idols": new + kept, "kept_from_previous": len(kept)}
 
 
+def _merge_formations(st, inv: dict) -> dict:
+    """N345 分级刷新（输出带 not_refreshed）：这次没读的号沿用上一份快照里的行（带上它原来的 read_at，记 carried），
+    其余照这次读的。不带 not_refreshed 的（全读、开局前准备读到第一个空位就停）照旧整份替换。"""
+    nr = inv.get("not_refreshed")
+    if nr is None:
+        return inv
+    meta, prev = st.latest("formations")
+    at = inv.get("scanned_at")
+    rows = [{**r, "read_at": r.get("read_at") or at} for r in inv.get("sets") or []]
+    have = {(r.get("mode"), r.get("kind"), r.get("set")) for r in rows}
+    want = {(x.get("mode"), x.get("kind"), n) for x in nr for n in x.get("sets") or []} - have
+    old_at = (meta or {}).get("scanned_at")
+    kept = [{**r, "read_at": r.get("read_at") or old_at, "carried": True}
+            for r in prev if (r.get("mode"), r.get("kind"), r.get("set")) in want]  # fmt: skip
+    order = {"support": 0, "memory": 1}
+    merged = sorted(
+        rows + kept, key=lambda r: (str(r.get("mode")), order.get(str(r.get("kind")), 2), r.get("set") or 0)
+    )
+    return {**inv, "sets": merged}
+
+
 def import_inventory(kind: str, inv: dict, source: str) -> dict:
     if kind == "memories" and "slices" in inv:  # 按片扫的回忆（设计 5.1）：每片存进片表，不动整表快照
         st, read, added = open_store(), 0, 0
         for sl in [x for x in inv["slices"] if not x.get("rejected")]:  # 流派核对没过的片不入库（终审 C2）
+            if done := sl.get("stored"):  # 扫描进程边扫边写过了（memory_scan.slice_hooks）：不再写一遍，数照扫描时的报
+                read, added = read + int(done.get("read") or 0), added + int(done.get("added") or 0)
+                continue
             # 增量补扫一路读到列表底（没因为「连续已知」停下）= 整片都读了，算全读（第一次扫的片资料库是空的，就是这样）
             mode = "full" if sl["mode"] == "full" or (sl["complete"] and not sl.get("stopped")) else sl["mode"]
             r = st.save_slice(sl["key"], sl["entries"], mode=mode, complete=sl["complete"],
@@ -178,6 +209,8 @@ def import_inventory(kind: str, inv: dict, source: str) -> dict:
     st = open_store()
     if kind == "idols":
         inv = _merge_idols(st, inv)
+    if kind == "formations":
+        inv = _merge_formations(st, inv)
     rows = NORMALIZE[kind](inv)
     complete = inv.get("complete")
     if kind == "game_settings":
@@ -326,15 +359,34 @@ def _affection(a: dict) -> dict:
     return _listing("affection")
 
 
-@command("info formations", Risk.READ, "编成位现状（最近一次读的那个模式）：每个编成号几格有东西、是哪些卡；0 是空的。")
+@command(
+    "info formations",
+    Risk.READ,
+    "编成位现状（最近一次读的结果；读了几个模式时每行带 mode）：每个编成号几格有东西、是哪些卡；0 是空的。"
+    "carried=true 的行是这次没刷新、沿用 read_at 那天的读数（一键全收集 1–17 号 7 天读一次），不算进 empty，列在 not_refreshed。",
+)
 def _formations(a: dict) -> dict:
     out = _listing("formations")
     # 空位直接算好给出来：11-25 助手里的模型自己从 40 行里数，把回忆的空位说成 7–14（实际 7–18，支援卡是 11–18）
+    # 一次读了几个模式（N246：读编成位缺省读所有已开放模式）：键带上模式（hajime.support），各模式的空位不混在一起
+    multi = len({r.get("mode") for r in out["items"]}) > 1
     empty: dict[str, list[int]] = {}
+    stale: dict[str, list[dict]] = {}
     for r in out["items"]:
-        if r.get("filled") == 0 and r.get("kind") and r.get("set") is not None:
-            empty.setdefault(r["kind"], []).append(r["set"])
+        if not (r.get("kind") and r.get("set") is not None):
+            continue
+        key = f"{r.get('mode')}.{r['kind']}" if multi else r["kind"]
+        if r.get("carried"):  # N345：这次没刷新、沿用上次读数的号：不算进「空位」，单独列出上次哪天读的
+            stale.setdefault(key, []).append(r)
+        elif r.get("filled") == 0:
+            empty.setdefault(key, []).append(r["set"])
     out = {**out, "empty": {k: {"sets": sorted(v), "text": _ranges(sorted(v))} for k, v in empty.items()}}
+    if stale:
+        out["not_refreshed"] = {
+            k: {"sets": sorted(r["set"] for r in v), "text": _ranges(sorted(r["set"] for r in v)),
+                "read_at": min(str(r.get("read_at") or "") for r in v) or None}
+            for k, v in stale.items()
+        }  # fmt: skip
     return out
 
 

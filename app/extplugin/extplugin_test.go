@@ -391,3 +391,19 @@ func TestPluginConsentCopyIsHonest(t *testing.T) {
 		t.Errorf("文案：%q", PluginTrustNote)
 	}
 }
+
+// N69：网页面板（kind=web）整页占满高度，插件自己画的面板（native）照旧可以滚动。
+func TestWebPanelRouteIsFullHeight(t *testing.T) {
+	t.Setenv("EXTPLUGIN_FAKE", "1")
+	m := fakeManifest(t)
+	m.Contributes.Panels = append(m.Contributes.Panels, Panel{Route: "w", Kind: "web", File: "web/index.html"})
+	e := New(m, Approval{Acts: []string{"run start daily"}, Tools: true, Context: true}, newHost().HomeDir)
+	t.Cleanup(e.Close)
+	p := e.Plugin()
+	if p.FullHeight == nil || !p.FullHeight("w") {
+		t.Error("网页面板要占满高度")
+	}
+	if p.FullHeight("") || p.FullHeight("nope") {
+		t.Error("自己画的面板 / 没有的子页不占满")
+	}
+}

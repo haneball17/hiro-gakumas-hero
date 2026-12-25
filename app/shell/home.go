@@ -123,7 +123,7 @@ func homeCheckRow(c *ui.Context, key string, ch HomeCheck) {
 		case ch.Busy:
 			ui.Text(c, "检测中…").FontSize(kit.FNote).TextColor(kit.Ink3).SingleLine()
 		case !ch.OK && ch.Fix != "":
-			if kit.Ghost(c, ch.Fix+" ›").Key(key + "-fix").Clicked() {
+			if kit.Ghost(c.Key(key+"-fix"), ch.Fix+" ›").Clicked() {
 				call(ch.DoFix)
 			}
 		}

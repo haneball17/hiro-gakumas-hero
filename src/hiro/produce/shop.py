@@ -490,7 +490,8 @@ def _reroll(r: Run, scope: str, info: dict | None) -> ExecutionResult:
 
 def clear_comm_error(r: Run) -> ExecutionResult | None:
     """动作前先看有没有「通信エラー」框（第二十二局轮间：挂着它每步都「8s 内主画面没出现」，最后被当成「已不在轮间」）。
-    有标题条才 OCR（约 20ms）。リトライ：点了返回失败结果（调用方重新观测再来）；只能回标题：点閉じる、抛 CommErrorToTitle。"""
+    有标题条才 OCR（约 20ms）。リトライ：点了返回失败结果（调用方重新观测再来）；只能回标题：点閉じる、抛 CommErrorToTitle；
+    登录失效款：重截一帧核对「タイトルへ」位置后点一次、抛 ResumeBlocked；只有タイトルへ 但认不出款式：不点、抛 ResumeBlocked。"""
     from hiro.loop import comm_error
     from hiro.vision.pages import dialog_header
 
@@ -504,7 +505,7 @@ def clear_comm_error(r: Run) -> ExecutionResult | None:
     if comm_error.comm_error(boxes) is None:
         return None
     r.snap(img, "comm-error")
-    done = comm_error.handle(boxes, lambda x, y: r.tap((x, y)), sleep=r.sleep)
+    done = comm_error.handle(boxes, lambda x, y: r.tap((x, y)), sleep=r.sleep, recheck=lambda: r.ocr(r.shoot()))
     return r.result(False, "通信エラー：已点リトライ，重新观测" if done == "retry" else "通信エラー：没读到按钮，没点")
 
 

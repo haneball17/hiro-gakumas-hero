@@ -210,3 +210,23 @@ func TestBatchFirstItemFails(t *testing.T) {
 		t.Error("没告诉用户后面几项没做")
 	}
 }
+
+// N278：同一条回复里出了两张支援卡升级问卡（agent 连着发起了两次开局）只留最后一张。
+func TestTidyKeepsLastSupportUpgradeAsk(t *testing.T) {
+	first, _ := AskCard(askResult().Error)
+	second, _ := AskCard(askResult().Error)
+	second["message"] = "第二张"
+	out := tidyCards([]plugin.Card{first, {"type": "info", "kind": "supports"}, second})
+	n := 0
+	for _, c := range out {
+		if c["type"] == "support_upgrade" {
+			n++
+			if c["message"] != "第二张" {
+				t.Errorf("留的不是最后一张：%+v", c)
+			}
+		}
+	}
+	if n != 1 || len(out) != 2 {
+		t.Errorf("收拢后 %+v", out)
+	}
+}

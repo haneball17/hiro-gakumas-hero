@@ -393,6 +393,10 @@ def from_screen(state: Any, memory: Any, legal: list, tracker: ScreenTracker, ex
         limit = turn + int(remaining) - 1 if remaining else max(turn, len(tracker.attrs) or turn)
     pm = dict(exam.get("permil_default") or {})  # 开考第一步还没读到倍率时：记下的 / 参考值
     pm.update({k: v for k, v in (getattr(state, "attr_permils", None) or {}).items() if v})
+    if exam.get("permil_resolved"):
+        pm = dict(
+            exam["permil_resolved"]
+        )  # H.I.F：按三维 + スター性推算、画面读数核对过的（advisor._resolve_hif_permil）
     if exam.get("permil_fixed"):
         pm = dict(exam["permil_fixed"])
     known = [v for v in pm.values() if v]

@@ -80,3 +80,20 @@ def test_info_formations_lists_empty_sets(run_cli, tmp_path):
     e = env["data"]["empty"]
     assert e["memory"]["sets"] == list(range(7, 19)) and e["memory"]["text"] == "7–18"
     assert e["support"]["text"] == "3、11–12"
+
+
+def test_info_formations_empty_grouped_by_mode_when_several_modes(run_cli, tmp_path):
+    """N246：一次读了几个模式（scan-formations 缺省 open），空位按「模式.种类」分开，不把三个模式的号混在一起。"""
+    sets = [
+        {"mode": "hajime", "kind": "memory", "set": n, "filled": 0 if n >= 10 else 4, "cards": []} for n in range(1, 21)
+    ]
+    sets += [
+        {"mode": "nia", "kind": "memory", "set": n, "filled": 0 if n >= 15 else 4, "cards": []} for n in range(1, 21)
+    ]
+    p = tmp_path / "f.json"
+    p.write_text(json.dumps({"mode": "open", "modes": ["hajime", "nia"], "complete": True, "sets": sets}), "utf-8")
+    run_cli("info", "import", "--kind", "formations", str(p))
+    _, env = run_cli("info", "formations")
+    e = env["data"]["empty"]
+    assert set(e) == {"hajime.memory", "nia.memory"}
+    assert e["hajime.memory"]["text"] == "10–20" and e["nia.memory"]["text"] == "15–20"

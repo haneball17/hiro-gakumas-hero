@@ -265,6 +265,44 @@ def test_bench_illegal_action_falls_back_to_rules_without_llm(monkeypatch):
 
 
 @pytest.mark.bench_on
+def test_disabling_uinet_keeps_round_search(monkeypatch):
+    monkeypatch.setenv("HIRO_BENCH_ADVISOR", "1")
+    monkeypatch.setenv("HIRO_UINET", "0")
+    monkeypatch.setenv("HIRO_BENCH_ALGO", "uinet")
+    monkeypatch.setenv("HIRO_EXAM_SEARCH_HAJIME", "mid1")
+    loaded = []
+    search = _Algo(("play", 0))
+
+    def load(spec=None):
+        loaded.append(spec)
+        return search
+
+    monkeypatch.delenv("HIRO_EXAM_LOADOUT", raising=False)
+    monkeypatch.delenv("HIRO_EXAM_SEARCH_ALGO", raising=False)
+    monkeypatch.setattr(A, "load_algo", load)
+    monkeypatch.setattr(A.BenchAdvisor, "_live_exam_loadout", lambda self, obs: None)
+    monkeypatch.setattr("hiro.bench_bridge.enchants.Enchants", _Facts)
+    advisor = A.BenchAdvisor(CAMPUS_HIRO)
+    assert advisor.algo is None and loaded == []
+    advisor.on_round_start(1, {"exam": "hajime-mid1", "deck": [("c-sleepy", 0), ("c-x", 0), ("c-y", 0)]})
+    assert advisor.round_algo is search and loaded == [A.EXAM_DEFAULT_ALGO]
+
+    sleepy = "p_card-00-acc-0_002"
+    for turn, hand, action in (
+        (1, [_card(0, "c-sleepy"), _card(1, "c-x")], ("play", 0)),
+        (1, [_card(1, "c-x")], ("end",)),
+        (2, [_card(0, sleepy)], ("play", 0)),
+        (3, [_card(0, "c-y")], ("play", 0)),
+    ):
+        search.action = action
+        st, mem = _state(hand, turn=turn, remaining=9 - turn)
+        decision = advisor.decide(st, mem, None, [Action.from_legal(a) for a in st.legal_actions()])
+        assert decision.source == "bench"
+    assert {"id": sleepy, "u": 0} in search.seen[1]["deck"]
+    assert {"id": sleepy, "u": 0} in search.seen[3]["lost"]
+
+
+@pytest.mark.bench_on
 def test_bench_load_failure_uses_rules(monkeypatch):
     def boom(*a, **k):
         raise ImportError("No module named 'gkbench'")
@@ -442,8 +480,24 @@ def test_from_screen_fills_unread_numbers_and_permil():
     assert obs["num"]["score"] == 1000 and obs["num"]["block"] == 10  # 用上一次的读数，不是 0
 
 
+def test_from_screen_uses_resolved_hif_permil_over_readings():
+    """H.I.F：推算核对过的倍率（exam.permil_resolved）盖过参考值和单项读数（12-07 群友：读到 123702% / 缺 Vo、Vi 时 UINet 看到的是写死的参考值）。"""
+    t = ScreenTracker([("p_card-a", 0)], trend=("Vo", "Da", "Vi"))
+    ex = exam_fields("qualify-2", idol=None, plan=1)
+    ex["permil_default"] = {"Vo": 26000, "Da": 23000, "Vi": 16000}
+    ex["permil_resolved"] = {"Vo": 14130, "Da": 12470, "Vi": 10850}
+    st, mem = _state([_card(0, "p_card-a")])
+    st.attr_permils = {"Da": 1237020}
+    t.observe(st, mem)
+    obs, _ = from_screen(st, mem, st.legal_actions(), t, ex)
+    assert obs["exam"]["permil"] == [14130, 12470, 10850]
+
+
 class _Facts(_FakeEnchants):
     """主数据替身：c-sleepy 打出时往山札塞一张眠気；眠気回合结束除外；d-buff 饮料挂附魔。"""
+
+    def idol_items(self, idol):
+        return []
 
     def creates(self, card_id, upgrade):
         return (("p_card-00-acc-0_002", 0, 1),) if card_id == "c-sleepy" else ()
@@ -704,6 +758,31 @@ def test_tower_falls_back_to_hif_algo_and_says_so(monkeypatch, tmp_path, spec, f
     d = adv.decide(st, mem, None, [Action.from_legal(a) for a in st.legal_actions()])
     assert len(hif.seen) == 1 and not tower.seen
     assert "兜底" in d.reason and why in d.reason
+
+
+@pytest.mark.bench_on
+def test_tower_without_loadout_skips_tower_algo_and_says_why(monkeypatch, tmp_path):
+    """12-08 Mac 偶像之路 8fad：编成页没读到、HIRO_TOWER_LOADOUT 也没设时，TowerGnrpa 每步开局 KeyError 'tower_id' 再退 uinet。
+    没有整份编成就不去开局，这一场直接用兜底算法、写明原因（不报开局失败）；任务结果里记一条降级（12-09）。"""
+    from hiro import outcome
+
+    adv, hif, tower = _tower_advisor(monkeypatch, tmp_path, None)
+    monkeypatch.delenv("HIRO_TOWER_LOADOUT", raising=False)
+    monkeypatch.setenv(outcome.ENV, str(tmp_path / "outcome.jsonl"))
+    outcome._reset_for_tests()
+    adv.on_round_start(1, {"exam": "tower-15", "idol": None, "deck": [("p_card-a", 1)]})
+    assert adv.tower_loadout is None
+    st, mem = _state([_card(0, "p_card-a", 1)], remaining=15, turn=1)
+    d = adv.decide(st, mem, None, [Action.from_legal(a) for a in st.legal_actions()])
+    assert len(hif.seen) == 1 and not tower.seen
+    assert "兜底" in d.reason and "编成" in d.reason
+    [deg] = outcome.read(tmp_path / "outcome.jsonl").degraded
+    assert (
+        deg["what"] == "出牌搜索"
+        and "没有这一层的编成" in next(iter(deg["why"]))
+        and "开局失败" not in next(iter(deg["why"]))
+    )
+    assert deg["where"] == ["tower-15"]
 
 
 @pytest.mark.bench_on
@@ -1570,6 +1649,141 @@ def test_uiobs_uses_schedule_and_panel_permils(monkeypatch):
         and ex["permil"] == [6440, 6800, 4280]
         and ex["produce"] == "produce-002"
     )
+
+
+@pytest.mark.bench_on
+@pytest.mark.sim_master
+@pytest.mark.parametrize("label", ["r1", "r2", "qualify-1"])
+def test_hif_uiobs_uses_schedule_turn_types(monkeypatch, label):
+    """H.I.F 本战也按审查日程定回合属性（12-03 千奈本战：日程读到 Da/Da/Vi/Da/Vi/Vo/Vo/Vi/Da，UINet 看到的却是 [2]*9 之类的猜测，
+    _fix_obs 只给初 / N.I.A 调）。倍率不按初 / N.I.A 的比例推法改，照画面读数。"""
+    monkeypatch.delenv("HIRO_EXAM_LOADOUT", raising=False)
+    monkeypatch.setenv("HIRO_EXAM_SEARCH_MAIN", "0")
+    algo = _Algo(("play", 0))
+    monkeypatch.setattr(A, "load_algo", lambda *a, **k: algo)
+    monkeypatch.setattr(A.BenchAdvisor, "_audition_defaults", lambda self, idol, number: None)
+
+    def no_permil_projection(self, quiet=False):
+        raise AssertionError("H.I.F 不走初 / N.I.A 的倍率推法")
+
+    monkeypatch.setattr(A.BenchAdvisor, "_exam_permils", no_permil_projection)
+    sched = ["Da", "Da", "Vi", "Da", "Vi", "Vo", "Vo", "Vi", "Da"]
+    sess = SimpleNamespace(state=SimpleNamespace(produce={"mode": "produce-008"}, exam={"turn_types": sched}))
+    adv = A.BenchAdvisor(CAMPUS_HIRO)
+    adv.on_round_start(1, {"exam": label, "idol": None, "deck": [("p_card-a", 0)], "session": sess})
+    st, mem = _state([_card(0, "p_card-a")], remaining=9, turn=1)
+    st.attr_permils = {"Vo": 11550, "Da": 26850, "Vi": 16510}
+    adv.decide(st, mem, None, [Action.from_legal(a) for a in st.legal_actions()])
+    ex = algo.seen[-1]["exam"]
+    assert ex["types"] == [2, 2, 3, 2, 3, 1, 1, 3, 2]
+
+
+def _resume_types(monkeypatch, sched, *, turns=None, remaining, turn=1, label="r1"):
+    """跑一步 decide，返回 (UIObs 回合属性, advisor)。turns = 编成 / 主数据给的总回合数（有它且画面有剩余回合时
+    局面表按实际回合编号）；sched None = 平台没读到日程（基线，用来比「对不齐时和修正前完全相同」）。"""
+    monkeypatch.delenv("HIRO_EXAM_LOADOUT", raising=False)
+    monkeypatch.setenv("HIRO_EXAM_SEARCH_MAIN", "0")
+    algo = _Algo(("play", 0))
+    monkeypatch.setattr(A, "load_algo", lambda *a, **k: algo)
+    monkeypatch.setattr(A.BenchAdvisor, "_audition_defaults", lambda self, idol, number: None)
+    exam = {"turn_types": sched} if sched is not None else {}
+    sess = SimpleNamespace(state=SimpleNamespace(produce={"mode": "produce-008"}, exam=exam))
+    adv = A.BenchAdvisor(CAMPUS_HIRO)
+    adv.on_round_start(1, {"exam": label, "idol": None, "deck": [("p_card-a", 0)], "session": sess})
+    if turns:
+        adv.exam["turns"] = turns
+    st, mem = _state([_card(0, "p_card-a")], remaining=remaining, turn=turn)
+    adv.decide(st, mem, None, [Action.from_legal(a) for a in st.legal_actions()])
+    obs = algo.seen[-1]
+    return list(obs["exam"]["types"]), adv
+
+
+@pytest.mark.bench_on
+def test_schedule_not_applied_when_resumed_without_exam_memory(monkeypatch):
+    """从第 5 回合续跑、考试记忆没恢复：memory.turn 从 1 数起、局面回合表只剩 4 回合（实际第 9 回合），
+    和按实际回合编号存的 12 回合日程对不齐：不能把日程第 1–4 回合的属性套到当前回合上（CodeRabbit #394）。
+    对不齐时整张回合表和没有日程时完全相同（不是只看前几项）。"""
+    sched = ["Da", "Da", "Vi", "Da", "Vi", "Vo", "Vo", "Vi", "Vo", "Vo", "Da", "Da"]
+    base, _ = _resume_types(monkeypatch, None, remaining=4)
+    got, _ = _resume_types(monkeypatch, sched, remaining=4)
+    assert len(got) == 4 and got == base
+    assert got != [2, 2, 3, 2], "第 5 回合续跑：日程第 1–4 回合的属性不能覆盖实际第 9 回合起的局面"
+
+
+@pytest.mark.bench_on
+def test_schedule_same_length_still_applies_by_index(monkeypatch):
+    """长度一致（正常从第 1 回合开始）：按下标整表覆盖，和修正前一致。"""
+    sched = ["Vo", "Vi", "Da", "Da", "Vo", "Vo", "Vi", "Da", "Vo"]
+    got, _ = _resume_types(monkeypatch, sched, remaining=9)
+    assert got == [1, 3, 2, 2, 1, 1, 3, 2, 1]
+
+
+@pytest.mark.bench_on
+def test_schedule_prefix_applies_by_turn_number_when_table_is_actual(monkeypatch):
+    """实际第 3 回合剩 7 回合：日程探测拿剩余回合数当长度（7，前两回合没读到 None），局面表按实际回合编号（总回合 9 → 长 9）。
+    两边都是实际回合编号，日程已读的第 3–7 回合覆盖猜测值；第 1、2、8、9 回合没有日程，保留原属性（CodeRabbit #410）。"""
+    sched = [None, None, "Vi", "Da", "Vo", "Vo", "Vi"]
+    base, _ = _resume_types(monkeypatch, None, turns=9, remaining=7)
+    got, _ = _resume_types(monkeypatch, sched, turns=9, remaining=7)
+    assert len(got) == 9 and len(base) == 9
+    assert got[2:7] == [3, 2, 1, 1, 3]
+    assert got[:2] == base[:2] and got[7:] == base[7:]
+
+
+@pytest.mark.bench_on
+def test_schedule_longer_than_actual_table_is_not_applied(monkeypatch):
+    """日程比回合表还长（探测的回合数和这一场对不上）：对不齐，整张回合表和没有日程时完全相同。"""
+    sched = ["Da", "Da", "Vi", "Da", "Vi", "Vo", "Vo", "Vi", "Vo", "Vo", "Da", "Da"]
+    base, _ = _resume_types(monkeypatch, None, turns=9, remaining=7)
+    got, _ = _resume_types(monkeypatch, sched, turns=9, remaining=7)
+    assert got == base
+
+
+@pytest.mark.bench_on
+def test_short_schedule_not_applied_when_table_numbering_unknown(monkeypatch):
+    """没有总回合数（局面表 turn 用本场计数，续跑没恢复记忆从 1 数起）：日程更短也不能当前缀套上去。"""
+    sched = [None, None, "Vi", "Da", "Vo", "Vo", "Vi"]
+    base, _ = _resume_types(monkeypatch, None, remaining=9)
+    got, _ = _resume_types(monkeypatch, sched, remaining=9)
+    assert len(got) == 9 and got == base
+
+
+@pytest.mark.bench_on
+def test_search_ctx_turn_types_follow_same_alignment(monkeypatch):
+    """搜索路径：ctx.loadout["turn_types"] 和局面路径同一对齐规则——长度一致原样给；实际编号下的短日程补 None 到回合表长度；对不齐不给。"""
+
+    def ctx_types(sched, **kw):
+        _, adv = _resume_types(monkeypatch, sched, **kw)
+        adv.exam_loadout = {}  # 搜索类编成（_ctx 才会带日程）
+        obs = {"exam": {"types": [1] * (adv.exam.get("turns") or kw["remaining"])}}
+        return adv._ctx(obs).loadout.get("turn_types")
+
+    full = ["Vo", "Vi", "Da", "Da", "Vo", "Vo", "Vi", "Da", "Vo"]
+    assert ctx_types(full, remaining=9) == [1, 3, 2, 2, 1, 1, 3, 2, 1]
+    short = [None, None, "Vi", "Da", "Vo", "Vo", "Vi"]
+    assert ctx_types(short, turns=9, remaining=7) == [None, None, 3, 2, 1, 1, 3, None, None]
+    assert ctx_types(short, remaining=9) is None  # 回合表编号不确定
+    assert ctx_types(full + ["Vo"] * 3, turns=9, remaining=7) is None  # 日程比回合表长
+
+
+def test_exam_gnrpa_align_writes_known_types_only_when_aligned(monkeypatch):
+    """ExamGnrpa._align：日程和引擎回合表长度一致才按下标写；对不齐（更长 / 更短）不写、回合属性和 free 都保持原样。"""
+    from hiro.search import exam_algo as X
+    from hiro.search.tower_algo import TowerGnrpa
+
+    def run(known):
+        g = X.ExamGnrpa.__new__(X.ExamGnrpa)
+        g.rx = SimpleNamespace(turn_types=[1, 1, 1, 1])
+        g.free = [1, 2, 3]
+        g._known_types = known
+        monkeypatch.setattr(TowerGnrpa, "_align", lambda self, o: None)
+        g._align({})
+        return g.rx.turn_types, g.free
+
+    assert run([2, None, 3, 2]) == ([2, 1, 3, 2], [1])  # 长度一致：原有行为
+    assert run([2, 3, 2, 2, 1]) == ([1, 1, 1, 1], [1, 2, 3])  # 日程更长：不写
+    assert run([2, 3]) == ([1, 1, 1, 1], [1, 2, 3])  # 日程更短（中转层没补齐）：不写
+    assert run(None) == ([1, 1, 1, 1], [1, 2, 3])
 
 
 @pytest.mark.bench_on

@@ -209,7 +209,7 @@ def fresh_render(tmp_path, monkeypatch):
 
 @pytest.mark.synthetic
 def test_render_index_builds_missing_cache(fresh_render):
-    """11-25 账号 3：初星助手的工作目录里从来没有 cache/card_icons.npz（只能手动 build），回忆认卡一直走插画退路，
+    """11-25：初星助手的工作目录里从来没有 cache/card_icons.npz（只能手动 build），回忆认卡一直走插画退路，
     写编成后核对「act-1_028 和第二名只差 2.2」判成认不出、停下。缺渲染库时要自己建一次。"""
     calls, _ = fresh_render
     assert memory_icons._render_index() is not None and memory_icons.method() == "render"

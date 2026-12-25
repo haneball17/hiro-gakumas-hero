@@ -132,3 +132,45 @@ def test_g33_consult_hud_reaches_produce_and_overrides_seed(tmp_path):
     assert st.page.name == "CONSULT"
     assert (st.produce["produce_point"], st.produce["stamina"], st.produce["max_stamina"]) == (380, 13, 33)
     assert st.sources["produce.produce_point"].origin == "screen"
+
+
+@pytest.mark.synthetic  # 只用 tests/data 的实机状态文本，不读截图
+def test_seeded_p_is_not_fresh_in_new_segment_with_restarted_seq(tmp_path, monkeypatch):
+    """不带 --trace 续跑：新段帧号从 1 数起，从上一段 trace 恢复的 P 来源帧号（fixture 里 71）不能当成本帧新读数
+    （_consult_visit 用来源帧号 >= state.seq 判「本帧读到」，恢复值误判新鲜会把旧 P 当现读数去算「已花」；CodeRabbit #410）。
+    本帧读到的 P（来源帧号 = 本帧）仍照常被接受。"""
+    from dataclasses import replace
+
+    from hiro.brain.deciders import ProduceDeciders
+    from hiro.brain.state import profile_for
+    from hiro.contracts import Source
+
+    h, _ = _strategy(tmp_path)
+    h._seed_produce_from_trace()
+    seeded = dict(h.s.state.sources)
+    assert seeded["produce.produce_point"].origin == "infer"
+    monkeypatch.setattr(ProduceDeciders, "_hif_other", lambda self, state, ps=None: False)
+    prod = {**h.s.state.produce, "idol_card_id": "i_card-kcna-3-019"}
+
+    def visit(p_source, seq, point=380):
+        pd = ProduceDeciders(profile_for("i_card-kcna-3-019"), None)
+        # 同一次相談：入场 P 500；本帧（seq）的 P 读数是 point
+        enter = replace(
+            h.s.state,
+            produce={**prod, "produce_point": 500},
+            seq=seq - 1,
+            sources={"produce.produce_point": Source("screen", seq - 1)},
+        )
+        pd._consult_visit(enter, enter.produce_state(), [], {})
+        now = replace(
+            h.s.state,
+            produce={**prod, "produce_point": point},
+            seq=seq,
+            sources={**seeded, "produce.produce_point": p_source},
+        )
+        return pd._consult_visit(now, now.produce_state(), [], {})
+
+    v = visit(seeded["produce.produce_point"], seq=1)
+    assert v["spent"] == 0 and v["p"] == 500, v  # 恢复的 P 不算新读数：不据它记「已花 120」
+    v = visit(Source("screen", 1), seq=1)
+    assert v["spent"] == 120 and v["p"] == 380, v  # 本帧读到的 P 照常接受

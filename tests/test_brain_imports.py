@@ -1,6 +1,6 @@
 """策略层照搬部分：不装 KAA / kotonebot / 私有模拟器也能导入；提示词都带版本号。"""
 
-import importlib
+import subprocess
 import sys
 
 MODULES = [
@@ -16,12 +16,18 @@ MODULES = [
 ]
 
 
-def test_imports_without_private_deps(monkeypatch):
-    for m in ("kaa", "kotonebot", "gakumas_exam", "gakumas_produce"):
-        monkeypatch.setitem(sys.modules, m, None)  # 导入这些会报 ImportError
-    for m in MODULES:
-        sys.modules.pop(m, None)
-        importlib.import_module(m)
+def test_imports_without_private_deps():
+    # 在独立解释器里导入，避免把已被其他模块引用的类换成另一个同名类。
+    script = """
+import importlib
+import sys
+
+for name in ("kaa", "kotonebot", "gakumas_exam", "gakumas_produce"):
+    sys.modules[name] = None
+for name in sys.argv[1:]:
+    importlib.import_module(name)
+"""
+    subprocess.run([sys.executable, "-c", script, *MODULES], check=True)
 
 
 def test_profile_and_prompts():

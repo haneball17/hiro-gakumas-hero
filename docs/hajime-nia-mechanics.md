@@ -4,10 +4,10 @@
 
 每条后面标了出处，代号是：
 
-- 〔主〕：主数据。快照是 gakumasu-diff `928da0d`，读取方式是 `vendor/gakumas-player` 的 `Catalog`。
+- 〔主〕：主数据。快照是 gakumasu-diff `0ba551c`，读取方式是 `vendor/gakumas-player` 的 `Catalog`。
 - 〔社〕：社区攻略，后面跟原文代号（例如 g8-PRO、ww-初M），原文摘录和链接见文末。
 - 〔GK〕：GKMSProject（yuzeis）的实测。他们是对着服务器录到的整局数据核出来的，文件是 `GakumasCLI/produce/nia_produce.py`、`nia_route.py`。
-- 〔实〕：我们自己在 Mac 账号 2 上跑出来的（篠澤広 Campus mode!!，2026-11-17）。
+- 〔实〕：我们自己在 Mac 上跑出来的（篠澤広 Campus mode!!，2026-11-17）。
 - 〔逆〕：客户端逆向（Il2Cpp 导出 + 反汇编），见第 10 节。
 - 〔推〕：推断，还没核对，用的时候要小心。
 

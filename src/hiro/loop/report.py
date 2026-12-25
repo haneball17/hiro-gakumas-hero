@@ -105,6 +105,18 @@ def summarize(steps: list[Step], run_meta: dict | None = None) -> dict:
             e["turns"] = max(e["turns"], s.state.exam_session.turn)
             if s.state.exam and s.state.exam.get("score") is not None:
                 e["score"] = s.state.exam["score"]
+    # 初 / N.I.A / H.I.F 选拔的结算名次页（HIF_EXAM_RESULT，字段 score 由 my_score 转来）：考试循环 observe，记在下一步的
+    # observations_before（最終之后是 #442 补写的一步）。挂到它之前最近的一场考试上，再挑戦时取最后一次（#444，N266 续）
+    last_label = None
+    for s in steps:
+        for o in [*s.observations_before, s.observation, *s.observations_after]:
+            if o is None or o.page.name != "HIF_EXAM_RESULT":
+                continue
+            f = o.fields or {}
+            if last_label in exams and f.get("kind") != "standings" and f.get("score") is not None:
+                exams[last_label]["score"] = f["score"]
+        if s.state.page.name == "HIF_EXAM" and s.state.exam_session.label:
+            last_label = s.state.exam_session.label
     # 考试画面最后一帧是打出最后一张牌之前的分数（GKMS 第五 / 六局：458,946 实为 629,767）：有本战结果页就用结果页的本轮得分。
     # 再挑戦时结果页出现多次，取最后一次（最终采用的那次挑战）
     for s in steps:

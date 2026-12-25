@@ -61,6 +61,9 @@ type state struct {
 	pendingQ  string   // 搜索中又提交的词：这次搜完接着搜它
 	sum       *summary // 概况：账号数值和三类库存（s.lists["_summary"] 是「读过了」的标记，任务结束删掉就重读）
 
+	// grid 是设置「卡片显示：网格」时三类卡的搜索、筛选、页码（grid.go）
+	grid gridState
+
 	greet        string
 	greetAt      time.Time
 	greetLoading bool
@@ -87,8 +90,10 @@ func New() *plugin.Plugin {
 			"info":   func(c *ui.Context, h plugin.Host, card plugin.Card) { s.infoCard(c, h, card) },
 			"choice": func(c *ui.Context, h plugin.Host, card plugin.Card) { choiceCard(c, h, card) },
 		},
-		Panel:    func(c *ui.Context, h plugin.Host, route string) { s.panel(c, h, route) },
-		Greeting: s.greeting,
+		Panel:     func(c *ui.Context, h plugin.Host, route string) { s.panel(c, h, route, false) },
+		SidePanel: func(c *ui.Context, h plugin.Host, route string) { s.panel(c, h, route, true) },
+		Greeting:  s.greeting,
+		Checks:    s.checks,
 		Starters: func(plugin.Host) []plugin.Starter {
 			return []plugin.Starter{{Label: "查看 SSR 支援卡", Sub: "按属性、等级与突破汇总", Say: "我有哪些 SSR 支援卡？", Icon: kit.IcBook}}
 		},
@@ -176,7 +181,7 @@ func (s *state) infoCard(c *ui.Context, h plugin.Host, card plugin.Card) {
 			s.row(c, h, kind, it)
 		}
 		if len(items) > len(shown) {
-			if kit.Ghost(c, fmt.Sprintf("查看全部 %d 条 ›", len(items))).Key("all-" + kind).Clicked() {
+			if kit.Ghost(c.Key("all-"+kind), fmt.Sprintf("查看全部 %d 条 ›", len(items))).Clicked() {
 				h.OpenPanel("library", kind)
 			}
 		}
@@ -320,6 +325,13 @@ func formationRow(c *ui.Context, it map[string]any) {
 	state, color := filled+" 格", kit.Ink2
 	if filled == "0" {
 		state, color = "空", kit.Good
+	}
+	// N345：一键全收集 1–17 号 7 天读一次：这次没刷新、沿用上次读数的行写上哪天读的（不一定还是这样）
+	if carried, _ := it["carried"].(bool); carried {
+		if at := str(it, "read_at"); len(at) >= 10 {
+			state += "（" + at[5:10] + " 读）"
+		}
+		color = kit.Ink2
 	}
 	ui.Row(c).Gap(kit.S3).AlignItems(ui.Center).Padding(kit.S0, 0).Children(func() {
 		name := kind + " " + str(it, "set") + " 号"
@@ -530,7 +542,8 @@ func (s *state) tabs(c *ui.Context, h plugin.Host, route string) {
 	})
 }
 
-func (s *state) panel(c *ui.Context, h plugin.Host, route string) {
+// panel 画资料库的一页；side 是对话右侧的窄面板（卡片不按网格画）。
+func (s *state) panel(c *ui.Context, h plugin.Host, route string, side bool) {
 	if route != s.route { // 换了标签 / 重新打开：这一页上次的读取错误作废，再读一次（CLI 第一次没就绪时不会一直卡在错误，#274 审查）
 		s.route = route
 		key := route
@@ -542,7 +555,7 @@ func (s *state) panel(c *ui.Context, h plugin.Host, route string) {
 	s.tabs(c, h, route)
 	switch route {
 	case "supports", "memories", "idols", "affection", "game_settings", "formations":
-		s.listPanel(c, h, route)
+		s.listPanel(c, h, route, side)
 	case "scan":
 		s.scanPanel(c, h)
 	case "search":
@@ -552,7 +565,7 @@ func (s *state) panel(c *ui.Context, h plugin.Host, route string) {
 	}
 }
 
-func (s *state) listPanel(c *ui.Context, h plugin.Host, kind string) {
+func (s *state) listPanel(c *ui.Context, h plugin.Host, kind string, side bool) {
 	l := s.load(h, kind, false)
 	ui.Row(c).Gap(kit.S3).AlignItems(ui.Center).Children(func() {
 		meta := "读取中…"
@@ -568,7 +581,8 @@ func (s *state) listPanel(c *ui.Context, h plugin.Host, kind string) {
 		ui.Text(c, kindName[kind]).FontSize(kit.FLead).FontWeight(650).TextColor(kit.Ink)
 		ui.Text(c, meta).FontSize(kit.FNote).TextColor(kit.Ink3)
 		ui.Spacer(c)
-		if kit.Ghost(c, "刷新").Key("reload-" + kind).Clicked() {
+		if kit.Ghost(c.Key("reload-"+kind), "刷新").Clicked() {
+			s.grid.loaded = false // 支援卡资料、筛选图标也重读
 			s.load(h, kind, true)
 		}
 	})
@@ -600,8 +614,17 @@ func (s *state) listPanel(c *ui.Context, h plugin.Host, kind string) {
 	if kind == "game_settings" {
 		s.settingsFix(c, h, l.Items)
 	}
+	if gridKinds[kind] && common.Grid() {
+		s.cards(c, h, kind, l.Items, side)
+		return
+	}
+	s.listRows(c, h, kind, l.Items)
+}
+
+// listRows 是一行一张的列表。
+func (s *state) listRows(c *ui.Context, h plugin.Host, kind string, items []map[string]any) {
 	ui.Column(c).Gap(0).Children(func() {
-		for i, it := range l.Items {
+		for i, it := range items {
 			ui.Column(c).Key(fmt.Sprintf("%s-%d", kind, i)).BorderColor(kit.Line).BorderWidth(0, 0, kit.Hair, 0).Padding(kit.S0, 0).Children(func() {
 				s.row(c, h, kind, it)
 			})
@@ -645,7 +668,7 @@ func (s *state) lastScan(job string) string {
 
 var scans = [][3]string{
 	{"scan-supports", "扫描支援卡", "读取支援卡等级与突破"},
-	{"scan-memories", "扫描回忆", "读取技能卡、属性与能力（开启增量扫描时仅补扫新增）"},
+	{"scan-memories", "扫描回忆", "读取技能卡、属性与能力（开启增量扫描时仅补扫新增；「全读回忆」12 组全部重读）"},
 	{"scan-idols", "扫描偶像卡", "读取已持有偶像卡"},
 	{"scan-account", "读取首页数值", "读取 PLv、AP 与钻石"},
 	{"check-settings", "检查游戏设置", "检查快进与跳过演出等开关"},
@@ -658,11 +681,12 @@ func (s *state) scanPanel(c *ui.Context, h plugin.Host) {
 	if live { // 点不了要写原因（改后 critique P1）
 		kit.Note(c, "有任务在跑或在等你确认：先处理完（确认或取消），再扫描。")
 	}
-	// 设计 5.7：一键全收集（首页数值 → 偶像卡 → 支援卡 → 编成 → 回忆 12 组全读），放在最上面
+	// 设计 5.7：一键全收集（首页数值 → 偶像卡 → 支援卡 → 编成 → 回忆），放在最上面。
+	// 回忆缺省增量补扫，距上次完整全读超过 7 天的组全读（N344）；要全部重读点下面的「全读回忆」
 	ui.Row(c).Gap(kit.S3).AlignItems(ui.Center).Padding(kit.S3, 0).BorderColor(kit.Line).BorderWidth(0, 0, kit.Hair, 0).Children(func() {
 		ui.Column(c).Gap(kit.S0).Shrink(1).Children(func() {
 			ui.Text(c, "一键全收集").FontSize(kit.FSmall).FontWeight(600).TextColor(kit.Ink)
-			kit.Note(c, "按顺序扫描首页数值、偶像卡、支援卡、编成与回忆（约 30 分钟，支持中途停止并保留已扫结果）。")
+			kit.Note(c, "按顺序扫描首页数值、偶像卡、支援卡、编成与回忆（回忆只补扫新增，超过 7 天没全读的组全读；支持中途停止并保留已扫结果）。")
 		})
 		ui.Spacer(c)
 		if kit.PrimaryOff(c, "一键全收集", live).Key("scan-collect-all").Label("一键全收集").Clicked() && !live {
@@ -681,6 +705,11 @@ func (s *state) scanPanel(c *ui.Context, h plugin.Host) {
 			})
 			ui.Spacer(c)
 			// 按钮写做什么（改后 critique P1：原来五个都叫「开始扫描」）
+			if sc[0] == "scan-memories" { // N344：手动全读，12 组全部重读（不跳过 12 小时内刚读完的组）
+				if kit.Secondary(c, "全读回忆").Key("scan-memories-full").Label("全读回忆").Disabled(live).Clicked() && !live {
+					h.RunArgs("全读回忆", []string{"run", "start", "scan-memories", "--full"})
+				}
+			}
 			if kit.Secondary(c, scanVerb[sc[0]]).Key("scan-"+sc[0]).Label(sc[1]).Disabled(live).Clicked() && !live {
 				h.RunArgs(sc[1], []string{"run", "start", sc[0]})
 			}
@@ -912,6 +941,31 @@ func summaryContext(ctx context.Context, h plugin.Host) string {
 	}
 	b.WriteString(strings.Join(parts, "；"))
 	return b.String()
+}
+
+// checks 是报给首页的「库存」（N70，g1r7 23:40：第一次扫描失败后「再试一次」只在几秒的提示条上，首页没有「去扫描」，
+// 小白要自己找到 资料库 → 扫描）。有没扫过的类就写哪几类、给「去扫描」；可以先跳过（不挡开始），排在准备状态最后。
+// 三类都扫过、概况还没读回来、读不到时不报（不知道的事不说「没扫」）。
+func (s *state) checks(h plugin.Host) []plugin.Check {
+	s.loadSum(h)
+	if s.sum == nil {
+		return nil
+	}
+	var missing []string
+	for _, k := range []string{"supports", "memories", "idols"} {
+		if info, ok := s.sum.Kinds[k]; !ok || info.ScannedAt == nil {
+			missing = append(missing, kindName[k])
+		}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	value := strings.Join(missing, "、") + "还没扫过"
+	if len(missing) == 3 {
+		value = "还没扫过，助手还不知道你有哪些卡"
+	}
+	return []plugin.Check{{Name: "库存", Value: value, Option: true, Last: true, Fix: "去扫描",
+		Run: func(h plugin.Host) { h.OpenPanel("library", "scan") }}}
 }
 
 // greeting 是新对话页问候语下面的「PLv 52 · AP 120/150」（一分钟读一次首页数值）。

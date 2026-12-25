@@ -26,13 +26,46 @@ def _plain_note(note: str) -> str:
     return reason_text.plain(note)
 
 
+def with_current_levels(plan: dict) -> dict:
+    """N339（12-15 第 93 张）：方案按偶像卡存、不分账号；开局前升级（prepare_start._record_upgrades）只改当时那张偶像卡的方案，
+    手动升级后重扫支援卡也只改信息库。别的偶像卡早先存下的方案里还是旧等级，开局检查和编成方案页会照着再列一遍已经升好的卡。
+    这里按信息库里当前账号最新的支援卡快照，把自有卡的现在等级（level_now / level）往上换，返回新的方案（原方案不改、不存盘：
+    方案不分账号，存进去会把一个账号的等级带到另一个账号）。信息库更低的不往下改；旧方案没有 level_reach（那时 level 是能升到的
+    等级）、租借卡不动；读不到信息库原样返回。开局检查问不问、plan show、确认卡摘要、开局前升级出的 Item（现在等级和 Pt）都按它算，
+    几处的等级和 Pt 合计一致。"""
+    from hiro.cli.store import open_store
+
+    sup = plan.get("support") or {}
+    if not sup.get("own"):
+        return plan
+    try:
+        raw = open_store().latest_raw("supports")
+    except Exception:  # noqa: BLE001  信息库打不开：照方案原来的等级
+        return plan
+    cards = raw.get("cards") if isinstance(raw, dict) else None
+    if not isinstance(cards, dict):
+        return plan
+    own, raised = [], False
+    for o in sup["own"]:
+        c = cards.get(str(o.get("support_card_id")))
+        lv = c.get("level") if isinstance(c, dict) else None
+        now = o.get("level_now") if o.get("level_now") is not None else o.get("level")
+        if (not o.get("rental") and o.get("level_reach") is not None and isinstance(lv, int) and isinstance(now, int)
+                and lv > now):  # fmt: skip
+            o, raised = dict(o, level_now=lv, level=lv), True
+        own.append(o)
+    return dict(plan, support=dict(sup, own=own)) if raised else plan
+
+
 def summarize(plan: dict) -> dict:
     """方案 → 界面编成卡和 agent 用的摘要。"""
     from hiro.brain import formation_plan as fp
+    from hiro.brain import support_upgrade
     from hiro.brain.formation import RANKED_MIN_SHARE
 
     info, sup, mem = plan.get("idol") or {}, plan.get("support") or {}, plan.get("memory") or {}
     rental = sup.get("rental")
+    upgrade = support_upgrade.upgrade_items(sup)  # 要先升级的自有卡和 Pt（N278；只给信息，选卡、开局不变）
 
     return {
         "created": plan.get("created"),
@@ -67,6 +100,9 @@ def summarize(plan: dict) -> dict:
                 for o in sup.get("own") or []
             ],
             "method": sup.get("method") or "value",
+            # 推荐率选法按哪个等级排：reach = 能升到的等级（缺省 / 旧方案），now = 玩家选了不升级、按现在的等级；
+            # 估值选法本来就按现在的等级算，没有这一说，给 None
+            "levels": (sup.get("levels") or "reach") if sup.get("method") == "rate" else None,
             "share_source": sup.get("share_source"),
             "sub_attr": sup.get("sub_attr"),
             "sp_cards": sup.get("sp_cards"),
@@ -74,6 +110,8 @@ def summarize(plan: dict) -> dict:
             "swaps": sup.get("swaps") or [],
             "shortages": sup.get("shortages") or [],
             "missing": sup.get("missing") or [],
+            "upgrade": upgrade,
+            "upgrade_pt": support_upgrade.total_pt(upgrade),  # 有一张查不到消耗就是 None
             "rental": None
             if not rental and not sup.get("rental_rule")
             else {
@@ -129,6 +167,7 @@ def _written(plan: dict) -> dict | None:
 
 
 MODES = ("hajime", "nia", "hif")
+SUPPORT_LEVELS = ("reach", "now")  # 同 support_rank.LEVELS（本模块的 brain 依赖都在函数里才 import）
 
 
 def memory_inventory(st, style: str | None):
@@ -167,6 +206,13 @@ def _plan_style(fp, idol: str) -> str | None:
         Arg("--difficulty", "难度（初 regular / pro / master / legend，N.I.A pro / master），查攻略用；不给按默认难度"),
         Arg("--sp-main", "支援卡里主属性 SP 卡至少几张（缺省 2；全属性 SP 两边都算）", type="int"),
         Arg("--sp-sub", "副属性 SP 卡至少几张（缺省 1）", type="int"),
+        Arg(
+            "--support-levels",
+            "支援卡按哪个等级排：reach = 不用重复卡能升到的等级（缺省，照例拉满）；now = 现在的等级（不升级），"
+            "补 SP 不用等级低的卡",
+            choices=SUPPORT_LEVELS,
+            default="reach",
+        ),
     ),
 )
 def _formation(a: dict) -> dict:
@@ -175,7 +221,8 @@ def _formation(a: dict) -> dict:
     home = ensure_home()
     plan, path = make_plan(home, a["idol"], a.get("mode"), difficulty=a.get("difficulty"), support_set=a["support_set"],
                            memory_set=a["memory_set"], main_attr=a["main_attr"], fixed_main=a["fixed_main"],
-                           sp_main=a.get("sp_main"), sp_sub=a.get("sp_sub"))  # fmt: skip
+                           sp_main=a.get("sp_main"), sp_sub=a.get("sp_sub"),
+                           support_levels=a.get("support_levels") or "reach")  # fmt: skip
     from hiro.brain import formation_plan as fp
 
     return {**summarize(plan), "path": str(path), "report": fp.format_report(plan)}
@@ -183,9 +230,10 @@ def _formation(a: dict) -> dict:
 
 def make_plan(home, idol: str, fam: str | None, *, difficulty: str | None = None, support_set: int | None = None,
               memory_set: int | None = None, main_attr: str | None = None, fixed_main: bool = False,
-              source: str | None = None, sp_main: int | None = None, sp_sub: int | None = None) -> tuple[dict, object]:  # fmt: skip
+              source: str | None = None, sp_main: int | None = None, sp_sub: int | None = None,
+              support_levels: str = "reach") -> tuple[dict, object]:  # fmt: skip
     """读信息库里最新的库存 → 出方案 → 存（给了模式按「偶像卡 × 模式」存并设为当前方案，没给只写当前方案）。
-    plan formation 和开局前自动出方案（hiro run start）共用。"""
+    plan formation 和开局前自动出方案（hiro run start）共用。support_levels 见 formation_plan.build（"now" = 不升级、按现在的等级）。"""
     st = open_store()
     paths.apply_to_process(home)  # 主数据路径
     from hiro.brain import formation_plan as fp
@@ -211,6 +259,7 @@ def make_plan(home, idol: str, fam: str | None, *, difficulty: str | None = None
             mode=fp.produce_of(fam, difficulty) if fam else None,
             sp_main=sp_main,
             sp_sub=sp_sub,
+            support_levels=support_levels,
         )
     except CatalogUnavailable:
         raise CliError(
@@ -253,7 +302,7 @@ def _show(a: dict) -> dict:
                 "请在「编成方案」页生成，或直接发起开局自动生成",
             )
         plan, path = found
-        return {**summarize(plan), "path": str(path)}
+        return {**summarize(with_current_levels(plan)), "path": str(path)}
     path = paths.plan_path(home)
     if not path.exists():
         raise CliError("no_plan", "尚未生成编成方案", "请前往「编成方案」页生成方案")
@@ -262,7 +311,7 @@ def _show(a: dict) -> dict:
     except (OSError, ValueError):
         # 文件在、但读不出来：不算「没方案」（编成方案页会画成「还没有方案」引导重新生成，覆盖掉它，#270 CodeRabbit）
         raise CliError("plan_unreadable", "编成方案文件读不出来", f"重新生成会覆盖它；要留着先备份 {path}") from None
-    return {**summarize(plan), "path": str(path)}
+    return {**summarize(with_current_levels(plan)), "path": str(path)}
 
 
 SET_MAX = 20  # 游戏里每种编成 20 个号

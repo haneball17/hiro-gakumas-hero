@@ -1,4 +1,4 @@
-"""第 3 步四格回忆图标（hiro.vision.memory_icons.read_step3_icons）：空格、プラン不一致（卡图压暗）。账号 2 11-16 实机帧。"""
+"""第 3 步四格回忆图标（hiro.vision.memory_icons.read_step3_icons）：空格、プラン不一致（卡图压暗）。11-16 实机帧。"""
 
 import os
 from pathlib import Path
@@ -19,7 +19,7 @@ def _img(name):
 def test_plan_mismatch_slot_is_read_after_brightening():
     from hiro.vision.memory_icons import read_step3_icons
 
-    r = read_step3_icons(_img("step3-plan-mismatch-acct2.png"))
+    r = read_step3_icons(_img("step3-plan-mismatch.png"))
     assert [x["card"] for x in r] == ["men-2_004", "act-1_037", "act-3_039", "men-3_036"] and all(x["known"] for x in r)
     assert r[3].get("plan_mismatch") and not any(x.get("plan_mismatch") for x in r[:3])
 
@@ -27,6 +27,6 @@ def test_plan_mismatch_slot_is_read_after_brightening():
 def test_empty_slots_are_marked_empty():
     from hiro.vision.memory_icons import read_step3_icons
 
-    r = read_step3_icons(_img("step3-empty-slots-acct2.png"))
+    r = read_step3_icons(_img("step3-empty-slots.png"))
     assert r[0]["card"] == "men-3_036" and r[0]["known"] and r[0].get("plan_mismatch")
     assert [x.get("empty") for x in r[1:]] == [True, True, True] and all(x["card"] is None for x in r[1:])

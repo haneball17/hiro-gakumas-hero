@@ -42,10 +42,15 @@ func TestRunCardStreamsSteps(t *testing.T) {
 	h, p := liveHost(), New()
 	_, view := p.Cards["run"], p.Cards["run"]
 	tt := ui.NewTester(func(c *ui.Context) { view(c, h, plugin.Card{"type": "run", "jobId": "j7"}) }, 760, 600)
-	for _, s := range []string{"现在", "选行动", "算法", "LLM", "规则", "声乐课「レッスン」：声乐离上限还差 210", "选第 2 个选项（体力 +）"} {
+	latest := h.Job("j7").Events[2]
+	wantClock := time.Unix(int64(latest.T), 0).Format("15:04:05")
+	for _, s := range []string{wantClock, "选行动", "算法", "LLM", "规则", "声乐课「レッスン」：声乐离上限还差 210", "选第 2 个选项（体力 +）"} {
 		if !tt.HasText(s) {
 			t.Errorf("对局卡里没有 %q：%q", s, tt.Texts())
 		}
+	}
+	if tt.HasText("现在") {
+		t.Error("已完成的步骤不应标为现在")
 	}
 	// 最新一步在最下面（流式往下长）
 	r1, _ := tt.Find("选第 2 个选项（体力 +）")
@@ -328,7 +333,7 @@ func TestScanJobUsesTaskWording(t *testing.T) {
 // #109 review：没日志的暂停 / 等接手的任务不说「正在连游戏…」，按状态说。
 func TestScanProgressFollowsState(t *testing.T) {
 	for state, want := range map[string]string{"running": "正在连接游戏…", "paused": labels.State("paused"), "takeover": labels.State("takeover")} {
-		v := &plugin.JobView{State: state, Job: &plugin.Job{Kind: "scan-idols", State: state}}
+		v := &plugin.JobView{State: state, Job: &plugin.Job{Kind: "scan-idols", State: state, PauseReady: true}}
 		if got := progress(v); got != want || got == "" {
 			t.Errorf("%s：%q，要 %q", state, got, want)
 		}
@@ -396,6 +401,19 @@ func TestProgressSpeaksDailyJSON(t *testing.T) {
 }
 
 // N78（11-29 G1r7）：开局前准备读编成位时，对局卡一直写「正在连接游戏…」，用户以为卡死。要显示最近一条进度日志。
+func TestProgressUsesKnownPageNames(t *testing.T) {
+	for _, tc := range []struct{ page, text, want string }{
+		{"ALLOWANCE", "", "活动支给"},
+		{"UNMAPPED_PAGE", "正在领取奖励", "正在领取奖励"},
+		{"UNMAPPED_PAGE", "", "正在处理游戏画面"},
+	} {
+		event := plugin.JobEvent{Type: "progress", Page: tc.page, Text: tc.text}
+		if got := activityText(event); got != tc.want {
+			t.Errorf("activityText(%+v) = %q，要 %q", event, got, tc.want)
+		}
+	}
+}
+
 func TestRunCardShowsPrestartProgress(t *testing.T) {
 	h := plugintest.New(nil)
 	h.Jobs["j1"] = &plugin.JobView{State: "running", Job: &plugin.Job{ID: "j1", Kind: "hajime", State: "running"}, Events: []plugin.JobEvent{
@@ -509,5 +527,16 @@ func TestPinnedStopNeedsSecondClick(t *testing.T) {
 	tt.ClickAt(r.X+r.W/2, r.Y+r.H/2)
 	if stops() != 1 {
 		t.Errorf("第二下才停：%d", stops())
+	}
+}
+
+// N69：复盘（review:<任务>）是整页网页，占满高度；任务详情照旧可以滚动。
+func TestReviewRouteIsFullHeight(t *testing.T) {
+	p := New()
+	if p.FullHeight == nil || !p.FullHeight("review:j1") {
+		t.Error("复盘页要占满高度")
+	}
+	if p.FullHeight("job:j1") || p.FullHeight("") {
+		t.Error("任务详情不占满")
 	}
 }

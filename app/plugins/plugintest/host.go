@@ -147,6 +147,9 @@ func PageView(p *plugin.Plugin, h plugin.Host, route string) func(c *ui.Context)
 // ClickButton 按读屏看到的按钮名字点（名字和别的文字重了时用，比 Tester.Click 准）。
 func ClickButton(tt *ui.Tester, name string) error {
 	a, ok := tt.AccessByRole(ui.RoleButton, name)
+	if !ok { // kit.Tabs 的分段按钮对读屏软件是「分页」角色，点法一样
+		a, ok = tt.AccessByRole(ui.RoleTab, name)
+	}
 	if !ok {
 		return fmt.Errorf("没有叫 %q 的按钮", name)
 	}

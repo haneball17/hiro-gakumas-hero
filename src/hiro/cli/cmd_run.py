@@ -7,12 +7,14 @@ import os
 import re
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 from hiro.cli import client
 from hiro.cli.jobs import KINDS, LIVE, LLM_VARS
 from hiro.cli.registry import Arg, CliError, Risk, command
 from hiro.state.modes import DEFAULT_FAMILY
+from hiro.state.tops_routes import ROUTES, configured
 
 _TERMINAL_WAIT = 0.5
 
@@ -22,6 +24,10 @@ PARAMS = (
     "mode",
     "idol",
     "layers",
+    "max_runs",
+    "tops_retry",
+    "tops_takeover",
+    "tops_route",
     "seconds",
     "no_llm",
     "scenario",
@@ -36,6 +42,9 @@ PARAMS = (
     "farm",
     "farm_target",
     "exam_search",
+    "boost",
+    "event",
+    "then_main",
     "items",
     "contest_pick",
     "shop",
@@ -52,7 +61,11 @@ PARAMS = (
     "prepare",
     "prepare_note",
     "prepare_what",
+    "prepare_upgrade",  # 任务要用（jobs._with_prepare → prepare_start --upgrade）；重发时开局检查先清掉、按这次的选择重算
+    # support_upgrade（玩家对「是否升级」的回答）不进任务参数：首页「再打一把」/「再试一次」按任务参数重发时要重新问，
+    # 不能拿上次的回答顶替（卡和 Pt 可能变了，全自动下确认卡会被自动点掉）
     "overwrite",
+    "full",
 )
 
 
@@ -61,9 +74,14 @@ SCENARIO_JOBS = ("write-formation", "scan-formations")  # 按 --scenario 选模�
 
 def _params(a: dict) -> dict:
     out = {k: a[k] for k in PARAMS if a.get(k) not in (None, False)}
+    if a.get("kind") == "tops" and a.get("tops_job"):
+        out["tops_job"] = a["tops_job"]
     if a.get("kind") in SCENARIO_JOBS:
         # 把实际用的模式写进 job.json：以后判断「写过哪个模式的编成」不靠当时的缺省值去猜（#360 CodeRabbit）
-        out.setdefault("scenario", DEFAULT_FAMILY)
+        # 读编成位缺省读所有已开放的模式（N246）；写编成缺省初
+        from hiro.cli.jobs import SCAN_FORMATIONS_DEFAULT
+
+        out.setdefault("scenario", SCAN_FORMATIONS_DEFAULT if a.get("kind") == "scan-formations" else DEFAULT_FAMILY)
     return out
 
 
@@ -73,10 +91,39 @@ def _precheck(a: dict) -> None:
     from hiro.cli import jobs
     from hiro.cli.registry import CliError
 
+    if a["kind"] == "tops":
+        if a.get("tops_takeover") and a.get("command") == "resume":
+            raise CliError("bad_args", "接管和续打不能同时使用", "请选择一种启动方式", exit_code=2)
+        if route := a.get("tops_route"):
+            if a.get("command") == "resume":
+                raise CliError("bad_args", "续打沿用原路线", "请移除 --tops-route", exit_code=2)
+            if route not in configured():
+                raise CliError("bad_args", f"没有完整的 {route} 考试配置", "请检查游戏数据和开放路线", exit_code=2)
+        limit = a.get("max_runs")
+        if limit is not None and not 1 <= limit <= 10:
+            raise CliError("bad_args", "TOPS 局数超出范围", "请选择 1 至 10 局", exit_code=2)
+        if any(a.get(k) for k in ("idol", "mode", "memory_set", "support_set")):
+            raise CliError("bad_args", "TOPS 使用游戏内编成", "请先在游戏中选择偶像和回忆编成", exit_code=2)
+        if a.get("command") == "resume":
+            from hiro.cli.home import hiro_home
+
+            checkpoint = jobs.tops_checkpoint(hiro_home())
+            if not checkpoint or a.get("tops_job", checkpoint.parent.parent.name) != checkpoint.parent.parent.name:
+                raise CliError("bad_args", "当前账号没有匹配的 TOPS 中断记录", "请核对助手账号和游戏进度", exit_code=2)
+            a["tops_job"] = checkpoint.parent.parent.name
+    elif a.get("max_runs") is not None or a.get("tops_retry") or a.get("tops_takeover") or a.get("tops_route"):
+        raise CliError("bad_args", "路线、局数和再挑战选项仅用于 TOPS", "请移除 TOPS 专用参数", exit_code=2)
     if a["kind"] == "fit-window" and jobs.sys.platform != "win32":
         raise CliError("windows_only", "调窗口大小只用于 Windows DMM 版", "Mac 上 PlayCover 的窗口不用调")
+    if a["kind"] == "write-formation" and a.get("scenario") == "open":
+        raise CliError(
+            "bad_args",
+            "写编成要指定一个模式（hif / hajime / nia），open 只用于读编成位",
+            "写哪个模式的编成就传哪个，例如 --scenario hajime",
+            exit_code=2,
+        )
     dev_opt = str(a.get("device") or os.environ.get("HIRO_DEVICE") or "").strip().lower()
-    if jobs.sys.platform == "win32" and dev_opt not in ("mumu", "adb", "leidian", "maatools"):
+    if jobs.sys.platform == "win32" and dev_opt not in ("mumu", "adb", "leidian", "maatools", "scrcpy"):
         from hiro.cli.home import hiro_home
         from hiro.devices.dmm_components import PendingVerificationBlockedError, assert_dmm_tasks_allowed
 
@@ -117,8 +164,14 @@ def _precheck(a: dict) -> None:
         if not a.get("dry_run") and "memory" in (a.get("what") or "support,memory"):
             _check_memory_freshness(paths.plan_path(hiro_home()), hiro_home())
     if a["kind"] in ("hajime", "nia") and (a.get("command") or "new") == "new" and not a.get("idol"):
+        from hiro.cli.home import hiro_home
+
         raise CliError(
-            "bad_args", "开新的一局要指定偶像卡", "加 --idol <偶像卡编号>，例如 i_card-skin-shro-3-007", exit_code=2
+            "bad_args",
+            "开新的一局要指定偶像卡",
+            "加 --idol <偶像卡编号>，例如 i_card-skin-shro-3-007",
+            exit_code=2,
+            data={"candidates": idol_candidates(hiro_home(), a["kind"])},
         )
     if a["kind"] == "daily" and a.get("items"):
         bad = [i for i in a["items"].split(",") if i and i not in jobs.DAILY_ITEMS]
@@ -152,6 +205,46 @@ FORMATION_KINDS = ("hif", "hajime", "nia")  # 开局要走编成步骤（第 2�
 # 写编成按位置往后找 SHIFT_FWD（30）格（hiro.produce.formation_writer.pick_memory），留余量
 STALE_NEW_OK = 24
 NEW_MEMORIES = {"hif": 2}  # 一局大约多几份回忆：H.I.F 选拔 + 本战各一份；其余一局一份
+
+
+IDOL_CHOICES = 6  # choose_idol 收 2～8 张；最近用过的最多 3 张，其余补库存里的 SSR
+RECENT_IDOLS = 3
+
+
+def idol_candidates(home: Path, kind: str) -> list[str]:
+    """N97：玩家没点名偶像时给助手的候选偶像卡（info_idols 里的编号）：这个模式最近开局用过、库存里还在的在前（新的在前），
+    再按库存顺序补 SSR，一共最多 IDOL_CHOICES 张。没扫描过偶像卡时只给最近用过的；什么都没有给 []。"""
+    from hiro.cli import jobs
+    from hiro.cli.store import open_store
+
+    def key(cid: str) -> str:
+        return cid.replace("i_card-skin-", "i_card-")
+
+    try:
+        _meta, rows = open_store().latest("idols")
+    except Exception:  # noqa: BLE001  库打不开就当没扫描过：候选只是给玩家少打字，不挡报错本身
+        rows = []
+    owned = {key(r["id"]): r for r in rows if r.get("id")}
+    out: list[str] = []
+    for p in sorted(jobs.jobs_dir(home).glob("*/job.json"), reverse=True):
+        if len(out) >= RECENT_IDOLS:
+            break
+        try:
+            rec = json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        idol = str((rec.get("params") or {}).get("idol") or "") if rec.get("kind") == kind else ""
+        if not idol or (owned and key(idol) not in owned):
+            continue
+        cid = owned[key(idol)]["id"] if owned else idol
+        if cid not in out:
+            out.append(cid)
+    for r in rows:
+        if len(out) >= IDOL_CHOICES:
+            break
+        if r.get("id") and r.get("rarity") == "SSR" and r["id"] not in out:
+            out.append(r["id"])
+    return out
 
 
 def _check_memory_freshness(plan_path: Path, home: Path) -> None:
@@ -201,7 +294,10 @@ def _check_memory_freshness(plan_path: Path, home: Path) -> None:
     # 新回忆插在最前面，旧回忆按位置整体往后挪；写编成按位置往后找、每格点开核对，挪得不多就找得到、也不会选错，
     # 不用每打一局都重扫（用户 11-28）。估计多出来的回忆可能挪出搜索范围时才要求重扫
     new = sum(NEW_MEMORIES.get(j.get("kind"), 1) for j in played)
-    if new > STALE_NEW_OK:
+    chosen = (plan.get("memory") or {}).get("chosen") or []
+    # 导入的回忆按内容在整片里找（#455，formation_writer.pick_memory_by_content），不靠位置：多了多少新回忆都找得到
+    by_position = not chosen or any(c.get("locate") != "content" for c in chosen)
+    if by_position and new > STALE_NEW_OK:
         raise CliError(
             "inventory_stale",
             f"回忆库存扫描于 {scanned}，之后已完成 {len(played)} 局培育（约新增 {new} 份回忆，列表位置变化较多）",
@@ -243,6 +339,7 @@ def _check_formation_plan(a: dict) -> None:
     from hiro.cli import paths
     from hiro.cli.home import hiro_home
 
+    _normalize_upgrade_choice(a)
     kind = a["kind"]
     if kind not in FORMATION_KINDS or (a.get("command") or "new") != "new":
         return
@@ -335,8 +432,10 @@ def _check_formation_plan(a: dict) -> None:
                 ) from None
             raise
         name = (plan.get("idol") or {}).get("name") or idol
+        plan, upgrade = _ask_support_upgrade(a, home, plan, kind, idol, given)
         base, (plan, _) = plan, fp.apply_consent(plan, kind, consent)
         if _auto_formation() and _prepare_in_job(a, home, plan, kind, todo, base=base):
+            _apply_upgrade_choice(a, upgrade, todo)
             return
         _check_plan_sets(plan, [w for w in ("support", "memory") if not given[w]], idol, kind,
                          lead=f"已按社区攻略给「{name}」出了这个模式的开局编成方案，")  # fmt: skip
@@ -344,13 +443,187 @@ def _check_formation_plan(a: dict) -> None:
     plan, path = found
     if path != paths.plan_path(home):
         fp.activate(home, plan)  # 开局核对、写编成都读当前方案
+    # 问不问升级按信息库的等级判断（N339）；只给 _ask_support_upgrade 看，往下写编成、存方案的还是原来那份（方案不分账号，不存别的账号的等级）
+    view = plan
+    if _upgrade_ask_on() and not given["support"]:  # 开关关着、给了编成号时不问，和以前一样
+        from hiro.cli.cmd_plan import with_current_levels
+
+        view = with_current_levels(plan)
+    new, upgrade = _ask_support_upgrade(a, home, view, kind, idol, given)
+    plan = plan if new is view else new  # 选了「不升级」时是按现在的等级重排的新方案
     base, (plan, _) = plan, fp.apply_consent(plan, kind, consent)
     name = (plan.get("idol") or {}).get("name") or idol
     if _auto_formation() and _prepare_in_job(a, home, plan, kind, todo, base=base):
+        _apply_upgrade_choice(a, upgrade, todo)
         return
     _check_plan_sets(plan, [w for w in ("support", "memory") if not given[w]], idol, kind, lead=f"「{name}」的")
     if fp.needs_write(plan, kind, todo):
         raise not_written(plan, name, f"「{name}」的开局编成方案还没写进游戏")
+    _apply_upgrade_choice(a, upgrade, todo)  # 编成已写好、不用准备：选了升级也要走开局前准备（升级那一步）
+
+
+UPGRADE_ASK = "发现了更好的支援卡，是否将支援卡升级？"  # 用户原话（N278）
+NO_UPGRADE_NOTE = "没有升级支援卡：按现在的等级重排了方案"
+# 重扫支援卡 / 别的偶像卡开局前升了卡，都只改信息库：开局检查按信息库的等级判断要不要问（cmd_plan.with_current_levels，N339）
+UPGRADE_UNSUPPORTED = (
+    "这台设备还不能自动升级支援卡，请到游戏里手动升级后重扫支援卡，并在「编成方案」页重新生成方案，或选「不升级」"
+)
+
+
+def _upgrade_ask_on() -> bool:
+    """N278 开局问「要不要先升级支援卡」。PR 6（用户 12-10 定，DMM 实机验收通过后）起缺省开；
+    HIRO_SUPPORT_UPGRADE_ASK=0（false / off / no）关掉，开局和以前一模一样。"""
+    return os.environ.get("HIRO_SUPPORT_UPGRADE_ASK", "").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _upgrade_supported() -> bool:
+    """这台设备能不能在开局前自动升级支援卡：和 prepare_start 一样按 hiro.devices.device_name 判
+    （HIRO_DEVICE 没设 = auto，Windows 上是 DMM），只认实机验过的 produce.support_upgrade.UPGRADE_DEVICES。"""
+    from hiro.devices import device_name
+    from hiro.produce.support_upgrade import UPGRADE_DEVICES
+
+    return device_name(env=os.environ) in UPGRADE_DEVICES
+
+
+def _normalize_upgrade_choice(a: dict) -> None:
+    """--support-upgrade 和 --support-set 不能一起给（给了编成号就是直接用游戏里现成的编成，没有方案可升级 / 重排）。
+    prepare_upgrade 只由开局检查填（重试卡会把上次的原样带回来，这里清掉按方案重算）；开关关着时 --support-upgrade 当没给，
+    开局和以前一模一样。"""
+    if a.get("support_upgrade") and a.get("support_set"):
+        raise CliError(
+            "bad_args",
+            "--support-upgrade 和 --support-set 不能一起用",
+            "--support-set 是直接用游戏里现成的支援卡编成，不按方案、也不升级；要按方案开局就去掉 --support-set",
+            exit_code=2,
+        )
+    if a.get("prepare_upgrade"):
+        a["prepare_upgrade"] = None
+    if a.get("prepare_note"):
+        # 重发带回来的升级那句（「把 … 升级（…）」/ 不升级那句）也清掉：这次问不问、升不升由下面重算，
+        # 不然开关关了还写着要升级，或者卡 / Pt 变了出两句。只因为升级才强制的开局前准备（没有别的步骤）一起撤掉
+        rest = [p for p in str(a["prepare_note"]).split("；") if p and not _is_upgrade_note(p)]
+        a["prepare_note"] = "；".join(rest) or None
+        if not rest:
+            a["prepare"] = a["prepare_what"] = None
+    if not _upgrade_ask_on() and a.get("support_upgrade"):
+        a["support_upgrade"] = None
+
+
+_UPGRADE_NOTE_RE = re.compile(r"把 .+ 升级（(约 [\d,]+ Pt|要多少 Pt 查不到)）")
+
+
+def _is_upgrade_note(part: str) -> bool:
+    return part == NO_UPGRADE_NOTE or _UPGRADE_NOTE_RE.fullmatch(part) is not None
+
+
+def _reissue_args(a: dict) -> list[str]:
+    """按解析后的参数拼回能直接重发的 run start 参数（不含 run start 两个词、不含 --support-upgrade）。
+    开局检查自己填的 --prepare / --prepare-note / --prepare-what / --prepare-upgrade 不带，重发时会重新算。"""
+    from hiro.cli.registry import COMMANDS
+
+    skip = {"support_upgrade", "prepare", "prepare_note", "prepare_what", "prepare_upgrade"}
+    out: list[str] = []
+    for arg in COMMANDS["run start"].args:
+        v = a.get(arg.dest)
+        if arg.positional:
+            out.append(str(v))
+        elif arg.dest in skip or v is None or v is False or v == arg.default:
+            continue
+        elif arg.type == "bool":
+            out.append(arg.name)
+        else:
+            out += [arg.name, str(v)]
+    return out
+
+
+def _upgrade_text(items: list[dict], total: int | None) -> str:
+    cards = "、".join(f"{i.get('name') or i['support_card_id']} Lv{i['level_now']}→{i['level_target']}" for i in items)
+    pt = f"约 {total:,} Pt" if total is not None else "要多少 Pt 查不到"
+    return f"把 {cards} 升级（{pt}）"
+
+
+def _ask_support_upgrade(a: dict, home: Path, plan: dict, kind: str, idol: str, given: dict) -> tuple[dict, dict]:
+    """N278（用户 12-10）：推荐率方案里有自有卡现在等级 < 不用重复卡能升到的等级（照例拉满）时，开局前由玩家决定升不升级。
+    参数里没有选择（--support-upgrade）：报 support_upgrade_ask，error.data 带要升级的卡、合计 Pt 和重发用的参数，不出确认卡。
+    - no：按现在的等级重排方案（编成号、难度、来源、玩家指定的主属性、SP 卡张数沿用原方案），存盘后照常往下出确认卡（存盘在取方案快照之前，确认卡不会作废）。
+    - yes：方案不动，返回要升级的卡，由 _apply_upgrade_choice 强制开局前准备、把卡传给任务。
+    不问：开关关着；支援卡给了编成号；不是推荐率选法；方案记着 levels=now（玩家上次选了不升级）；没有要升级的卡。
+    返回 (之后用的方案, {"note": 确认卡「开局前」要加的话, "upgrade": "卡:目标等级,…"})；不用管时第二项为空。"""
+    from hiro.brain import support_upgrade
+
+    if not _upgrade_ask_on() or given["support"]:
+        return plan, {}
+    sup = plan.get("support") or {}
+    if sup.get("method") != "rate" or sup.get("levels") == "now":
+        return plan, {}
+    items = support_upgrade.upgrade_items(sup)
+    if not items:
+        return plan, {}
+    total = support_upgrade.total_pt(items)
+    choice = a.get("support_upgrade")
+    supported = _upgrade_supported()
+    if not choice:
+        data = {"items": items, "pt_total": total, "pt_have": None, "args": _reissue_args(a),
+                "upgrade_supported": supported}  # fmt: skip
+        hint = (
+            "由玩家决定，不要替玩家选：升级就带 --support-upgrade yes 重新开局（开局前先把这些卡升到能升到的等级），"
+            "不升级就带 --support-upgrade no（按现在的等级重排编成方案）"
+        )
+        if not supported:
+            # 照样问（用户要被问到），但标明这台设备选不了「升级」：界面藏掉「升级」、写上这句（N278 PR 6）
+            data["upgrade_reason"] = UPGRADE_UNSUPPORTED
+            hint = (
+                f"{UPGRADE_UNSUPPORTED}。由玩家决定，不要替玩家选：不升级就带 --support-upgrade no"
+                "（按现在的等级重排编成方案）；要升级请玩家先在游戏里手动升级、重扫支援卡，并在「编成方案」页重新生成方案，再重新开局"
+            )
+        raise CliError("support_upgrade_ask", UPGRADE_ASK, hint, data=data)
+    if choice == "yes" and not supported:
+        # 这台设备开局前准备里升不了（prepare_start 会停在 UPGRADE_FAIL_EXIT）：开局检查就拦下，不出确认卡（N278 PR 6）
+        raise CliError(
+            "support_upgrade_unsupported",
+            UPGRADE_UNSUPPORTED,
+            "去掉 --support-upgrade yes：玩家在游戏里手动升级后重扫支援卡，并在「编成方案」页重新生成方案再开局，"
+            "或带 --support-upgrade no 按现在的等级开局",
+            exit_code=2,
+        )
+    if choice == "no":
+        from hiro.cli.cmd_plan import make_plan
+        from hiro.state.modes import MODES
+
+        m = MODES.get(plan.get("mode") or "")
+        info = plan.get("idol") or {}
+        need = sup.get("sp_need") or {}
+        # 玩家在方案页指定的主属性（idol.main_why=指定）、SP 卡张数沿用原方案的，只换「按现在的等级」（N278 PR 3 review）
+        new, _path = make_plan(home, idol, kind, difficulty=(m.difficulty if m is not None else None) or a.get("difficulty"),
+                               support_set=sup.get("set"), memory_set=(plan.get("memory") or {}).get("set"),
+                               main_attr=info.get("default_main") if info.get("main_why") == "指定" else None,
+                               sp_main=need.get(sup.get("main_attr")), sp_sub=need.get(sup.get("sub_attr")),
+                               source=plan.get("source"), support_levels="now")  # fmt: skip
+        return new, {"note": NO_UPGRADE_NOTE}
+    return plan, {
+        "note": _upgrade_text(items, total),
+        "upgrade": ",".join(f"{i['support_card_id']}:{i['level_target']}" for i in items),
+    }
+
+
+def _apply_upgrade_choice(a: dict, upgrade: dict, todo: list[str]) -> None:
+    """把玩家的升级选择写进开局参数：确认卡「开局前」一行加一句；选了升级时强制开局前准备（编成已写好也要），
+    prepare_upgrade 由 jobs._with_prepare 传给 prepare_start --upgrade。"""
+    note = upgrade.get("note")
+    if not note:
+        return
+    if upgrade.get("upgrade"):
+        a["prepare_upgrade"] = upgrade["upgrade"]
+        if not a.get("prepare"):
+            a["prepare"] = True
+            a["prepare_note"] = None  # 原来不用准备：之前的说明（重试带回来的）不算
+        if not a.get("prepare_what"):
+            a["prepare_what"] = ",".join(todo)
+    elif not a.get("prepare"):
+        return  # 不升级、又不用准备（重排后的方案总要重写编成，到不了这里）
+    # 重发带回来的升级那句已由 _normalize_upgrade_choice 清掉
+    rest = [p for p in str(a.get("prepare_note") or "").split("；") if p]
+    a["prepare_note"] = "；".join([note, *rest])
 
 
 def _auto_formation() -> bool:
@@ -370,7 +643,6 @@ def _prepare_in_job(a: dict, home: Path, plan: dict, kind: str, todo: list[str],
     - 编成号定了、没写进去：任务里先写编成（写完回读核对）。
     什么都不用做时返回 False（照旧往下核对）。"""
     from hiro.brain import formation_plan as fp
-    from hiro.cli.store import open_store
 
     if fp.reserved_on(home):
         return _prepare_reserved(a, home, plan, kind, todo, base=plan if base is None else base)
@@ -403,7 +675,7 @@ def _prepare_in_job(a: dict, home: Path, plan: dict, kind: str, todo: list[str],
     if missing and not all(writable(w) for w in given):
         return False
     if missing:
-        meta, rows = open_store().latest("formations")
+        meta, rows = latest_formations()
         fresh = [r for r in rows if r.get("mode") == kind] if meta is not None else []
         if meta is not None and fresh and not _wrote_formation_since(meta.get("scanned_at"), kind):
             picked, unread, reused = {}, [], set()
@@ -413,6 +685,10 @@ def _prepare_in_job(a: dict, home: Path, plan: dict, kind: str, todo: list[str],
                     unread.append(w)
                     continue
                 blanks = sorted(int(r["set"]) for r in fresh if r.get("kind") == w and r.get("filled") == 0)
+                if not blanks and any(r.get("kind") == w and r.get("carried") for r in fresh):
+                    # N345 审查：一键全收集这次没刷新的号（沿用旧读数，不知道现在空不空）可能还空着：任务里先读再挑，不报都满了
+                    unread.append(w)
+                    continue
                 if not blanks and (ours := own_full_slots(home, kind, w, fresh)):
                     picked[w] = ours[0]  # D26：都满了，覆盖初星助手自己写过的号
                     reused.add(w)
@@ -479,7 +755,6 @@ def _prepare_reserved(a: dict, home: Path, plan: dict, kind: str, todo: list[str
     方案里的号不在 18–20（以前挑的空位）又没写进游戏的，改挑 18–20；玩家在对话里点名覆盖的号（--overwrite）照用。
     都写进去了（written 记着）返回 False，照旧往下核对。"""
     from hiro.brain import formation_plan as fp
-    from hiro.cli.store import open_store
 
     label = {"support": "支援卡", "memory": "回忆"}
     left = fp.unwritten(plan, kind, todo)
@@ -490,7 +765,7 @@ def _prepare_reserved(a: dict, home: Path, plan: dict, kind: str, todo: list[str
         for w, n in parse_overwrite(a.get("overwrite")).items()
         if (plan.get(w) or {}).get("set") == n and w in left
     }
-    meta, rows = open_store().latest("formations")
+    meta, rows = latest_formations()
     fresh = (
         [r for r in rows if r.get("mode") == kind]
         if meta is not None and not _wrote_formation_since(meta.get("scanned_at"), kind)
@@ -578,16 +853,24 @@ def slot_written_by_us(home: Path, kind: str, what: str, n) -> bool:
     return False
 
 
+def latest_formations() -> tuple[dict | None, list[dict]]:
+    """最近一次的编成位读数，给「哪个号空着、能不能直接写」这类判断用：分级刷新时沿用上次读数的行（carried，N345）
+    filled 改成 None（不知道现在空不空：这几天玩家可能自己配了卡），只有这次真读到的行才算数。"""
+    from hiro.cli.store import open_store
+
+    meta, rows = open_store().latest("formations")
+    return meta, [{**r, "filled": None} if r.get("carried") else r for r in rows]
+
+
 def _slot_ours_or_blank(home: Path, kind: str, what: str, n) -> bool:
     """这个模式的 what（support / memory）n 号编成位能不能直接写：初星助手写过（哪份方案的 written 记着这个号），
     或者最近一次读的编成位现状（读完没再写过）里它是空的。"""
-    from hiro.cli.store import open_store
 
     if n is None:
         return False
     if slot_written_by_us(home, kind, what, n):
         return True
-    meta, rows = open_store().latest("formations")
+    meta, rows = latest_formations()
     if meta is None or _wrote_formation_since(meta.get("scanned_at"), kind):
         return False
     return any(
@@ -661,7 +944,7 @@ def plan_snapshot(a: dict) -> dict | None:
     方案文件不存在时也算一份快照（哈希为空）：确认时它出现了或没了都能察觉。"""
     import hashlib
 
-    from hiro.cli.cmd_plan import summarize
+    from hiro.cli.cmd_plan import summarize, with_current_levels
 
     path = _plan_file_used(a)
     if path is None:
@@ -682,11 +965,12 @@ def plan_snapshot(a: dict) -> dict | None:
     return {
         "digest": hashlib.sha256(raw).hexdigest(),
         "label": "编成方案",
-        "plan": summarize(plan) if isinstance(plan, dict) else None,
+        # 卡上要升级的支援卡按信息库的等级算（N339，和开局检查一致；只影响卡上画的，哈希照旧按磁盘上的算）
+        "plan": summarize(with_current_levels(plan)) if isinstance(plan, dict) else None,
     }
 
 
-EXAM_KINDS = ("hif", "hajime", "nia", "tower")  # 有考试、出牌靠算法的任务
+EXAM_KINDS = ("hif", "hajime", "nia", "tower", "tops")  # 有考试、出牌靠算法的任务
 
 
 def run_access(a: dict) -> str:
@@ -712,7 +996,6 @@ def _formation_slots_blank(a: dict) -> bool:
     """要写的编成位（方案里的支援卡 / 回忆编成号）在最近一次读的编成位现状里都是空的。读不到、读的是别的模式都按不空算。"""
     from hiro.cli import paths
     from hiro.cli.home import hiro_home
-    from hiro.cli.store import open_store
 
     try:
         plan = json.loads(paths.plan_path(hiro_home()).read_text(encoding="utf-8"))
@@ -723,7 +1006,7 @@ def _formation_slots_blank(a: dict) -> bool:
     want = {(w, (plan.get(w) or {}).get("set")) for w in what}
     if any(n is None for _, n in want):
         return False
-    meta, rows = open_store().latest("formations")
+    meta, rows = latest_formations()
     if meta is None or _wrote_formation_since(meta.get("scanned_at"), mode):
         return False  # 读完以后写过编成：读到的「空」已经不准（CodeRabbit #79）
     filled = {(r.get("kind"), r.get("set")): r.get("filled") for r in rows if r.get("mode") == mode}
@@ -751,48 +1034,100 @@ def _wrote_formation_since(scanned_at: str | None, mode: str) -> bool:
         writes = writes or (bool(p.get("prepare")) and j.get("kind") == mode)
         if not writes:
             continue
-        if (j.get("started_at") or 0) >= t0:
+        started = float(j.get("started_at") or 0)
+        # 开始得比读早、但读的时候还没结束的也算（N345 审查：开局任务先在任务里读编成位、再写进挑中的空位）；
+        # 没记结束时间的（还在跑、或崩了没写）按开始后 WRITE_JOB_MAX_S 内都可能在写
+        ended = j.get("ended_at")
+        if started >= t0 or float(ended if ended is not None else started + WRITE_JOB_MAX_S) >= t0:
             return True
     return False
 
 
-def _summary(a: dict) -> str:
+WRITE_JOB_MAX_S = 6 * 3600
+
+
+def _summary(a: dict, *, check_exam: bool = True) -> str:
     kind = KINDS.get(a["kind"])
     text = kind.summary(_params(a)) if kind else f"开始任务 {a['kind']}"
-    if a["kind"] in EXAM_KINDS and (why := exam_algo_problem()):
-        text += f"\n⚠ 考试出牌只能用规则打，分数会明显低：出牌算法没加载上（{why}）"
+    if check_exam and a["kind"] in EXAM_KINDS and (warning := start_exam_warning(a["kind"])):
+        text += f"\n⚠ {warning}"
     return text
 
 
-_exam_algo_checked: list = []
+def start_exam_warning(kind: str, *, on_check: Callable[[], None] | None = None) -> str:
+    # TOPS 由 TopsExamAdvisor 直接调用 Rust 搜索，不走 gkbench / UINet。
+    if kind == "tops":
+        if _tops_search_available():
+            return ""
+        return "TOPS 搜索引擎未加载（gakumas_exam_rs），考试将使用规则出牌。"
+    return exam_algo_warning(exam_algo_problem(on_check=on_check) if on_check else exam_algo_problem())
 
 
-def exam_algo_problem() -> str | None:
-    """任务环境里考试出牌算法（hiro.bench_bridge，缺省 uinet）能不能加载；不能时返回一句原因。
-    在任务同样的环境里跑一次 `python -m hiro.bench_bridge check`（不下载），同一进程只查一次。
-    Mac 11-24 18:27：测试目录缺主数据，uinet 没加载上，整局考试退回规则，只有日志里一行 WARNING。"""
-    if _exam_algo_checked:
-        return _exam_algo_checked[0]
+def _tops_search_available() -> bool:
+    try:
+        import hiro.sim  # noqa: F401
+
+        import gakumas_exam_rs as rs  # pyright: ignore[reportMissingImports]
+        from gakumas_exam import native  # pyright: ignore[reportMissingImports]
+    except (ImportError, OSError, RuntimeError):
+        return False
+    return native.available() and callable(getattr(rs, "search", None))
+
+
+def exam_algo_warning(why: str | None) -> str:
+    return f"考试出牌只能用规则打，分数会明显低：出牌算法没加载上（{why}）" if why else ""
+
+
+def exam_algo_problem(*, on_check: Callable[[], None] | None = None) -> str | None:
+    """检查任务环境能否加载出牌算法。已有相同环境下的成功记录时，不再启动检查进程。"""
     import subprocess
 
-    from hiro.cli import paths
+    from hiro.bench_bridge import DEFAULT_ALGO, algo_spec, preflight
+    from hiro.cli import paths, play_prefs
     from hiro.cli.home import hiro_home
     from hiro.cli.jobs import REPO
 
-    env = paths.apply_defaults(os.environ.copy(), hiro_home())
+    home = hiro_home()
+    use_uinet, keep_running = play_prefs.uinet_settings(home)
+    if not use_uinet and algo_spec().partition(":")[0] == DEFAULT_ALGO:
+        return None
+    env = paths.apply_defaults(os.environ.copy(), home)
     src = str(REPO / "src")
     env["PYTHONPATH"] = src + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
     env["PYTHONUTF8"] = "1"
+    ready = home / "work" / "exam-algo-ready.json"
+    if preflight.is_ready(ready):
+        return None
+    deadline = time.monotonic() + 60
+    if keep_running:
+        from hiro.bench_bridge import resident
+
+        if resident.ready() is not None:
+            preflight.remember_success(ready)
+            return None
+        if on_check is not None:
+            on_check()
+        if resident.ready(wait=True) is not None:
+            preflight.remember_success(ready)
+            return None
+    elif on_check is not None:
+        on_check()
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        return "检查没跑完：TimeoutExpired"
     try:
         r = subprocess.run(
             [sys.executable, "-m", "hiro.bench_bridge", "check"],
-            env=env, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL,
+            env=env, capture_output=True, text=True, timeout=remaining, stdin=subprocess.DEVNULL,
+            # 子进程是 PYTHONUTF8=1，输出是 UTF-8；不指定的话 Windows 中文系统按 GBK 解，读输出出错、stdout 变 None（rc.3 实机）
+            encoding="utf-8", errors="replace",
         )  # fmt: skip
-        why = None if r.returncode == 0 else _first_reason(r.stdout + r.stderr)
     except (OSError, subprocess.TimeoutExpired) as e:
-        why = f"检查没跑完：{type(e).__name__}"
-    _exam_algo_checked.append(why)
-    return why
+        return f"检查没跑完：{type(e).__name__}"
+    if r.returncode != 0:
+        return _first_reason((r.stdout or "") + (r.stderr or ""))
+    preflight.remember_success(ready)
+    return None
 
 
 def _first_reason(out: str) -> str:
@@ -805,10 +1140,15 @@ def _first_reason(out: str) -> str:
 @command(
     "run start",
     Risk.ACT,
-    "开一个任务（同一时间只能一个）：hif H.I.F 培育、hajime「初」培育、nia N.I.A 培育、tower 偶像之路、daily 日常、main-task 初星課題（关完成弹窗、读 NEXT）、story 看初星コミュ（逐话再生并跳过）、contest-unit 竞赛编队（おまかせ重排、读总合力）、scan-supports / scan-memories 扫描、selftest 自检。"
+    "开一个任务（同一时间只能一个）：hif H.I.F 培育、hajime「初」培育、nia N.I.A 培育、tower 偶像之路、tops 等级考试（实验）、daily 日常、main-task 初星課題（关完成弹窗、读 NEXT）、story 看初星コミュ（逐话再生并跳过）、contest-unit 竞赛编队（おまかせ重排、读总合力）、scan-supports / scan-memories 扫描、selftest 自检。"
     "会动游戏，第一次返回待确认，用户同意后才开始。",
     args=(
         Arg("kind", "任务种类", choices=tuple(KINDS)),
+        Arg(
+            "--full",
+            "scan-memories / collect-all：回忆全量读取（建立基线），不使用已知记录提前停止；collect-all 缺省增量补扫、7 天没全读的片全读",
+            type="bool",
+        ),
         Arg(
             "--command",
             "hif / hajime / nia：new 新开 / resume 接着打游戏里进行中的培育（上一个任务停了、出错了也用它续；别新开，会碰「破棄」）",
@@ -835,6 +1175,24 @@ def _first_reason(out: str) -> str:
             "--exam-search",
             "hajime / nia / hif：哪几场考试用搜索出牌（更准、每步约 5 秒，H.I.F 本战约 15 秒），其余用快速出牌；逗号分隔，none = 都快速。"
             "hajime：mid1 final lesson（缺省全搜）；nia：mid1 mid2 final（缺省都不搜）；hif：q1 q2 q3（选拔，缺省不搜）r1 r2（本战，缺省都搜）",
+        ),
+        Arg(
+            "--boost",
+            "hif / hajime / nia：开局用不用双倍券（開始確認页「獲得量上昇アイテム」两项：ノート数 / 支援強化Pt）；"
+            "on 都勾、off 都不勾，不给 = off（缺省不用券，取消画面上的勾）",
+            choices=("on", "off"),
+        ),
+        Arg(
+            "--event",
+            "hif / hajime / nia：「イベントモード」开关（H.I.F 在 H.I.F 页，初 / N.I.A 在剧本页），只在 new 时用。"
+            "on = 活动模式开局（H.I.F 活动模式本战只能用活动模式打出的选拔回忆）、off = 普通模式；"
+            "不给 = 保持游戏现状。要开但这一期没有开关、切不过去时停下不开局",
+            choices=("on", "off"),
+        ),
+        Arg(
+            "--then-main",
+            "hif 选拔（--mode qualify）：正常打完后服务接着开一个本战任务（回忆用刚打出的那份，从结算停下的本战开始页开；选拔没过就不开）",
+            type="bool",
         ),
         Arg(
             "--final-rank",
@@ -873,6 +1231,10 @@ def _first_reason(out: str) -> str:
             "--coin-gacha",
             "daily：硬币扭蛋（off 不抽，缺省 / auto 抽 1 次 / friend:1,sense:2，池：friend sense logic anomaly）",
         ),
+        Arg("--max-runs", "tops：最多挑战局数（1 至 10，默认 1）", type="int"),
+        Arg("--tops-route", "tops：指定考试路线，默认自动识别，续打沿用原路线", choices=tuple(ROUTES)),
+        Arg("--tops-takeover", "tops：从当前奖励、选课、商店或突破页接管", type="bool"),
+        Arg("--tops-retry", "tops：允许免费重试和使用再挑战券，默认关闭", type="bool"),
         Arg("--layers", "tower：打几层", type="int"),
         Arg("--chapter", "story：初星コミュ第几章（缺省 1）", type="int"),
         Arg("--until", "story：看到第几话为止（缺省看完所有解锁的新话）", type="int"),
@@ -880,8 +1242,9 @@ def _first_reason(out: str) -> str:
         Arg("--no-llm", "决策只用规则和算法，不调用模型", type="bool"),
         Arg(
             "--scenario",
-            "write-formation / scan-formations：哪个模式的编成（缺省 hajime 初）",
-            choices=("hif", "hajime", "nia"),
+            "write-formation：写哪个模式的编成（缺省 hajime 初）；scan-formations：读哪个模式的编成位，"
+            "缺省 open = 一次读完所有已开放的模式（初 / N.I.A / H.I.F，没开放的跳过）。玩家没点名模式时不要传",
+            choices=("hif", "hajime", "nia", "open"),
         ),
         Arg("--what", "write-formation：写哪些（support / memory，逗号分隔，缺省都写）"),
         Arg(
@@ -903,6 +1266,18 @@ def _first_reason(out: str) -> str:
         ),
         Arg("--prepare-note", "开局前准备做什么（开局检查填，给确认卡看）"),
         Arg("--prepare-what", "开局前准备哪几样（support / memory，逗号分隔；开局检查按没指定编成号的填）"),
+        Arg(
+            "--prepare-upgrade",
+            "开局前先升级哪几张支援卡（卡:目标等级，逗号分隔；玩家选了升级时开局检查填，不用手填）",
+            agent=False,
+        ),
+        Arg(
+            "--support-upgrade",
+            "开局检查报 support_upgrade_ask（发现了更好的支援卡，问要不要升级）后，玩家的选择：yes 开局前先升级这些卡，"
+            "no 不升级、按现在的等级重排编成方案。只有玩家亲口说了「升级 / 不升级」才填，不要替玩家选；不能和 --support-set 一起用；"
+            "问卡 data.upgrade_supported 是 false（这台设备还不能自动升级）时不能填 yes",
+            choices=("yes", "no"),
+        ),
         Arg(
             "--overwrite",
             "玩家亲口同意覆盖的编成位，格式 memory=13 或 support=18,memory=13：开局前把编成方案写进这个号，里面原来的卡会被换掉"
@@ -943,6 +1318,23 @@ def _game_close(a: dict) -> dict:
 
 
 SCREEN_KEEP = 3  # game screen 存的图只留最近几张
+
+
+@command("run tops-routes", Risk.READ, "读取具备完整考试配置的 TOPS 路线", agent=False)
+def _tops_routes(a: dict) -> dict:
+    return {"routes": configured()}
+
+
+@command("game preview", Risk.READ, "连接 scrcpy 实时预览（桌面内部接口）", agent=False)
+def _game_preview(a: dict) -> dict:
+    from hiro.devices.scrcpy_session import is_scrcpy_device
+
+    if not is_scrcpy_device():
+        return {"enabled": False}
+    status = client.data("status")
+    info = client._info()
+    assert info is not None
+    return {"enabled": True, "port": info["port"], "token": info["token"], "manual": status["preview_manual"]}
 
 
 @command(
@@ -1006,7 +1398,10 @@ def _service_stop(a: dict) -> dict:
 
 
 @command(
-    "run status", Risk.READ, "现在在跑什么任务（状态：running / paused / takeover / stopping），以及最近 10 个任务。"
+    "run status",
+    Risk.READ,
+    "查看当前任务和最近 10 个任务。paused / takeover 表示已请求；pause_ready 为 true 时才已停稳。"
+    "培育任务带 game（属于哪一局）、segments（这一局按顺序的任务编号：停了再续打会拆成几个任务）、segment（第几段）。",
 )
 def _status(a: dict) -> dict:
     return client.data("status")
@@ -1048,7 +1443,7 @@ def _control(action: str, help_: str):
 
 
 _control("pause", "暂停当前任务：主循环停在下一个检查点，不再点击。")
-_control("takeover", "用户接手：自动操作停下，用户在游戏里手动点；之后 hiro run resume 从当前画面接着打。")
+_control("takeover", "请求手动接管：等 pause_ready 为 true 后再操作游戏；之后用 hiro run resume。")
 _control(
     "resume",
     "继续暂停 / 接手中的任务：从当前画面重新判断在哪一页，接着自动打。任务已经停了 / 出错了要接着打：用 run start <种类> --command resume 开续打任务（H.I.F 本战再加 --mode main）。",

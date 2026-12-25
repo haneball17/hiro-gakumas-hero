@@ -132,3 +132,21 @@ def test_show_unreadable_plan_is_not_no_plan(run_cli, hiro_home):
     (hiro_home / "formation-plan.json").write_text("{坏的", encoding="utf-8")
     _code, env = run_cli("plan", "show")
     assert env["ok"] is False and env["error"]["code"] == "plan_unreadable"
+
+
+def test_plan_formation_support_levels(run_cli, monkeypatch):
+    """N278 PR 2：--support-levels now 透传到 build（玩家选了不升级、按现在等级重排）；不给按 reach。"""
+    import hiro.brain.formation_plan as fp
+
+    seen = []
+    monkeypatch.setattr(fp, "build", lambda idol, **kw: seen.append(kw) or CANNED)
+    monkeypatch.setattr(fp, "format_report", lambda plan: "")
+    run_cli("info", "import", "--kind", "supports", str(DATA / "support-inventory.json"))
+    code, env = run_cli("plan", "formation", "--idol", "i_card-skin-shro-3-007", "--support-levels", "now")
+    assert code == 0, env
+    assert seen[-1]["support_levels"] == "now"
+    code, env = run_cli("plan", "formation", "--idol", "i_card-skin-shro-3-007")
+    assert code == 0, env
+    assert seen[-1]["support_levels"] == "reach"
+    _code, env = run_cli("plan", "formation", "--idol", "i_card-skin-shro-3-007", "--support-levels", "max")
+    assert env["ok"] is False

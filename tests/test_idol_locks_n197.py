@@ -345,3 +345,74 @@ def test_prepare_passes_scope_to_step1(monkeypatch):
     with contextlib.suppress(Exception):  # 后面的步骤不关心
         opening.prepare(None, "qualify", idol="i", scope="nia:pro")
     assert got == [("i", "nia:pro")]
+
+
+def _arch(feature="difficulty.nia.master", **node):
+    return {"modes": {}, "features": {feature: {"state": "locked", "hint": "N.I.A PROを1回クリアで解放", **node}}}
+
+
+_MASTER = ["python", "-m", "hiro.runtime.nia_sample", "new", "--idol", "x", "--difficulty", "master"]
+
+
+def test_difficulty_locked_stops_before_writing(monkeypatch):
+    """N235：开放档案记着 N.I.A MASTER 没解放：写编成之前就停，原因带解放条件原文；没记 / 开放都不挡。"""
+    import time
+
+    from hiro.runtime import prepare_start as ps
+    from hiro.state import unlocks
+
+    arch = _arch(checked_at=time.time() - 3600)
+    monkeypatch.setattr(unlocks, "load", lambda: arch)
+    why = ps.difficulty_locked("nia", _MASTER)
+    assert why and "N.I.A MASTER" in why and "N.I.A PROを1回クリアで解放" in why
+    assert "HIRO_RECHECK_DIFFICULTY=1" in why and "3 天" in why  # 出口写在提示里
+    assert ps.difficulty_locked("nia", ["--idol", "x", "--difficulty", "pro"]) is None  # 没记
+    arch["features"]["difficulty.nia.pro"] = {"state": "open", "hint": None}
+    assert ps.difficulty_locked("nia", ["--idol", "x", "--difficulty", "pro"]) is None  # 开放
+    assert ps.difficulty_locked("nia", ["--idol", "x"]) is None  # 没给难度
+
+
+def test_difficulty_locked_expires_after_ttl(monkeypatch):
+    """锁记录超过 3 天（同 idol_locks.TTL_DAYS）不再拦；没有时间戳的旧记录按已过期，不永久拦。"""
+    import time
+
+    from hiro.runtime import prepare_start as ps
+    from hiro.state import idol_locks, unlocks
+
+    day = 86400
+    for node, blocked in (
+        ({"checked_at": time.time() - (idol_locks.TTL_DAYS - 1) * day}, True),
+        ({"checked_at": time.time() - (idol_locks.TTL_DAYS + 1) * day}, False),
+        ({}, False),  # 旧记录没有 checked_at
+        ({"checked_at": "garbage"}, False),
+        ({"checked_at": time.time() + 30}, True),  # 时钟误差以内（FUTURE_SLACK_S）照常拦
+        (
+            {"checked_at": time.time() + idol_locks.FUTURE_SLACK_S + 3600},
+            False,
+        ),  # 时钟往回调过：未来时刻按没有记录（#535 review）
+    ):
+        arch = _arch(**node)
+        monkeypatch.setattr(unlocks, "load", lambda arch=arch: arch)
+        assert bool(ps.difficulty_locked("nia", _MASTER)) is blocked, node
+
+
+def test_recheck_difficulty_env_skips_only_difficulty_lock(monkeypatch, tmp_path):
+    """HIRO_RECHECK_DIFFICULTY=1：难度锁不拦（让 choose_difficulty 去点一次并回写）；偶像卡锁照常拦；IGNORE_IDOL_LOCKS 不再管难度锁。"""
+    import time
+
+    from hiro.runtime import prepare_start as ps
+    from hiro.state import idol_locks, unlocks
+
+    arch = _arch(checked_at=time.time())
+    monkeypatch.setattr(unlocks, "load", lambda: arch)
+    assert ps.difficulty_locked("nia", _MASTER)
+    monkeypatch.setenv(ps.IGNORE_ENV, "1")
+    assert ps.difficulty_locked("nia", _MASTER)  # 偶像卡锁的开关不放行难度锁
+    monkeypatch.delenv(ps.IGNORE_ENV)
+    monkeypatch.setenv(ps.RECHECK_ENV, "1")
+    assert ps.difficulty_locked("nia", _MASTER) is None
+
+    # 偶像卡锁仍然拦
+    monkeypatch.setattr(idol_locks, "locked", lambda idol, scope, home=None: time.time())
+    monkeypatch.setattr(idol_locks, "current_account", lambda home=None: "A")
+    assert ps.locked_reason("nia", _MASTER, home=tmp_path)

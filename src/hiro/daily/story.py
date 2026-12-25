@@ -1,7 +1,7 @@
 """看初星コミュ（主线剧情）：コミュ → 初星コミュ → N章 → 逐话「再生する」再跳过，直到看完指定的话数或遇到还锁着的话。
 
 初星課題里「1章9話をみよう」这类（MissionType_AbsoluteStoryRead）只要看过一次就算，跳过也算看过。
-页面（720x1280，11-25 账号 3 实机）：
+页面（720x1280，11-25 实机）：
 - 章列表：每章一行「N章」+ 副标题，锁着的带「直前のコミュをみることで解放」；
 - 话列表：新的在上，「第10話」左对齐（y 按行排），没看过的上方约 50 像素有「NEW」，锁着的读成「11話」且下方有「…解放」；
 - 点一话 → 「再生確認」：画面设定选「縦画面」（横屏会转屏，坐标全变）、ボイス选「ボイスなし」（下载小）→「再生する」；
@@ -14,6 +14,7 @@ from __future__ import annotations
 import logging
 import re
 
+from hiro import outcome
 from hiro.daily import common
 from hiro.runtime import nav
 
@@ -192,9 +193,11 @@ def main(argv: list[str] | None = None) -> int:
         if lease is not None:
             lease.release()
     Path(args.out).write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
-    print(f"初星コミュ {args.chapter}章：看了 {result['watched'] or '无'}，下一话（锁着）{result['next_locked']}")
+    outcome.result(
+        f"初星コミュ {args.chapter}章：看了 {result['watched'] or '无'}，下一话（锁着）{result['next_locked']}"
+    )
     return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(outcome.main(main))

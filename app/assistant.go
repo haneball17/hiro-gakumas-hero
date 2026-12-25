@@ -19,6 +19,7 @@ import (
 
 	agentdocs "github.com/matto49/hiro-gakumas-hero/app/agent"
 	"github.com/matto49/hiro-gakumas-hero/app/plugin"
+	"github.com/matto49/hiro-gakumas-hero/app/shell"
 	"github.com/matto49/hiro-gakumas-hero/app/usagelog"
 )
 
@@ -93,18 +94,22 @@ type Settings struct {
 	// MemorySlicesOff：关掉了「回忆按片扫描」（筛选 + 入手排序、增量补扫、一键全收集、首次进入走一键全收集）。
 	// D10（用户 11-26 18:14 定）缺省开：没写就是开，玩家关了才记 true。原来的 memory_slices（缺省关时勾上才写）不再读，开着照样是开。
 	MemorySlicesOff bool `json:"memory_slices_off,omitempty"`
+	// MemoryScanResumeOff：关掉了「回忆扫描从断点接着扫」（#454，12-08 matto 定缺省开；hiro.memory_scan 读 memory_scan_resume_off）。
+	MemoryScanResumeOff bool `json:"memory_scan_resume_off,omitempty"`
 	// AI 两种模式（设计 2026-12-04）：ProduceAIOff 关掉「育成兜底」（育成里完全不用模型，开局给 HIRO_LLM=off）；
 	// AssistantOff 关掉「通用助手」（对话不调模型，任务出错也不自动分析）。缺省都开：没写就是开，玩家关了才记 true。
 	ProduceAIOff bool `json:"produce_ai_off,omitempty"`
 	AssistantOff bool `json:"assistant_off,omitempty"`
 	// ErrorShotsToModelOff：关掉「出错分析附截图」（缺省附：出错画面作为图片交给模型，设计 2026-12-04「看截图」）。
 	ErrorShotsToModelOff bool `json:"error_shots_to_model_off,omitempty"`
-	// CloseGameAfter：任务做完（完成或出错）后自动关游戏（侧栏底部的开关，11-25 用户：要一个所有任务通用、随手开关的）
+	// CloseGameAfter：任务正常完成后自动关游戏（侧栏底部的开关，11-25 用户：要一个所有任务通用、随手开关的）
 	CloseGameAfter bool `json:"close_game_after,omitempty"`
 	// CloseSelfAfter：任务做完后连初星助手自己也关掉（侧栏底部，11-26 用户：这个用得很多）
 	CloseSelfAfter bool `json:"close_self_after,omitempty"`
 	// OpenIn：打开时进哪种界面："chat" = 问 AI，其余 = 页面（首页，缺省；11-26 用户定）
 	OpenIn string `json:"open_in,omitempty"`
+	// LibraryGrid：资料库和偶像卡选择器按网格显示（同 app/plugins/settings.Settings，缺省列表）
+	LibraryGrid bool `json:"library_grid,omitempty"`
 	// 培育（11-27 设置页「培育」一节；hiro.cli.play_prefs 在任务启动时变成环境变量）：
 	// Live：play（缺省）/ play_pick / watch / pick / auto；UnreadStory：skip / stop；RetryMax："0"–"3"（空 = 3）。
 	// 每场考试快速 / 搜索在开局页按场次选（start-prefs.json），不在这里
@@ -116,11 +121,18 @@ type Settings struct {
 	RetryHandoff      bool   `json:"retry_handoff"`
 	HifGuides         bool   `json:"hif_guides"`
 	ExamScheduleProbe bool   `json:"exam_schedule_probe"`
+	ExamUINetOff      bool   `json:"exam_uinet_off,omitempty"`
+	ExamUINetResident bool   `json:"exam_uinet_resident,omitempty"`
 	// ExamEngineGakumas / ExamEngineSeedlock：独立考试引擎及其「种子还原」子开关（缺省都关；同 app/plugins/settings.Settings，两处结构要一致）
 	ExamEngineGakumas  bool `json:"exam_engine_gakumas,omitempty"`
 	ExamEngineSeedlock bool `json:"exam_engine_seedlock,omitempty"`
+	// GkmsOff：关掉随包的 GKMS 育成插件（缺省开；同 app/plugins/settings.Settings）
+	GkmsOff bool `json:"gkms_off,omitempty"`
 	// FormationAnySlot：关掉了「开局用固定编成位 18–20」（11-29 用户定缺省开；hiro.brain.formation_plan.reserved_on 读）
 	FormationAnySlot bool `json:"formation_any_slot,omitempty"`
+	// CardSearchFilterIdol / CardSearchFilterSupport：编成找卡前先用游戏内筛选（缺省都关；同 app/plugins/settings.Settings，两处结构要一致）
+	CardSearchFilterIdol    bool `json:"card_search_filter_idol,omitempty"`
+	CardSearchFilterSupport bool `json:"card_search_filter_support,omitempty"`
 	// 存储空间（11-28 设置「存储空间」页；hiro.cli.storage 读）：Shots / DailyShots：""（= off，缺省不保存）/ 7d / all；
 	// ErrorShotsOff：截图不保存时出错也不留画面；LogDays：""（= 30）/ 7 / 0（不删）；StorageCap（自动清理上限）：""（= 2 GB）/ 1 / 5 / 10 / 20 / 0（不自动清理）
 	Shots         string `json:"shots,omitempty"`
@@ -651,7 +663,11 @@ func (c CLIAgent) Ask(ctx context.Context, history []Turn, text string) (Reply, 
 		case r.Pending != nil:
 			cards = append(cards, map[string]any{"type": "confirm", "pending": r.Pending.Map(), "status": "waiting"})
 		case !r.OK && r.Error != nil:
-			cards = append(cards, map[string]any{"type": "error", "error": r.Error})
+			if card, ok := shell.AskCard(r.Error); ok { // N278：要问升不升级支援卡：出问卡
+				cards = append(cards, card)
+			} else {
+				cards = append(cards, map[string]any{"type": "error", "error": r.Error})
+			}
 		}
 	}
 	reply = strings.TrimSpace(actionLine.ReplaceAllString(reply, ""))

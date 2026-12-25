@@ -12,6 +12,7 @@ from __future__ import annotations
 import importlib.util
 import os
 import re
+import sys
 from pathlib import Path
 
 import pytest
@@ -19,8 +20,20 @@ import pytest
 TESTS = Path(__file__).parent
 FIXTURES = TESTS / "fixtures"
 os.environ.setdefault("HIRO_GUIDES_FETCH", "0")  # 测试不联网下载偶像卡攻略包（hiro.brain.guides.refresh_if_stale）
+# 本机装了 GKMS 时它的育成插件会默认接管（hiro.strategy.DEFAULT_PRODUCE）：测试默认关掉，结果不随机器变；
+# 测 GKMS 本身的用例自己 monkeypatch.delenv("HIRO_GKMS")
+os.environ.setdefault("HIRO_GKMS", "0")
+os.environ.setdefault(
+    "HIRO_WARM_CARD_ICONS", "0"
+)  # 测试里起的服务不在后台建回忆认卡渲染库（仓库素材包 2000+ 张卡，建一次几分钟）
 # 测试不读开发机 HIRO_HOME 里的使用者日程模板、也不继承开发机的 HIRO_SCHEDULE_TEMPLATES（要测的用例自己 monkeypatch）
 os.environ["HIRO_SCHEDULE_TEMPLATES"] = "off"  # 不是 setdefault：开发机 shell 里设过也不继承
+# Mac 上截图测试固定按 SIMD 跑：Mac / Windows 生产缺省都是 SIMD（#182，见 hiro.vision.ocr.engine），截图测试原来对着
+# Apple Vision 写，等于没测生产路径；HIRO_OCR=auto 在 SIMD 起不来时又会悄悄退回 Vision。只改测试，生产缺省不动。
+# 要对着别的后端跑，自己设 HIRO_OCR（vision / rapidocr ……）；SIMD 起不来时读截图的用例跳过，见 _simd_missing
+PINNED_SIMD = sys.platform == "darwin" and not (os.environ.get("HIRO_OCR") or "").strip()
+if PINNED_SIMD:
+    os.environ["HIRO_OCR"] = "simd"
 if not FIXTURES.exists() and os.environ.get("HIRO_FIXTURES") and Path(os.environ["HIRO_FIXTURES"]).is_dir():
     try:
         FIXTURES.symlink_to(Path(os.environ["HIRO_FIXTURES"]).resolve(), target_is_directory=True)
@@ -168,6 +181,30 @@ def _ocr_engine() -> str:
         return "unknown"
 
 
+_SIMD_ERR: list[str | None] = []
+
+
+def _simd_missing() -> str | None:
+    """PINNED_SIMD 时 SIMD 起不来的原因（缺 .deps / 模型 / .NET 10、启动超时）；起得来或没固定 SIMD 时 None。只试一次。"""
+    if not PINNED_SIMD:
+        return None
+    if not _SIMD_ERR:
+        try:
+            from hiro.vision import simd_ocr
+
+            simd_ocr.simd_engine()
+            _SIMD_ERR.append(None)
+        except Exception as e:  # noqa: BLE001  起不来的原因写进跳过理由
+            _SIMD_ERR.append(f"{type(e).__name__}: {e}")
+    return _SIMD_ERR[0]
+
+
+def pytest_report_header(config):
+    if PINNED_SIMD:
+        return "OCR：Mac 截图测试固定按 SIMD 跑（生产缺省）；要换后端设 HIRO_OCR"
+    return None
+
+
 def pytest_configure(config):
     config.addinivalue_line(
         "markers", "user_assets(*kinds): 需要自建素材（HIRO_USER_ASSETS）；kinds 见 hiro.vision.assets.USER_ASSETS"
@@ -274,6 +311,19 @@ def pytest_collection_modifyitems(config, items):
                 continue
         if not HAVE_FIXTURES and not item.get_closest_marker("synthetic") and _needs_fixtures(item, src):
             item.add_marker(pytest.mark.skip(reason="没有截图样例 tests/fixtures（游戏画面不随仓库发布）"))
+            continue
+        if (
+            PINNED_SIMD
+            and HAVE_FIXTURES
+            and not item.get_closest_marker("synthetic")
+            and (item.get_closest_marker("fixtures") is not None or _needs_fixtures(item, src))
+            and (err := _simd_missing())
+        ):
+            item.add_marker(
+                pytest.mark.skip(
+                    reason=f"Mac 截图测试按 SIMD 跑，SIMD 起不来（{err}）：按 docs/assets.md 装好，或显式设 HIRO_OCR"
+                )
+            )
 
 
 _HELPERS: dict[Path, set[str]] = {}
@@ -362,6 +412,12 @@ def _sim_test_defaults(request, monkeypatch):
     标了 sim_master 的用例要真跑模拟，没构建主数据（vendor/gakumas-player/scripts/fetch_master.py）时跳过。"""
     # 决策点补全的 LLM 路径缺省全开（用户 11-14）；别的用例给了 MockLLM 也只验原来的规则 / LLM 调用，这里统一关，要测的用例自己 setenv
     monkeypatch.setenv("HIRO_PRODUCE_LLM", "off")
+    # 开局前核账号（N218）缺省开：会在对局命令外面多包一层 hiro.account_guard。测命令形状的用例统一关，要测的用例自己 delenv / setenv
+    monkeypatch.setenv("HIRO_ACCOUNT_CHECK", "0")
+    # scrcpy 认模拟器（N294）会多跑 adb devices / getprop：别的用例统一放行，免得碰开发机上真连着的设备；要测的用例自己 delenv
+    monkeypatch.setenv("HIRO_SCRCPY_EMULATOR_OK", "1")
+    # 游戏数据检查会顺带查上游 gakumasu-diff（N319，联网）：测试一律不查，要测的用例自己 setenv 并给 _api_json 打桩
+    monkeypatch.setenv("HIRO_MASTER_UPSTREAM", "")
     try:
         from hiro.brain import deciders, drinks
         from hiro.sim import interval as iv
@@ -388,6 +444,38 @@ def _no_real_hiro_home(monkeypatch):
     要用数据目录的用例自己 setenv（tests/cli 的 hiro_home 夹具会设）。"""
     monkeypatch.delenv("HIRO_HOME", raising=False)
     monkeypatch.delenv("HIRO_JOB_ID", raising=False)
+    # 没设 HIRO_HOME 时 hiro_home() 回落到开发机真的数据目录：续跑找 trace / 写 run.json 会读到开发机的当前账号（N205），
+    # 测试里没显式给目录、也没 setenv HIRO_HOME 就当作不知道账号；用例 setenv 了 HIRO_HOME 或传 home 就照常读那个库
+    import os
+
+    from hiro.state import idol_locks
+
+    real = idol_locks.current_account_info
+
+    def guarded(home=None):
+        if home is None and not os.environ.get("HIRO_HOME"):
+            return None, None
+        return real(home)
+
+    monkeypatch.setattr(idol_locks, "current_account_info", guarded)
+
+
+@pytest.fixture(autouse=True)
+def _idol_thumbs_never_touch_real_home(monkeypatch):
+    """开局选偶像按名字认出卡时会记一览缩略图（hiro.state.idol_thumbs，N304）：没设 HIRO_HOME 的用例只记在内存里，
+    不读写开发者真的数据目录。用例自己 setenv HIRO_HOME 或传 home 就照常读写。"""
+    import os
+
+    from hiro.state import idol_thumbs
+
+    real = idol_thumbs._home
+
+    def guarded():
+        if not os.environ.get("HIRO_HOME"):
+            raise RuntimeError("测试没设 HIRO_HOME，不碰真实的数据目录")
+        return real()
+
+    monkeypatch.setattr(idol_thumbs, "_home", guarded)
 
 
 @pytest.fixture(autouse=True)
@@ -406,6 +494,24 @@ def _unlocks_never_touch_real_home(monkeypatch):
         return real()
 
     monkeypatch.setattr(unlocks, "_open_store", guarded)
+
+
+@pytest.fixture(autouse=True)
+def _device_selection_never_touch_real_home(monkeypatch):
+    """设备选择会读 HIRO_HOME/device.json（hiro.devices.selection.load）：没设 HIRO_HOME 且没显式传 home 的用例
+    不读开发机真实的数据目录；用例自己 setenv HIRO_HOME 或传 home 就照常读。"""
+    import os
+
+    from hiro.devices import selection
+
+    real = selection.load
+
+    def guarded(home=None):
+        if home is None and not os.environ.get("HIRO_HOME"):
+            return None
+        return real(home)
+
+    monkeypatch.setattr(selection, "load", guarded)
 
 
 @pytest.fixture(autouse=True)
@@ -463,3 +569,15 @@ def _no_catalog_network(monkeypatch):
     except ImportError:
         return
     monkeypatch.setattr(catalog, "_auto_sync_at", None)
+
+
+@pytest.fixture(autouse=True)
+def _isolated_outcome(monkeypatch):
+    """hiro.outcome 的进程级状态（已提示过的降级、记下的错误日志）每个测试重来；不往外面带进来的 HIRO_OUTCOME
+    （在任务进程里跑 pytest 时）写东西。要结果文件的测试自己 setenv（审查 #10）。"""
+    from hiro import outcome
+
+    monkeypatch.delenv(outcome.ENV, raising=False)
+    outcome._reset_for_tests()
+    yield
+    outcome._reset_for_tests()

@@ -24,6 +24,8 @@ import unicodedata
 from functools import cache
 from pathlib import Path
 
+from hiro.vision.textnorm import CHAR_VARIANTS  # 异体 / 旧字形表（和偶像卡名共用）
+
 import cv2
 import numpy as np
 from cv2.typing import MatLike
@@ -95,13 +97,13 @@ def find_deck_button(img: MatLike) -> tuple[int, int] | None:
     return x1 + x + tpl.shape[1] // 2, y1 + y + tpl.shape[0] // 2
 
 
-def is_deck_list(img: MatLike) -> bool:
-    """「所持スキルカード」一览页，且当前是「スキルカード」标签（不是 P アイテム）。"""
+def is_deck_list(img: MatLike, *, any_tab: bool = False) -> bool:
+    """「所持スキルカード」一览页，且当前是「スキルカード」标签（不是 P アイテム）；any_tab=True 时哪个标签都算（只看标题条）。"""
     x1, y1, x2, y2 = TITLE_BOX
     res = cv2.matchTemplate(img[y1:y2, x1:x2], _tpl("deck_list_title"), cv2.TM_CCOEFF_NORMED)
     if float(res.max()) < TITLE_MIN:
         return False
-    return _tab_active(img)
+    return any_tab or _tab_active(img)
 
 
 def _tab_active(img: MatLike) -> bool:
@@ -235,7 +237,8 @@ def read_card_grid(img: MatLike, region: tuple[int, int, int, int], geometry: st
     g = GEOMETRY[geometry] if geometry else _geometry(marks)
     cell, out = g["cell"], []
     row_ys: list[int] = []
-    for mx, my in marks:
+
+    def on_grid(mx: int, my: int) -> tuple[int, int, int] | None:
         x, y = mx + g["dx"], my + g["dy"]
         col = round((x - g["x0"]) / g["pitch"])
         if (
@@ -244,11 +247,20 @@ def read_card_grid(img: MatLike, region: tuple[int, int, int, int], geometry: st
             or not 0 <= col <= 3
             or abs(x - g["x0"] - col * g["pitch"]) > COL_TOL
         ):
-            continue  # 卡格不整格在视口内（滚动到一半的行）或不在网格列上（误检）
-        if row_ys:
-            k = round((y - row_ys[0]) / g["row_pitch"])
-            if abs(y - row_ys[0] - k * g["row_pitch"]) > COL_TOL:
-                continue  # 不在网格行上
+            return None  # 卡格不整格在视口内（滚动到一半的行）或不在网格列上（误检）
+        return x, y, col
+
+    def in_phase(y: int, y0: int) -> bool:
+        k = round((y - y0) / g["row_pitch"])
+        return abs(y - y0 - k * g["row_pitch"]) <= COL_TOL
+
+    cand = [p for p in (on_grid(mx, my) for mx, my in marks) if p is not None]
+    # 行网格的锚点取最多格子认同的那个 y（同一行距相位），不取第一个：效果图标的误检恰好落在列上时会把真正的行全挤掉
+    # （12-03 千奈本战 DMM：滑到底那屏 (277,583) 的误检定了行，三行真卡都差 33 像素被丢，牌组三次都没读全）
+    anchor = max((y for _, y, _ in cand), key=lambda y0: (sum(in_phase(y, y0) for _, y, _ in cand), -y0), default=0)
+    for x, y, col in cand:
+        if not in_phase(y, anchor):
+            continue  # 不在网格行上
         if not row_ys or abs(row_ys[-1] - y) > ROW_TOL:
             row_ys.append(y)
         crop = img[y : y + cell, x : x + cell]
@@ -466,8 +478,8 @@ _DASHES = str.maketrans({"一": "ー", "－": "ー", "-": "ー", "―": "ー", "
 
 
 def _dash_key(name: str) -> str:
-    """全角半角统一（NFKC：「200％スマイル＋」→「200%スマイル+」，回忆详情 11-24）后再统一长音、感叹号问号。"""
-    return unicodedata.normalize("NFKC", name).translate(_DASHES)
+    """全角半角统一（NFKC：「200％スマイル＋」→「200%スマイル+」，回忆详情 11-24）后再统一长音、感叹号问号和异体字。"""
+    return unicodedata.normalize("NFKC", name).translate(_DASHES).translate(CHAR_VARIANTS)
 
 
 @cache
@@ -689,7 +701,7 @@ def merge_deck_list(screens: list) -> dict:
 
 
 def read_card_dialog(img: MatLike, region: tuple[int, int, int, int] = REMOVAL_GRID, expect: str | None = None,
-                     detail_box: tuple[int, int, int, int] = DETAIL_BOX) -> dict:  # fmt: skip
+                     detail_box: tuple[int, int, int, int] = DETAIL_BOX, geometry: str | None = None) -> dict:  # fmt: skip
     """相談削除 / 强化、换卡第 2 步等「从牌组里选一张」的弹窗。
 
     返回 {cards, selected, selected_card, detail, agree}：
@@ -702,7 +714,7 @@ def read_card_dialog(img: MatLike, region: tuple[int, int, int, int] = REMOVAL_G
     """
     from hiro.vision.ocr import ocr_boxes
 
-    cards = read_card_grid(img, region)
+    cards = read_card_grid(img, region, geometry=geometry)
     hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
     px = [_cursor_px(hsv, c["rect"]) for c in cards]
     need = CURSOR_MIN_PX_118 * ((cards[0]["rect"][2] / 118) ** 2 if cards else 1)
@@ -834,7 +846,7 @@ def _item_from_name(text: str) -> dict | None:
         for t in (text, text[1:]):
             if (near := _near_name(t)) is not None:
                 return _item_from_name(near)
-    # Vision 也会少读一个字（11-25 账号 3 实机：获得演出名称栏「楽観的」读成「楽観」，获得页认不出 → 判成选卡停机）：
+    # Vision 也会少读一个字（11-25 实机：获得演出名称栏「楽観的」读成「楽観」，获得页认不出 → 判成选卡停机）：
     # 主数据里补一个字能对上、且只有一个时认作那一项
     for t in (text, text[1:]):
         if (fuller := _one_char_missing(t)) is not None:
@@ -898,11 +910,16 @@ def _stray_fragment(text: str) -> bool:
 ACQUIRE_RETRY_SCALE = 1.5
 
 
+# 获得演出弹窗面板的右缘（720x1280；实测 645–650）。整个框在它右边的字是弹窗后面的东西：DMM qualifyz1 SIMD 把面板右侧露出的
+# 支援横幅读成「限R」（x 645–671，带汉字，不算短碎片），偏离中心，整页没认成获得页
+ACQUIRE_PANEL_X2 = 640
+
+
 def _acquire_bar_boxes(ocr_boxes, crop, x1: int, **kw) -> list[tuple[str, float]]:
     return [
         (t, (b[0] + b[2]) / 2 + x1)
         for t, _, b in ocr_boxes(crop, **kw)
-        if len(t.strip()) >= 2 and not _stray_fragment(t)
+        if len(t.strip()) >= 2 and not _stray_fragment(t) and b[0] + x1 < ACQUIRE_PANEL_X2
     ]
 
 
@@ -983,6 +1000,7 @@ def _item_from_art(img: MatLike, text: str) -> dict | None:
 # ---------------------------------------------------------------- 换卡第 1 步（SKILL_CARD_CHANGE_1）：换进哪张
 # 布局同三选一：中间一行 3 张候选（类别字母 x≈213 / 352 / 491，间距 139，与删卡页 147、一览 161 都不同），
 # 卡下「おすすめ」，左下「あと N回 カード除去」、右下「あと N回 再抽選」（KAA 参考图 dialog_card_change_1.png）。
+# 也有 4 张的（第 4 张带「イベント」，整排居中左移半列：144 / 283 / 421 / 560，12-09 job 2cf0；执行侧见 card_ops._stage1_mark）。
 CHANGE1_MARKS = (40, 820, 680, 1020)  # 同 hiro.produce.card_ops.CHANGE_LETTERS_BOX
 CHANGE1_DX, CHANGE1_DY, CHANGE1_CELL = -53, -110, 124
 CHANGE1_TEXT = (0, 940, 720, 1130)
@@ -1007,7 +1025,7 @@ def _change1_row(marks: list[tuple[int, int]]) -> list[tuple[int, int]]:
 
 def read_change_candidates(img: MatLike) -> dict:
     """→ {candidates: [{index, slot, card_id, name, upgrade, recommended, center}], recommended, rerolls_left, excludes_left, complete}。
-    complete：找到 3 张且都认出（含强化次数）。没有实机样本，只在 KAA 参考图上核对过。"""
+    complete：找到至少 3 张（也有 4 张的）且都认出（含强化次数）。"""
     import re
 
     from hiro.vision.ocr import ocr_boxes
@@ -1041,7 +1059,7 @@ def read_change_candidates(img: MatLike) -> dict:
                     return int(m.group(1))
         return None
 
-    complete = len(cands) == 3 and all(c["card_id"] and c["upgrade"] is not None for c in cands)
+    complete = len(cands) >= 3 and all(c["card_id"] and c["upgrade"] is not None for c in cands)
     return {"candidates": cands, "recommended": next((c["index"] for c in cands if c["recommended"]), None),
             "excludes_left": left_count((0, 260)), "rerolls_left": left_count((460, 720)), "complete": complete}  # fmt: skip
 
@@ -1054,7 +1072,8 @@ GRID_SURE_VOTES = (
 )
 GRID_ART_MIN = 0.55  # 票数临界时：相关第一达到这个数、比次佳卡高 GRID_ART_MARGIN 以上才认
 GRID_ART_MARGIN = 0.13
-GRID_AGREE_MIN = 0.40  # 卡图第一与并列最高票一致时，卡图分的下限
+GRID_AGREE_MIN = 0.40  # 卡图第一与（并列 / 唯一）最高票是同一张时，卡图分的下限
+GRID_UNIQUE_MARGIN = 0.02  # 票数唯一最高 + 卡图第一同一张时，卡图领先差的下限（完全分不开的相似卡不认）
 # 票数临界、相关没有明显胜出时：KAA 并列第一（≥3 票）的卡里取相关分最高的，至少这么多才采信，否则给 None。
 # 样例里 KAA 选对的卡相关分最低 0.22（票数多的也一样），选错的（被弹窗 / 横幅挡住的格、Mac 3:2 认成 アイドル魂）都 ≤ 0.09
 GRID_KAA_ART_MIN = 0.15
@@ -1158,6 +1177,19 @@ def match_grid_card(crop):
         # 票数不够、但卡图第一正是并列最高票里的一张且明显领先：两路独立证据一致（DMM 本战相談 アイドル宣言+：
         # Windows 2:2 平票，卡图 0.472 领先 0.144；Mac 同一帧 3 票直接认对）
         return master.card_by_asset(art[0][0])
+    if (
+        top >= 2
+        and top > second
+        and len(art) >= 2
+        and art[0][0] == ranked[0]
+        and art[0][1] >= GRID_AGREE_MIN
+        and art[0][1] - art[1][1] >= GRID_UNIQUE_MARGIN
+    ):
+        # 票数唯一最高、卡图第一也是它，只是卡图没拉开到 GRID_ART_MARGIN：两路指向同一张就认（top ≥ 3 时结果和下面的 KAA 兜底相同，
+        # 实际只放宽了 2:1 / 2:0）。12-04 删卡框 ノンストップ+（白底淡橙漩涡、低纹理）2:1 票、卡图 0.425 / 0.391。
+        # 本地 trace + calib 离线对比：原尺寸 4586 格多认出 6 格（都是这张）、缩到 547 宽 4587 格多认出 5 格（祝福 / 一発勝負），
+        # 全对，没有认错 / 认丢的。余量小：同一格另一帧 2:2 平票仍是 None（删卡拼接时由另一屏补上）
+        return master.card_by_asset(ranked[0])
     if top < card_db.MIN_VOTES:
         return None
     if not art:  # 没有卡图素材：按 KAA 原规则（并列时按特征距离排第一的）

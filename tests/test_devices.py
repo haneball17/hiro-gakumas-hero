@@ -188,6 +188,7 @@ def test_maatools_empty_frames_retry_then_black_then_gone(monkeypatch):
                 raise RuntimeError("MaaTools 返回空帧")
             return item
 
+    monkeypatch.setattr(mt, "_game_windows", list)  # 不去查本机真窗口
     dev = MaaToolsDevice(port=1, client=Client())
     dev._clock = lambda: now[0]
     dev._sleep = lambda s: now.__setitem__(0, now[0] + s)
@@ -406,3 +407,36 @@ def test_is_dmm_and_close_game_follow_windows_auto(monkeypatch):
     assert close_game.device_kind({}) == "dmm"
     monkeypatch.setattr(devices.sys, "platform", "darwin")
     assert not game_app.is_dmm() and close_game.device_kind({}) == "maatools"
+
+
+def test_fullscreen_hidden_only_for_offscreen_landscape_window():
+    """12-08 Mac 重启后 PlayCover 把学マス 恢复成全屏（1470x923、onscreen=False，在另一个桌面空间）。"""
+    from hiro.devices.maatools import fullscreen_hidden
+
+    assert fullscreen_hidden([{"w": 1470, "h": 44, "onscreen": False}, {"w": 1470, "h": 923, "onscreen": False}])
+    assert not fullscreen_hidden([{"w": 501, "h": 918, "onscreen": True}])  # 平时的竖屏窗口
+    assert not fullscreen_hidden([{"w": 501, "h": 918, "onscreen": False}])  # 竖屏但被挡住 / 在别的桌面：不是全屏
+    assert not fullscreen_hidden([{"w": 1470, "h": 923, "onscreen": True}])  # 全屏且在当前画面（横屏 LIVE）：截得到
+    assert not fullscreen_hidden([])
+    # 12-08 真机：正常竖屏时同一进程还有几条 1470x33 的标题条 / 菜单条（横向、不在画面上），不能误判
+    assert not fullscreen_hidden([{"w": 500, "h": 500, "onscreen": False}, {"w": 1470, "h": 33, "onscreen": False},
+                                  {"w": 501, "h": 918, "onscreen": True}])  # fmt: skip
+
+
+def test_maatools_empty_first_frame_says_window_is_fullscreen(monkeypatch):
+    """还没截到过画面、一直空帧，并且游戏窗口在全屏空间里：报原因和做法，不只写「空帧」。"""
+    from hiro.devices import maatools as mt
+
+    class Client:
+        _sock = None
+
+        def screenshot(self):
+            raise RuntimeError("MaaTools 返回空帧")
+
+    monkeypatch.setattr(mt, "_game_windows", lambda: [{"w": 1470, "h": 923, "onscreen": False}])
+    now = [0.0]
+    dev = MaaToolsDevice(port=1, client=Client())
+    dev._clock = lambda: now[0]
+    dev._sleep = lambda s: now.__setitem__(0, now[0] + s)
+    with pytest.raises(DeviceUnavailable, match=r"全屏.*退出全屏幕"):
+        dev.screenshot()

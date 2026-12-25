@@ -45,13 +45,19 @@ func examGroups(mode string, hifMain int, resume bool) []string {
 
 type startPrefs struct {
 	ExamSearch map[string]map[string]bool `json:"exam_search,omitempty"`
+	Boost      *bool                      `json:"boost,omitempty"`     // 使用双倍券（boost.go）；没存过 = 缺省用
+	Event      *bool                      `json:"event,omitempty"`     // H.I.F 活动模式（event.go）；没存过 = 普通模式
+	ThenMain   *bool                      `json:"then_main,omitempty"` // H.I.F 打完选拔接着打本战（thenmain.go）；没存过 = 不接
 }
 
 // searchState 是「考试出牌」的选择（按组、按场次）和存盘位置。
 type searchState struct {
-	loaded bool
-	path   string
-	picks  map[string]map[string]bool
+	loaded   bool
+	path     string
+	picks    map[string]map[string]bool
+	boost    *bool // 开局「使用双倍券」（boost.go）
+	event    *bool // H.I.F 开局「活动模式」（event.go）
+	thenMain *bool // H.I.F 选拔「打完接着打本战」（thenmain.go）
 }
 
 func (ss *searchState) load(h plugin.Host) {
@@ -65,8 +71,13 @@ func (ss *searchState) load(h plugin.Host) {
 	}
 	ss.path = filepath.Join(h.Home(), "start-prefs.json")
 	var p startPrefs
-	if b, err := os.ReadFile(ss.path); err == nil && json.Unmarshal(b, &p) == nil && p.ExamSearch != nil {
-		ss.picks = p.ExamSearch
+	if b, err := os.ReadFile(ss.path); err == nil && json.Unmarshal(b, &p) == nil {
+		if p.ExamSearch != nil {
+			ss.picks = p.ExamSearch
+		}
+		ss.boost = p.Boost
+		ss.event = p.Event
+		ss.thenMain = p.ThenMain
 	}
 }
 
@@ -74,7 +85,7 @@ func (ss *searchState) save() {
 	if ss.path == "" {
 		return
 	}
-	b, err := json.MarshalIndent(startPrefs{ExamSearch: ss.picks}, "", "  ")
+	b, err := json.MarshalIndent(startPrefs{ExamSearch: ss.picks, Boost: ss.boost, Event: ss.event, ThenMain: ss.thenMain}, "", "  ")
 	if err == nil {
 		_ = os.WriteFile(ss.path, b, 0o644)
 	}
@@ -166,7 +177,7 @@ func examSearchRow(kind string, flags map[string]string) ([2]string, bool) {
 	}
 	var rounds []examRound
 	switch {
-	case kind == "hif" && flags["command"] == "resume":
+	case kind == "hif" && (flags["command"] == "resume" || flags["then-main"] == "true"):
 		rounds = append(append(rounds, examRounds["hif-q"]...), examRounds["hif-m"]...)
 	case kind == "hif" && flags["mode"] == "main":
 		rounds = examRounds["hif-m"]

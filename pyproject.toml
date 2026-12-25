@@ -19,7 +19,7 @@ hiro = "hiro.cli.main:main"
 
 [project.optional-dependencies]
 # 开发：测试、代码检查、格式化、类型检查、提交前钩子（版本钉住，CI 和本机一致）
-dev = ["pytest", "pytest-cov", "ruff==0.17.6", "basedpyright==1.40.2", "pre-commit"]
+dev = ["pytest", "pytest-cov", "ruff==0.17.7", "basedpyright==1.40.2", "pre-commit"]
 # 实机游玩：截图 / 点击 / 识别要的依赖（部分流程与识别逻辑基于 KAA（kotones-auto-assistant，GPL-3.0），已移植进 hiro，不再装 KAA）
 # onnxruntime / numpy 版本沿用原来 KAA 钉的（Windows 上新版 onnxruntime 有 DLL 加载问题，numpy 2 和老扩展不兼容）
 # ddddocr：HUD 数字的退路与互验（hiro.vision.digits 等）；faiss：卡面图库（hiro.vision.card_db）；pillow：字体模板渲染
@@ -48,6 +48,12 @@ bench = [
     "gkms-uinet @ https://github.com/yuzeis/GKMSUINet/archive/1fc50378753bd35fb239bebb77cb315c019915ff.tar.gz",
     "onnxruntime",
 ]
+# 低延迟 Android scrcpy 虚拟屏 / 主屏后端（HIRO_DEVICE=scrcpy）
+scrcpy = ["av>=14.0"]
+
+# DMM 版截图的 Windows.Graphics.Capture 后端（HIRO_DMM_CAPTURE=wgc，缺省关，N191）用的 windows-capture 故意不放进可选组：
+# 它声明依赖完整版 opencv-python，和基础依赖的 opencv-python-headless 是同一个 cv2 包，两个都装会互相覆盖，之后卸 / 重装容易把 cv2 弄坏。
+# 只由 scripts/setup.ps1 在开关打开时 --no-deps 装（hiro.devices.wgc_capture.PACKAGE），装完自检，不过就卸掉、保持 PrintWindow。
 
 [tool.setuptools.package-dir]
 "" = "src"

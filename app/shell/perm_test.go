@@ -415,3 +415,36 @@ func TestSendWithAssistantOff(t *testing.T) {
 		t.Fatalf("关了通用助手：不调 AI、直接说明：called=%d %q", called, last.Text)
 	}
 }
+
+// N278：支援卡升级问卡不是待确认，权限档管不到它：「全自动」也停下等玩家点，不替玩家选「升级 / 不升级」。
+func TestSupportUpgradeAskNeverAutoAnswered(t *testing.T) {
+	ask, _ := AskCard(askResult().Error)
+	a, run, call, tt := permApp(t, PermAll, ask)
+	run.Drain()
+	tt.Frame()
+	if call.called("run start") || call.called("confirm") {
+		t.Fatalf("全自动不该替玩家回答升级问卡：%v", call.calls)
+	}
+	cards := lastCardsWith(a, "support_upgrade")
+	if len(cards) != 1 || cards[0]["status"] != "waiting" || cards[0]["auto"] != nil {
+		t.Errorf("问卡应还在等：%+v", cards)
+	}
+}
+
+// 页面上开局、CLI 回了要问：全自动档下也只出问卡，不自动重发。
+func TestSupportUpgradeAskNotAutoInPages(t *testing.T) {
+	call := &fakeCall{resp: map[string]hiroapiResult{"run start hajime": askResult()}}
+	a, run := newPagesApp(call, askReg())
+	a.d.Permission = func() string { return PermAll }
+	tt := ui.NewTester(a.View, 1280, 800)
+	a.RunArgs("开局", []string{"run", "start", "hajime", "--idol", "i_card-skin-ttmr-3-0012", "--difficulty", "pro"})
+	run.Drain()
+	tt.Frame()
+	run.Drain()
+	if len(call.calls) != 1 {
+		t.Errorf("全自动不该替玩家重发：%v", call.calls)
+	}
+	if _, c := a.pageAskWaiting(); c == nil {
+		t.Error("问卡应还在等")
+	}
+}

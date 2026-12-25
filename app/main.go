@@ -28,6 +28,8 @@ func main() {
 	fixPath()
 	applyLaunchArgs(os.Args[1:], func() { shutdownService(5 * time.Second) })
 	home := HiroHome()
+	// 定下来的数据目录写回环境：子进程（hiro 命令、后台服务、外部插件）、应用内更新 / 提权重开都按它走（设计 2026-12-07 2.1）
+	_ = os.Setenv("HIRO_HOME", home)
 	logToHome(home)
 	// 应用内 agent 的 AGENTS.md 和 skills 写到 HIRO_HOME/agent/（hiro skill read、Claude / Codex 命令行从这里读；设计 2026-12-04）
 	if err := agentdocs.Sync(home); err != nil {
@@ -58,7 +60,7 @@ func main() {
 	boot := &Bootstrap{Home: home, Hiro: hiro}
 	mygo.App.WhenReady(func() {
 		runner := &lateRunner{}
-		app := buildApp(appDeps{Home: home, Call: hiro.Call, Hiro: hiro, Assistant: assistant, Bootstrap: boot, Run: runner, Web: web, Quit: mygo.App.Quit, Updater: &mygoUpdater{}})
+		app := buildApp(appDeps{Home: home, Call: hiro.Call, PreviewStart: hiro.PreviewStart, Hiro: hiro, Assistant: assistant, Bootstrap: boot, Run: runner, Web: web, Quit: mygo.App.Quit, Updater: &mygoUpdater{}})
 		win := mygo.NewWindow(mygo.WindowOptions{
 			Title:     AppName,
 			Width:     1280,
@@ -70,6 +72,9 @@ func main() {
 		})
 		web.setWindow(win)
 		runner.set(shell.WindowRunner{Update: win.Update})
+		if assistant.Settings().uinetResident() {
+			go hiro.syncUINet(true)
+		}
 		// 外部插件的新版本：启动 1 分钟后查一次，之后一天最多一次（只查从 GitHub 装的，只提示不自动装）
 		plugins.StartChecks(func() { win.Update(func() {}) })
 		app.StartPolling(make(chan struct{}))

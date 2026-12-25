@@ -102,10 +102,11 @@ def test_guarded_device_forwards_typing():
 
 
 def test_locate_falls_back_to_names_when_image_never_matches(monkeypatch):
-    """N134（12-01 Windows 账号 1）：图库有这张卡的图，但一览里的卡面对不上，按图从头翻到底都找不到——再点开读名字找。"""
+    """N134（12-01 Windows）：图库有这张卡的图，但一览里的卡面对不上，按图从头翻到底都找不到——再点开读名字找。"""
     monkeypatch.setattr(idol_select, "has_image", lambda skin: True)
     monkeypatch.setattr(idol_select, "card_names", lambda skin: NAMES)
     monkeypatch.setattr(idol_select.idols, "query", lambda crop, threshold=None: None)
+    monkeypatch.setattr(idol_select.idols, "query_margin", lambda crop: None)
     seq = iter(range(1000))
 
     def descriptor(crop):

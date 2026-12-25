@@ -546,6 +546,11 @@ def regen_step(boxes) -> tuple[int, int] | str | None:
         if not _regen.get("read_warned"):
             _regen["read_warned"] = True
             logger.warning("刷回忆：回忆结果页 %.0f 秒没读全卡名，照常点次へ（这次的回忆没认出来）", RESULT_READ_S)
+            from hiro import outcome
+
+            outcome.degraded(
+                "刷回忆结果识别", f"回忆结果页 {RESULT_READ_S:.0f} 秒没读全卡名", fallback="不判断、照常点次へ"
+            )
         return None
     _regen.pop("read_since", None)
     targets = _target_names()

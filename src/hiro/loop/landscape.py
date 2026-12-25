@@ -170,7 +170,7 @@ class LandscapeGuard:
         self.prev_front = _front_app()
         ok = _click_menu(pid, ENTER)
         if not ok and _click_menu(pid, EXIT):
-            # 「进入全屏幕」点不到但有「退出全屏幕」：窗口还停在上一段进程留下的全屏里（DeviceGone 停机后 resume，11-25 账号 3），
+            # 「进入全屏幕」点不到但有「退出全屏幕」：窗口还停在上一段进程留下的全屏里（DeviceGone 停机后 resume，11-25），
             # 全屏里又黑了这么久 = LIVE 已经结束、游戏回竖屏：退出全屏（同「全屏中黑屏就退」）。以前每 2 秒点一次进入全屏、永远不退
             logger.warning("横屏黑屏 %.0fs，但窗口已经在全屏里（上一段留下的）：退出全屏", self.BLACK_S)
             self.fullscreen, self.black_since = False, None
@@ -185,7 +185,7 @@ class LandscapeGuard:
                 # N101（11-29 Mac G1r8）：没有辅助功能权限，点不了菜单，原来每 3 秒再试、黑屏 3 分钟后停机报 LOADING。
                 # 立刻停下说清楚；开好权限后「开始培育」→「接着游戏里正在进行的培育」，LIVE 还黑着会再进全屏
                 raise ResumeBlocked(
-                    f"横屏 LIVE 黑屏，要让游戏窗口进全屏，但初星助手没有「辅助功能」权限：{mac_access.HINT}，开好后点「开始培育」→「接着游戏里正在进行的培育」"
+                    f"横屏 LIVE 黑屏，要让游戏窗口进全屏，但初星助手没有「辅助功能」权限：{mac_access.HINT}（{mac_access.STALE}，再点「+」加回来打开），开好后点「开始培育」→「接着游戏里正在进行的培育」"
                 )
             if _automation_denied():
                 # 同上，另一种权限：osascript 控制 System Events 要「自动化」权限，拒绝过就一直 -1743（N101 审查）

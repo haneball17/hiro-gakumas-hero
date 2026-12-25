@@ -114,6 +114,49 @@ func TestPageRowsKeepsExamGroup(t *testing.T) {
 	}
 }
 
+func TestLiveStageWinsOverLateStepAndKeepsFreshFrame(t *testing.T) {
+	h, p := liveHost(), New()
+	v := h.Job("j7")
+	v.Events = []plugin.JobEvent{
+		{Seq: 1, T: 1001, At: 1001, Type: "progress", Page: "HIF_EXAM", Text: "读取审查日程"},
+		{Seq: 2, T: 1002, FrameT: 1002, Type: "frame", Frame: "live.jpg"},
+		{Seq: 3, T: 1003, At: 1000, FrameT: 999, Type: "step", Page: "SELECT_CARD", Text: "选卡结束", Frame: "older.jpg"},
+		{Seq: 4, T: 1004, Type: "log", Text: "调试日志"},
+	}
+	if e := activeUpdate(v); e.Seq != 1 || v.LastFrame() != "live.jpg" {
+		t.Fatalf("当前阶段或画面回退：%+v，%s", e, v.LastFrame())
+	}
+	tt := ui.NewTester(func(c *ui.Context) { p.Page(c, h, "") }, 1180, 1000)
+	tt.Frame()
+	if !tt.HasText("考试中 · 读取审查日程") || !tt.HasText("步骤记录") || tt.HasText("最近完成的步骤") {
+		t.Fatalf("应同时显示正在做的事和已完成的步骤：%q", tt.Texts())
+	}
+	v.Events = append(v.Events, plugin.JobEvent{Seq: 5, T: 1005, At: 1005, Type: "step", Page: "HIF_EXAM"})
+	tt.Frame()
+	if !tt.HasText("最近完成的步骤") || tt.HasText("考试中 · 读取审查日程") {
+		t.Fatalf("更新的实际步骤应替换旧阶段：%q", tt.Texts())
+	}
+}
+
+func TestPausedStatusKeepsLastCompletedStep(t *testing.T) {
+	h, p := liveHost(), New()
+	v := h.Job("j7")
+	e := step(4, "CONSULT", "gnrpa", "买「青汁」")
+	turn, turns := 9, 13
+	e.Turn, e.Turns = &turn, &turns
+	v.Events = append(v.Events, e)
+	tt := ui.NewTester(func(c *ui.Context) { p.Page(c, h, "job:j7") }, 1180, 1000)
+	for _, state := range []string{"paused", "takeover", "stopping", "done", "failed"} {
+		v.State, v.Job.State = state, state
+		tt.Frame()
+		for _, want := range []string{"最近完成的步骤", "相谈", "算法", "第 9 / 13 步"} {
+			if !tt.HasText(want) {
+				t.Errorf("%s 丢了 %q：%q", state, want, tt.Texts())
+			}
+		}
+	}
+}
+
 // 11-29 复审：截图失败后旧图不能写「刚截的」；有确认卡在等时「刷新画面」不可点、不把时间清零
 func TestShotLabelsAndRefreshBlocked(t *testing.T) {
 	h := plugintest.New(map[string]string{"run status": `{"current":null,"recent":[]}`})
@@ -331,7 +374,9 @@ func TestStatusPolish(t *testing.T) {
 	h, p := liveHost(), New()
 	v := h.Job("j7")
 	turn, turns := 9, 13
-	v.Events = append(v.Events, plugin.JobEvent{Seq: 99, Type: "step", T: 2, Page: "CONSULT", Source: "gnrpa", Text: "买「青汁」", Turn: &turn, Turns: &turns})
+	e := step(4, "CONSULT", "gnrpa", "买「青汁」")
+	e.Turn, e.Turns = &turn, &turns
+	v.Events = append(v.Events, e)
 	tt := ui.NewTester(func(c *ui.Context) { p.Page(c, h, "") }, 1180, 1000)
 	tt.Frame()
 	if !tt.HasText("第 9 / 13 步") {
@@ -374,7 +419,9 @@ func TestStatusProgressBounds(t *testing.T) {
 	} {
 		h, p := liveHost(), New()
 		v := h.Job("j7")
-		v.Events = append(v.Events, plugin.JobEvent{Seq: 99, Type: "step", T: 2, Page: "CONSULT", Source: "gnrpa", Text: "买「青汁」", Turn: c.turn, Turns: c.turns})
+		e := step(4, "CONSULT", "gnrpa", "买「青汁」")
+		e.Turn, e.Turns = c.turn, c.turns
+		v.Events = append(v.Events, e)
 		tt := ui.NewTester(func(c *ui.Context) { p.Page(c, h, "") }, 1180, 1000)
 		tt.Frame()
 		got := false
@@ -489,5 +536,189 @@ func TestBlackFrameShowsPlaceholder(t *testing.T) {
 	tt2.Frame()
 	if !tt2.HasText("暂无画面") || tt2.HasText(blankFrameText) {
 		t.Errorf("没有画面照旧写「暂无画面」：%q", tt2.Texts())
+	}
+}
+
+// 12-07 用户：报错后要能直接人工重试（原来出错卡只给「去 xx 页」，扫描页又可能被锁住）。
+// 非培育类出错给「重试」：直接发同一个任务（照样走确认 / 权限）；一键全收集只重做失败的那几步。培育类、中断的不给（免得多用一次培育）
+func TestStatusFailedRetryButton(t *testing.T) {
+	collectEv := []plugin.JobEvent{{Type: "log", Text: "一键全收集：第 3/5 步 支援卡"},
+		{Type: "log", Text: "一键全收集：第 3 步（支援卡）运行出错（退出码 2），已入库的照样保留，接着做下一步"},
+		{Type: "log", Text: "一键全收集：第 5/5 步 回忆"}, {Type: "log", Text: "一键全收集：完成 4 步，失败 1 步（支援卡）"}}
+	for _, c := range []struct {
+		kind, state string
+		events      []plugin.JobEvent
+		want        string // 发出的命令（空 = 不该有「重试」）
+	}{
+		{"scan-memories", "failed", nil, "run start scan-memories"},
+		{"check-settings", "failed", nil, "run start check-settings"},
+		{"collect-all", "failed", collectEv, "run start collect-all --only account,supports"}, // 带上首页数值核账号（#424 CodeRabbit）
+		{"hajime", "failed", nil, ""},
+		{"scan-memories", "lost", nil, ""},
+	} {
+		h, p := liveHost(), New()
+		v := h.Job("j7")
+		v.State, v.Job.State, v.Job.Kind, v.Job.Reason = c.state, c.state, c.kind, "通信エラー 点了 10 次リトライ（50s）还在，停机"
+		v.Job.Params = map[string]any{}
+		v.Events, v.Final = c.events, true
+		tt := ui.NewTester(func(c *ui.Context) { p.Page(c, h, "") }, 1180, 1000)
+		tt.Frame()
+		if c.want == "" {
+			if tt.HasText("重试") {
+				t.Errorf("%s/%s：不该有「重试」：%q", c.kind, c.state, tt.Texts())
+			}
+			continue
+		}
+		if err := tt.Click("重试"); err != nil {
+			t.Fatalf("%s：要有「重试」：%v %q", c.kind, err, tt.Texts())
+		}
+		if len(h.RunArgs_) != 1 || strings.Join(h.RunArgs_[0][1:], " ") != c.want {
+			t.Errorf("%s：重试要发 %q，实际 %v", c.kind, c.want, h.RunArgs_)
+		}
+	}
+}
+
+// #424 CodeRabbit：一键全收集的事件还没读完（刚打开运行状态页）时不给「重试」——拿不到失败的是哪几步，会把整个全收集重跑一遍
+func TestStatusCollectAllRetryWaitsForEvents(t *testing.T) {
+	h, p := liveHost(), New()
+	v := h.Job("j7")
+	v.State, v.Job.State, v.Job.Kind, v.Job.Reason = "failed", "failed", "collect-all", "第 3 步出错"
+	v.Job.Params, v.Events, v.Final = map[string]any{}, nil, false
+	tt := ui.NewTester(func(c *ui.Context) { p.Page(c, h, "") }, 1180, 1000)
+	tt.Frame()
+	if tt.HasText("重试") || !tt.HasText("去资料库重新扫描") {
+		t.Errorf("事件没读完：只给切页，不给「重试」：%q", tt.Texts())
+	}
+}
+
+// #454：回忆按片扫描（12 片 = 流派 × 模式）每片都要重设筛选、从头读，大库存一片一百多张，看着像「扫了一百多张退出又重来」。
+// 「当前进度」把进度行拆开：「回忆扫描 · 片名」、「第 N / M 片」+ 进度条、这片读到哪。
+func TestStatusSliceProgress(t *testing.T) {
+	h, p := liveHost(), New()
+	v := h.Job("j7")
+	v.Job.Kind = "collect-all"
+	v.Events = []plugin.JobEvent{
+		{Seq: 0, Type: "log", T: 1, Text: "一键全收集：第 5/5 步 回忆"},
+		{Seq: 1, Type: "log", T: 2, Text: "[2026-12-08 10:00:00,000] [INFO] [hiro.produce.memory_picker] 回忆扫描 第 3 / 12 片（ロジック · 初）：第 5 页，这片已读 33 张，已用 2 分钟"},
+	}
+	tt := ui.NewTester(func(c *ui.Context) { p.Page(c, h, "") }, 1180, 1000)
+	tt.Frame()
+	for _, want := range []string{"回忆扫描 · ロジック · 初", "第 3 / 12 片", "第 5 页，这片已读 33 张，已用 2 分钟"} {
+		if !tt.HasText(want) {
+			t.Errorf("要有 %q：%q", want, tt.Texts())
+		}
+	}
+	// 不是按片扫描的行照旧整句显示
+	v.Events = append(v.Events, plugin.JobEvent{Seq: 2, Type: "log", T: 3, Text: "回忆扫描：第 5 页，已读 33 格，已用 2 分钟"})
+	tt.Frame()
+	if !tt.HasText("回忆扫描：第 5 页，已读 33 格，已用 2 分钟") {
+		t.Errorf("整表扫描照旧：%q", tt.Texts())
+	}
+	for _, x := range tt.Texts() {
+		if x == "第 3 / 12 片" { // 进度条只跟最新一行；下面「进度记录」里的旧行原样留着
+			t.Errorf("最新一行不是按片扫描就不画片进度：%q", tt.Texts())
+		}
+	}
+}
+
+func TestStatusHidesPythonTracebackButKeepsFailureSummary(t *testing.T) {
+	// Python 3.12 实际输出：截图超时，先转成连接异常，处理时又出错。
+	const trace = `Traceback (most recent call last):
+  File "scan_supports.py", line 6, in scan
+    frame = screenshot()
+            ^^^^^^^^^^^^
+  File "scan_supports.py", line 2, in screenshot
+    raise TimeoutError("adb exec-out timed out")
+TimeoutError: adb exec-out timed out
+
+The above exception was the direct cause of the following exception:
+
+Traceback (most recent call last):
+  File "scan_supports.py", line 11, in <module>
+    result = scan()
+             ^^^^^^
+  File "scan_supports.py", line 8, in scan
+    raise ConnectionError("device is offline") from exc
+ConnectionError: device is offline
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "scan_supports.py", line 13, in <module>
+    raise RuntimeError("could not read support cards")
+RuntimeError: could not read support cards`
+	h, p := liveHost(), New()
+	v := h.Job("j7")
+	v.Job.Kind, v.Job.Summary = "scan-supports", "扫描支援卡"
+	const summary = "读取支援卡失败，设备已断开"
+	const reason = "和设备的 adb 连接断了，请重连后重试"
+	v.Events = []plugin.JobEvent{
+		{Seq: 0, T: 1, Type: "log", Text: "正在读取支援卡列表"},
+		{Seq: 1, T: 2, Type: "log", Text: "[2026-12-09 08:00:00,000] [ERROR] [hiro.scan] " + summary},
+	}
+	for _, line := range strings.Split(trace, "\n") {
+		if line == "" { // Job._pump 不发空行
+			continue
+		}
+		seq := len(v.Events)
+		v.Events = append(v.Events, plugin.JobEvent{Seq: seq, T: float64(seq + 1), Type: "log", Text: line})
+		if got := activeUpdate(v); got.Seq != 1 {
+			t.Fatalf("堆栈还在输出时不应盖掉当前进度：%q", got.Text)
+		}
+	}
+	if rows := logRows(v, 5); len(rows) != 2 || rows[0].Text != "正在读取支援卡列表" || rows[1].Text != summary {
+		t.Fatalf("进度记录应保留两条普通日志：%+v", rows)
+	}
+	v.State, v.Job.State, v.Job.Reason = "failed", "failed", reason
+	tt := ui.NewTester(func(c *ui.Context) { p.Page(c, h, "job:j7") }, 1180, 1000)
+	tt.Frame()
+	if !tt.HasText("进度记录") || !tt.HasText(summary) || !tt.HasText(reason) {
+		t.Fatalf("失败页缺少可读的进度或原因：%q", tt.Texts())
+	}
+	for _, text := range tt.Texts() {
+		for _, fragment := range []string{"Traceback", "scan_supports.py", "^^^^", "exception was the direct cause", "During handling", "could not read support cards"} {
+			if strings.Contains(text, fragment) {
+				t.Errorf("失败页不该显示 traceback：%q", text)
+			}
+		}
+	}
+	v.Events = append(v.Events, plugin.JobEvent{Seq: len(v.Events), T: 100, Type: "log", Text: "正在检查设备连接"})
+	if got := activeUpdate(v); got.Text != "正在检查设备连接" {
+		t.Fatalf("堆栈后的普通日志应照常显示：%q", got.Text)
+	}
+}
+
+func TestSliceLine(t *testing.T) {
+	for _, c := range []struct {
+		in, title, rest string
+		n, m            int
+		ok              bool
+	}{
+		{"回忆扫描 第 3 / 12 片（ロジック · 初）：第 5 页，这片已读 33 张，已用 2 分钟", "回忆扫描 · ロジック · 初", "第 5 页，这片已读 33 张，已用 2 分钟", 3, 12, true},
+		{"回忆扫描 第 12 / 12 片（共通 · H.I.F）：读了 134 份", "回忆扫描 · 共通 · H.I.F", "读了 134 份", 12, 12, true},
+		{"回忆扫描 第 13 / 12 片（共通 · H.I.F）：读了 134 份", "", "", 0, 0, false},
+		{"回忆扫描 第 0 / 12 片（共通 · H.I.F）：读了 134 份", "", "", 0, 0, false},
+		{"回忆扫描：第 5 页，已读 33 格", "", "", 0, 0, false},
+	} {
+		title, n, m, rest, ok := sliceLine(c.in)
+		if ok != c.ok || title != c.title || n != c.n || m != c.m || rest != c.rest {
+			t.Errorf("%q → %q %d %d %q %v", c.in, title, n, m, rest, ok)
+		}
+	}
+}
+
+// 复审 2 #3：一键全收集的结果行括号里也用「；」（跳过 2 项（H.I.F 编成：未解锁；回忆：未解锁）），结果块一项一个勾时不能从括号中间断开。
+func TestResultParts(t *testing.T) {
+	cases := map[string][]string{
+		"一键全收集：完成 3 步，跳过 2 项（H.I.F 编成：未解锁；回忆：未解锁）": {"一键全收集：完成 3 步，跳过 2 项（H.I.F 编成：未解锁；回忆：未解锁）"},
+		"商店：买了 2 件；任务：领了 3 个":                      {"商店：买了 2 件", "任务：领了 3 个"},
+		"A（x；y）；B「p；q」；C":                          {"A（x；y）", "B「p；q」", "C"},
+		"做完了":                                      {"做完了"},
+		"不配对）；后面":                                  {"不配对）", "后面"},
+	}
+	for in, want := range cases {
+		if got := resultParts(in); strings.Join(got, "|") != strings.Join(want, "|") {
+			t.Errorf("%q → %q，想要 %q", in, got, want)
+		}
 	}
 }

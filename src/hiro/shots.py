@@ -24,6 +24,9 @@ KEEP_ENV = "HIRO_SHOTS_KEEP_ERROR"
 MODES = ("off", "7d", "all")
 KEEP_ON_ERROR = 30  # 出错时每个截图目录留最后这么多张
 KEEP_LIVE = 3  # 不留出错画面时也留几张：驾驶舱的实时画面读最新一张
+# 关键点击（hiro.exec.step.press）失败 / 补点过时的前后帧：存在排查截图目录（HIRO_CALIB_DIR）下名字带这个标记的目录里。
+# 截图「不保存」、任务正常结束时也不删（matto 12-08，#460），按存储空间总量上限和别的截图一起清
+PRESS_MARK = "-press-"
 
 
 def mode(env=None) -> str:
@@ -55,6 +58,11 @@ def drop_daily(summary: list[dict], env=None) -> int:
                 except OSError:
                     pass
     return n
+
+
+def is_press_frames(p) -> bool:
+    """p 是关键点击前后帧的目录（<时间>-press-<步骤名>）。"""
+    return PRESS_MARK in Path(p).name and Path(p).is_dir()
 
 
 def keep_on_error(env=None) -> bool:

@@ -49,7 +49,7 @@ def exam_rank(img: np.ndarray) -> dict | None:
     except Exception:  # noqa: BLE001  识别异常当没读到
         return None
     if r.get("rank") is None:
-        # 「不合格」页自己那行（4–6 位）常被底部按钮挡住、分数读不到，名次给不出（11-25 账号 3 プロ期中「6th」还读成「Oth」）：
+        # 「不合格」页自己那行（4–6 位）常被底部按钮挡住、分数读不到，名次给不出（11-25 プロ期中「6th」还读成「Oth」）：
         # 左上写着「不合格」就是没过线，照样交给调用方走再挑戦，别返回 None 让主循环去点「次へ」
         if _failed_header(img):
             return {"rank": None, "score": None, "retry": r.get("retry"), "failed": True}

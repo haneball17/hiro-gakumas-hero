@@ -16,7 +16,7 @@
   （`ExamGnrpa` 有课程合格/满分线目标，`TowerGnrpa` 有重试已知抽牌顺序优化）。
 - 若未安装 `gakumas` 二进制、主数据包构建失败、进程异常或设了 `HIRO_GAKUMAS_ENGINE=0`：
   平滑退回到父类 `SearchAdvisor` → `BenchAdvisor`（UINet）→ 规则，绝不中断对局。
-  二进制只在打开插件时由安装脚本下载（`tools/assets/gakumas_engine.py install --if-enabled`）。
+  二进制跟运行环境一起由安装脚本下载（`tools/assets/gakumas_engine.py install`），开关默认关，打开就能用。
 
 插件注册：
 - `pyproject.toml`: `[project.entry-points."hiro_gakumas.plugins"]` → `"exam_advisor.gakumas_engine"`（按 id 选用，strategy.json 的 exam 里写 `gakumas_engine`）
@@ -46,6 +46,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from hiro import outcome
 from hiro.bench_bridge.advisor import (
     HIF_QUALIFY_ROUNDS,
     items_from_enchants,
@@ -515,7 +516,6 @@ class GakumasEngineAdvisor(SearchAdvisor):
         self._ge_last_used = False
         self._ge_locked_logged = False
         self._ge_stats = {"engine": 0, "fallback": 0}
-        self._ge_missing_logged = False
         self._ge_options: dict[str, Any] = {}
 
     def close(self) -> None:
@@ -585,7 +585,7 @@ class GakumasEngineAdvisor(SearchAdvisor):
     def on_round_end(self, result: dict[str, Any] | None) -> None:
         if self._ge_stats["engine"] or self._ge_stats["fallback"]:
             logger.info(
-                "[%s] gakumas-engine 出牌统计：引擎 %d 步，退回 %d 步（模式 %s）",
+                "[%s] gakumas-engine 出牌统计：引擎 %d 步，退回 %d 步（模式 %s）",  # 不算降级：每步退回在 _fallback_super 记
                 self.label,
                 self._ge_stats["engine"],
                 self._ge_stats["fallback"],
@@ -597,7 +597,7 @@ class GakumasEngineAdvisor(SearchAdvisor):
         if self._ge_last_used and self._ge_client is not None and self._ge_client.alive:
             restored = self._ge_client.undo()
             self._ge_last_used = False
-            logger.info(
+            logger.info(  # 不算降级：撤销引擎里没生效的那一步，引擎照常用
                 "[%s] 上一个决策 %s 未生效（%s）：gakumas-engine 状态回退=%s", self.label, action, why, restored
             )
         super().not_executed(action, why)
@@ -746,8 +746,11 @@ class GakumasEngineAdvisor(SearchAdvisor):
         why: str,
         *,
         disable_round: bool = False,
+        degrade: bool = True,
     ) -> Decision:
         self._ge_stats["fallback"] += 1
+        if degrade:  # 等倍率 / 没有合法动作这类「还没轮到」的不算降级（审查 #3）
+            outcome.degraded("gakumas-engine", why, fallback="内置出招", where=self.label or None)
         if disable_round:
             self._ge_disabled_round = why
         d = super().decide(state, memory, previews, legal)
@@ -766,10 +769,8 @@ class GakumasEngineAdvisor(SearchAdvisor):
             return super().decide(state, memory, previews, legal)
 
         if find_binary() is None:
-            if not self._ge_missing_logged:
-                self._ge_missing_logged = True
-                logger.info("未找到 gakumas-engine 二进制，考试出牌退回内置搜索/UINet")
             self._ge_disabled_round = "未安装 gakumas-engine 二进制"
+            outcome.degraded("gakumas-engine", self._ge_disabled_round, fallback="内置出招", where=self.label or None)
             return super().decide(state, memory, previews, legal)
 
         t0 = time.monotonic()
@@ -794,11 +795,11 @@ class GakumasEngineAdvisor(SearchAdvisor):
 
             permil = (obs.get("exam") or {}).get("permil") or [0, 0, 0]
             if not any(int(v or 0) > 0 for v in permil):
-                return self._fallback_super(state, memory, previews, legal, "画面尚未读到三项倍率")
+                return self._fallback_super(state, memory, previews, legal, "画面尚未读到三项倍率", degrade=False)
 
             engine_obs, hand_slot_of = _remap_hand_indices(state, obs)
             if not engine_obs.get("legal"):
-                return self._fallback_super(state, memory, previews, legal, "没有可用合法动作")
+                return self._fallback_super(state, memory, previews, legal, "没有可用合法动作", degrade=False)
 
             client = self._ensure_client()
             budget_ms = self._effective_budget_ms()

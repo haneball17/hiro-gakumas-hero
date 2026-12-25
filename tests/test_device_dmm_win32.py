@@ -1,6 +1,7 @@
 """DMM 版（Windows）设备：自己调 Win32（不依赖 MaaFramework / KAA）。截图 PrintWindow（缺省，同 KAA）或 GDI，
 点击 / 滑动用「挪窗口让目标点落在光标下 + PostMessage」（同 KAA 的 SendMessageImpl）。系统调用由假的 Win32 接口代替。"""
 
+import itertools
 import time
 
 from hiro.devices.base import DeviceGone, DeviceUnavailable
@@ -103,6 +104,62 @@ def test_swipe_holds_at_the_end_then_releases():
     assert (ox + 75, oy + 225) == api.cursor
 
 
+class SlowMoveWin32(FakeWin32):
+    """每步多耗 move_s 秒的游戏窗口（N300：Windows 上 time.sleep 按 15.6 ms 取整、挪窗口也要时间）；时钟由假 sleep 和挪窗口推进。"""
+
+    def __init__(self, move_s):
+        super().__init__()
+        self.now = 100.0
+        self.move_s = move_s
+
+    def move_window(self, hwnd, x, y, w, h):
+        super().move_window(hwnd, x, y, w, h)
+        self.now += self.move_s
+
+    def sleep(self, s):
+        assert s >= 0
+        self.now += s
+
+    def post(self, hwnd, msg, wparam, lparam):
+        super().post(hwnd, msg, wparam, lparam)
+        if msg == WM_LBUTTONDOWN:
+            self.down_at = self.now
+        elif msg == WM_LBUTTONUP:
+            self.up_at = self.now
+
+
+def _timed_swipe(move_s, duration, hold):
+    api = SlowMoveWin32(move_s)
+    dev = DmmWin32Device(api=api, sleep=api.sleep, clock=lambda: api.now)
+    dev.connect()
+    api.posted.clear()
+    dev.swipe(360, 1000, 360, 725, duration=duration, hold=hold)
+    took = api.up_at - api.down_at  # 按下到松开（按下前等光标停稳、对齐窗口不算）
+    moves = [lp for m, _, lp in api.posted if m == WM_MOUSEMOVE]
+    return api, took, moves
+
+
+@pytest.mark.parametrize(("duration", "hold"), [(1.0, 0.4), (0.3, 0.3)])
+def test_swipe_takes_about_its_nominal_time_when_moving_the_window_is_slow(duration, hold):
+    """N300（12-09 Windows 第 62 张）：原来按步数每步睡 1/60 s，每步实际多耗几十 ms，名义 1.0 s + 0.4 s 的滑动实际 4.3 s、被当成长按。
+    现在按真实时间推进：总时长贴近名义 duration + hold，终点照样停住再松手。"""
+    api, took, moves = _timed_swipe(0.04, duration, hold)
+    assert took == pytest.approx(duration + hold, abs=2 * 0.04 + 0.01)  # 滑动段、停留段末尾各可能多挪一次窗口
+    assert moves[-1] == lparam(270, 544)  # 终点（原生像素）
+    msgs = [m for m, _, _ in api.posted]
+    assert msgs[1] == WM_LBUTTONDOWN and msgs[-1] == WM_LBUTTONUP
+    # 起点之后第一下就已经离开起点（不在原地等）；移动轨迹单调往上，不回头
+    ys = [lp >> 16 for lp in moves]
+    assert ys[0] < 750 and all(b <= a for a, b in itertools.pairwise(ys))
+
+
+def test_swipe_keeps_60fps_steps_when_moving_the_window_is_fast():
+    """挪窗口很快时和原来一样：一步 1/60 s，名义 0.3 s 走满 18 步，再停 hold。"""
+    _, took, moves = _timed_swipe(0.0, 0.3, 0.1)
+    assert took == pytest.approx(0.4, abs=0.001)
+    assert len(moves) == 18 + 6
+
+
 def test_capture_method_from_env(monkeypatch):
     monkeypatch.setenv("HIRO_DMM_CAPTURE", "gdi")
     api = FakeWin32()
@@ -115,7 +172,7 @@ def test_capture_method_from_env(monkeypatch):
 def test_unknown_capture_env_falls_back_to_printwindow(monkeypatch, caplog):
     """N206（12-03 Windows）：应用内更新换掉了代码（没有 wgc），环境变量 HIRO_DMM_CAPTURE=wgc 还在，
     每个任务一启动就「HIRO_DMM_CAPTURE='wgc' 不认识」失败。环境变量里不认识的值：记警告、按 printwindow 照常截图。"""
-    monkeypatch.setenv("HIRO_DMM_CAPTURE", "wgc")
+    monkeypatch.setenv("HIRO_DMM_CAPTURE", "dxgi")  # 这份代码不认识的值（当时是 wgc：那份代码里还没有）
     api = FakeWin32()
     with caplog.at_level("WARNING"):
         dev = DmmWin32Device(api=api)
@@ -376,11 +433,56 @@ class CoveredWin32(FakeWin32):
             self.covered = False
 
 
+def test_covered_game_is_left_behind_helper_by_default(monkeypatch, caplog):
+    """12-15 用户：初星助手在前台时，每点一下游戏就被提到助手上面，运行时没法看助手（运行状态页）。缺省不再提 Z 序：
+    提上来也没防住卡死（12-15 job 165609-c614 前面反复提过照样卡住）。只提示一次，点击照常发、不重新对齐；
+    HIRO_DMM_RAISE_COVERED=1 恢复原来的做法。"""
+    monkeypatch.delenv("HIRO_DMM_RAISE_COVERED", raising=False)
+    monkeypatch.delenv("HIRO_DMM_CAPTURE", raising=False)
+    api = CoveredWin32()
+    moves = []
+    orig = api.move_window
+    api.move_window = lambda h, x, y, w, hh: (moves.append((x, y)), orig(h, x, y, w, hh))
+    dev = device(api)
+    dev.connect()
+    api.posted = []
+    with caplog.at_level("INFO"):
+        dev.tap(360, 640)
+        dev.swipe(100, 900, 100, 300, duration=0.05)
+        dev.tap(360, 640)
+    assert api.raises == 0 and api.covered
+    assert [m for m, _, _ in api.posted][-2:] == [WM_LBUTTONDOWN, WM_LBUTTONUP]
+    notes = [r for r in caplog.records if "盖住了游戏" in r.getMessage()]
+    assert len(notes) == 1 and notes[0].levelname == "INFO" and "HIRO_DMM_RAISE_COVERED" in notes[0].getMessage()
+    assert "未响应" in notes[0].getMessage()
+    moves.clear()
+    dev.tap(360, 640)
+    assert len(moves) == 1  # 没提 Z 序：按下前不再对齐第二次
+
+
+def test_gdi_capture_still_raises_covered_game_by_default(monkeypatch):
+    """gdi 截窗口 DC，被助手挡住的部分会截成助手的画面：没设 HIRO_DMM_RAISE_COVERED 时照旧提上来；显式关掉才不提。"""
+    monkeypatch.delenv("HIRO_DMM_RAISE_COVERED", raising=False)
+    assert DmmWin32Device(api=FakeWin32(), capture="gdi").raise_covered
+    assert not DmmWin32Device(api=FakeWin32(), capture="printwindow").raise_covered
+    monkeypatch.setenv("HIRO_DMM_RAISE_COVERED", "0")
+    assert not DmmWin32Device(api=FakeWin32(), capture="gdi").raise_covered
+
+
+def test_raise_covered_env_restores_old_behaviour(monkeypatch):
+    monkeypatch.setenv("HIRO_DMM_RAISE_COVERED", "1")
+    api = CoveredWin32()
+    dev = device(api)
+    dev.connect()
+    dev.tap(360, 640)
+    assert api.raises == 1 and not api.covered
+
+
 def test_game_covered_by_helper_is_raised_without_activation():
     """N189（12-03 Windows）：最大化的初星助手盖住游戏时游戏偶发「応答なし」（N181），把游戏切成前台又会让点击变长按（N185），
     任务进程还交不出前台。点之前若助手盖着游戏，把游戏在 Z 序上提到助手上面（不激活、不挪光标、不改助手大小）。"""
     api = CoveredWin32()
-    dev = device(api)
+    dev = device(api, raise_covered=True)
     dev.connect()
     api.posted = []
     dev.tap(360, 640)
@@ -392,7 +494,7 @@ def test_game_covered_by_helper_is_raised_without_activation():
 
 def test_helper_still_covering_warns_once_and_taps(caplog):
     api = CoveredWin32(can_raise=False)
-    dev = device(api)
+    dev = device(api, raise_covered=True)
     dev.connect()
     with caplog.at_level("WARNING"):
         dev.tap(360, 640)
@@ -423,7 +525,7 @@ def test_only_our_own_stranded_topmost_is_demoted():
         api.topmost = False
 
     api.raise_no_activate, api.is_topmost, api.demote = raise_no_activate, (lambda h: api.topmost), demote
-    dev = device(api)
+    dev = device(api, raise_covered=True)
     dev.connect()
     dev.tap(360, 640)  # 提了 Z 序，置顶没取消掉
     assert api.raises == 1 and api.topmost
@@ -433,7 +535,7 @@ def test_only_our_own_stranded_topmost_is_demoted():
     user = CoveredWin32()
     user.covered, user.topmost = False, True  # 用户自己设的置顶，我们没提过
     user.is_topmost, user.demote = (lambda h: user.topmost), (lambda h: setattr(user, "topmost", False))
-    d2 = device(user)
+    d2 = device(user, raise_covered=True)
     d2.connect()
     d2.tap(360, 640)
     assert user.topmost  # 不动
@@ -445,7 +547,7 @@ def test_realigns_after_raise():
     moves = []
     orig = api.move_window
     api.move_window = lambda h, x, y, w, hh: (moves.append((x, y)), orig(h, x, y, w, hh))
-    dev = device(api)
+    dev = device(api, raise_covered=True)
     dev.connect()
     dev.tap(360, 640)
     assert len(moves) >= 2  # 对齐两次
@@ -457,7 +559,7 @@ def test_already_topmost_game_covered_is_warned_not_raised(caplog):
     api.topmost, api.demotes = True, 0
     api.is_topmost = lambda h: api.topmost
     api.demote = lambda h: (setattr(api, "demotes", api.demotes + 1), setattr(api, "topmost", False))
-    dev = device(api)
+    dev = device(api, raise_covered=True)
     dev.connect()
     with caplog.at_level("WARNING"):
         dev.tap(360, 640)
@@ -476,7 +578,7 @@ def test_failed_raise_cools_down_instead_of_retrying_every_click(monkeypatch):
     now = [1000.0]
     monkeypatch.setattr(dmm_win32.time, "monotonic", lambda: now[0])
     api = CoveredWin32(can_raise=False)
-    dev = device(api)
+    dev = device(api, raise_covered=True)
     dev.connect()
     dev.tap(360, 640)
     dev.tap(360, 640)

@@ -13,7 +13,8 @@ import (
 
 // 一条回复里的卡片收拢（11-25 review）：
 //   - 禁止同时出现两张确认卡：agent 一轮发起的多条待确认合成一张，卡里逐项列出（像 codex 那样），「全部开始」按顺序做；
-//   - 同一种信息卡只留最后一张（agent 先查全部、再按名字筛，两次结果都变成卡片贴进来过）。
+//   - 同一种信息卡只留最后一张（agent 先查全部、再按名字筛，两次结果都变成卡片贴进来过）；
+//   - 支援卡升级问卡只留最后一张（agent 一轮里发起了两次开局，N278）。
 //
 // 只有一个任务能同时跑，待确认 10 分钟就过期：点「全部开始」时确认第 1 项、退掉其余的待确认，
 // 前一项正常做完后由程序按同样的参数重新发起下一项并确认（用户已经同意过这一串）；前一项出错 / 被停下，后面的都不做。
@@ -22,8 +23,11 @@ import (
 func tidyCards(cards []plugin.Card) []plugin.Card {
 	lastInfo := map[string]int{}
 	choice := map[string]bool{}
+	lastAsk := -1
 	for i, c := range cards {
 		switch c["type"] {
+		case "support_upgrade":
+			lastAsk = i
 		case "info":
 			k, _ := c["kind"].(string)
 			lastInfo[k] = i
@@ -37,6 +41,10 @@ func tidyCards(cards []plugin.Card) []plugin.Card {
 	var batch []any
 	for i, c := range cards {
 		switch c["type"] {
+		case "support_upgrade":
+			if i != lastAsk {
+				continue
+			}
 		case "info":
 			// 同种信息卡只留最后一张；已经有同种选择卡（卡面都在里面）时信息卡不要
 			if k, _ := c["kind"].(string); lastInfo[k] != i || choice[k] {

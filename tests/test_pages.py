@@ -200,12 +200,13 @@ def test_consult_incomplete_shelf_is_none():
 @pytest.mark.parametrize(
     ("name", "gain", "shown"),
     [("star_gain-00178", 45, 90),  # 左侧星形图标曾被读成「1」→ 190
-     ("star_gain-00319", 15, None),  # 背景饮料说明的「+5」曾被当成 gain；累计数淡出中读不成整串
+     ("star_gain-00319", 15, (None, 150)),  # 背景饮料说明的「+5」曾被当成 gain；累计数「150」淡出中，读得出（SIMD）或读不成整串（Vision）都行
      ("star_gain-00320", 15, 159)],  # 150→165 滚动途中：star_shown 是画面上的数，star 恒为 None
 )  # fmt: skip
 def test_star_gain(name, gain, shown):
     scene, raw, _ = _page(f"pages/{name}.jpg")
-    assert scene == "STAR_GAIN" and (raw["gain"], raw["star"], raw["star_shown"]) == (gain, None, shown)
+    ok = shown if isinstance(shown, tuple) else (shown,)  # 几种读数都对时给元组
+    assert scene == "STAR_GAIN" and (raw["gain"], raw["star"]) == (gain, None) and raw["star_shown"] in ok, raw
 
 
 @pytest.mark.parametrize(
@@ -383,10 +384,10 @@ def test_consult_hud(rel, hud):
     assert obs.problems(strict=True) == [] and obs.field_meta["produce_point"].method == "ocr"
 
 
-@pytest.mark.parametrize(("rel", "capacity", "full"), [("pages/consult-acct2-3slots-p15m3.jpg", None, None),
+@pytest.mark.parametrize(("rel", "capacity", "full"), [("pages/consult-3slots-p15m3.jpg", None, None),
                                                       ("pages/consult-drinks-full-p15m3.jpg", 3, True)])  # fmt: skip
 def test_consult_drinks_full_and_three_slot_bar(rel, capacity, full):
-    """Mac p15-main3 11-17：账号 2 饮料栏只有 3 格、持有 3 瓶，底栏第 4 个位置原来读成「空槽」、容量写成 4，相談连点货架饮料
+    """Mac p15-main3 11-17：饮料栏只有 3 格、持有 3 瓶，底栏第 4 个位置原来读成「空槽」、容量写成 4，相談连点货架饮料
     「交換する」都没亮。现在底栏第 4 格确定存在（有饮料 / 空槽杯子）才给 4，否则不给；选中饮料后「交換する」上方的
     「Pドリンク所持上限」红标 → drinks_full，容量按持有瓶数（3）。"""
     from hiro.vision.extract import extract

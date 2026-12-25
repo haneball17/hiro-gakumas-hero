@@ -17,12 +17,14 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import logging
 import os
-import sys
 import time
 from pathlib import Path
+
+from hiro import outcome
 
 
 def main() -> int:
@@ -45,6 +47,7 @@ def main() -> int:
     from hiro.produce import formation_menu
     from hiro.produce.formation_writer import Device, FormationWriteError
     from hiro.produce.memory_picker import SWIPE_DURATION, SWIPE_HOLD, Picker
+    from hiro.runtime.loop import TakeoverInterrupted
     from hiro.tool_device import open_tool_device
     from hiro.vision.ocr import screen_texts
     from hiro.vision.support_screens import read_support_formation, read_support_list
@@ -53,7 +56,7 @@ def main() -> int:
 
     plan_path = Path(os.environ.get("HIRO_FORMATION_PLAN") or "conf/formation-plan.json")
     if not plan_path.exists():
-        print(f"没有方案文件 {plan_path}（python -m hiro.brain.formation_plan 生成）", file=sys.stderr)
+        outcome.stop(f"没有方案文件 {plan_path}（python -m hiro.brain.formation_plan 生成）", kind="usage")
         return 2
     plan = json.loads(plan_path.read_text(encoding="utf-8"))
     from hiro.brain import formation_names as fnames
@@ -64,13 +67,13 @@ def main() -> int:
     name = None if args.name.strip().lower() == "off" else (args.name.strip() or fnames.auto_name(
         (plan.get("idol") or {}).get("idol_card_id"), args.mode, plan.get("main_attr")))  # fmt: skip
     if name and (why := fnames.check_name(name)):
-        print(f"编成名不行：{why}", file=sys.stderr)
+        outcome.stop(f"编成名不行：{why}", kind="usage")
         return 2
 
     try:
-        d = open_tool_device()
+        d = open_tool_device(pausable=True)
     except Exception as e:  # noqa: BLE001  设备连不上（游戏没开 / 窗口最小化截出全黑…）：打出原因停下，不带 traceback（11-29）
-        print(f"停下：连不上游戏（{e}）", file=sys.stderr)
+        outcome.stop(f"连不上游戏（{e}）", kind="device")
         return 3
     from hiro.imgio import calib_root, imwrite
 
@@ -83,9 +86,16 @@ def main() -> int:
         # 目录名带中文（「编成菜单」）：cv2.imwrite 在 Windows 上会静默不写（11-25 两次停下都没留下截图）
         imwrite(calib_dir / f"{n[0]:02d}-{tag}.jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 90])
 
-    dev = Device(shoot=d.screenshot, click=d.tap, swipe=lambda x1, y1, x2, y2, dur=None: d.swipe(x1, y1, x2, y2, duration=dur or 0.3),
+    dev = Device(shoot=d.screenshot, click=d.tap, swipe=lambda x1, y1, x2, y2, dur=None, hold=None: d.swipe(x1, y1, x2, y2, duration=dur or 0.3, hold=hold or 0.0),
                  ocr=lambda img: [(t.text, 1.0, tuple(int(v) for v in t.rect)) for t in screen_texts(img)], sleep=time.sleep,
                  calib=calib, type_text=getattr(d, "type_text", None), backspace=getattr(d, "backspace", None))  # fmt: skip
+
+    def shot_note() -> str:
+        """停下时先把当前画面存一帧，再报截图目录（N292，12-09 Windows：报错路径没存过帧、目录不存在，日志却写了路径）；
+        截图失败 / 目录没建成就不写路径。"""
+        with contextlib.suppress(Exception):  # 存帧失败不影响报错
+            calib(d.screenshot(), "stop")
+        return f"（截图在 {calib_dir}）" if calib_dir.is_dir() and any(calib_dir.iterdir()) else ""
 
     def make_picker():  # 回忆列表慢滑 + 终点停住，不带惯性（同开局第 3 步、hiro.memory_scan）
         return Picker(
@@ -109,14 +119,17 @@ def main() -> int:
                                  blank_only=tuple(w.strip() for w in args.blank_only.split(",") if w.strip()),
                                  on_write=on_write, name=name,
                                  ours=lambda k, n: fnames.program_names(home, args.mode, k, n))  # fmt: skip
+    except TakeoverInterrupted:
+        outcome.stop("手动接管后编成页面可能已变，请确认游戏画面后重新写编成")
+        return 3
     except FormationWriteError as e:
-        print(f"停下：{e}（截图在 {calib_dir}）", file=sys.stderr)
+        outcome.stop(f"{e}{shot_note()}")
         return 3
     except Exception as e:  # noqa: BLE001
-        # 回忆筛选（MemoryFilterError）、设备断了、读数异常…：原来带 traceback 以码 1 退出，没有「停下：」那一行，
-        # 任务失败原因和截图目录到不了界面（11-29 审查）。traceback 照样打进日志
+        # 回忆筛选（MemoryFilterError）、设备断了、读数异常…：原来带 traceback 以码 1 退出，没写原因，
+        # 任务失败原因和截图目录到不了界面（11-29 审查）。traceback 照样打进日志；这里接住是为了带上截图目录
         logging.getLogger("write_formation").exception("写编成出错")
-        print(f"停下：写编成出错（{type(e).__name__}: {e}）（截图在 {calib_dir}）", file=sys.stderr)
+        outcome.stop(f"写编成出错（{type(e).__name__}: {e}）{shot_note()}", kind="crash")
         return 3
     names = {"renamed": "编成名改好了", "same": "编成名本来就是这个"}
     for kind in what:
@@ -141,4 +154,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(outcome.main(main))

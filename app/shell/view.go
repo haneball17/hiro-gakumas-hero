@@ -5,6 +5,7 @@ import (
 	"github.com/egoist/mygo/ui/markdown"
 
 	"github.com/matto49/hiro-gakumas-hero/app/kit"
+	"github.com/matto49/hiro-gakumas-hero/app/labels"
 )
 
 // viewState 是界面上的临时状态（不存盘）。
@@ -77,6 +78,7 @@ func (a *App) View(c *ui.Context) {
 	})
 	a.reg.Overlays(c, a) // 插件自己的弹窗（首页「开始培育」「领日常奖励」），在确认框下面
 	a.pageConfirm(c)     // 页面上发起、还没确认的那一项：切到问 AI 也照样弹出来（CodeRabbit #198）
+	a.pageAsk(c)         // 页面上开局时问的升不升级支援卡（N278）：同上
 }
 
 func (a *App) header(c *ui.Context) {
@@ -97,8 +99,13 @@ func (a *App) headerStatus(c *ui.Context) {
 	if a.live != "" {
 		l := a.homeLive(a.d.Now())
 		text := "运行中"
-		if l != nil && l.Phase != "" {
-			text += " · " + l.Phase
+		if l != nil {
+			if l.State != "" {
+				text = labels.State(l.State)
+			}
+			if l.Phase != "" {
+				text += " · " + l.Phase
+			}
 		}
 		if kit.RowButton(c, "hdr-live", text+"（查看运行状态）", false).Padding(kit.S1, kit.S2).Children(func() {
 			ui.Box(c).Size(7, 7).Radius(4).Background(kit.Brand).Shrink(0)

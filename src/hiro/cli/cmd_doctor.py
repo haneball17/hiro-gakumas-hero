@@ -51,9 +51,43 @@ def _python() -> dict:
     return _item("python", "Python 环境", True, f"Python {v.major}.{v.minor}.{v.micro}，依赖齐全")
 
 
+def _scrcpy_probe() -> tuple[int, int, bool]:
+    from hiro.devices.base import DeviceUnavailable
+    from hiro.devices.scrcpy import ScrcpyDevice, _import_av, resolve_server_path
+    from hiro.devices.scrcpy_session import ScrcpySessionClient, find_active_session
+
+    import cv2
+    import numpy as np
+
+    device = ScrcpyDevice()
+    device.validate_stream_config()
+    resolve_server_path()
+    _import_av()
+    if found := find_active_session(
+        display_mode=device.display_mode, new_display=device.new_display, codec=device.codec, package=device.package
+    ):
+        # 诊断连接不计入会话生命周期，断开时不会触发最后一个客户端的清理。
+        client = ScrcpySessionClient(*found, attach=False)
+        try:
+            h, w, _ = client.shot()
+            return h, w, True
+        finally:
+            client.close()
+
+    device._select_device()
+    device.check_emulator()  # N294：模拟器上虚拟屏白屏，诊断时就说清楚，别等开任务才失败
+    png = device._adb("exec-out", "screencap", "-p")
+    img = cv2.imdecode(np.frombuffer(png, dtype=np.uint8), cv2.IMREAD_COLOR)
+    if img is None:
+        raise DeviceUnavailable("无法解码 ADB 截图")
+    return img.shape[0], img.shape[1], False
+
+
 def _platform(probe: bool) -> dict:
     dev = (os.environ.get("HIRO_DEVICE") or "auto").lower()
-    if dev in ("mumu", "adb", "leidian"):
+    if dev == "scrcpy":
+        label, testing = "Android · scrcpy", True
+    elif dev in ("mumu", "adb", "leidian"):
         label, testing = {"mumu": "MuMu 模拟器", "adb": "安卓设备（adb）", "leidian": "雷电模拟器"}[dev], True
     elif dev in ("dmm", "dmm-gaku", "dmm-win32") or (dev == "auto" and sys.platform == "win32"):
         label, testing = "Windows · DMM 版", False
@@ -77,62 +111,86 @@ def _platform(probe: bool) -> dict:
             "platform", "游戏平台", None, f"{label}{suffix}：未检测连接", "请打开游戏并停在首页，点击「检测连接」"
         )
     try:
-        from hiro.devices import open_device
+        if dev == "scrcpy":
+            h, w, streaming = _scrcpy_probe()
+            detail = "已连接实时预览" if streaming else "手机已连接，尚未验证游戏实时画面"
+            return _item("platform", "游戏平台", True, f"{label}{suffix}：{detail}（{w}×{h}）")
+        else:
+            from hiro.devices import open_device
 
-        d = open_device("dmm" if dev == "auto" and sys.platform == "win32" else None)
-        diagnose_readiness = getattr(d, "diagnose_readiness", None)
-        if callable(diagnose_readiness):
-            report: Any = diagnose_readiness()
-            live_wait = getattr(d, "_live_black_wait_s", None)
-            non_live_wait = getattr(d, "_non_live_black_wait_s", None)
+            d = open_device("dmm" if dev == "auto" and sys.platform == "win32" else None)
+            diagnose_readiness = getattr(d, "diagnose_readiness", None)
+            if callable(diagnose_readiness):
+                report: Any = diagnose_readiness()
+                live_wait = getattr(d, "_live_black_wait_s", None)
+                non_live_wait = getattr(d, "_non_live_black_wait_s", None)
+                d.close()
+                ledger_summary = _read_dmm_ledger_summary()
+                ledger_blocked = bool(ledger_summary and ledger_summary.get("status") in ("applying", "pending_verify"))
+                detail = (
+                    f"{label}{suffix}：UI树={'就绪' if report.ui_readable else '未就绪'}、"
+                    f"抓帧={'就绪' if report.first_frame_valid else '未就绪'}"
+                    + (f"({report.frame_source})" if report.frame_source else "")
+                    + f"、虚拟输入={'就绪' if report.virtual_input_ready else '未就绪'}"
+                    + f"、改名输入={'就绪' if report.text_input_ready else '未就绪'}"
+                )
+                if ledger_blocked and ledger_summary is not None:
+                    ok_val = False
+                    detail_msg = f"{detail}；组件账本处于 {ledger_summary['status']}，需先完成就绪验证或回滚"
+                    next_msg = "请先完成候选组件就绪验证或回滚上一套可用组合"
+                else:
+                    ok_val = report.ready
+                    detail_msg = detail if report.ready else f"{detail}（{'; '.join(report.errors) or '组件未完全就绪'}）"
+                    next_msg = "" if report.ready else "请检查 GakuLoader / GakuAutoTools 版本、游戏窗口及本地令牌配置"
+                it = _item(
+                    "platform",
+                    "游戏平台",
+                    ok_val,
+                    detail_msg,
+                    next_msg,
+                )
+                readiness_info = {
+                    "plugin_healthy": report.plugin_healthy,
+                    "window_found": report.window_found,
+                    "ui_readable": report.ui_readable,
+                    "first_frame_valid": report.first_frame_valid,
+                    "virtual_input_ready": report.virtual_input_ready,
+                    "text_input_ready": report.text_input_ready,
+                    "session_bound": report.session_bound,
+                    "version": report.version,
+                    "frame_source": report.frame_source,
+                }
+                if live_wait is not None:
+                    readiness_info["live_black_wait_s"] = live_wait
+                if non_live_wait is not None:
+                    readiness_info["non_live_black_wait_s"] = non_live_wait
+                it["readiness"] = readiness_info
+                if ledger_summary is not None:
+                    it["dmm_ledger"] = ledger_summary
+                return it
+            d.connect()
+            img = d.screenshot()
+            h, w = img.shape[:2]
             d.close()
-            ledger_summary = _read_dmm_ledger_summary()
-            ledger_blocked = bool(ledger_summary and ledger_summary.get("status") in ("applying", "pending_verify"))
-            detail = (
-                f"{label}{suffix}：UI树={'就绪' if report.ui_readable else '未就绪'}、"
-                f"抓帧={'就绪' if report.first_frame_valid else '未就绪'}"
-                + (f"({report.frame_source})" if report.frame_source else "")
-                + f"、虚拟输入={'就绪' if report.virtual_input_ready else '未就绪'}"
-                + f"、改名输入={'就绪' if report.text_input_ready else '未就绪'}"
-            )
-            if ledger_blocked and ledger_summary is not None:
-                ok_val = False
-                detail_msg = f"{detail}；组件账本处于 {ledger_summary['status']}，需先完成就绪验证或回滚"
-                next_msg = "请先完成候选组件就绪验证或回滚上一套可用组合"
-            else:
-                ok_val = report.ready
-                detail_msg = detail if report.ready else f"{detail}（{'; '.join(report.errors) or '组件未完全就绪'}）"
-                next_msg = "" if report.ready else "请检查 GakuLoader / GakuAutoTools 版本、游戏窗口及本地令牌配置"
-            it = _item(
+    except Exception as e:  # noqa: BLE001 连不上的原因都转成白话
+        if dev == "scrcpy":
+            from hiro.devices.scrcpy import EmulatorUnsupported
+
+            if isinstance(e, EmulatorUnsupported):  # N294
+                return _item(
+                    "platform",
+                    "游戏平台",
+                    False,
+                    f"{label}{suffix}：连的是安卓模拟器，scrcpy 虚拟屏在模拟器上是白屏，不能用",
+                    "MuMu 请把 HIRO_DEVICE 改成 mumu（雷电改成 leidian，其它模拟器改成 adb），然后完全退出初星助手再打开",
+                )
+            return _item(
                 "platform",
                 "游戏平台",
-                ok_val,
-                detail_msg,
-                next_msg,
+                False,
+                f"{label}{suffix}：无法连接游戏（{e}）",
+                "请安装 av、运行 python tools/assets/scrcpy_server.py，并确认 ADB 已授权",
             )
-            readiness_info = {
-                "plugin_healthy": report.plugin_healthy,
-                "window_found": report.window_found,
-                "ui_readable": report.ui_readable,
-                "first_frame_valid": report.first_frame_valid,
-                "virtual_input_ready": report.virtual_input_ready,
-                "text_input_ready": report.text_input_ready,
-                "session_bound": report.session_bound,
-                "version": report.version,
-                "frame_source": report.frame_source,
-            }
-            if live_wait is not None:
-                readiness_info["live_black_wait_s"] = live_wait
-            if non_live_wait is not None:
-                readiness_info["non_live_black_wait_s"] = non_live_wait
-            it["readiness"] = readiness_info
-            if ledger_summary is not None:
-                it["dmm_ledger"] = ledger_summary
-            return it
-        d.connect()
-        img = d.screenshot()
-        d.close()
-    except Exception as e:  # noqa: BLE001 连不上的原因都转成白话
         if sys.platform == "win32" and _access_denied(e) and not _is_admin():
             # G3（11-26 Windows 小白验收）：DMM 版游戏以管理员身份运行，安装包装的初星助手是普通权限，PrintWindow 报 WinError 5。
             # 原来只显示技术原文，小白要自己关掉再右键「以管理员身份运行」；现在说清楚，界面据 need_admin 给「以管理员身份重新打开」按钮
@@ -141,12 +199,17 @@ def _platform(probe: bool) -> dict:
                        "请点击「以管理员身份重新打开」，并在系统提示中允许")  # fmt: skip
             it["need_admin"] = True
             return it
-        hint = {
-            "darwin": "请确认游戏已启动、使用 hguandl 分支 PlayCover 且已开启 maaTools",
-            "win32": "请确认 DMM 版游戏已启动、窗口未最小化，并以管理员权限运行助手",
-        }.get(sys.platform, "请确认游戏已启动")
+        if dev == "mumu":
+            # N287：原来 MuMu 连不上也提示「请确认 DMM 版游戏已启动…」
+            hint = "请确认 MuMu 模拟器和学マス已打开；多开时用 HIRO_EMULATOR_INSTANCE 指定实例号（MuMu 多开器里的编号）"
+        elif dev in ("adb", "leidian"):
+            hint = "请确认模拟器 / 设备已打开学マス，并用 HIRO_ADB 指定 adb 地址"
+        else:
+            hint = {
+                "darwin": "请确认游戏已启动、使用 hguandl 分支 PlayCover 且已开启 maaTools",
+                "win32": "请确认 DMM 版游戏已启动、窗口未最小化，并以管理员权限运行助手",
+            }.get(sys.platform, "请确认游戏已启动")
         return _item("platform", "游戏平台", False, f"{label}{suffix}：无法连接游戏（{e}）", hint)
-    h, w = img.shape[:2]
     if sys.platform == "darwin" and dev in (
         "auto",
         "maatools",
@@ -158,7 +221,8 @@ def _platform(probe: bool) -> dict:
             # 原来向导不提，第一次 LIVE 黑屏 3 分钟后停机，原因只写 LOADING。连接这一步就要求开好，界面据 need_accessibility 给按钮
             it = _item("platform", "游戏平台", False,
                        f"{label}{suffix}：已连接，但初星助手还没有「辅助功能」权限（横屏 LIVE 要用它让游戏窗口进全屏）",
-                       f"点「打开系统设置」，在{mac_access.HINT.split('，', 1)[0]}里打开「初星助手」；开好后会自动继续")  # fmt: skip
+                       f"点「打开系统设置」，在{mac_access.HINT.split('，', 1)[0]}里打开「初星助手」；开好后会自动继续。"
+                       f"{mac_access.STALE}，再点一次「打开系统设置」把它加回来并打开")  # fmt: skip
             it["need_accessibility"] = True
             return it
     return _item("platform", "游戏平台", True, f"{label}{suffix}：已连接，画面 {w}×{h}")
@@ -306,10 +370,13 @@ def _plugins() -> dict | None:
     cfg = load(path)
     want = cfg.referenced_plugins()
     bad = []
-    for kind, pid in want:
-        if plugins.get_by_id(kind, pid) is None:
-            why = next((x.error for x in plugins.available(kind) if x.id == pid), None) or "没装"
-            bad.append(f"{pid}（{why}）")
+    from hiro.plugins_external import use_home
+
+    with use_home(path.parent):  # 外部插件（advisors.json）按这个数据目录找
+        for kind, pid in want:
+            if plugins.get_by_id(kind, pid) is None:
+                why = next((x.error for x in plugins.available(kind) if x.id == pid), None) or "没装"
+                bad.append(f"{pid}（{why}）")
     problems = bad + list(cfg.warnings)
     if problems:
         return _item(

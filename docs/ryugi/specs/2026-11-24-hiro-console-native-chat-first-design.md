@@ -169,6 +169,7 @@ type Plugin struct {
 | 插件 → 宿主 | `hiro.call {args}` | 调工具层；只读命令直接放行，会动游戏的命令必须在 `acts` 里，且照样返回待确认、照样出确认卡 |
 
 组件树第一版的件（我的决定，够内置插件那几种页面用）：`column` `row` `text` `heading` `tag` `button` `card` `list` `table` `image`（只认插件目录或 `HIRO_HOME` 下的图）`divider` `progress` `input` `select`。树里的字符串一律当纯文字画，不解析 Markdown 链接、不执行任何东西。
+后来补的件：`segmented`（分段按钮：`text` 是左边的标签，`options` 是各项，`selected` 是当前项的下标，点了另一项发 `event`，`value` 是新下标的字符串，如 `"1"`）。
 
 把关（用户定）：
 
@@ -182,7 +183,7 @@ type Plugin struct {
 组件树的往返（我的决定）：
 
 - 宿主异步调插件，界面一直画手上最后一棵树；请求在路上时，触发它的按钮显示忙碌、不能再点。第一次还没有树时显示加载占位。
-- `input` 在回车或失焦时发 `event`，`select`、`button` 点了就发。不按键发。
+- `input` 在回车或失焦时发 `event`，`select`、`segmented`、`button` 点了就发。不按键发。
 - `state` 由宿主保存（插件每次返回新的 `state`，宿主下次原样带回），所以插件进程被回收后再起不丢状态。
 - 对话里的插件卡片：发出时 `card.render` 一次，之后只在这张卡上的 `event` 后更新。
 

@@ -16,7 +16,7 @@ import time
 from typing import Any
 
 from hiro.brain.cards import card_view, drink_view
-from hiro.brain.state import BattleState, ExamMemory, exam_kwargs
+from hiro.brain.state import REMAINING_MAX, BattleState, ExamMemory, exam_kwargs, plausible_remaining
 
 OVERLAY_LAYOUTS = ("overlay",)
 
@@ -77,6 +77,37 @@ def hand_mismatch(a: list, b: list) -> list[str]:
     ]
 
 
+def gate_remaining(memory: ExamMemory, candidates: list, conflicts: list[str] | None = None) -> int | None:
+    """本拍的剩余回合（N352）：候选依次是识别读数、执行器读数（Frame.remaining，识别读不到时原本就用它）。先取和上一次采信的
+    （memory.last_remaining）相同或差 1 的；没有再取 plausible_remaining 放行的（上跳 = 新的一场、连续两拍对得上）。都不放行：本拍按
+    未识别处理，沿用上一次的值，读数记进 memory.pending_remaining 等下一拍。12-15 job 1d2f 那一拍识别读成 1、执行器读的是 10，就取 10。
+    超过 REMAINING_MAX 的候选当没读到；都没读到时 None（不猜）。
+
+    上跳 2 以上的依据只有 (a)（上一次采信的 ≤ 2），不传 left_exam：一个 ExamMemory 只管一场考试（exec.exam.run_exam 每场
+    brain.new_memory；结算页 ended / EXAM_END_PAGES 就退出循环；读回的记忆遇到画面剩余回合更大时丢掉重开；场次按审查日程面板改了也
+    重开），考试循环里不会点再挑戦，进到下一场时 last_remaining 是 None、第一拍直接采信。所以同一个记忆里的上跳只可能是读错。"""
+    seen = [c for i, c in enumerate(candidates) if c is not None and c not in candidates[:i]]
+    over = [c for c in seen if c > REMAINING_MAX]
+    seen = [c for c in seen if c <= REMAINING_MAX]
+    if over and conflicts is not None:
+        conflicts.append(f"剩余回合读数 {over} 超过任何模式的回合数上限 {REMAINING_MAX}，按未识别处理")
+    if not seen:
+        memory.unread_remaining += 1
+        return None
+    judged = [(c, *plausible_remaining(memory.last_remaining, c, memory.pending_remaining, resync=memory.resync_turn,
+                                       unread=memory.unread_remaining)) for c in seen]  # fmt: skip
+    rejected = [why for _, got, _, why in judged if got is None and why]
+    for _, got, pending, why in sorted((j for j in judged if j[1] is not None), key=lambda j: j[3] is not None):
+        memory.pending_remaining, memory.unread_remaining = pending, 0
+        if conflicts is not None and (notes := [*rejected, why] if why else rejected):
+            conflicts.append("；".join(notes) + f"；本拍采用 {got}")
+        return got
+    memory.pending_remaining = seen[0]
+    if conflicts is not None and rejected:
+        conflicts.append("；".join(rejected) + f"；本拍沿用 {memory.last_remaining}")
+    return memory.last_remaining
+
+
 def screen_state(memory: ExamMemory, profile, exam_fields: dict, frame=None, *, target_score: int | None = None,
                  conflicts: list[str] | None = None) -> BattleState:  # fmt: skip
     """GameState.exam（+ 执行器的帧）→ BattleState（截图来源）。"""
@@ -100,9 +131,12 @@ def screen_state(memory: ExamMemory, profile, exam_fields: dict, frame=None, *, 
                 conflicts.append(f"考试手牌：识别与执行器不一致 {diff}，采用识别（执行器只用于点击位置）")
             if len(kw["drinks"]) != len(frame.drinks):
                 kw["drinks"] = [drink_view(i, dr) for i, (dr, _) in enumerate(frame.drinks)]
-        for k, v in (("remaining_turns", frame.remaining), ("hp", frame.hp), ("genki", frame.genki)):
+        for k, v in (("hp", frame.hp), ("genki", frame.genki)):
             if kw[k] is None:
                 kw[k] = v
+    kw["remaining_turns"] = gate_remaining(
+        memory, [kw["remaining_turns"], getattr(frame, "remaining", None) if frame is not None else None], conflicts
+    )
     memory.observe_turn(kw["remaining_turns"])
     return BattleState.build(memory, profile, target_score=target_score, source="screen", **kw)
 

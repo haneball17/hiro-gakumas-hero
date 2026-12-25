@@ -264,8 +264,16 @@ def main(argv: list[str] | None = None) -> int:
             ),
             encoding="utf-8",
         )
-    return 0 if ok else 1
+    if not ok:
+        from hiro import outcome
+
+        outcome.stop(verdict(res, goal))
+        return 1
+    return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.path.insert(0, str(ROOT / "src"))
+    from hiro import outcome
+
+    sys.exit(outcome.main(main))

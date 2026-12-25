@@ -36,7 +36,7 @@ def parse_memory(boxes) -> tuple[int, int, int] | None:
     nums = []
     for t, _, (x1, y1, x2, y2) in boxes:
         cy = (y1 + y2) // 2
-        if PARAM_BAND[0] <= cy <= PARAM_BAND[1] and x1 > 330:
+        if PARAM_BAND[0] <= cy <= PARAM_BAND[1] and x1 > 330 and "%" not in t:  # 「45.5%」是下一行的成长率
             m = re.fullmatch(r"\D*(\d{3,4})\D*", t.replace(",", "").replace(" ", ""))
             if m:
                 nums.append(((x1 + x2) // 2, int(m.group(1))))
@@ -78,43 +78,36 @@ def icon_spans(img, box) -> list[tuple[int, int]]:
     return spans
 
 
-def icon_right_edge(img, box) -> int | None:
-    """数字框左端的属性图标（粉 / 蓝 / 橙的实心圆，高饱和高亮）右缘 x；左端没有图标返回 None。
-    DMM 版 RapidOCR 把图标读成数字：1459 → 91459、865 → 89865（图标占一位或两位，只看文字分不出）。"""
-    x1, y1, x2, y2 = (int(v) for v in box)
-    spans = icon_spans(img, (x1, y1, min(x2, x1 + ICON_SCAN), y2))
-    return spans[0][1] if spans else None
+def parse_memory_img(img, boxes, ocr) -> tuple[int, int, int] | None:
+    """parse_memory 加一步：数字框左端有属性图标就把图标裁掉，只放大 OCR 数字部分。ocr(img) → [(text, conf, box)]。"""
+    from hiro.vision.pages import icon_runs
 
-
-def _ocr_digits_in_crop(img, ocr, x1: int, y1: int, x2: int, y2: int) -> str | None:
     import cv2
 
-    if x2 - x1 <= 20 or y2 <= y1:
-        return None
-    crop = cv2.resize(img[y1:y2, x1:x2], None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
-    parts = [tt.replace(",", "").replace(" ", "") for tt, _, _ in ocr(crop)]
-    if any("%" in p or "." in p for p in parts):
-        return None
-    digits = "".join(re.sub(r"\D", "", p) for p in parts)
-    return digits if 3 <= len(digits) <= 4 else None
+    def read(x1, y1, x2, y2) -> str:
+        crop = cv2.resize(img[int(y1) : int(y2), int(x1) : int(x2)], None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
+        return "".join(re.sub(r"\D", "", tt) for tt, _, _ in ocr(crop))
 
-
-def parse_memory_img(img, boxes, ocr) -> tuple[int, int, int] | None:
-    """parse_memory 加一步：数字框左端或内部有属性图标就把图标裁掉并拆分合并宽框，只放大 OCR 数字部分。ocr(img) → [(text, conf, box)]。"""
     fixed = []
     for t, c, (x1, y1, x2, y2) in boxes:
         cy = (y1 + y2) // 2
-        if PARAM_BAND[0] <= cy <= PARAM_BAND[1] and x1 > 330 and "%" not in t and "." not in t:
-            spans = icon_spans(img, (x1, y1, x2, y2))
-            if spans:
-                for idx, (_, right_edge) in enumerate(spans):
-                    seg_right = spans[idx + 1][0] if idx + 1 < len(spans) else int(x2)
-                    digits = _ocr_digits_in_crop(img, ocr, right_edge + 1, int(y1), seg_right, int(y2))
-                    if digits is not None:
-                        fixed.append((digits, c, (right_edge + 1, y1, seg_right, y2)))
-                    elif len(spans) == 1:
-                        fixed.append((t, c, (x1, y1, x2, y2)))
-                continue
+        if PARAM_BAND[0] <= cy <= PARAM_BAND[1] and x1 > 330 and "%" in t:
+            continue  # 成长率行（「45.5%」中心 y 520，压在 PARAM_BAND 下沿）：裁掉图标会读成「455」
+        runs = icon_runs(img, (x1, y1, x2, y2)) if PARAM_BAND[0] <= cy <= PARAM_BAND[1] and x1 > 330 else []
+        if len(re.sub(r"\D", "", t)) > 4 and len(runs) >= 2:
+            # SIMD 把相邻两项连成一个框（「18281011」= Da 1828 + Vi 1011，q16）：按框里的图标切开，每段单独读
+            ends = [a for a, _ in runs[1:]] + [int(x2)]
+            for (_, b), e in zip(runs, ends):
+                digits = read(b + 1, y1, e, y2)
+                if 3 <= len(digits) <= 4:
+                    fixed.append((digits, c, (b + 1, y1, e, y2)))
+            continue
+        if PARAM_BAND[0] <= cy <= PARAM_BAND[1] and x1 > 330:
+            edge = icon_right_edge(img, (x1, y1, x2, y2))
+            if edge is not None and x2 - edge > 20:
+                digits = read(edge + 1, y1, x2, y2)
+                if 3 <= len(digits) <= 4:
+                    t = digits
         fixed.append((t, c, (x1, y1, x2, y2)))
     parsed = parse_memory(fixed)
     if parsed is not None:
@@ -252,21 +245,41 @@ def _probe_main(kind: str) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    import os
+
     argv = sys.argv[1:] if argv is None else argv
     if argv[:1] == ["--probe"] and len(argv) == 2:
         return _probe_main(argv[1])
+    passthrough = argv[argv.index("--") + 1 :] if "--" in argv else []
+    cli_argv = argv[: argv.index("--")] if "--" in argv else argv
+    args = _parse_args(cli_argv)
+    # 设备操作前：外部暂停旗标在就等。也放子进程里：导入 hiro 包会连带 cv2 / kotonebot，Windows 上包装进程因此常驻约 500 MB（第二十局）
+    subprocess.call([PY, "-c", "from hiro.loop import pause_flag; pause_flag.wait_until_recording()"], cwd=ROOT,
+                    env=child_env())  # fmt: skip
     code = 1
+    if (os.environ.get("HIRO_DEVICE") or "").strip().lower() == "scrcpy":
+        sys.path.insert(0, str(ROOT / "src"))
+        from hiro.devices.scrcpy_session import scrcpy_session
+
+        with scrcpy_session(preserve_if=lambda: code != 0):
+            try:
+                code = _run_game(args, passthrough)
+                return code
+            finally:
+                close_game_at_exit(code)
     try:
-        code = _main(argv)
+        code = _run_game(args, passthrough)
         return code
     finally:
         close_game_at_exit(code)
 
 
 def close_game_at_exit(code: int) -> None:
-    """整局（选拔 + 本战）结束后按 HIRO_CLOSE_GAME 关游戏 / 模拟器（hiro.runtime.close_game；不管成败）。放子进程里跑，包装进程不导入 hiro。"""
+    """整局（选拔 + 本战）正常结束后按 HIRO_CLOSE_GAME 关游戏 / 模拟器（hiro.runtime.close_game；出错 / 未完成时保留现场）。放子进程里跑，包装进程不导入 hiro。"""
     import os
 
+    if code != 0:
+        return
     if (os.environ.get("HIRO_CLOSE_GAME") or "off").strip().lower() in ("", "0", "off", "no", "false"):
         return
     env = {k: v for k, v in child_env().items() if k != "HIRO_CLOSE_GAME_BY_PARENT"}
@@ -274,9 +287,7 @@ def close_game_at_exit(code: int) -> None:
                                f"close_game.close_at_exit(why='play_game 结束（退出码 {code}）')"], cwd=ROOT, env=env)  # fmt: skip
 
 
-def _main(argv: list[str]) -> int:
-    passthrough = argv[argv.index("--") + 1 :] if "--" in argv else []
-    argv = argv[: argv.index("--")] if "--" in argv else argv
+def _parse_args(argv: list[str]) -> argparse.Namespace:
     ap = argparse.ArgumentParser()
     ap.add_argument("--idol", required=True, help="偶像卡 skin id（如 i_card-skin-shro-3-007）")
     ap.add_argument("--main-attr", choices=["Vo", "Da", "Vi"], default=None, help="主属性（按支援卡编成定）")
@@ -286,7 +297,10 @@ def _main(argv: list[str]) -> int:
     )
     ap.add_argument("--memory", default="", help="本战要核对的选拔回忆 Vo,Da,Vi；不给就在开始确认页读")
     ap.add_argument("--no-settings-check", action="store_true", help="跳过开局前设置检查")
-    args = ap.parse_args(argv)
+    return ap.parse_args(argv)
+
+
+def _run_game(args: argparse.Namespace, passthrough: list[str]) -> int:
     common = ["--idol", args.idol, *(["--main-attr", args.main_attr] if args.main_attr else []), *passthrough]
     t0 = time.monotonic()
     # 设备操作前：外部暂停旗标在就等。也放子进程里：导入 hiro 包会连带 cv2 / kotonebot，Windows 上包装进程因此常驻约 500 MB（第二十局）

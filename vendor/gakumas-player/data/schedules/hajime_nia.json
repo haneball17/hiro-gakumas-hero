@@ -1,15 +1,15 @@
 {
   "schema_version": 1,
-  "master_commit": "928da0de728506cac1e90deeffd4e0f9aa56fa27",
+  "master_commit": "146d0c031b582da049c3b1ef6d7bf48aadcffaa0",
   "master_tables": {
-    "Produce": "08a4785481029962f83d5b25ba868c67cf9cdc471a46effab05fa85616ecb53f"
+    "Produce": "23e5050529838686eccec25e272ac6b571a021e0e0a2f0f7803f105a0566debd"
   },
   "note": "初 / N.I.A 的周表。主数据没有日程表（服务器下发），这里只放有出处的部分；complete=false 的模式不能当完整日程用。kind 取值：study 授業、lesson 课程、oikomi 追い込みレッスン、activity 活動支給、consult 相談、outing お出かけ、mid 中間試験、final 最終試験；N.I.A 另有 self_lesson 自主レッスン、business 営業、guidance 特別指導、gift 差し入れ、shop 相談（N.I.A 叫法）、audition オーディション。斜线分隔表示这一周能选的几种。",
   "modes": {
     "produce-001": {
       "label": "初 レギュラー",
       "complete": true,
-      "source": "Mac 账号 2 实机一局（篠澤広 i_card-skin-shro-3-007，2026-11-17，trace 20261117-201519 / 202317 / 202931 / 204609，逐周还原脚本 tools/weeks_from_traces.py）。和社区零散提示吻合：g8-外出 推荐 4 / 7 / 11 周外出（这三周都有外出），g8-SP 1 / 3 / 9 / 10 周可能出 SP（这局 3 / 9 / 10 周出了），主数据通常课 4 次、SP 3 次、追い込み 2 次。只有一个偶像一局，别的偶像是否相同未核对",
+      "source": "Mac 实机一局（篠澤広 i_card-skin-shro-3-007，2026-11-17，trace 20261117-201519 / 202317 / 202931 / 204609，逐周还原脚本 tools/weeks_from_traces.py）。和社区零散提示吻合：g8-外出 推荐 4 / 7 / 11 周外出（这三周都有外出），g8-SP 1 / 3 / 9 / 10 周可能出 SP（这局 3 / 9 / 10 周出了），主数据通常课 4 次、SP 3 次、追い込み 2 次。只有一个偶像一局，别的偶像是否相同未核对",
       "observed_runs": 1,
       "patterns": [
         [

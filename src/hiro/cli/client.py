@@ -37,6 +37,17 @@ def _post(info: dict, path: str, body: dict, timeout: float = 30) -> dict:
         return json.loads(r.read())
 
 
+def post_if_running(path: str, body: dict, timeout: float = 30) -> dict:
+    info = _info()
+    if info is None:
+        return {}
+    try:
+        result = _post(info, path, body, timeout=timeout)
+    except (OSError, ValueError, http.client.HTTPException):
+        return {}
+    return result.get("data", {}) if result.get("ok") else {}
+
+
 def _alive(info: dict | None) -> bool:
     if not info:
         return False
@@ -72,8 +83,11 @@ def _wait_alive(home) -> dict:
 
 
 def _start_process(home) -> None:
+    from hiro.devices.selection import service_env
+
     src = str(Path(__file__).resolve().parents[2])
-    env = os.environ.copy()
+    env = service_env()
+    env.pop("HIRO_OUTCOME", None)  # 服务活得比拉起它的任务长：不带那个任务的结果文件（审查 #11）
     env["PYTHONPATH"] = src + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
     log = open(home / "service.log", "ab")  # noqa: SIM115 交给子进程
     kw: dict = (

@@ -13,6 +13,7 @@ import logging
 import random
 
 from hiro.search.tower_algo import TowerGnrpa
+from hiro.search.turn_align import align_known_types
 
 logger = logging.getLogger(__name__)
 
@@ -114,13 +115,18 @@ class ExamGnrpa(TowerGnrpa):
     def _align(self, obs: dict) -> None:
         """同 TowerGnrpa._align；审查日程已知（中转层放进 ctx.loadout["turn_types"]，平台读面板）时回合属性整表按日程，不再随机。"""
         super()._align(obs)
-        known = getattr(self, "_known_types", None)
+        # 和局面路径同一对齐规则（hiro.search.turn_align）：长度和引擎回合表一致才按下标写；中转层已把按实际回合编号的短日程补齐到
+        # 回合表长度。对不齐不写、保留原属性（以前按下标硬写，续跑后日程和回合表错位会把别的回合的属性套上去；CodeRabbit #410）
+        rx = self.rx
+        if rx is None:
+            return
+        known = align_known_types(getattr(self, "_known_types", None), len(rx.turn_types))
         if known:
-            tt = [int(t) for t in self.rx.turn_types]
-            for i, t in enumerate(known[: len(tt)]):
+            tt = [int(t) for t in rx.turn_types]
+            for i, t in enumerate(known):
                 if t:
                     tt[i] = int(t)
-            self.rx.turn_types = tt
+            rx.turn_types = tt
             self.free = [i for i in (self.free or ()) if i >= len(known) or not known[i]]
 
     def decide(self, ctx):

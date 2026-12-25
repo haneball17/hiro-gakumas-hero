@@ -29,7 +29,8 @@ def test_customize_action_recorded_and_survives_deck_review():
     assert s.produce["deck"][0]["customize"] == {CZ: 3} and "customize" not in s.produce["deck"][1]
 
 
-@pytest.mark.sim_master
+@pytest.mark.master
+@pytest.mark.sim_master  # customize_counts 经 bench_bridge 读模拟器主数据（vendor/gakumas-player/data/master），没构建时跳过
 def test_customize_counts_follow_master_order():
     from hiro.search.loadout import customize_counts, parse_deck_entry
 

@@ -26,7 +26,8 @@ ROOT = Path(__file__).resolve().parents[2]
 TEMPLATE = Path(__file__).with_name("exam_view.html")
 THUMB_W = 270
 EXAM_PAGES = {"HIF_EXAM"}
-RESULT_PAGES = {"HIF_EXAM_RESULT", "HIF_FINALS_RANKING"}
+# TOWER_EXAM_RESULT：偶像之路名次页的结算分（N306）
+RESULT_PAGES = {"HIF_EXAM_RESULT", "HIF_FINALS_RANKING", "TOWER_EXAM_RESULT"}
 
 
 def exam_name(label: str | None) -> str:
@@ -286,6 +287,14 @@ def build(base: str, traces: Path) -> dict:
                 "plan": [str(x) for x in dec.get("plan") or []], "previews": previews,
                 "exec_ok": exe.get("ok"), "exec_error": exe.get("error"), "thumb": _thumb(shot, thumbs) if shot else None,
             })  # fmt: skip
+            if ex.get("permil_source"):
+                # H.I.F 倍率来源（advisor._resolve_hif_permil 记在局面里，12-07）：按场汇总，识别异常去重累积
+                pm = cur.setdefault("permil", {"anomalies": [], "notes": []})
+                pm.update(source=ex["permil_source"], final=ex.get("permil_final"), note=ex.get("permil_note"))
+                pm["anomalies"] += [x for x in ex.get("permil_anomalies") or [] if x not in pm["anomalies"]]
+                # 按读数 / 说明页的说明（推算输入旧了等，不是识别异常）
+                pm.setdefault("notes", [])
+                pm["notes"] += [x for x in ex.get("permil_notes") or [] if x not in pm["notes"]]
     for e in exams:
         e["turns"] = _turns(e["steps"])
         last = e["steps"][-1] if e["steps"] else {}

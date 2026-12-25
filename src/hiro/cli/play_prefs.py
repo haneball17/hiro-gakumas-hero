@@ -13,6 +13,8 @@
 | exam_schedule_probe：true / false | HIRO_EXAM_SCHEDULE_PROBE |
 | exam_engine_gakumas：true / false（缺省关，可选的实验功能） | HIRO_GAKUMAS_ENGINE（开 "1"，关 = 不设；启动环境里的同名变量不算） |
 | exam_engine_seedlock：true / false（缺省关；只在上一项开着时生效，会反推种子，用了的对局会标记） | HIRO_GAKUMAS_ENGINE_MODE（开 "auto"，关 "public-tree"） |
+| card_search_filter_idol / card_search_filter_support：true / false（缺省都关，还没实机验证） | HIRO_CARD_SEARCH_FILTER（两个都开 "idol,support"，开一个写那一个，都关 "0"） |
+| gkms_off：true / false（缺省 false = 开；装了 GKMS 才起作用） | HIRO_GKMS（关 "0"，开 = 不设；12-07 用户定 GKMS 育成插件随包、默认启用） |
 | user_wait："30" / "60"（缺省）/ "120" / "180" / "300"（秒） | 所有「等你」的超时：HIRO_UNREAD_TIMEOUT_S（未读剧情）、HIRO_PHOTO_TIMEOUT_S（选回忆照片）、HIRO_LIVE_TIMEOUT_S（亲自看 LIVE）、HIRO_RETRY_HANDOFF_TIMEOUT_S（再挑战前交给你） |
 
 user_wait（11-28 用户）：原来这几处各管各的（剧情 / LIVE / 再挑战 60 秒、选照片 600 秒），选照片等 10 分钟游戏闲置太久，保存照片时报
@@ -46,14 +48,23 @@ def _flag(v) -> str:
     return "1" if v is True or str(v).lower() in ("1", "true", "on") else "0"
 
 
-def env_from_settings(home: Path) -> dict[str, str]:
-    """settings.json 里「培育」那几项对应的环境变量；没有 settings.json、某项没设或写了认不出的值时按缺省。"""
+def _settings(home: Path) -> dict:
     try:
         s = json.loads((Path(home) / "settings.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        s = {}
-    if not isinstance(s, dict):
-        s = {}
+        return {}
+    return s if isinstance(s, dict) else {}
+
+
+def uinet_settings(home: Path) -> tuple[bool, bool]:
+    s = _settings(home)
+    use = not s.get("exam_uinet_off")
+    return use, use and s.get("exam_uinet_resident") is True
+
+
+def env_from_settings(home: Path) -> dict[str, str]:
+    """settings.json 里「培育」那几项对应的环境变量；没有 settings.json、某项没设或写了认不出的值时按缺省。"""
+    s = _settings(home)
     env: dict[str, str] = {}
     env.update(LIVE.get(str(s.get("live") or "play"), LIVE["play"]))
     env["HIRO_UNREAD_STORY"] = u if (u := s.get("unread_story")) in ("skip", "stop") else "skip"
@@ -69,6 +80,15 @@ def env_from_settings(home: Path) -> dict[str, str]:
     engine_on = _flag(s.get("exam_engine_gakumas", False)) == "1"
     env["HIRO_GAKUMAS_ENGINE"] = "1" if engine_on else ""
     env["HIRO_GAKUMAS_ENGINE_MODE"] = "public-tree"  # 本分支禁用种子还原，仅使用 public-tree
+    # 编成找卡前先用游戏内筛选（hiro.produce.card_search_filter）：偶像头像、支援卡类型各一个开关
+    env["HIRO_CARD_SEARCH_FILTER"] = (
+        ",".join(k for k in ("idol", "support") if _flag(s.get(f"card_search_filter_{k}", False)) == "1") or "0"
+    )
+    # GKMS 育成插件（随包、装了 GKMS 就默认启用）：设置里关掉写 "0"，开着写 ""（从环境里去掉，按本机装没装 GKMS 决定）
+    env["HIRO_GKMS"] = "0" if _flag(s.get("gkms_off", False)) == "1" else ""
+    use_uinet, keep_uinet = uinet_settings(home)
+    env["HIRO_UINET"] = "1" if use_uinet else "0"
+    env["HIRO_UINET_RESIDENT"] = "1" if keep_uinet else ""
     wait = w if (w := str(s.get("user_wait", ""))) in USER_WAIT_CHOICES else USER_WAIT_DEFAULT
     for var in USER_WAIT_VARS:  # 所有「等你」统一一个时间
         env[var] = wait

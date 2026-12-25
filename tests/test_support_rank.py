@@ -193,3 +193,136 @@ def test_tries_next_candidate_when_first_cannot_swap_in(cards):
     r = sr.choose_by_rate(inv, shares, main="Da", sub="Vi", need_main=4, need_sub=2)
     assert r["sp_cards"]["Da"] == 4 and r["sp_cards"]["Vi"] == 2 and not r["shortages"]
     assert [w["in_id"] for w in r["swaps"]] == ["s_card-3-0007"]
+
+
+def _reach60(monkeypatch, *low_ids):
+    """low_ids 这几张卡不用重复卡能升到 60（现在等级低），其余按现在等级。"""
+    monkeypatch.setattr(sr, "reachable_level", lambda e: 60 if e["support_card_id"] in low_ids else int(e["level"]))
+
+
+def test_default_levels_is_reach_and_unchanged(cards, monkeypatch):
+    """N278 PR 2：缺省 levels="reach"，和不给参数的输出逐字节一样（按能升到的等级排、补 SP 不看等级）。"""
+    import json
+
+    _reach60(monkeypatch, "s_card-3-0002", "s_card-3-0090")
+    inv = _inv(cards("s_card-3-0001", "Da", level=60), cards("s_card-3-0002", "Da", level=1),
+               *(cards(f"s_card-3-001{i}", "Da") for i in range(1, 5)),
+               cards("s_card-3-0090", "Da", level=1, sp=("Da",)))  # fmt: skip
+    shares = {"s_card-3-0001": 0.5, "s_card-3-0002": 0.9, "s_card-3-0090": 0.01}
+    kw = {"main": "Da", "sub": "Vi", "need_main": 1, "need_sub": 0}
+    default = sr.choose_by_rate(inv, shares, **kw)
+    reach = sr.choose_by_rate(inv, shares, levels="reach", **kw)
+    assert json.dumps(default, ensure_ascii=False, sort_keys=True) == json.dumps(
+        reach, ensure_ascii=False, sort_keys=True
+    )
+    assert "levels" not in default  # 旧方案的字段不变
+    assert _ids(default)[0] == "s_card-3-0002"  # 按能升到的 60 级排
+    assert "s_card-3-0090" in _ids(default) and not default["shortages"]  # 补 SP 不看等级：Lv1 的 SP 卡照样换上
+
+
+def test_now_ranks_by_current_level(cards, monkeypatch):
+    """levels="now"（玩家选了不升级）：按现在的等级排，Lv1 / 能升到 60 的卡不排第一；level_reach 照写。"""
+    _reach60(monkeypatch, "s_card-3-0002")
+    inv = _inv(cards("s_card-3-0001", "Da", level=60), cards("s_card-3-0002", "Da", level=1))
+    r = sr.choose_by_rate(
+        inv, {"s_card-3-0001": 0.5, "s_card-3-0002": 0.9}, main="Da", sub="Vi", need_main=0, need_sub=0, levels="now"
+    )
+    assert _ids(r) == ["s_card-3-0001", "s_card-3-0002"]
+    own = {o["support_card_id"]: o for o in r["own"]}
+    assert own["s_card-3-0002"]["level"] == 1 and own["s_card-3-0002"]["level_reach"] == 60
+    assert own["s_card-3-0002"]["share_eff"] == round(0.9 * 1 / 60, 4)  # 推荐率按现在的等级折算
+
+
+def test_now_sp_fill_skips_low_level_cards(cards, monkeypatch):
+    """levels="now" 补 SP：现在等级 < 满级 × LOW_LEVEL 的 SP 卡不换上（用户 12-10 定），凑不够写进 shortages、照样出方案。"""
+    _reach60(monkeypatch, "s_card-3-0090")
+    inv = _inv(*(cards(f"s_card-3-000{i}", "Da") for i in range(1, 7)),
+               cards("s_card-3-0090", "Da", level=1, sp=("Da",)),
+               cards("s_card-3-0091", "Da", level=45, sp=("Da",)))  # fmt: skip
+    shares = {f"s_card-3-000{i}": 1 - i / 10 for i in range(1, 7)} | {"s_card-3-0090": 0.05}
+    r = sr.choose_by_rate(inv, shares, main="Da", sub="Vi", need_main=2, need_sub=0, levels="now")
+    # Lv45 = 60 × 0.75，不算低，换得上；Lv1 那张排除
+    assert "s_card-3-0091" in _ids(r) and "s_card-3-0090" not in _ids(r)
+    assert r["sp_cards"]["Da"] == 1 and len(r["own"]) == 5
+    assert any("Da SP 卡只有 1 张" in s and "等级低" in s and "s_card-3-0090" in s for s in r["shortages"])
+    # 同一份库存按能升到的等级：Lv1 那张照样换上，不缺
+    reach = sr.choose_by_rate(inv, shares, main="Da", sub="Vi", need_main=2, need_sub=0)
+    assert {"s_card-3-0090", "s_card-3-0091"} <= set(_ids(reach)) and not reach["shortages"]
+
+
+def test_bad_levels_rejected(cards):
+    with pytest.raises(ValueError):
+        sr.choose_by_rate(_inv(cards("s_card-3-0001", "Da")), {}, main="Da", sub="Vi", levels="full")
+
+
+def test_summarize_carries_levels():
+    from hiro.cli.cmd_plan import summarize
+
+    assert summarize({"support": {"method": "rate", "levels": "now"}})["support"]["levels"] == "now"
+    assert summarize({"support": {"method": "rate"}})["support"]["levels"] == "reach"  # 旧方案 / 缺省：按能升到的等级
+
+
+def test_reach_sp_fill_keeps_capped_low_level_card(cards, monkeypatch):
+    """reach（缺省）补 SP 不看等级：Lv40 / 当前上限 40 的 SSR SP 卡（能升到的等级也 < 满级 × 0.75）照样换上，不缺。
+    钉住「低等级过滤只在 now 时生效」（review：只比缺省 == 显式 reach 抓不到 reach 也被过滤）。"""
+    _reach60(monkeypatch)  # 都按现在等级：0090 能升到的也是 40
+    inv = _inv(
+        *(cards(f"s_card-3-000{i}", "Da") for i in range(1, 7)), cards("s_card-3-0090", "Da", level=40, sp=("Da",))
+    )
+    shares = {f"s_card-3-000{i}": 1 - i / 10 for i in range(1, 7)}
+    r = sr.choose_by_rate(inv, shares, main="Da", sub="Vi", need_main=1, need_sub=0)
+    assert "s_card-3-0090" in _ids(r) and not r["shortages"]
+
+
+def test_now_sp_fill_keeps_capped_low_level_card(cards, monkeypatch):
+    """now 补 SP 只排除「低、而且还能靠 Pt 升」的卡（玩家选了不升级才低的）；已到当前上限的低等级卡（升级也没用）
+    和 reach 一样照样换上（90c9da8 12-10 ruling：「不升级」只影响能升的卡，不让 now 比缺省更严）。"""
+    _reach60(monkeypatch, "s_card-3-0090")
+    inv = _inv(*(cards(f"s_card-3-000{i}", "Da") for i in range(1, 7)),
+               cards("s_card-3-0090", "Da", level=1, sp=("Da",)),
+               cards("s_card-3-0091", "Da", level=40, sp=("Da",)))  # fmt: skip
+    shares = {f"s_card-3-000{i}": 1 - i / 10 for i in range(1, 7)}
+    r = sr.choose_by_rate(inv, shares, main="Da", sub="Vi", need_main=1, need_sub=0, levels="now")
+    assert "s_card-3-0090" not in _ids(r) and "s_card-3-0091" in _ids(r)
+    assert not r["shortages"]
+
+
+def test_now_shortage_text_says_upgradable_level(cards, monkeypatch):
+    """now 补 SP 凑不够时，缺卡说明写被排除的卡能升到几级，不写「没升级」。"""
+    _reach60(monkeypatch, "s_card-3-0090")
+    inv = _inv(*(cards(f"s_card-3-000{i}", "Da") for i in range(1, 7)),
+               cards("s_card-3-0090", "Da", level=1, sp=("Da",)))  # fmt: skip
+    shares = {f"s_card-3-000{i}": 1 - i / 10 for i in range(1, 7)}
+    r = sr.choose_by_rate(inv, shares, main="Da", sub="Vi", need_main=1, need_sub=0, levels="now")
+    assert "s_card-3-0090" not in _ids(r)
+    (msg,) = r["shortages"]
+    assert "没升级" not in msg and "s_card-3-0090（Lv1，能升到 60）" in msg
+
+
+def test_summarize_levels_only_for_rate():
+    """估值选法本来就按现在等级算，没有 reach / now 之分：levels 给 None，不报成 reach。"""
+    from hiro.cli.cmd_plan import summarize
+
+    assert summarize({"support": {"method": "value"}})["support"]["levels"] is None
+    assert summarize({"support": {"own": []}})["support"]["levels"] is None
+
+
+def test_summarize_carries_upgrade(monkeypatch):
+    """N278：方案摘要带出要先升级的自有卡和合计 Pt（界面编成页、agent 用；support_upgrade.upgrade_items）。"""
+    import hiro.state.context as ctx
+    from hiro.brain import support_upgrade as su
+    from hiro.cli import cmd_plan
+
+    def no_master():
+        raise RuntimeError("没有主数据")
+
+    monkeypatch.setattr(ctx, "catalog", no_master)  # 稀有度按卡号认
+    monkeypatch.setattr(su, "cost", lambda cid, now, target: {"s_card-3-0001": 207_700}.get(cid))
+    own = [{"support_card_id": "s_card-3-0001", "name": "A", "level": 1, "level_now": 1, "level_reach": 60},
+           {"support_card_id": "s_card-3-0002", "name": "B", "level": 60, "level_now": 60, "level_reach": 60}]  # fmt: skip
+    s = cmd_plan.summarize({"support": {"method": "rate", "own": own}, "memory": {}})["support"]
+    assert s["upgrade"] == [{"support_card_id": "s_card-3-0001", "name": "A", "rarity": "SSR", "level_now": 1,
+                             "level_target": 60, "pt": 207_700}]  # fmt: skip
+    assert s["upgrade_pt"] == 207_700
+    s = cmd_plan.summarize({"support": {"own": own[1:]}, "memory": {}})["support"]
+    assert s["upgrade"] == [] and s["upgrade_pt"] == 0

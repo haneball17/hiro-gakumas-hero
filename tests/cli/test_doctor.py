@@ -57,7 +57,7 @@ def test_doctor_reports_model_from_settings(run_cli, hiro_home):
 def test_doctor_defaults_to_deepseek_and_asks_for_the_key(run_cli, hiro_home):
     _, env = run_cli("doctor")
     m = items(env)["model"]
-    assert m["ok"] is False and "API Key" in m["detail"] and "Key" in m["next"]
+    assert m["ok"] is False and "未填写 API Key" in m["detail"] and "AI 模型" in m["next"]
 
 
 def test_doctor_reports_no_model_when_chosen(run_cli, hiro_home):
@@ -89,7 +89,7 @@ def test_doctor_ocr_item_follows_hiro_ocr_and_platform(monkeypatch, tmp_path):
     assert it["detail"].startswith("RapidOCR（备用模式，SIMD 未就绪：缺少") and "重装运行环境" in it["next"]
     monkeypatch.setattr(simd_deps, "unusable_reason", lambda deps: None)
     it = cmd_doctor._ocr()
-    assert it["ok"] is True and it["detail"].startswith("SIMD OCR")
+    assert it["ok"] is True and it["detail"] == "SIMD OCR（PP-OCRv6 · Vulkan 加速）"
 
 
 def test_doctor_simd_missing_is_optional_and_never_blocks_ready(run_cli, monkeypatch, tmp_path):
@@ -142,6 +142,81 @@ def test_platform_says_need_admin_when_game_is_elevated(monkeypatch):
     assert not cmd_doctor._platform(True).get("need_admin")
 
 
+@pytest.mark.synthetic  # ADB 返回的是用例现场编码的 PNG，不读实机样例
+def test_scrcpy_probe_without_session_only_reads_adb_screenshot(monkeypatch):
+    from hiro.cli import cmd_doctor
+    from hiro.devices import scrcpy, scrcpy_session
+
+    import cv2
+    import numpy as np
+
+    monkeypatch.setenv("HIRO_DEVICE", "scrcpy")
+    monkeypatch.setenv("HIRO_ADB_PATH", "test-adb")
+    monkeypatch.delenv("HIRO_ADB", raising=False)
+    calls = []
+    monkeypatch.setattr(scrcpy, "resolve_server_path", lambda: calls.append("server"))
+    monkeypatch.setattr(scrcpy, "_import_av", lambda: calls.append("av"))
+    monkeypatch.setattr(scrcpy_session, "find_active_session", lambda **_: calls.append("session"))
+    _, png = cv2.imencode(".png", np.zeros((20, 10, 3), dtype=np.uint8))
+    replies = {
+        ("devices",): b"List of devices attached\nUSB\tdevice\n",
+        ("-s", "USB", "get-state"): b"device\n",
+        ("-s", "USB", "exec-out", "screencap", "-p"): png.tobytes(),
+    }
+
+    def adb(argv, _timeout):
+        assert argv[0] == "test-adb"
+        cmd = tuple(argv[1:])
+        calls.append(cmd)
+        return 0, replies[cmd], b""
+
+    def no_spawn(*_a, **_kw):
+        pytest.fail("doctor 不应启动 scrcpy hub")
+
+    monkeypatch.setattr(scrcpy.ScrcpyDevice, "_subprocess", staticmethod(adb))
+    monkeypatch.setattr(scrcpy_session, "_spawn_hub", no_spawn)
+    result = cmd_doctor._platform(True)
+    assert result["ok"] is True and "10×20" in result["detail"]
+    assert "手机已连接，尚未验证游戏实时画面" in result["detail"]
+    assert calls == ["server", "av", "session", *replies]
+
+    calls.clear()
+    monkeypatch.setenv("HIRO_SCRCPY_CODEC", "vp9")
+    invalid = cmd_doctor._platform(True)
+    assert invalid["ok"] is False and "vp9" in invalid["detail"]
+    assert calls == []
+
+
+def test_scrcpy_probe_active_session_leaves_unpinned_hub_running(monkeypatch, tmp_path):
+    from hiro.cli import cmd_doctor
+    from hiro.devices import scrcpy
+    from hiro.devices import scrcpy_session as ss
+
+    import numpy as np
+
+    monkeypatch.setenv("HIRO_DEVICE", "scrcpy")
+    for key in (ss.SESSION_ENV, "HIRO_ADB", "HIRO_SCRCPY_DISPLAY", "HIRO_SCRCPY_NEW_DISPLAY", "HIRO_SCRCPY_CODEC"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(ss, "session_dir", lambda: tmp_path)
+    monkeypatch.setattr(scrcpy, "resolve_server_path", lambda: None)
+    monkeypatch.setattr(scrcpy, "_import_av", lambda: None)
+    dev = scrcpy.ScrcpyDevice(serial="USB", display="virtual")
+    ops = []
+    monkeypatch.setattr(dev, "connect", lambda: None)
+    monkeypatch.setattr(dev, "alive", lambda: True)
+    monkeypatch.setattr(dev, "close_app", lambda: ops.append("force-stop"))
+    monkeypatch.setattr(dev, "screenshot", lambda: ops.append("shot") or np.zeros((20, 10, 3), dtype=np.uint8))
+    hub = ss.ScrcpySessionHub(dev, tmp_path / "session-test.json")
+    hub.start()
+    try:
+        result = cmd_doctor._platform(True)
+        assert result["ok"] is True and "10×20" in result["detail"]
+        assert "已连接实时预览" in result["detail"]
+        assert ops == ["shot"] and not hub._done.is_set()
+    finally:
+        hub.shutdown(close_app=False)
+
+
 def test_doctor_ocr_item_on_mac_follows_engine_auto_rule(monkeypatch, tmp_path):
     """#182 起 Mac 缺省也先用 SIMD：装好了 doctor 要写 SIMD（原来一律写 Apple Vision，设置页和实际不一致，11-28 rc.12 真窗口）；
     没装好退回 Apple Vision，不算出错。"""
@@ -157,7 +232,7 @@ def test_doctor_ocr_item_on_mac_follows_engine_auto_rule(monkeypatch, tmp_path):
     assert it["detail"].startswith("Apple Vision") and "SIMD 未就绪" in it["detail"]
     monkeypatch.setattr(simd_deps, "unusable_reason", lambda deps: None)
     it = cmd_doctor._ocr()
-    assert it["ok"] is True and it["detail"].startswith("SIMD OCR")
+    assert it["ok"] is True and it["detail"] == "SIMD OCR（PP-OCRv6 · Metal 加速）"
     monkeypatch.setattr(simd_deps, "unusable_reason", lambda deps: "缺少 .NET 10 Runtime")
     monkeypatch.setattr(cmd_doctor, "_vision_installed", lambda: False)
     assert cmd_doctor._ocr()["detail"].startswith("RapidOCR")
@@ -189,6 +264,7 @@ def test_platform_says_need_accessibility_on_mac(monkeypatch, tmp_path):
     monkeypatch.setattr(mac_access, "trusted", lambda: False)
     it = cmd_doctor._platform(True)
     assert it["ok"] is False and it.get("need_accessibility") is True and "辅助功能" in it["detail"]
+    assert "已经开着还不行" in it["next"] and "删掉" in it["next"]  # N113：换版本后开关记在旧签名上，要删掉再加
     for t in (True, None):
         monkeypatch.setattr(mac_access, "trusted", lambda t=t: t)
         it = cmd_doctor._platform(True)

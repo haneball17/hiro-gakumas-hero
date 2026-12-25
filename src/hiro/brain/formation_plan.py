@@ -138,11 +138,12 @@ def _load(path: str | Path | None):
 
 def build(idol: str, *, support_inventory: dict | None, memory_inventory: dict | list | None, support_set: int | None = None,
           memory_set: int | None = None, main_attr: str | None = None, fixed_main: bool = False, mode: str | None = None,
-          sp_main: int | None = None, sp_sub: int | None = None) -> dict:  # fmt: skip
+          sp_main: int | None = None, sp_sub: int | None = None, support_levels: str = "reach") -> dict:  # fmt: skip
     """库存 → 编成方案（dict，写进 conf/formation-plan.json 的就是它）。main_attr：默认主属性（fixed_main 时不比较逆练）。
     mode：初 / N.I.A / H.I.F 的 produce id（给了就查偶像卡攻略：默认主属性 + 支援卡 / 回忆推荐对照，见 guide_check）。
     支援卡：这个模式有排行榜统计时按推荐率排、再保证 SP 卡数量（support_rank；sp_main / sp_sub 缺省 2 / 1，用户 11-27），
-    没有统计（或 HIRO_PLAN_METHOD=value）时照旧按估值选（support_select.choose_main）。"""
+    没有统计（或 HIRO_PLAN_METHOD=value）时照旧按估值选（support_select.choose_main）。
+    support_levels：推荐率选法按哪个等级排（support_rank.choose_by_rate 的 levels）；"now" = 玩家选了不升级，方案记 support.levels。"""
     from hiro.brain import support_select as ss
     from hiro.brain.formation import select_memories
 
@@ -181,18 +182,25 @@ def build(idol: str, *, support_inventory: dict | None, memory_inventory: dict |
         use_rate = bool(shares) and os.environ.get("HIRO_PLAN_METHOD", "rate") != "value"
         if sup_guide and not use_rate:
             out["notes"].append(f"支援卡按攻略推荐加分（{len(sup_guide)} 张有排行榜占比，占比 × {ss.GUIDE_WEIGHT:g}）")
+        if support_levels == "now" and not use_rate:
+            out["notes"].append(
+                "支援卡没升级：这次按估值选（没有排行榜统计或指定了估值选法），估值本来就按现在的等级算"
+            )
         if use_rate:
             main = info["default_main"]
             sub = next(a for a in info["attr_order"] if a != main)
             need_main = sr.NEED_MAIN if sp_main is None else sp_main
             need_sub = sr.NEED_SUB if sp_sub is None else sp_sub
             with ss.using(main, info["plan"]):
-                r = sr.choose_by_rate(
-                    inv, shares, main=main, sub=sub, need_main=need_main, need_sub=need_sub, size=size
-                )
+                r = sr.choose_by_rate(inv, shares, main=main, sub=sub, need_main=need_main, need_sub=need_sub, size=size,
+                                      levels=support_levels)  # fmt: skip
             r = dict(r, main_attr_why=f"{info['main_why']} 主属性 {main}，副属性 {sub}（成长率第二）")
             out["notes"].append(f"支援卡按{share_src}的推荐率排，再保证 SP 卡：{main} 至少 {need_main} 张、{sub} 至少 {need_sub} 张"
                                 "（全属性 SP 两边都算）")  # fmt: skip
+            if support_levels == "now":
+                out["notes"].append(
+                    f"支援卡没升级：按现在的等级排，补 SP 不用等级低（低于满级的 {sr.LOW_LEVEL:.0%}）的卡"
+                )
             out["notes"].extend(r.get("shortages") or [])
         elif fixed_main or guided:
             with ss.using(info["default_main"], info["plan"], main_count, guide=sup_guide):
@@ -221,6 +229,8 @@ def build(idol: str, *, support_inventory: dict | None, memory_inventory: dict |
             if use_rate:
                 sup.update(method="rate", share_source=share_src, sub_attr=r["sub_attr"], sp_cards=r["sp_cards"],
                            sp_need=r["need"], swaps=r["swaps"], shortages=r["shortages"])  # fmt: skip
+                if support_levels != "reach":  # 缺省不记，旧方案文件逐字节不变
+                    sup["levels"] = support_levels
                 ids = {str(o.get("support_card_id")) for o in r["own"] if isinstance(o, dict)}
                 with ss.using(r["main_attr"], info["plan"]):  # プラン不一致的判断按这个偶像的方案（不是缺省的广）
                     sup["missing"] = sr.missing(shares, support_inventory, ids)
@@ -370,7 +380,11 @@ def format_report(plan: dict) -> str:
     if sup.get("error"):
         lines.append(f"没有方案：{sup['error']}")
     else:
+        from hiro.brain import support_upgrade
+
         rate = sup.get("method") == "rate"
+        upgrade = support_upgrade.upgrade_items(sup) if rate else []
+        pt_of = {u["support_card_id"]: u["pt"] for u in upgrade}
         for i, o in enumerate(sup["own"], 1):
             if rate:
                 sp = f"，{'/'.join(o['sp_attrs'])} SP" if o.get("sp_attrs") else ""
@@ -380,7 +394,9 @@ def format_report(plan: dict) -> str:
                 now = o["level_now"] if o.get("level_now") is not None else o["level"]
                 reach = o.get("level_reach") or o["level"]  # 旧方案没有 level_reach、level 是能升到的等级
                 if now < reach:
-                    lv = f"Lv{now}（能升到 {reach}，先升级）"
+                    pt = pt_of.get(str(o.get("support_card_id")))
+                    tail = "没升级，按现在的等级排）" if sup.get("levels") == "now" else "先升级）"
+                    lv = f"Lv{now}（能升到 {reach}" + (f"，约 {pt:,} Pt" if pt is not None else "") + f"，{tail}"
                 lines.append(f"{i}. {o['attr']} **{o['name']}** {lv}，{share}{sp}{swapped}")
             else:
                 lines.append(
@@ -407,6 +423,8 @@ def format_report(plan: dict) -> str:
             lines.append("SP 卡：" + "，".join(f"{a} {have.get(a, 0)} / {n}" for a, n in need.items()))
             for w in sup.get("swaps") or []:
                 lines.append(f"为补 {w['for']} SP：{w['out']} → {w['in']}")
+            if upgrade and (total := support_upgrade.total_pt(upgrade)) is not None:
+                lines.append(f"先升级的卡合计约 {total:,} Pt（支援卡强化 Pt，升到当前突破上限）")
         if sup.get("missing"):
             lines += ["", "### 缺的卡（推荐率高，你没有或要重复卡才能升上去）", ""]
             for m in sup["missing"]:

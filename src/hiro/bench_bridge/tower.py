@@ -229,6 +229,51 @@ def score_bonus_permils(battle_config_id: str, params: list[int], m: Master | No
     return [math.ceil((_interpolate(points, c, v) * factor + 1000) / 10.0) * 10 for c, v in zip(COLUMNS, params)]
 
 
+def idol_mechanic(idol_card_id: str | None, m: Master | None = None) -> str | None:
+    """主回忆偶像卡的考试类型 → 偶像之路这一层考的机制（ExamParameterBuff → exam_parameter_buff，同抓包绑定的写法）。
+    同一层按偶像的考试类型分几种考试（机关 p_exam_gimmick-<塔>-<机制>-…、对手组 p_npc_group-<塔>-<偶像>-<机制>-… 都带机制名）；
+    没有层绑定时用它补机制（N243）。查不到返回 None。"""
+    if not idol_card_id:
+        return None
+    m = m or master()
+    card = next((r for r in m.rows("IdolCard") if r.get("id") == idol_card_id), None)
+    effect = (card or {}).get("examEffectType") or ""
+    if not effect.startswith("ProduceExamEffectType_Exam"):
+        return None
+    return "exam_" + re.sub(r"(?<!^)(?=[A-Z])", "_", effect.removeprefix("ProduceExamEffectType_Exam")).lower()
+
+
+def infer_battle_config(tower_id: str, params: list[int], permils: list[int], turns: int | None = None,
+                        m: Master | None = None) -> tuple[str | None, str]:  # fmt: skip
+    """没有层绑定时，按编成页读到的三属性（params）和考试倍率（permils）反推这一层的 battle_config（N243）。
+    同一路线（tower_001）、回合数对得上的候选里逐个按 score_bonus_permils 算倍率，三项都和画面一致的只有一个才认；
+    没有 / 有几个都返回 None。第二项是给人看的说明（日志 / 报告用）。
+    12-10 实机（秦谷美鈴第 26 层，参数 4220 / 2592 / 2366，倍率 42790 / 13580 / 20170）：tower_001 16 回合 25 个候选里
+    只有 …-2859_1397_2096-3531_1726_2589-turn_16 对得上（误差 0），第二近的差 15170。"""
+    if not params or not permils or len(params) != 3 or len(permils) != 3:
+        return None, "画面没读全三属性 / 倍率"
+    m = m or master()
+    family, _ = _split(tower_id)
+    prefix = f"p_exam_battle_config-{family}-"
+    cands = [r for r in m.rows("ProduceExamBattleConfig") if str(r.get("id") or "").startswith(prefix)]
+    if turns:
+        cands = [r for r in cands if int(r.get("turn") or 0) == int(turns)]
+    want = [int(v) for v in permils]
+    hits = []
+    for r in cands:
+        try:
+            got = score_bonus_permils(r["id"], [int(v) for v in params], m)
+        except (KeyError, ValueError):
+            continue
+        if got == want:
+            hits.append(r["id"])
+    if len(hits) == 1:
+        return hits[0], f"按画面倍率 {want} 反推（{len(cands)} 个候选里唯一对得上）"
+    if not hits:
+        return None, f"{len(cands)} 个候选里没有倍率对得上 {want} 的"
+    return None, f"{len(hits)} 个候选倍率都对得上 {want}，分不出"
+
+
 # ---------------------------------------------------------------- 星
 
 

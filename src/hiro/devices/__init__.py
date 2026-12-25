@@ -23,6 +23,7 @@ NAMES = {
     "dmm-win32": "dmm-win32",
     "dmm-gaku": "gaku-autotools",
     "adb": "adb",
+    "scrcpy": "scrcpy",
     "mumu": "adb",
     "leidian": "adb",
 }
@@ -50,6 +51,10 @@ def device_name(name: str | None = None, env=None) -> str | None:
     Windows 是 dmm（DMM 版）；别的系统认不出返回 None。
     G3（11-26 Windows 小白验收）：原来 auto 只认 macOS，桌面版在 Windows 上不设 HIRO_DEVICE 时试连显示「已连上」（doctor 把 auto 当 dmm），
     扫描、开局却抛「这台机器不是 macOS」，小白绕不过去。各处判断「是不是 DMM」都用这里。"""
+    if env is None and (name is None or name.strip().lower() == "auto"):
+        from .selection import apply_selected
+
+        apply_selected()
     env = env if env is not None else os.environ
     key = (name or env.get("HIRO_DEVICE") or "auto").strip().lower()
     if key == "auto":
@@ -61,7 +66,7 @@ def open_device(name: str | None = None) -> Device:
     """按名字（缺省 HIRO_DEVICE；auto 见 device_name）建设备，不连接。"""
     key = device_name(name)
     if key is None:
-        raise ValueError("这个系统认不出用哪种游戏设备：请设 HIRO_DEVICE（maatools、dmm、adb、mumu、leidian）")
+        raise ValueError("这个系统认不出用哪种游戏设备：请设 HIRO_DEVICE（maatools、dmm、adb、scrcpy、mumu、leidian）")
     impl = NAMES.get(key)
     if impl is None:
         raise ValueError(
@@ -92,8 +97,21 @@ def open_device(name: str | None = None) -> Device:
         from .dmm_win32 import DmmWin32Device
 
         return DmmWin32Device()
+    if impl == "scrcpy":
+        from .scrcpy import ScrcpyDevice
+
+        return ScrcpyDevice()
     from .adb import AdbDevice
 
+    if key == "mumu":
+        # N287（12-08 MuMu 实机）：自己找 MuMu 自带的 adb、按 HIRO_EMULATOR_INSTANCE 要端口（原来缺省 5555、只找 PATH 里的 adb）
+        from . import mumu
+        from .adb import PACKAGE
+        from .mumu_ipc import capture_for
+
+        # N346：HIRO_MUMU_IPC=1 时截图走 MuMu 自带的 external_renderer_ipc（缺省关；拿不到帧退回 adb）
+        serial = mumu.serial()
+        return AdbDevice(serial, adb=mumu.adb_path(), capture=capture_for(serial, PACKAGE))
     return AdbDevice()
 
 

@@ -22,6 +22,21 @@ def test_fix_plan_keeps_present_cards_and_prefers_wrong_slots():
         fix_plan(["a", "b"], ["c", "d", "e"])
 
 
+def test_fix_plan_counts_duplicate_cards():
+    """N229（12-06 Mac 回忆编成 19：叶えたい夢 / トークタイム / トークタイム / 大声援）：方案只要一份トークタイム，
+    多出来的那份算可换的格子，不再报「格子不够」。"""
+    cur = ["men-1_009", "act-1_021", "act-1_021", "act-1_030"]
+    want = ["men-1_024", "act-1_001", "act-1_021", "men-1_007"]
+    moves = fix_plan(cur, want)
+    assert sorted(i for i, _ in moves) == [0, 2, 3] and sorted(c for _, c in moves) == [
+        "act-1_001",
+        "men-1_007",
+        "men-1_024",
+    ]
+    assert fix_plan(["a", "a"], ["a", "a"]) == []  # 方案本来就要两份：两格都留
+    assert fix_plan(["a", "a", "b"], ["a", "b", "c"]) == [(1, "c")]
+
+
 @pytest.mark.lowres_sample(
     "支援卡列表样例 list-01 是 540x960 截图；自动编成默认关，DMM 支援卡列表待编成库存扫描取实机帧补进回归集"
 )
@@ -80,7 +95,7 @@ class FakeGame:
             if hit and self.select_works:
                 self.selected = hit
 
-    def swipe(self, x1, y1, x2, y2, dur=None):
+    def swipe(self, x1, y1, x2, y2, dur=None, hold=None):
         if y1 > y2:
             self.screen = min(self.screen + 1, len(self.pages[self.page]) - 1)
         else:
@@ -146,10 +161,21 @@ def test_fix_support_retaps_dropped_slot_click():
     assert g.slots[2] == "c" and dropped
 
 
-def test_fix_support_finds_card_on_second_page():
-    g = FakeGame(["a", "b", "x", "d", "e"], [[["p", "q"], ["r", "s"]], [["c", "t"]]])
-    fw.fix_support(g.device(), _plan(["a", "b", "c", "d", "e"]), read_formation=g.read_formation, read_list=g.read_list)
-    assert g.slots[2] == "c"
+@pytest.mark.parametrize(("name", "label"), [("训练伙伴", "「训练伙伴」"), ("s_card-3-0027", "目标支援卡")])
+def test_fix_support_finds_card_on_second_page(caplog, name, label):
+    card = "s_card-3-0027"
+    g = FakeGame(["a", "b", "x", "d", "e"], [[["p", "q"], ["r", "s"]], [[card, "t"]]])
+    plan = _plan(["a", "b", card, "d", "e"])
+    plan["support"]["own"][2]["name"] = name
+    with caplog.at_level("INFO", logger=fw.__name__):
+        fw.fix_support(g.device(), plan, read_formation=g.read_formation, read_list=g.read_list)
+    assert g.slots[2] == card
+    assert caplog.messages[-3:] == [
+        f"支援卡选择：在第 1/2 页第 1 屏寻找{label}",
+        f"支援卡选择：在第 2/2 页第 1 屏寻找{label}",
+        f"支援卡第 3 格：已写入{label}，回读核对通过",
+    ]
+    assert card not in caplog.text
 
 
 def test_fix_support_missing_card_cancels_and_raises():
@@ -248,23 +274,111 @@ class FakeMemory:
         return P()
 
 
-def test_fix_memory_picks_by_inventory_position(monkeypatch):
+@pytest.mark.parametrize(("name", "label"), [("准备运动", "「准备运动」"), ("act-3_039", "目标回忆")])
+def test_fix_memory_picks_by_inventory_position(monkeypatch, caplog, name, label):
     from hiro.produce import memory_picker
 
     mem = FakeMemory(["act-2_062", "men-3_012", "act-3_050", "men-1_035"])
     card_of = lambda r, c: "act-3_039" if (r, c) == (7, 1) else f"other{r}{c}"  # noqa: E731
+    elapsed = 0.0
+
+    def slow_rows(_picker):
+        nonlocal elapsed
+        for g in range(mem.rows):
+            if g == 7:
+                assert caplog.messages[-1] == "回忆选择：已翻到第 4 行，已读 0 份候选"
+                assert not mem.decided
+            elapsed += 3.0
+            yield g, [{"row": g, "col": c, "center": (0, 0)} for c in range(3)]
+
+    monkeypatch.setattr(memory_picker, "iter_rows", slow_rows)
+    monkeypatch.setattr(fw, "monotonic", lambda: elapsed)
+    monkeypatch.setattr(memory_picker, "picker_open", lambda boxes: True)
+    monkeypatch.setattr(fw, "memory_key", lambda e: e["key_override"])
+    plan = {"memory": {"chosen": [{"card_id": "p_card-02-act-2_062"}, {"card_id": "p_card-00-men-3_012"}, {"card_id": "p_card-02-act-3_050"},
+                                  {"card_id": "p_card-02-act-3_039", "name": name, "cell": [7, 1], "key": "key71"}]}}  # fmt: skip
+    dev = fw.Device(shoot=mem.shoot, click=mem.click, swipe=lambda *a: None, sleep=lambda s: None)
+    with caplog.at_level("INFO", logger=fw.__name__):
+        done = fw.fix_memory(dev, plan, read_icons=mem.read_icons, make_picker=lambda: mem.picker(card_of))
+    assert done == [{"slot": 3, "from": "men-1_035", "to": "act-3_039"}] and mem.decided == [(7, 1)]
+    assert caplog.messages[-3:] == [
+        "回忆选择：正在核对第 8 行第 2 列，已读 0 份候选",
+        "回忆第 4 格：已确认选择，正在回读编成",
+        f"回忆第 4 格：已写入{label}，回读核对通过",
+    ]
+    assert "act-3_039" not in caplog.text
+
+
+def _dup_memory_env(monkeypatch, slots, card_of):
+    from hiro.produce import memory_picker
+
+    mem = FakeMemory(slots)
     monkeypatch.setattr(
         memory_picker,
         "iter_rows",
         lambda p: ((g, [{"row": g, "col": c, "center": (0, 0)} for c in range(3)]) for g in range(mem.rows)),
-    )  # 精确行号
+    )
     monkeypatch.setattr(memory_picker, "picker_open", lambda boxes: True)
     monkeypatch.setattr(fw, "memory_key", lambda e: e["key_override"])
-    plan = {"memory": {"chosen": [{"card_id": "p_card-02-act-2_062"}, {"card_id": "p_card-00-men-3_012"}, {"card_id": "p_card-02-act-3_050"},
-                                  {"card_id": "p_card-02-act-3_039", "cell": [7, 1], "key": "key71"}]}}  # fmt: skip
     dev = fw.Device(shoot=mem.shoot, click=mem.click, swipe=lambda *a: None, sleep=lambda s: None)
-    done = fw.fix_memory(dev, plan, read_icons=mem.read_icons, make_picker=lambda: mem.picker(card_of))
-    assert done == [{"slot": 3, "from": "men-1_035", "to": "act-3_039"}] and mem.decided == [(7, 1)]
+    return mem, dev, lambda: mem.picker(card_of)
+
+
+def _entry(card, cell=None):
+    e = {"card_id": f"p_card-02-{card}"}
+    if cell:
+        e |= {"cell": list(cell), "key": f"key{cell[0]}{cell[1]}"}
+    return e
+
+
+def test_fix_memory_two_copies_in_plan_only_changes_the_odd_slot(monkeypatch):
+    """当前 [a,a,b,c]、方案 [a,a,b,d]：方案本来就要两份 a，只换第 4 格（c → d），不能因为 want 去重把第 2 格也换掉。"""
+    card_of = lambda r, c: "act-9_009" if (r, c) == (7, 1) else f"other{r}{c}"  # noqa: E731
+    mem, dev, make_picker = _dup_memory_env(monkeypatch, ["act-1_001", "act-1_001", "act-2_002", "act-3_003"], card_of)
+    plan = {
+        "memory": {
+            "chosen": [_entry("act-1_001"), _entry("act-1_001"), _entry("act-2_002"), _entry("act-9_009", (7, 1))]
+        }
+    }
+    done = fw.fix_memory(dev, plan, read_icons=mem.read_icons, make_picker=make_picker)
+    assert done == [{"slot": 3, "from": "act-3_003", "to": "act-9_009"}] and mem.decided == [(7, 1)]
+    assert mem.slots == ["act-1_001", "act-1_001", "act-2_002", "act-9_009"]
+
+
+def test_fix_memory_adds_second_copy_of_a_card(monkeypatch):
+    """当前 [a,b,c,d]、方案 [a,a,b,c]：补一份 a 放进多出来的 d 格。"""
+    card_of = lambda r, c: "act-1_001" if (r, c) == (5, 2) else f"other{r}{c}"  # noqa: E731
+    mem, dev, make_picker = _dup_memory_env(monkeypatch, ["act-1_001", "act-2_002", "act-3_003", "act-4_004"], card_of)
+    plan = {
+        "memory": {
+            "chosen": [
+                _entry("act-1_001", (5, 2)),
+                _entry("act-1_001", (6, 0)),
+                _entry("act-2_002"),
+                _entry("act-3_003"),
+            ]
+        }
+    }
+    done = fw.fix_memory(dev, plan, read_icons=mem.read_icons, make_picker=make_picker)
+    assert done == [{"slot": 3, "from": "act-4_004", "to": "act-1_001"}] and mem.decided == [(5, 2)]
+
+
+def test_fix_memory_two_copies_use_separate_inventory_positions(monkeypatch):
+    """方案要两份同卡、当前两格都不对：两次移动各取一条库存位置，不能两次都点同一份。"""
+    card_of = lambda r, c: "act-1_001" if (r, c) in {(7, 1), (8, 0)} else f"other{r}{c}"  # noqa: E731
+    mem, dev, make_picker = _dup_memory_env(monkeypatch, ["act-5_005", "act-6_006", "act-2_002", "act-3_003"], card_of)
+    plan = {
+        "memory": {
+            "chosen": [
+                _entry("act-1_001", (7, 1)),
+                _entry("act-1_001", (8, 0)),
+                _entry("act-2_002"),
+                _entry("act-3_003"),
+            ]
+        }
+    }
+    done = fw.fix_memory(dev, plan, read_icons=mem.read_icons, make_picker=make_picker)
+    assert [d["slot"] for d in done] == [0, 1] and mem.decided == [(7, 1), (8, 0)]
 
 
 def test_fix_memory_without_inventory_position_refuses():
@@ -373,7 +487,7 @@ def _core_rig(monkeypatch, target_cell, ability_of, timing="start"):
 
 
 def test_fix_memory_ignores_stats_and_searches_rows_around(monkeypatch):
-    """11-16 账号 2：属性随当前编成变、库存行号偏了几行。卡 / 强化 / 时机一致 + 能力文字相似就选，在目标行上下 SEARCH_ROWS 行里找。"""
+    """11-16：属性随当前编成变、库存行号偏了几行。卡 / 强化 / 时机一致 + 能力文字相似就选，在目标行上下 SEARCH_ROWS 行里找。"""
     mem, card_of, plan, dev = _core_rig(
         monkeypatch, (13, 1), lambda r, c: "初期ダンス上昇+2O" if (r, c) == (13, 1) else f"x{r}{c}"
     )
@@ -609,8 +723,51 @@ def test_restore_filter_does_not_tap_when_page_unknown(monkeypatch):
     assert ("click", *fw.STEP3_SLOTS[0]) in log
 
 
+def test_restore_filter_on_empty_formation_menu_still_restores(monkeypatch):
+    """#471 后续（rc.3 C，job d0a1）：往空的 N.I.A 17 号写，第一格就没找到、一格没写，4 格还是空的，认不出卡 →
+    「看不出停在编成页」，排序 / 筛选停在 sense:hif 片没恢复（之后的扫描要入手排序，#463）。
+    回忆格认不出卡、但认得出是编成菜单页（formation_menu.read_menu）时也算在编成页，照样开选择页恢复。"""
+    from hiro.produce import memory_filter, memory_picker
+
+    log = []
+    opened = {"n": 0}
+
+    def picker_open(boxes):
+        return opened["n"] > 0
+
+    monkeypatch.setattr(memory_picker, "picker_open", picker_open)
+    monkeypatch.setattr(memory_filter, "close_popup", lambda p: True)
+    monkeypatch.setattr(memory_filter, "restore", lambda p, st, **kw: (log.append("restore"), True)[1])
+    monkeypatch.setattr(fw, "_on_menu", lambda dev, img: True)
+
+    class Pk:
+        def shoot(self):
+            return None
+
+        def ocr(self, img):
+            return []
+
+        def cancel(self):
+            log.append("cancel")
+            return True
+
+    def click(x, y):
+        log.append(("click", x, y))
+        opened["n"] += 1
+
+    dev = fw.Device(shoot=lambda: None, click=click, swipe=lambda *a: None, sleep=lambda s: None)
+    empty = [{"known": False, "empty": True}] * 4
+    fw._restore_filter(dev, Pk, fw.STEP3_SLOTS[0], {"sort": "入手"}, read_icons=lambda img: empty)
+    assert log == [("click", *fw.STEP3_SLOTS[0]), "restore", "cancel"]
+    log.clear()
+    monkeypatch.setattr(fw, "_on_menu", lambda dev, img: False)  # 编成页也认不出：照旧不点
+    opened["n"] = 0
+    fw._restore_filter(dev, Pk, fw.STEP3_SLOTS[0], {"sort": "入手"}, read_icons=lambda img: empty)
+    assert log == []
+
+
 def test_pick_memory_says_list_drift_not_stale_inventory(monkeypatch):
-    """G3（11-26 Windows，账号 1 回忆 814 份）：回忆选择列表在第 5 行就数乱了（iter_rows 提前结束），目标在第 110 行，
+    """G3（11-26 Windows，回忆多的库存）：回忆选择列表在第 5 行就数乱了（iter_rows 提前结束），目标在第 110 行，
     原来报「库存可能过期，请重扫」（刚扫完，误导）。没翻到目标行时照实说。"""
     from types import SimpleNamespace as NS
 
@@ -861,3 +1018,207 @@ def test_inventory_position_marks_core_unique():
     assert _inventory_position(rows[0], counts)["core_unique"] is False  # 同卡同强化同时机有两份
     assert _inventory_position(rows[2], counts)["core_unique"] is True
     assert "core_unique" not in _inventory_position(rows[2])  # 不给计数时不标（旧调用方）
+
+
+def test_empty_formation_menu_real_frame_counts_as_on_menu():
+    """rc.3 C 写编成 d0a1 停下后的最后一帧（DMM，N.I.A 回忆 17 号，4 格全空）：回忆格认不出卡，但认得出是编成菜单页，
+    _restore_filter 靠它判在编成页、去恢复排序 / 筛选。"""
+    from pathlib import Path
+
+    from hiro.produce import formation_menu as fm
+    from hiro.vision.ocr import screen_texts
+
+    import cv2
+
+    p = Path(__file__).parent / "fixtures" / "formation_menu" / "nia-memory17-empty-dmm-20261208.jpg"
+    if not p.exists():
+        pytest.skip(f"需要样例 {p}")
+    img = cv2.imread(str(p))
+    ocr = lambda im: [(t.text, 1.0, tuple(int(v) for v in t.rect)) for t in screen_texts(im)]  # noqa: E731
+    assert not any(r.get("known") for r in fm.read_memory_icons(img))
+    assert fw._on_menu(fw.Device(shoot=None, click=None, swipe=None, ocr=ocr), img)
+
+
+# ---------------------------------------------------------------- N291：列表里滑动被当成长按、误开支援卡详情页
+
+
+def _longpress_list(monkeypatch, *, detail_frames=1, detail_texts=("Lv強化", "上限解放", "サポートアビリティ")):
+    """支援卡列表两屏：第 1 屏没有目标，往下滑一次；那一下被当成长按，打开了另一张卡的详情页（detail_frames 次），
+    点「≪」回到列表（这时已经滑到第 2 屏）。"""
+    clicks, swipes = [], []
+    state = {"view": "list1", "detail_left": detail_frames}
+    controls = {"cancel": (130, 1180), "decide": (590, 1180), "next": (680, 700)}
+    screens = {
+        "list1": [{"support_card_id": "s_card-x", "center": (140, 700), "partial": False, "selected": False}],
+        "list2": [{"support_card_id": "s_card-2-0007", "center": (360, 700), "partial": False, "selected": False}],
+    }
+
+    def read_list(img):
+        if img not in screens:
+            return None
+        sel = state.get("picked")
+        cards = [{**c, "selected": c["support_card_id"] == sel} for c in screens[img]]
+        return {"cards": cards, "controls": controls, "pages": 1}
+
+    def shoot():
+        return state["view"]
+
+    def swipe(*a):
+        swipes.append(a)
+        if state["view"] == "list1":
+            state["view"] = "detail" if state["detail_left"] > 0 else "list2"
+
+    def click(x, y):
+        clicks.append((x, y))
+        if state["view"] == "detail" and (x, y) == fw.SUPPORT_DETAIL_BACK:
+            state["detail_left"] -= 1
+            state["view"] = "list2" if state["detail_left"] <= 0 else "list1"
+        elif (x, y) == (360, 700):
+            state["picked"] = "s_card-2-0007"
+
+    def ocr(img):
+        return [(t, 1.0, (0, 0, 1, 1)) for t in detail_texts] if img == "detail" else []
+
+    monkeypatch.setattr(fw, "_list_to_top", lambda dev, rl: {"controls": controls, "pages": 1})
+    dev = fw.Device(shoot=shoot, click=click, swipe=swipe, ocr=ocr, sleep=lambda s: None)
+    return dev, read_list, clicks, state
+
+
+def test_pick_support_backs_out_of_a_detail_page_opened_by_long_press(monkeypatch):
+    """N291（12-09 Windows 第 61 张）：写支援卡第 2 格时在列表里往下滑找卡，这一下被游戏当成长按，打开了另一张卡的详情页
+    （Lv強化 / 上限解放），原来直接报「支援卡选择列表中途消失」停下。认出详情页就点「≪」回列表接着找。"""
+    dev, read_list, clicks, _ = _longpress_list(monkeypatch)
+    fw.pick_support(dev, "s_card-2-0007", read_list=read_list)
+    assert fw.SUPPORT_DETAIL_BACK in clicks and (360, 700) in clicks and clicks[-1] == (590, 1180)
+
+
+def test_pick_support_stops_when_detail_keeps_coming_back(monkeypatch):
+    """误开详情页最多退回 2 次；再开就照旧停下（不在详情页上反复点）。"""
+    dev, read_list, clicks, _ = _longpress_list(monkeypatch, detail_frames=5)
+    with pytest.raises(fw.FormationWriteError, match="中途消失"):
+        fw.pick_support(dev, "s_card-2-0007", read_list=read_list)
+    assert clicks.count(fw.SUPPORT_DETAIL_BACK) == fw.LIST_DETAIL_RECOVER_MAX
+
+
+def test_pick_support_does_not_tap_back_on_an_unknown_screen(monkeypatch):
+    """列表不见了、但画面不像支援卡详情页（别的弹窗 / 回到了编成页）：不点「≪」的位置，照旧停下。"""
+    dev, read_list, clicks, _ = _longpress_list(monkeypatch, detail_texts=("お知らせ",))
+    with pytest.raises(fw.FormationWriteError, match="中途消失"):
+        fw.pick_support(dev, "s_card-2-0007", read_list=read_list)
+    assert fw.SUPPORT_DETAIL_BACK not in clicks
+
+
+def test_support_detail_page_recognized_on_real_frame():
+    import os
+    from pathlib import Path
+
+    from hiro.vision.ocr import screen_texts
+
+    import cv2
+
+    p = (
+        Path(os.environ.get("HIRO_FIXTURES", Path(__file__).parent / "fixtures"))
+        / "support"
+        / "support-detail-longpress-dmm-20261209.jpg"
+    )
+    if not p.exists():
+        pytest.skip("需要实机截图 support/support-detail-longpress-dmm-20261209.jpg")
+    img = cv2.resize(cv2.imread(str(p)), (720, 1280))
+    dev = fw.Device(shoot=lambda: img, click=lambda *a: None, swipe=lambda *a: None,
+                    ocr=lambda im: [(t.text, 1.0, tuple(int(v) for v in t.rect)) for t in screen_texts(im)], sleep=lambda s: None)  # fmt: skip
+    assert fw.support_detail_open(dev, img)
+
+
+# ---------------------------------------------------------------- N291 重开：列表滑动太慢被当成长按
+
+
+def test_support_list_swipes_fast_with_hold(monkeypatch):
+    """N291 重开（12-09 第 62 张；066c17a 实机：DMM 上名义 1.0 s 的滑动实际 2–3 s，起步太慢被当成长按、打开详情页；
+    0.3 s + 终点停 0.3 s 正常滚、不开详情页）。写编成在支援卡列表里的滑动（回顶 + 往下找）一律 0.3 s + hold。"""
+    g = FakeGame(["a", "b", "x", "y", "e"], [[["c", "d"], ["f", "g"]]])
+    calls = []
+    real = g.swipe
+
+    def swipe(x1, y1, x2, y2, dur=None, hold=None):
+        calls.append((dur, hold))
+        real(x1, y1, x2, y2, dur)
+
+    g.swipe = swipe
+    g.view, g.open_slot = "list", 0  # 列表已经从第 1 格打开（pick_support 的前提）
+    dev = g.device()
+    fw.pick_support(dev, "g", read_list=g.read_list)
+    assert calls and all(c == (fw.LIST_SWIPE_DURATION, fw.LIST_SWIPE_HOLD) for c in calls)
+    assert fw.LIST_SWIPE_DURATION <= 0.3 and fw.LIST_SWIPE_HOLD > 0
+
+
+def test_tool_device_passes_hold_through():
+    """写编成的设备包装把 hold 传给真设备（原来只传 duration，hold 丢了）。"""
+    from types import SimpleNamespace
+
+    from hiro.produce import formation_menu as fm
+
+    got = []
+    d = SimpleNamespace(screenshot=lambda: None, tap=lambda x, y: None, swipe=lambda *a, **k: got.append(k))
+    dev = fm.tool_device(d)
+    dev.swipe(1, 2, 3, 4, 0.3, 0.3)
+    dev.swipe(1, 2, 3, 4)
+    assert got[0] == {"duration": 0.3, "hold": 0.3} and got[1] == {"duration": 0.3, "hold": 0.0}
+
+
+def test_list_to_top_keeps_swiping_until_the_list_stops():
+    """N291 重开：滑动改成 0.3 s + hold 后没有惯性，一下只滚约 1.8 行（066c17a 实机：滚动 ≈ 拖动 × 0.89），
+    原来固定往回滑 6 下（约 11 行）回不到一页 20 来行的列表顶。现在一直往回滑到列表不动为止（有上限）。"""
+    state = {"screen": 15}
+    controls = {"cancel": (130, 1180), "decide": (590, 1180), "next": (680, 700)}
+
+    def read_list(img):
+        return {"cards": [{"support_card_id": f"s{state['screen']}"}], "controls": controls, "pages": 1, "page": 1}
+
+    def swipe(x1, y1, x2, y2, dur=None, hold=None):
+        if y1 < y2:  # 往回滑
+            state["screen"] = max(0, state["screen"] - 1)
+
+    dev = fw.Device(shoot=lambda: state["screen"], click=lambda *a: None, swipe=swipe, sleep=lambda s: None)
+    r = fw._list_to_top(dev, read_list)
+    assert state["screen"] == 0 and r["cards"][0]["support_card_id"] == "s0"
+
+
+def test_opening_rental_device_passes_hold_to_runtime_device():
+    """开局第 2 步自动编成（HIRO_FORMATION_AUTOFIX=1）用 opening._RentalDevice 包一层：支援卡列表滑动带 hold（#527），
+    原来它的 swipe 只收 duration，fix_support → pick_support 一滑就 TypeError。"""
+    from types import SimpleNamespace
+
+    from hiro.produce import formation_writer as fw
+    from hiro.runtime.opening import _RentalDevice
+
+    calls = []
+    rt = SimpleNamespace(
+        device=SimpleNamespace(swipe=lambda *a, **k: calls.append((a, k))),
+        screen=SimpleNamespace(shot=lambda: SimpleNamespace(img=None)),
+    )
+    dev = _RentalDevice(rt)
+    wd = fw.Device(shoot=dev.screenshot, click=dev.click, swipe=dev.swipe, sleep=lambda _: None)
+    wd.swipe(*fw.LIST_SWIPE, fw.LIST_SWIPE_DURATION, fw.LIST_SWIPE_HOLD)
+    wd.swipe(1, 2, 3, 4)
+    assert calls == [
+        (fw.LIST_SWIPE, {"duration": fw.LIST_SWIPE_DURATION, "hold": fw.LIST_SWIPE_HOLD}),
+        ((1, 2, 3, 4), {"duration": 0.3, "hold": 0.0}),
+    ]
+
+
+def test_numbers_do_not_turn_hif_into_a_one():
+    """N301（12-09 Windows 第 62 张，066c17a 定位）：OCR 纠错把「H.I.F」的 I（前面是「.」）纠成 1 →「H.1.F」→ 每个 H.I.F
+    多算一个 '1'。H.I.F 专用能力的回忆，读没读到角标就差一个数字（库存 7 个、写编成读到 6 个，真实 5 个）。
+    「.」只在前面是数字时才算数字旁边；后面跟「.」也要再往后是数字。真正的数字旁错字照纠。"""
+    assert fw._numbers("H.I.F専用重複発動不可") == []
+    # OCR 直接把 I 读成 1 / l / 全角点（#530 CodeRabbit）：一样不出数字，前面紧挨的真实数字照留
+    assert fw._numbers("H.1.F専用重複発動不可") == []
+    assert fw._numbers("H.l.F専用") == []
+    assert fw._numbers("H．I．F専用") == []
+    assert fw._numbers("スキルカード使用数追加+1H.1.F専用") == ["1"]
+    assert fw._numbers("試験ごとに、以降2回まで、スキルカード使用数追加+1H.I.F専用") == ["2", "1"]
+    assert fw._numbers("H.l.F専用") == [] and fw._numbers("H.|.F") == []
+    assert fw._numbers("ボーナス+2.I%") == ["2.1"]
+    assert fw._numbers("上昇+2O") == ["20"]
+    assert fw._numbers("ボーナス+I.4%") == ["1.4"]
+    assert fw._numbers("+I0") == ["10"]

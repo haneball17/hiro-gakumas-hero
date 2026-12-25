@@ -53,6 +53,35 @@ def test_without_result_page_keeps_exam_score():
     assert ex["r1"]["score"] == 372038
 
 
+def _after_exam(seq, before_fields, page="ACTION_SELECT"):
+    """初 / N.I.A：结算名次页由考试循环 observe，记在下一步的 observations_before 里（#442 起最終的补写成不带决策的一步）。"""
+    st = GameState(page=PageState(name=page))
+    res = Observation(seq=seq, t=0.0, page=PageObs(name="HIF_EXAM_RESULT"), fields=before_fields)
+    return Step(seq=seq + 1, t=0.0, observation=Observation(seq=seq + 1, t=0.0, page=PageObs(name=page)), state=st,
+                observations_before=[res])  # fmt: skip
+
+
+def _flush(seq, fields):
+    st = GameState(page=PageState(name="HIF_EXAM_RESULT"))
+    return Step(seq=seq, t=0.0, observation=Observation(seq=seq, t=0.0, page=PageObs(name="HIF_EXAM_RESULT"), fields=fields),
+                state=st)  # fmt: skip
+
+
+def test_hajime_scores_from_result_page():
+    """#444（N266 续）：初的中間 / 最終分用结算名次页（日志 24,619 Pt，最后一帧 21,019）；再挑戦取最后一次；排名总表不算。"""
+    steps = [
+        _exam(1, "hajime-mid1", 1500),
+        _after_exam(2, {"score": 1700, "rank": 1}),
+        _exam(4, "hajime-final", 18000),
+        _after_exam(5, {"score": 20000, "rank": 4}),  # 第一次挑战没过
+        _exam(7, "hajime-final", 21019),
+        _after_exam(8, {"kind": "standings", "score": 1}),  # 排名总表：不是这场的分
+        _flush(10, {"score": 24619, "rank": 1}),  # 最終之后没有下一步：#442 补写的一步
+    ]
+    ex = summarize(steps)["exams"]
+    assert ex["hajime-mid1"]["score"] == 1700 and ex["hajime-final"]["score"] == 24619
+
+
 def test_mixed_observation_only_and_real_decisions_across_attempts():
     steps = [
         _exam(1, "r1", 100000, decision=None, turn=1),

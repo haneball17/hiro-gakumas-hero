@@ -18,12 +18,14 @@ import os
 import time
 from typing import Any
 
+from hiro import outcome
 from hiro.bench_bridge.advisor import BenchAdvisor
 from hiro.contracts import Action, Candidate, Decision
 
 logger = logging.getLogger("hiro.search")
 
 NO_RS = "Rust 后端没装或是不带 search 的旧版本"
+NOT_ALIGNED = "没有对齐过画面的引擎局面（选拔考试 / 跟踪丢了）"
 MISS_LIMIT = 3  # 一场里连续这么多步和画面核不上：剩下的步不再搜
 
 
@@ -119,6 +121,9 @@ class SearchAdvisor(BenchAdvisor):
         self.rs = _rs()
         self.misses = 0
         self.off_why: str | None = None
+        self.search_expected = False  # 这场本该搜（on_round_start 定）：退回才记降级
+        self.round_degraded = False  # 这场记过降级没有（一步都没搜成时，结束补记一条）
+        self.unaligned = 0  # 搜过之后连着几步没对齐（1 步是审查日程改回合属性的正常重新对齐，2 步起才算跟踪丢了）
         self.search_stats = {"search": 0, "fallback": 0}
         if self.rs is None:
             logger.warning("考试出牌搜索不可用（%s），用 bench 中转层", NO_RS)
@@ -130,16 +135,37 @@ class SearchAdvisor(BenchAdvisor):
         base = str(getattr(self, "label", None) or context.get("exam") or "").split("#", 1)[0].lower()
         if base in MAIN_ROUNDS and base not in main_search_rounds():
             self.off_why = f"开局时这场（{base.upper()}）选了快速出牌（HIRO_EXAM_SEARCH_MAIN）"
+        # 这场本该搜（本战 R1 / R2、玩家没选快速出牌）：这时退回才算降级；选拔考试本来就走 UINet，不记
+        self.search_expected = base in MAIN_ROUNDS and self.off_why is None
+        self.round_degraded = False
+        self.unaligned = 0
         self.round_no = round_no
 
     def on_round_end(self, result: dict[str, Any] | None) -> None:
-        logger.info("[%s] 考试出牌搜索：搜索 %d 步，退回 %d 步%s", self.label, self.search_stats["search"], self.search_stats["fallback"],
+        logger.info("[%s] 考试出牌搜索：搜索 %d 步，退回 %d 步%s", self.label, self.search_stats["search"], self.search_stats["fallback"],  # 不算降级：每步退回在 _back 记
                     f"（{self.off_why}）" if self.off_why else "")  # fmt: skip
+        st = self.search_stats
+        if self.search_expected and not self.round_degraded and st["fallback"] and not st["search"]:
+            # 每步都在等对齐（不逐步记），结果一整场一步都没搜成：补记一条（审查 #3）
+            outcome.degraded("出牌搜索", f"这一场一步都没搜成（{NOT_ALIGNED}）", fallback="bench 中转层（UINet）",
+                             where=self.label or None)  # fmt: skip
         super().on_round_end(result)
 
     def _back(self, state, memory, previews, legal, why: str) -> Decision:
         self.search_stats["fallback"] += 1
         logger.info("[%s] 这一步不搜：%s", self.label, why)
+        # 不算降级的「没对齐」（审查 #3 / 复审 #1，按 12-04～12-08 的 H.I.F 日志）：每场开头几步（审查日程探测前）；
+        # 搜过之后单独一步（审查日程改回合属性，下一步就重新对齐接着搜）。搜过之后连着 2 步起没对齐 = 跟踪丢了，这几步都记
+        n = 0
+        if why == NOT_ALIGNED and self.search_stats["search"]:
+            self.unaligned += 1
+            n = 2 if self.unaligned == 2 else int(self.unaligned > 2)  # 第 2 步时把第 1 步补上
+        elif why != NOT_ALIGNED:
+            n = 1
+        if self.search_expected and n:
+            self.round_degraded = True
+            for _ in range(n):
+                outcome.degraded("出牌搜索", why, fallback="bench 中转层（UINet）", where=self.label or None)
         d = super().decide(state, memory, previews, legal)
         d.warnings = list(d.warnings) + [f"搜索没用上，退回 bench 中转层：{why}"]
         return d
@@ -157,7 +183,7 @@ class SearchAdvisor(BenchAdvisor):
         game = getattr(state, "sim_game", None)
         rx = getattr(getattr(game, "env", None), "rx", None)
         if rx is None or not getattr(state, "sim_exact_exam", False):
-            return self._back(state, memory, previews, legal, "没有对齐过画面的引擎局面（选拔考试 / 跟踪丢了）")
+            return self._back(state, memory, previews, legal, NOT_ALIGNED)
         why = check(rx, state, legal)
         if why:
             self.misses += 1
@@ -194,6 +220,7 @@ class SearchAdvisor(BenchAdvisor):
             if dv is not None:
                 self.tracker.drank(getattr(dv, "drink_id", None))
         self.search_stats["search"] += 1
+        self.unaligned = 0
         cands = []
         for a, n, mean in r.get("votes") or []:
             ca, w = self._to_hiro(a, rx, state)

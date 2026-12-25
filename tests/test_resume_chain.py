@@ -69,8 +69,10 @@ def test_resume_does_not_chain_finished_old_or_other_kind(tmp_path, state, age, 
 
 def test_resume_keeps_given_idol_and_new_is_untouched(tmp_path):
     _job(tmp_path, "20261126-074414-4f81", "hajime", {"idol": FKTN}, "stopped")
+    # 同一张卡（skin / 非 skin 写法）接上一段、不覆盖调用方给的；别的偶像不接（12-10，见 test_resume_chain_idol.py）
+    given = FKTN.replace("i_card-", "i_card-skin-")
     out = jobs.resume_chain(
-        jobs.jobs_dir(tmp_path), tmp_path / "work" / "traces", "hajime", {"command": "resume", "idol": "i_card-x"}
+        jobs.jobs_dir(tmp_path), tmp_path / "work" / "traces", "hajime", {"command": "resume", "idol": given}
     )
     assert out == {"trace": "20261126-074414-4f81-r1"}
     job = jobs.Job(tmp_path, jobs.KINDS["hajime"], {"command": "new", "idol": FKTN})
@@ -121,3 +123,21 @@ def test_report_reads_whole_chain_for_resume_job(tmp_path, monkeypatch):
     assert report.trace_base("20261126-101734-38e8") == "20261126-074414-4f81"
     assert report.trace_base("20261126-074414-4f81") == "20261126-074414-4f81"
     assert report.trace_base("20261126-000000-dead") == "20261126-000000-dead"
+
+
+@pytest.mark.master
+def test_idol_section_names_idol_without_profile():
+    """N261（12-07 Mac N.I.A）：没有对应偶像档案时「偶像」一节原来只写编号，LLM 理由写成「集中流的篠澤広」。"""
+    from hiro.brain.deciders import _idol_section
+
+    text = _idol_section("i_card-hski-3-006", None, "produce-004")
+    assert (
+        "【古今東西ちょちょいのちょい】花海咲季" in text and "i_card-hski-3-006：" not in text and "篠澤広" not in text
+    )
+
+
+def test_hajime_nia_prompt_persona_is_not_the_idol():
+    from hiro.brain.llm import load_prompt
+
+    head = load_prompt("hajime_nia_choice.md").split("\n\n", 2)[:2]
+    assert "篠澤広" not in head[0] and "不代表这局培育的偶像" in head[1]

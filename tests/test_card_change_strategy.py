@@ -35,7 +35,7 @@ _CTX: list = []  # 最近建的 StubCtx：换卡执行器（card_ops.change_stag
 def _route_card_ops(monkeypatch):
     from hiro.produce import card_ops
 
-    monkeypatch.setattr(card_ops, "change_stage1", lambda _self, index: _CTX[-1].commit_stage1(index))
+    monkeypatch.setattr(card_ops, "change_stage1", lambda _self, index, **kw: _CTX[-1].commit_stage1(index, **kw))
     monkeypatch.setattr(card_ops, "change_stage2", lambda _self, index, **kw: _CTX[-1].commit_stage2(index, **kw))
     yield
     _CTX.clear()
@@ -46,8 +46,9 @@ class StubCtx:
         self.stage, self.calls = stage, []
         _CTX.append(self)
 
-    def commit_stage1(self, index):
+    def commit_stage1(self, index, x=None):
         self.calls.append(("s1", index))
+        self.stage1_x = x
         return True
 
     def commit_stage2(self, index, card_id=None, cancel=False, remove_index=None, remove_upgrade=None):
@@ -122,16 +123,14 @@ def test_change_cancel_then_return_forces_lowest_value():
         st2.on_skill_card_change(StubCtx(stage=2))
 
 
-def test_stage1_pick_mapped_to_column_by_center():
-    """识别多读一张时，决策的候选序号按卡面中心 x 换算成列（qualify6 r2 #29：#3 せのびの魔法 在第 2 列）。"""
-    from hiro.contracts import Action, ActionKind, Decision
-
+def test_stage1_pick_passes_candidate_center():
+    """决策的候选序号是识别 candidates 的序号，执行按卡面中心 x 找那一列的角标（不按序号数列）：
+    识别多读一张时序号和列对不上（qualify6 r2 #29：#3 せのびの魔法 在第 2 列）；候选 4 张时列位置和 3 张不同（12-09 job 2cf0）。"""
     cands = [{"index": 0, "center": [223, 899]}, {"index": 1, "center": [310, 860]}, {"index": 2, "center": [362, 899]},
              {"index": 3, "center": [500, 898]}]  # fmt: skip
     st = _strategy({"SKILL_CARD_CHANGE_1": {"candidates": cands}})
     st.s.observe("SKILL_CARD_CHANGE_1")
-    d = Decision(Action(ActionKind.CHANGE_CARD, {"stage": 1, "pick_index": 3}), "", "rule", 1.0)
-    assert st._stage1_column(3, d) == 2 and st._stage1_column(0, d) == 0
+    assert st._stage1_x(3) == 500 and st._stage1_x(0) == 223 and st._stage1_x(7) is None
 
 
 def test_stage1_rereads_until_candidates_reach_state():
@@ -153,10 +152,23 @@ def test_stage1_rereads_until_candidates_reach_state():
         return scene
 
     st.s.observe = observe
-    st._stage1_column = lambda pick, d: pick
     st.on_skill_card_change(ctx)
     assert seen.count("SKILL_CARD_CHANGE_1") == 3  # 第一帧拿不到，重读一帧；再读一帧核对候选两帧一致（mainz3 r3 04:21）
     assert ctx.calls[0] == ("s1", 2)  # 按价值选 デイドリーミング，不是第 0 张
+    assert ctx.stage1_x is None  # 这组候选没有卡面中心：按序号找列
+
+
+def test_stage1_click_uses_picked_candidate_center():
+    """复审 #5：决策选的那张有卡面中心时，执行按中心 x 找角标（12-09 job 2cf0：4 张候选，列位置和 3 张不同）。"""
+    cands = [{"index": 0, "card_id": BASIC, "upgrade": 0, "center": [153, 899]},
+             {"index": 1, "card_id": BASIC, "upgrade": 0, "center": [292, 899]},
+             {"index": 2, "card_id": BASIC, "upgrade": 0, "center": [430, 898]},
+             {"index": 3, "card_id": DAYDREAM, "upgrade": 1, "center": [569, 899]}]  # fmt: skip
+    st, ctx = _strategy({"SKILL_CARD_CHANGE_1": {"candidates": cands}}), StubCtx(stage=1)
+    st.CHANGE1_DECIDE_WAIT = 0
+    st.CHANGE_OBSERVE_TRIES = 1
+    st.on_skill_card_change(ctx)
+    assert ctx.calls[0] == ("s1", 3) and ctx.stage1_x == 569
 
 
 def test_change_pick_by_cull():
@@ -288,7 +300,6 @@ def test_stage1_waits_until_candidates_read_twice_the_same(monkeypatch):
     )
     st.CHANGE_OBSERVE_TRIES = 1
     st.s.recover = lambda *a: None
-    st._stage1_column = lambda pick, d: pick
     seen = []
 
     def decide(page, state, **kw):
@@ -308,3 +319,120 @@ def test_stage1_waits_until_candidates_read_twice_the_same(monkeypatch):
     st.on_skill_card_change(ctx)
     assert ctx.calls[0] == ("s1", 1)  # 按第二、三帧（一致）的读数决策
     assert seen[-1][0] == KIMAGURE
+
+
+def _missing_rig(grid, decided):
+    """决策每次都换出 decided；执行侧对 decided 详情栏核对不上（LAST_MISSING），别的卡照常换成。"""
+    from hiro.contracts import Decision
+    from hiro.produce import card_ops
+
+    st = _strategy({})
+    st.s = StubSession({"SKILL_CARD_CHANGE_2": {"cards": grid, "deck_complete": True}})
+    st.CHANGE_OBSERVE_TRIES = 1
+    st.s.recover = lambda *a: None
+    st.deciders.decide = lambda page, state, **kw: Decision(
+        Action(ActionKind.CHANGE_CARD, {"remove_card_id": decided, "remove_upgrade": 1, "remove_index": 3}),
+        "换出",
+        "rule",
+        0.7,
+    )
+    ctx = StubCtx(stage=2)
+    real = ctx.commit_stage2
+
+    def commit(index, **kw):
+        card_ops.LAST_MISSING = None
+        if kw.get("card_id") == decided:
+            ctx.calls.append(("s2", decided, False))
+            card_ops.LAST_MISSING = decided
+            return False
+        return real(index, **kw)
+
+    ctx.commit_stage2 = commit
+    return st, ctx
+
+
+def test_missing_card_not_chosen_again(monkeypatch):
+    """12-08 Windows DMM H.I.F 94c3…8f17：牌组账本把第二张 落ち着きの基本+ 读成了 気合十分！（卡面几乎一样），决策每次都换出
+    気合十分！，执行侧翻屏、详情栏挨格核对都没有这张，点キャンセル 绕回阶段 1，看门狗停机（5 次续跑都一样）。
+    执行侧核对过找不到的卡记下来，下次决策又选它时改换出换卡页上价值最低的非保护卡，写明原因。"""
+    ghost = "p_card-00-men-1_005"
+    grid = [{"index": 0, "card_id": DAYDREAM, "upgrade": 1}, {"index": 1, "card_id": BASIC, "upgrade": 0}]
+    st, ctx = _missing_rig(grid, ghost)
+    st.on_skill_card_change(ctx)
+    assert ctx.calls == [("s2", ghost, False)] and st._change_missing == {ghost: 1}
+    assert st.s.records[-1][1]["execution"].ok is False
+    st.on_skill_card_change(ctx)
+    assert ctx.calls[-1] == ("s2", BASIC, False)
+    d = st.s.records[-1][1]["decision"]
+    assert d.action.args["remove_card_id"] == BASIC and st.s.records[-1][1]["execution"].ok
+    assert any("找不到" in w and ghost in w for w in d.warnings)
+
+
+def test_missing_card_and_nothing_else_stops(monkeypatch):
+    from hiro.produce.hif import UnhandledPage
+
+    ghost = "p_card-00-men-1_005"
+    st, ctx = _missing_rig([{"index": 0, "card_id": DAYDREAM, "upgrade": 1}], ghost)
+    st._change_missing, st._change_missing_key = {ghost: 1}, None  # 同一次换卡（step 没变）
+    with pytest.raises(UnhandledPage, match="找不到"):
+        st.on_skill_card_change(ctx)
+
+
+def test_too_many_missing_cards_stops(monkeypatch):
+    from hiro.produce.hif import UnhandledPage
+
+    ghost = "p_card-00-men-1_005"
+    grid = [{"index": 0, "card_id": DAYDREAM, "upgrade": 1}, {"index": 1, "card_id": BASIC, "upgrade": 0}]
+    st, ctx = _missing_rig(grid, ghost)
+    st._change_missing, st._change_missing_key = {ghost: 1, "p_card-x": 1, "p_card-y": 1}, None
+    with pytest.raises(UnhandledPage, match="找不到"):
+        st.on_skill_card_change(ctx)
+
+
+def test_other_stage2_failure_not_marked_missing(monkeypatch):
+    """执行侧别的原因没换成（确认框等，LAST_MISSING 没写）：不记成找不到，照旧按决策重试。"""
+    from hiro.produce import card_ops
+
+    grid = [{"index": 0, "card_id": DAYDREAM, "upgrade": 1}, {"index": 1, "card_id": BASIC, "upgrade": 0}]
+    st, ctx = _missing_rig(grid, "p_card-none")
+    ctx.commit_stage2 = lambda index, **kw: (
+        (setattr(card_ops, "LAST_MISSING", None), ctx.calls.append(("s2", kw.get("card_id"), False)))[0] or False
+    )
+    st.on_skill_card_change(ctx)
+    assert not getattr(st, "_change_missing", {})
+
+
+def test_substitute_takes_lowest_cell_index_and_upgrade(monkeypatch):
+    """12-08 review：改换出时只给 card_id，执行侧点同名第一格（强化过的那张）；要带上价值最低那一格的格子号 / 强化次数。"""
+    ghost = "p_card-00-men-1_005"
+    grid = [{"index": 0, "card_id": BASIC, "upgrade": 1}, {"index": 1, "card_id": BASIC, "upgrade": 0},
+            {"index": 2, "card_id": DAYDREAM, "upgrade": 1}]  # fmt: skip
+    st, ctx = _missing_rig(grid, ghost)
+    st.on_skill_card_change(ctx)
+    st.on_skill_card_change(ctx)
+    assert ctx.calls[-1] == ("s2", BASIC, False) and ctx.stage2_args == (1, 0)
+    assert st.s.records[-1][1]["decision"].action.args["remove_upgrade"] == 0
+
+
+def test_missing_cleared_after_change_and_on_new_day(monkeypatch):
+    """12-08 review：找不到的卡只记这一次换卡。换成了清空；换了一天（step 变）也清空，不会把整局互不相干的换卡累计到停机线。"""
+    ghost = "p_card-00-men-1_005"
+    grid = [{"index": 0, "card_id": DAYDREAM, "upgrade": 1}, {"index": 1, "card_id": BASIC, "upgrade": 0}]
+    st, ctx = _missing_rig(grid, ghost)
+    st.on_skill_card_change(ctx)
+    assert st._change_missing == {ghost: 1}
+    st.on_skill_card_change(ctx)  # 改换出 BASIC，换成了
+    assert st._change_missing == {}
+    st._change_missing = {"p_card-a": 1, "p_card-b": 1, ghost: 1}  # 前几天留下的
+    st._change_missing_key = "day-3"
+
+    class Day(StubSession):
+        def observe(self, scene, **_):
+            self.state = GameState(page_fields=dict(self.fields_by_page.get(scene, {})), produce={"step": "day-9"})
+            return scene
+
+    old = st.s
+    st.s = Day(old.fields_by_page)
+    st.s.recover, st.s.records = old.recover, old.records
+    st.on_skill_card_change(ctx)  # 新的一天：不按旧名单停机，照决策试 ghost，找不到再记
+    assert ctx.calls[-1] == ("s2", ghost, False) and st._change_missing == {ghost: 1}

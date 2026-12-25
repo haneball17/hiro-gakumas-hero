@@ -19,6 +19,7 @@ import (
 	"github.com/matto49/hiro-gakumas-hero/app/kit"
 	"github.com/matto49/hiro-gakumas-hero/app/labels"
 	"github.com/matto49/hiro-gakumas-hero/app/plugin"
+	"github.com/matto49/hiro-gakumas-hero/app/plugins/common"
 )
 
 const (
@@ -94,7 +95,7 @@ func (s *state) jobWide(c *ui.Context, h plugin.Host, id string) {
 			s.controls(c, h, v, id, false)
 		})
 		ui.Row(c).Gap(kit.S7).AlignItems(ui.Start).Padding(kit.S6).Children(func() {
-			ui.Column(c).Width(PageFrameWidth).Shrink(0).Children(func() { jobFrame(c, h, v, PageFrameWidth) })
+			ui.Column(c).Width(PageFrameWidth).Shrink(0).Children(func() { s.jobFrame(c, h, v, PageFrameWidth) })
 			ui.Column(c).Grow(1).Shrink(1).Basis(0).Gap(kit.S5).Children(func() { s.details(c, h, v, id, true) })
 		})
 	})
@@ -108,7 +109,7 @@ func (s *state) jobNarrow(c *ui.Context, h plugin.Host, id string) {
 	}
 	ui.Column(c).Gap(kit.S4).Children(func() {
 		titleBlock(c, v, id, 15)
-		ui.Column(c).AlignItems(ui.Center).Children(func() { jobFrame(c, h, v, PanelFrameWidth) })
+		ui.Column(c).AlignItems(ui.Center).Children(func() { s.jobFrame(c, h, v, PanelFrameWidth) })
 		s.controls(c, h, v, id, false)
 		s.details(c, h, v, id, false)
 	})
@@ -135,7 +136,7 @@ func stateOf(v *plugin.JobView) string {
 	if v == nil {
 		return ""
 	}
-	return v.State
+	return v.DisplayState()
 }
 
 // details 是画面右边（窄版在画面下面）那一列：阶段条、现在 / 结果、几个数、成绩、过程。
@@ -143,20 +144,33 @@ func (s *state) details(c *ui.Context, h plugin.Host, v *plugin.JobView, id stri
 	if v == nil {
 		return
 	}
+	segs := gameSegments(v)
+	if segs != nil { // N126：一局分了几段：整局成绩、复盘和每一段放最上面
+		s.gameBlock(c, h, id, segs)
+	}
 	_, detail := splitTitle(title(v, id))
 	if st, _ := stagePlan(detail); st != nil {
 		stageBar(c, v, st, wide)
 	}
-	if v.Live() {
-		nowBlock(c, v, wide)
-	} else {
+	current := activeUpdate(v)
+	if !v.Live() {
 		resultBlock(c, h, v)
+		current = v.LatestEvent(func(e plugin.JobEvent) bool { return e.Type == "step" })
+	}
+	if v.Live() || current.Type == "step" {
+		nowBlock(c, v, current, wide)
 	}
 	tileLine(c, jobTiles(h, v))
-	if v.State == "takeover" {
-		kit.Note(c, "已暂停自动操作。在游戏内处理完成后点击「继续」恢复运行。")
+	if v.DisplayState() == "pausing" {
+		kit.Note(c, "正在完成当前操作，停稳后再操作游戏。")
+	} else if v.State == "takeover" {
+		hint := "已暂停自动操作。在游戏内处理完成后点击「继续」恢复运行。"
+		if s.preview != nil && s.preview.interactive() {
+			hint = "已暂停自动操作。可直接点击或拖动预览画面，处理完成后点击「继续」。"
+		}
+		kit.Note(c, hint)
 	}
-	if exams := v.Report(); len(exams) > 0 {
+	if exams := v.Report(); len(exams) > 0 && segs == nil { // 分了段的局：成绩在上面按整局给
 		block(c, "成绩", func() {
 			scoreStrip(c, exams)
 			if note := v.ReportHiddenNote(); note != "" { // 用了种子还原等隐藏信息：战绩单独统计，别和正常战绩混着看
@@ -167,9 +181,10 @@ func (s *state) details(c *ui.Context, h plugin.Host, v *plugin.JobView, id stri
 	}
 	switch {
 	case plays(v) && wide:
-		if len(pageRows(v, v.Live())) > 0 {
+		dropLast := current.Type == "step"
+		if len(pageRows(v, dropLast)) > 0 {
 			block(c, "步骤记录", func() {
-				ui.Column(c).Margin(0, -kit.S2).Children(func() { s.streamBefore(c, id, v, PageStreamSteps, v.Live()) })
+				ui.Column(c).Margin(0, -kit.S2).Children(func() { s.streamBefore(c, id, v, PageStreamSteps, dropLast) })
 			})
 		}
 	case plays(v):
@@ -180,7 +195,7 @@ func (s *state) details(c *ui.Context, h plugin.Host, v *plugin.JobView, id stri
 			n = 4
 		}
 		rows := logRows(v, n+1)
-		if v.Live() && len(rows) > 0 {
+		if v.Live() && len(rows) > 0 && rows[len(rows)-1].Seq == current.Seq {
 			rows = rows[:len(rows)-1] // 最新那条就是上面的「现在」
 		}
 		if len(rows) > n {
@@ -221,7 +236,10 @@ func latestFrame(v *plugin.JobView) (string, float64) {
 	return "", 0
 }
 
-func jobFrame(c *ui.Context, h plugin.Host, v *plugin.JobView, w float32) {
+func (s *state) jobFrame(c *ui.Context, h plugin.Host, v *plugin.JobView, w float32) {
+	if s.scrcpyFrame(c, h, v, w) {
+		return
+	}
 	path, t := latestFrame(v)
 	badge, live := frameBadge(h, v, t)
 	empty := "暂无画面"
@@ -257,8 +275,8 @@ func frameBadge(h plugin.Host, v *plugin.JobView, t float64) (string, bool) {
 	at := time.Unix(int64(t), int64((t-float64(int64(t)))*1e9))
 	age := h.Now().Sub(at)
 	switch {
-	case v.State == "paused" || v.State == "takeover":
-		return "暂停中 · 画面停在 " + labels.Clock(t), false
+	case v.DisplayState() == "paused" || v.DisplayState() == "takeover":
+		return "已暂停 · 画面停在 " + labels.Clock(t), false
 	case v.Live() && age < FreshFrame:
 		return "实时画面 · " + ago(age) + "前", true
 	case v.Live():
@@ -464,26 +482,55 @@ func progressParts(t string) (string, string) {
 	return strings.TrimSpace(t[:last[0]]), inner
 }
 
-func nowBlock(c *ui.Context, v *plugin.JobView, wide bool) {
-	block(c, "当前进度", func() {
-		if !plays(v) {
-			main, note := progressParts(progress(v))
-			ui.Text(c, main).FontSize(kit.FLead).FontWeight(600).TextColor(kit.Ink).Wrap()
+// sliceRe 是回忆按片扫描的进度行（hiro.memory_scan / memory_picker）：「回忆扫描 第 3 / 12 片（ロジック · 初）：第 5 页，这片已读 33 张」。
+var sliceRe = regexp.MustCompile(`^回忆扫描 第 (\d+) / (\d+) 片（([^（）]+)）：(.*)$`)
+
+// sliceLine 把按片扫描的进度行拆成「回忆扫描 · 片名」、第几片 / 共几片、这片读到哪（#454）；不是这种行或片数不对返回 ok=false。
+func sliceLine(t string) (title string, n, m int, rest string, ok bool) {
+	g := sliceRe.FindStringSubmatch(t)
+	if g == nil {
+		return "", 0, 0, "", false
+	}
+	n, _ = strconv.Atoi(g[1])
+	m, _ = strconv.Atoi(g[2])
+	if n < 1 || n > m {
+		return "", 0, 0, "", false
+	}
+	return "回忆扫描 · " + g[3], n, m, g[4], true
+}
+
+func nowBlock(c *ui.Context, v *plugin.JobView, e plugin.JobEvent, wide bool) {
+	heading := "当前进度"
+	if e.Type == "step" {
+		heading = "最近完成的步骤"
+	}
+	block(c, heading, func() {
+		if e.Type != "step" {
+			text := "正在连接游戏…"
+			if e.Type != "" {
+				text = activityText(e)
+			} else if v.State != "running" {
+				text = "尚无步骤记录"
+			}
+			main, note := progressParts(text)
+			if title, n, m, rest, ok := sliceLine(main); ok {
+				ui.Text(c, title).FontSize(kit.FLead).FontWeight(600).TextColor(kit.Ink).Wrap()
+				ui.Row(c).Gap(kit.S3).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, fmt.Sprintf("第 %d / %d 片", n, m)).FontSize(kit.FSmall).FontWeight(600).TextColor(kit.Ink).Shrink(0)
+					ui.Progress(c, float64(n)/float64(m)).Height(6).Grow(1)
+				})
+				ui.Text(c, rest).FontSize(kit.FSmall).TextColor(kit.Ink2).Wrap()
+			} else {
+				ui.Text(c, main).FontSize(kit.FLead).FontWeight(600).TextColor(kit.Ink).Wrap()
+			}
 			if note != "" {
 				ui.Text(c, note).FontSize(kit.FNote).TextColor(kit.Ink3).Wrap()
 			}
-			return
-		}
-		steps := v.Steps()
-		if len(steps) == 0 { // 开局前准备（读编成位、写编成）：写最近一条进度，没有日志时才是「正在连接游戏…」（N78）
-			main, note := progressParts(progress(v))
-			ui.Text(c, main).FontSize(kit.FLead).FontWeight(600).TextColor(kit.Ink).Wrap()
-			if note != "" {
-				ui.Text(c, note).FontSize(kit.FNote).TextColor(kit.Ink3).Wrap()
+			if stamp := activityClock(e); stamp != "" {
+				ui.Text(c, "更新于 "+stamp).FontSize(kit.FLabel).TextColor(kit.Ink3)
 			}
 			return
 		}
-		e := steps[len(steps)-1]
 		ui.Row(c).Gap(kit.S3).AlignItems(ui.Center).Wrap().Children(func() {
 			ui.Text(c, labels.Page(e.Page)).FontSize(kit.FLead).FontWeight(650).TextColor(kit.Ink)
 			if a := labels.Action(e.Action); a != "" && a != labels.Page(e.Page) {
@@ -503,7 +550,31 @@ func nowBlock(c *ui.Context, v *plugin.JobView, wide bool) {
 		if text := labels.Reason(e.Text); wide && text != "" {
 			ui.Text(c, text).FontSize(kit.FSmall).TextColor(kit.Ink2).Wrap()
 		}
+		if stamp := activityClock(e); stamp != "" {
+			ui.Text(c, "完成于 "+stamp).FontSize(kit.FLabel).TextColor(kit.Ink3)
+		}
 	})
+}
+
+// resultParts 把完成结果按「；」拆成一项一行，括号（（）「」）里的「；」不拆（复审 2 #3：一键全收集
+// 「跳过 2 项（H.I.F 编成：未解锁；回忆：未解锁）」原来从括号中间断开）。
+func resultParts(done string) []string {
+	var parts []string
+	depth, start := 0, 0
+	for i, r := range done {
+		switch r {
+		case '（', '「':
+			depth++
+		case '）', '」':
+			depth = max(0, depth-1)
+		case '；':
+			if depth == 0 {
+				parts = append(parts, done[start:i])
+				start = i + len("；")
+			}
+		}
+	}
+	return append(parts, done[start:])
 }
 
 // resultBlock 是结束后的结果：做完的每项一行、出错的红底原因、停下的一句话。
@@ -522,6 +593,13 @@ func resultBlock(c *ui.Context, h plugin.Host, v *plugin.JobView) {
 			why = "没留下原因，看复盘或日志"
 		}
 		var next []kit.Act
+		if args := retryArgs(v); len(args) > 0 { // 12-07 用户：报错后要能直接人工重试，不靠后台分析的修复卡、也不用先去别的页
+			next = append(next, kit.Act{Label: "重试", Do: func() {
+				if h != nil {
+					h.RunArgs("重试「"+labels.Kind(kindOf(v))+"」", args)
+				}
+			}})
+		}
 		if panel, route, label := againAt(kindOf(v)); label != "" { // 只切页，不直接发命令
 			next = append(next, kit.Act{Label: label, Do: func() {
 				if h != nil {
@@ -536,7 +614,7 @@ func resultBlock(c *ui.Context, h plugin.Host, v *plugin.JobView) {
 			if done == "" {
 				done = "做完了"
 			}
-			for _, part := range strings.Split(done, "；") {
+			for _, part := range resultParts(done) {
 				ui.Row(c).Gap(kit.S3).AlignItems(ui.Start).Children(func() {
 					ui.Icon(c, kit.IcCheck).FontSize(kit.IconS).TextColor(kit.GoodInk).Shrink(0).Margin(kit.S0, 0, 0, 0)
 					ui.Text(c, part).FontSize(kit.FSmall).TextColor(kit.Ink).Wrap().Shrink(1)
@@ -548,6 +626,45 @@ func resultBlock(c *ui.Context, h plugin.Host, v *plugin.JobView) {
 			ui.Text(c, "已手动停止。").FontSize(kit.FSmall).TextColor(kit.Ink2)
 		})
 	}
+	degradedBlock(c, v)
+}
+
+// degradedBlock 是这个任务里没用上、换了做法的功能（出牌搜索退回 uinet、LLM 兜底、Vision 改用 RapidOCR…），一项一行、黄色提示。
+// 单独一块，不混进结果（结果每项打绿勾）和出错原因（12-09：偶像之路整场退回 uinet，任务结果里一个字都没有）。
+func degradedBlock(c *ui.Context, v *plugin.JobView) {
+	lines := v.DegradedLines()
+	if len(lines) == 0 || plugin.LiveStates[v.State] { // 没有降级（含 v == nil）
+		return
+	}
+	block(c, "没用上的功能", func() {
+		for _, line := range lines {
+			ui.Row(c).Gap(kit.S3).AlignItems(ui.Start).Children(func() {
+				ui.Icon(c, kit.IcAlert).FontSize(kit.IconS).TextColor(kit.WarnInk).Shrink(0).Margin(kit.S0, 0, 0, 0)
+				ui.Text(c, line).FontSize(kit.FSmall).TextColor(kit.Ink).Wrap().Shrink(1)
+			})
+		}
+	})
+}
+
+// retryArgs 是出错卡上「重试」要发的命令（照样走确认 / 权限档）：只给出错（不是中断）、不是培育类的任务——
+// 培育类重试可能多用一次培育，照旧去开局页（同对话里「重试」卡的规则）；一键全收集只重做失败的那几步。
+func retryArgs(v *plugin.JobView) []string {
+	if v == nil || v.Job == nil || v.State != "failed" {
+		return nil
+	}
+	kind := kindOf(v)
+	switch kind {
+	case "", "hajime", "nia", "tower", "tops", "hif":
+		return nil
+	}
+	params := v.Job.Params
+	if kind == "collect-all" {
+		if !v.Final {
+			return nil // 事件还没读完：算不出失败的是哪几步，重试会把整个全收集重跑一遍（#424 CodeRabbit）；先只给切页
+		}
+		params = common.ResumeCollectAll(params, v.Events)
+	}
+	return common.StartArgv(kind, params)
 }
 
 // againAt 是出错后去哪重新做（#266 审查：原来除了日常都写「去开局页」，扫描、检查设置点过去做不了）：
@@ -557,7 +674,7 @@ func againAt(kind string) (panel, route, label string) {
 	switch kind {
 	case "daily":
 		return "start", "daily", "去日常页重新开始"
-	case "hif", "hajime", "nia", "tower":
+	case "hif", "hajime", "nia", "tower", "tops":
 		return "start", "", "去开局页重新开始"
 	case "scan-formations", "write-formation":
 		return "plan", "", "去编成方案页重新做"
@@ -623,14 +740,15 @@ func logRows(v *plugin.JobView, n int) []plugin.JobEvent {
 	if v == nil {
 		return nil
 	}
+	hidden := tracebackLogs(v.Events)
 	var out []plugin.JobEvent
 	last := ""
 	for i := len(v.Events) - 1; i >= 0 && len(out) < n; i-- {
 		e := v.Events[i]
-		if e.Type != "log" {
+		if hidden[e.Seq] || e.Type != "log" && e.Type != "progress" {
 			continue
 		}
-		t := tidyProgress(e.Text)
+		t := activityText(e)
 		if t == "" || t == last {
 			continue
 		}
@@ -648,7 +766,7 @@ func logList(c *ui.Context, rows []plugin.JobEvent) {
 	ui.Column(c).Gap(kit.S0).Margin(0, -kit.S2).Children(func() { // 负边距抵掉行内 S2 内边距，字和标题对齐
 		for _, e := range rows {
 			ui.Row(c).Gap(kit.S3).Padding(kit.S2, kit.S2).Radius(kit.R8).AlignItems(ui.Start).Children(func() {
-				ui.Text(c, labels.Clock(e.T)).FontSize(kit.FLabel).TextColor(kit.Ink3).Width(36).Shrink(0)
+				ui.Text(c, activityClock(e)).FontSize(kit.FLabel).TextColor(kit.Ink3).Width(58).Shrink(0)
 				ui.Text(c, e.Text).FontSize(kit.FNote).TextColor(kit.Ink2).Wrap().Shrink(1)
 			})
 		}
@@ -707,6 +825,9 @@ func (s *state) lastJob() *plugin.Job {
 
 // idleFrame 是没任务时的画面：现在截的那张；截不到时用上一个任务的最后一帧，画面下面写为什么。
 func (s *state) idleFrame(c *ui.Context, h plugin.Host, w float32) {
+	if s.scrcpyFrame(c, h, nil, w) {
+		return
+	}
 	last := s.lastJob()
 	path, badge, empty, bad := s.shot, "", "", false
 	if path != "" && kit.Bitmap(path) != nil {
@@ -820,7 +941,7 @@ func (s *state) lastCard(c *ui.Context, h plugin.Host, wide bool) {
 			name, _ := splitTitle(title(v, j.ID))
 			ui.Row(c).Gap(kit.S3).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, name).FontSize(kit.FBody).FontWeight(650).TextColor(kit.Ink).Shrink(1).MaxLines(1).Ellipsis("…")
-				kit.StatePillOf(c, j.Kind, v.State)
+				kit.StatePillOf(c, j.Kind, v.DisplayState())
 			})
 			resultBlock(c, h, v)
 			tileLine(c, jobTiles(h, v))

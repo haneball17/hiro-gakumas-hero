@@ -93,3 +93,37 @@ def test_skip_incoming_when_reward_skip_already_open(monkeypatch):
     taps = []
     monkeypatch.setattr(drink_swap, "device", NS(screenshot=lambda: img, click=lambda x, y: taps.append((x, y))))
     assert drink_swap.skip_incoming(sleep_s=lambda s: None) is True and taps == []
+
+
+def test_end_interval_hands_back_on_forced_title_dialog(monkeypatch):
+    """N343：轮间结束兜底遇到日期切换 / 数据更新框（「タイトルへ」）：原来认不出，点空白 30 s 后返回 False，调用方停机。
+    现在立刻交回主循环（中断层点タイトルへ 回首页续跑），一下都不点；同 N342 考试循环。"""
+    from hiro.loop.errors import HandBack
+
+    import pytest
+
+    frame = {"InProduce.HifInterval.Title": (100, 100), "InProduce.HifInterval.ButtonEnd": (600, 1180), "forced": True}
+    taps = _rig(monkeypatch, interval_exit, [frame], lambda n: None)
+    monkeypatch.setattr(interval_exit, "sleep", lambda s: None)
+    monkeypatch.setattr(interval_exit, "_forced_title", lambda img: "forced" in img)
+    with pytest.raises(HandBack) as e:
+        interval_exit.end_interval()
+    assert e.value.kind == "forced_title"
+    assert taps == []
+
+
+def test_forced_title_needs_dialog_header(monkeypatch):
+    """没有弹窗标题条不读字（每拍都判，像素先挡掉）；标题含「データ更新」「日付変更」才算；不是截图（测试替身）不判。"""
+    from hiro.vision import pages
+
+    import numpy as np
+
+    img = np.zeros((1280, 720, 3), np.uint8)
+    monkeypatch.setattr(pages, "dialog_header", lambda img: None)
+    monkeypatch.setattr(pages, "read_dialog", lambda img: (_ for _ in ()).throw(AssertionError("没有标题条时不该读字")))
+    assert not interval_exit._forced_title(img)
+    monkeypatch.setattr(pages, "dialog_header", lambda img: (942, 1005))
+    for title, want in (("データ更新", True), ("日付変更", True), ("インターバル終了確認", False)):
+        monkeypatch.setattr(pages, "read_dialog", lambda img, t=title: {"kind": "other", "title": t})
+        assert interval_exit._forced_title(img) is want
+    assert not interval_exit._forced_title({"InProduce.HifInterval.Title": (1, 1)})

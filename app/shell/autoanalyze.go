@@ -63,7 +63,7 @@ func analysisPrompt(id, name, why string, retry bool) string {
 	}
 	return note + fmt.Sprintf("任务 %s（%s）刚刚出错停下了，出错原因：%s\n"+
 		"请先用 job_frame 看出错时的游戏画面（玩家关了「出错分析附截图」时它会拒绝，就改看 job_show），再用 job_advise 查常见原因，必要时用 job_show、doctor 查清楚；"+
-		"用玩家听得懂的话说明原因，并给出修复步骤（要动游戏的修复会出确认卡，按玩家设的对话权限档决定直接开始还是等玩家点）。", id, name, why)
+		"用玩家听得懂的话说明原因，并给出修复步骤（要动游戏的修复会出确认卡，一律等玩家点了才开始，不会自动开始；回复里别说「会直接开始」）。", id, name, why)
 }
 
 // analyze 在后台问一轮 AI，回复贴进 th；AI 出错时退回固定建议。
@@ -104,7 +104,7 @@ func (a *App) analyze(th *Thread, hist []Turn, id, name, why string) {
 				if c["type"] != "confirm" {
 					continue
 				}
-				// Q3 安全边界：出错自动分析仅做只读诊断与建议展示，修复卡一律标 manual=true 等待玩家确认（不自动执行）。
+				// 12-07 用户：可以自动分析，但修复不自动开始——不管权限档是哪一档，修复卡都等玩家点（原来按权限档走，全自动就直接开始）
 				c["analysisFix"] = true
 				c["manual"] = true
 				manual = true

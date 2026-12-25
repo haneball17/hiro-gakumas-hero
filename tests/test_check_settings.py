@@ -4,14 +4,15 @@ import sys
 from pathlib import Path
 
 import cv2
-import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 FIX = Path(__file__).parent / "fixtures/settings"
 
 
 def _read(name):
-    pytest.importorskip("kotonebot", reason="读设置页要 OCR（KAA / kotonebot，pip install -e '.[play]'）")
+    # 原来先 importorskip("kotonebot")：去 KAA 后 OCR 走 hiro.vision.ocr，不再要 kotonebot。还装着旧 kotonebot 的机器上
+    # （Mac）它导入时抛 AttributeError（ctypes.WinDLL）而不是 ImportError，跳不过去、整条失败；没装的机器又一直被跳过、等于没测。
+    # 没装 play 组时由 conftest 按 hiro.produce 自动跳过
     from hiro.produce.ops import ocr_boxes
 
     from check_settings import read_toggles

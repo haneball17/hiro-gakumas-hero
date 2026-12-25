@@ -54,14 +54,18 @@ def test_exam_env_explains_missing_idol_card():
         exam_env.require_idol_card({"produce_id": "tower", "layer": 21})
 
 
-def test_start_failure_is_announced(capsys):
+def test_start_failure_is_announced(capsys, monkeypatch, tmp_path):
+    """搜索开局失败：显眼提示一次，并记进任务结果的降级汇总（12-09：原来只在任务日志末尾列一遍，任务结果里没有）。"""
+    from hiro import outcome
     from hiro.bench_bridge import advisor
 
-    advisor.START_FAILURES.clear()
+    monkeypatch.setenv(outcome.ENV, str(tmp_path / "outcome.jsonl"))
+    outcome._reset_for_tests()
     advisor.announce_start_failure("偶像之路 第 21 层", "TowerGnrpa", "ExamUnsupported: 编成里没有偶像卡")
     out = capsys.readouterr().out
     assert "⚠" in out and "TowerGnrpa" in out and "第 21 层" in out and "uinet" in out
-    assert advisor.START_FAILURES and "编成里没有偶像卡" in advisor.START_FAILURES[0]
+    o = outcome.read(tmp_path / "outcome.jsonl")
+    assert "编成里没有偶像卡" in o.degraded_text() and "第 21 层" in o.degraded_text()
 
 
 def test_resolve_prefers_exact_title_then_reconciles_with_deck(master):

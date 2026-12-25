@@ -94,3 +94,18 @@ def test_observe_complete_with_registered_adapter(tmp_path):
         assert obs2.fields.get("hp") is None
     finally:
         ob.FIELD_ADAPTERS.pop("DEMO_PAGE", None)
+
+
+def test_flush_writes_observations_left_in_buffer(tmp_path):
+    """N266（12-07 Mac / Windows，初 3 局）：最終試験的结算名次页是考试循环 observe 的，按惯例记进下一步的 observations_before；
+    最終之后培育结束、没有下一步，这条观察留在缓冲里随会话丢掉，报告的最終分退回考试最后一步的画面分（24,619 Pt 报成 21,019）。
+    会话结束前 flush：缓冲里还有观察就补写一步（不带决策）。"""
+    s = Session(TraceWriter(root=tmp_path, name="t"), shoot=lambda: np.zeros((1280, 720, 3), np.uint8))
+    s.observe(scene="HIF_EXAM_RESULT", fields={"my_score": 24619, "rank": 1, "passed": True}, save_frame=False)
+    s.flush()
+    s.trace.close()
+    steps = list(read_steps(s.trace.dir))
+    pages = [st.observation.page.name for st in steps] + [o.page.name for st in steps for o in st.observations_before]
+    assert "HIF_EXAM_RESULT" in pages and all(st.decision is None for st in steps)
+    s.flush()  # 缓冲已空：不再写
+    assert len(list(read_steps(s.trace.dir))) == len(steps)

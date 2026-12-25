@@ -114,3 +114,17 @@ def test_real_frames_sliding_vs_settled():
     assert find_text(b, ("実行確認",)) is not None and find_text(b, ("実行する",), region=sg.BOTTOM_RIGHT) is None
     b = read(settled)
     assert find_text(b, ("実行確認",)) is not None and find_text(b, ("実行する",), region=sg.BOTTOM_RIGHT) is not None
+
+
+def test_confirm_appearing_late_is_still_handled():
+    """第 2 级之后确认框晚到（12-13 Windows 第 88 张 job 20261213-210643-af5c：上一级扣 P 的数字动画还在播，点「実行する」后
+    3 s 多框才弹出）：原来等 STEP_TIMEOUT（3 s）没看到就判「没出确认框」退出，框弹出后没人点 → 180 s 停机。现在多等一会儿。"""
+
+    def frames(t, taps):
+        if taps:
+            return [TOAST]
+        return [] if t < 4.0 else [TITLE, CANCEL, EXEC]
+
+    r, taps = _run(frames)
+    assert sg._exec_confirm(r, 1) is True
+    assert taps == [(522, 1158)]

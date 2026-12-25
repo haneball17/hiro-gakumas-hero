@@ -71,6 +71,13 @@ type Summary struct {
 			Attr      string `json:"attr"`
 			Estimated bool   `json:"estimated"`
 		} `json:"rental"`
+		// N278：要先升级的自有卡（现在等级 < 不用重复卡能升到的等级）和要多少支援卡强化 Pt；查不到消耗时 Pt 为 nil
+		Upgrade []struct {
+			ID          string `json:"support_card_id"`
+			LevelTarget int    `json:"level_target"`
+			Pt          *int   `json:"pt"`
+		} `json:"upgrade"`
+		UpgradePt *int `json:"upgrade_pt"` // 合计；有一张查不到就是 nil
 	} `json:"support"`
 	Memory struct {
 		Set    *int   `json:"set"`
@@ -206,10 +213,12 @@ type state struct {
 }
 
 type slotRow struct {
-	Mode   string `json:"mode"`
-	Kind   string `json:"kind"`
-	Set    int    `json:"set"`
-	Filled *int   `json:"filled"`
+	Mode    string `json:"mode"`
+	Kind    string `json:"kind"`
+	Set     int    `json:"set"`
+	Filled  *int   `json:"filled"`
+	Carried bool   `json:"carried"` // N345：一键全收集这次没刷新、沿用旧读数的号
+	ReadAt  string `json:"read_at"`
 }
 
 func newState() *state {
@@ -245,7 +254,7 @@ func New() *plugin.Plugin {
 				kit.Card(c).MaxWidth(620).Children(func() {
 					ui.Text(c, "开局编成方案").FontSize(kit.FSmall).FontWeight(600).TextColor(kit.Ink)
 					view(c, h, &p)
-					if kit.Ghost(c, "查看详情与写入 ›").Key("open-plan").Clicked() {
+					if kit.Ghost(c.Key("open-plan"), "查看详情与写入 ›").Clicked() {
 						h.OpenPanel("plan", "")
 					}
 				})

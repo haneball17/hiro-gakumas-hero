@@ -66,6 +66,22 @@ def test_record_writes_back_and_load_reads(tmp_path, monkeypatch):
     assert unlocks.state_of(arch, "modes.hif") == "locked" and unlocks.hint_of(arch, "modes.hif") == "親愛度Lv27で解放"
 
 
+def test_record_locked_stamps_checked_at(tmp_path, monkeypatch):
+    """locked 记录带 checked_at（给 prepare_start 判过期）；open 不带；merge 保留节点时间戳。"""
+    import time
+
+    from hiro.cli.store import open_store
+
+    monkeypatch.setenv("HIRO_HOME", str(tmp_path / "home"))
+    open_store().switch_account("AAA")
+    t0 = time.time()
+    unlocks.record("features.difficulty.nia.master", "locked", "x解放")
+    node = unlocks.load()["features"]["difficulty.nia.master"]
+    assert node["state"] == "locked" and t0 - 1 <= node["checked_at"] <= time.time() + 1
+    unlocks.record("features.difficulty.nia.master", "open")
+    assert "checked_at" not in unlocks.load()["features"]["difficulty.nia.master"]
+
+
 def test_load_never_raises(monkeypatch):
     def boom():
         raise OSError("db locked")

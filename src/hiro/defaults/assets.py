@@ -23,10 +23,13 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import sqlite3
 from pathlib import Path
 from typing import Any, ClassVar
+
+logger = logging.getLogger(__name__)
 
 
 def _env_dir(name: str, default: str) -> Path:
@@ -39,13 +42,30 @@ def repo_pack_dir(repo_root: Path | None = None) -> Path | None:
     不看 HIRO_BUNDLED_ASSETS：界面模板等程序自己的素材任何时候都要用。"""
     root = repo_root or Path(__file__).resolve().parents[3]
     p = root / "assets" / "pack"
-    if p.is_dir():
+    if has_files(p):
         return p
+    if (target := read_pack_pointer(root)) is not None:
+        return target
+    return p if p.is_dir() else None
+
+
+def has_files(p: Path) -> bool:
+    """目录里有没有文件（只剩空子目录不算：换包时留下的 support/、ui/ 空目录）。真素材包找到第一个文件就返回。"""
+    return p.is_dir() and any(f.is_file() for f in p.rglob("*"))
+
+
+def read_pack_pointer(root: Path) -> Path | None:
+    """源码目录里的指针文件 .hiro-assets-pack → 素材包目录；没有指针或指的目录不在返回 None（后者记警告）。
+    12-07 Windows（9580c0c）：PowerShell 5.1 的 Set-Content -Encoding UTF8 写出来带 BOM，原来读成「\ufeffC:\\…」找不到目录，
+    又退回源码里留下的空 assets/pack，扫描报 matmul 维度错、templates.json 找不到，看不出是指针坏了。按 utf-8-sig 读。"""
     ptr = root / ".hiro-assets-pack"
-    if ptr.is_file():
-        target = Path(ptr.read_text(encoding="utf-8").strip())
-        if target.is_dir():
-            return target
+    if not ptr.is_file():
+        return None
+    raw = ptr.read_text(encoding="utf-8-sig").strip()
+    target = Path(raw)
+    if raw and target.is_dir():
+        return target
+    logger.warning("素材包指针 %s 指向的目录不在：%r（识别素材会缺）", ptr, raw)
     return None
 
 

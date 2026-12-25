@@ -146,7 +146,15 @@ def _apply_deck(s: GameState, e: Event) -> None:
     elif e.kind == "DECK_REVIEW" and a.get("deck") is not None:
         # 牌组页只读得到「有没有定制」：特別指導记下的定制按同卡同强化带过去，不被牌组确认冲掉（任务 ②）
         old = [c for c in deck if c.get("customize")]
-        new = [{"card_id": c.get("card_id"), "upgrade": int(c.get("upgrade") or 0)} for c in a["deck"]]
+        # 「有没有定制」照一览页的读数记（12-04 千奈：回忆带来的定制 積み重ね+ 记成没定制，相談选它删、删卡框不删，重复 3 次停机）
+        new = [
+            {
+                "card_id": c.get("card_id"),
+                "upgrade": int(c.get("upgrade") or 0),
+                "customized": bool(c.get("customized")),
+            }
+            for c in a["deck"]
+        ]
         for c in new:
             hit = next((o for o in old if o.get("card_id") == c["card_id"] and int(o.get("upgrade") or 0) == c["upgrade"]), None) \
                 or next((o for o in old if o.get("card_id") == c["card_id"]), None)  # fmt: skip

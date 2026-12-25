@@ -69,7 +69,7 @@ def test_hajime_evaluation_matches_wiki_table(hn):
 
 
 def test_hajime_evaluation_matches_live_result(hn):
-    """2026-11-17 Mac 账号 2 初 REGULAR（篠澤広）：培育履历 9,973pt，属性 995 / 996 / 478（含第 1 名 +30），最終 14314 第 1。"""
+    """2026-11-17 Mac 初 REGULAR（篠澤広）：培育履历 9,973pt，属性 995 / 996 / 478（含第 1 名 +30），最終 14314 第 1。"""
     assert hn.hajime_evaluation({"Vo": 965, "Da": 966, "Vi": 448}, 14314, 1, 1000) == 9973
 
 
@@ -81,7 +81,7 @@ def test_lesson_by_clear_matches_live(hn):
 
 
 def test_nia_evaluation_matches_live_result(hn):
-    """2026-11-18 Mac 账号 2 N.I.A PRO（篠澤広）：培育履历 15,428pt，属性 1163 / 1475 / 1107，ファン投票数 86,919。"""
+    """2026-11-18 Mac N.I.A PRO（篠澤広）：培育履历 15,428pt，属性 1163 / 1475 / 1107，ファン投票数 86,919。"""
     assert hn.nia_evaluation({"Vo": 1163, "Da": 1475, "Vi": 1107}, 86919, "produce-004", 2000) == 15428
 
 

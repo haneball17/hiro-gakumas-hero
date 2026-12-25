@@ -24,6 +24,8 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
 
 import hiro  # noqa: E402, F401  兼容层
+from hiro import outcome  # noqa: E402
+from hiro.progress import report as report_progress  # noqa: E402
 
 TASKS = ("activity_funds", "presents", "assignment", "contest", "shop", "coin_gacha", "mission_reward", "club_reward")
 DEFAULT_TIMEOUT = 300.0  # 单项超时缺省
@@ -81,13 +83,10 @@ def main() -> int:
         return text if text.startswith(label) else f"{label}：{text}"
 
     parts = [part(r) for r in summary]
-    print("结果：" + "；".join(parts), flush=True)
+    outcome.result("；".join(parts))
     bad = [r for r in summary if not r["ok"]]
     if bad:
-        print(
-            "停下：" + "；".join(f"{LABEL.get(r['task'], r['task'])}出错（{r.get('error') or '?'}）" for r in bad),
-            flush=True,
-        )
+        outcome.stop("；".join(f"{LABEL.get(r['task'], r['task'])}出错（{r.get('error') or '?'}）" for r in bad))
     return 0 if not bad else 1
 
 
@@ -147,6 +146,7 @@ def run_own(names: list[str], timeout: float | None, out: Path) -> list[dict]:
     try:
         for n in names:
             current["task"] = n
+            report_progress(f"日常：正在处理{LABEL[n]}")
             popups.clear()
             rec = {"task": n, "impl": "own", "before": shot(f"{n}-before")}
             t0 = time.monotonic()
@@ -159,9 +159,7 @@ def run_own(names: list[str], timeout: float | None, out: Path) -> list[dict]:
             except PartialStop as e:  # 做到一半停下：已经做了的照样报（结果行），这一项算失败
                 rec["ok"] = False
                 rec["result"], rec["error"] = e.result, e.reason
-                rec["stop_all"] = (
-                    e.stop_all
-                )  # 画面可能还停在框 / 抽卡结果页上：后面的项都不跑，交给人（CodeRabbit #197）
+                rec["stop_all"] = e.stop_all  # 画面可能还停在框 / 抽卡结果页上：后面的项都不跑，交给人（CodeRabbit #197）
             except TaskTimeout:
                 rec["ok"] = False
                 rec["error"] = f"超时 {deadline.seconds:.0f}s，已打断"
@@ -169,9 +167,7 @@ def run_own(names: list[str], timeout: float | None, out: Path) -> list[dict]:
             except Exception as e:  # noqa: BLE001  一项失败（ResumeBlocked / DangerBlocked …）记下来，继续下一项
                 rec["ok"] = False
                 _error(rec, e)
-                rec["stop_all"] = getattr(
-                    e, "stop_all", False
-                )  # 画面上留着关不掉的框（商店免费刷新后）：后面的项都不跑
+                rec["stop_all"] = getattr(e, "stop_all", False)  # 画面上留着关不掉的框（商店免费刷新后）：后面的项都不跑
             if popups:
                 rec["popups"] = list(popups)
             rec["seconds"] = round(time.monotonic() - t0, 1)
@@ -188,4 +184,4 @@ def run_own(names: list[str], timeout: float | None, out: Path) -> list[dict]:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(outcome.main(main))

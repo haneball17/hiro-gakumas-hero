@@ -1,0 +1,146 @@
+{
+ "source": "开局第 1 步偶像头像筛选下拉（打开状态）的一张游戏截图（514x914），用 OpenCV INTER_LINEAR 缩放到 720x1280 后按 slice_rect 裁 36x38；社区作者「侠客」初星助手定制版 0.1.3-rc.4 插件「编成时提前筛选」随附（2026-12-11 导出）。原截图不随仓库。",
+ "used_by": "hiro.produce.card_search_filter（HIRO_CARD_SEARCH_FILTER 含 idol 时）",
+ "avatars": {
+  "hski": {
+   "file": "hski.png",
+   "name": "花海咲季",
+   "slice_rect": [
+    290,
+    211,
+    36,
+    38
+   ]
+  },
+  "ttmr": {
+   "file": "ttmr.png",
+   "name": "月村手毬",
+   "slice_rect": [
+    397,
+    211,
+    36,
+    38
+   ]
+  },
+  "fktn": {
+   "file": "fktn.png",
+   "name": "藤田ことね",
+   "slice_rect": [
+    504,
+    211,
+    36,
+    38
+   ]
+  },
+  "atbm": {
+   "file": "atbm.png",
+   "name": "雨夜燕",
+   "slice_rect": [
+    611,
+    211,
+    36,
+    38
+   ]
+  },
+  "amao": {
+   "file": "amao.png",
+   "name": "有村麻央",
+   "slice_rect": [
+    290,
+    317,
+    36,
+    38
+   ]
+  },
+  "kllj": {
+   "file": "kllj.png",
+   "name": "葛城リーリヤ",
+   "slice_rect": [
+    397,
+    317,
+    36,
+    38
+   ]
+  },
+  "kcna": {
+   "file": "kcna.png",
+   "name": "倉本千奈",
+   "slice_rect": [
+    504,
+    317,
+    36,
+    38
+   ]
+  },
+  "ssmk": {
+   "file": "ssmk.png",
+   "name": "紫雲清夏",
+   "slice_rect": [
+    611,
+    317,
+    36,
+    38
+   ]
+  },
+  "shro": {
+   "file": "shro.png",
+   "name": "篠澤広",
+   "slice_rect": [
+    290,
+    424,
+    36,
+    38
+   ]
+  },
+  "jsna": {
+   "file": "jsna.png",
+   "name": "十王星南",
+   "slice_rect": [
+    397,
+    424,
+    36,
+    38
+   ]
+  },
+  "hmsz": {
+   "file": "hmsz.png",
+   "name": "秦谷美鈴",
+   "slice_rect": [
+    504,
+    424,
+    36,
+    38
+   ]
+  },
+  "hume": {
+   "file": "hume.png",
+   "name": "花海佑芽",
+   "slice_rect": [
+    611,
+    424,
+    36,
+    38
+   ]
+  },
+  "hrnm": {
+   "file": "hrnm.png",
+   "name": "姫崎莉波",
+   "slice_rect": [
+    290,
+    530,
+    36,
+    38
+   ]
+  },
+  "hkne": {
+   "file": "hkne.png",
+   "name": "氷渡香名江",
+   "slice_rect": [
+    397,
+    530,
+    36,
+    38
+   ]
+  }
+ }
+}

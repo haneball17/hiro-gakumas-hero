@@ -17,10 +17,12 @@ def config_path():
 
 def summary() -> dict:
     from hiro import plugins, strategy
+    from hiro.plugins_external import use_home
 
     path = config_path()
     cfg = strategy.load(path)
-    installed = [asdict(i) for k in KINDS for i in plugins.available(k)]
+    with use_home(path.parent):  # 没设 HIRO_HOME 时也按这个数据目录找外部插件（advisors.json）
+        installed = [asdict(i) for k in KINDS for i in plugins.available(k)]
     return {
         "plugins": installed,
         "config": {

@@ -38,6 +38,10 @@ description: 用 hiro 命令行查学マス账号信息和游戏资料库、开�
 - 读种子或存档里的隐藏信息。
 - 让账号密码明文出现：密码只由使用者在设置页填写；你只能 `hiro secret copy`，它不显示值。
 
+## 桌面设备选择
+
+育成设备在「设置 → 游戏与账号」设置，说明见 `docs/device-selection.md`。`hiro device list` / `hiro device select` / `hiro device prepare` 为桌面内部接口，agent 不调用。
+
 ## 查信息（只读，直接执行）
 
 | 命令 | 用途 |
@@ -99,12 +103,13 @@ description: 用 hiro 命令行查学マス账号信息和游戏资料库、开�
 | `hajime` | 同上（没有 `--mode`），另有 `--difficulty regular\|pro\|master\|legend`；`--exam-search` 场次是 `mid1,final,lesson`（缺省全搜） | 「初」培育。`new` 必须给 `--idol`；`resume` 不给难度就接上一段 |
 | `nia` | 同 `hajime`，`--difficulty pro\|master`；`--exam-search` 场次是 `mid1,mid2,final`（缺省都不搜） | N.I.A 培育。认不出的页面会停下：请用户手动处理后 `--command resume` |
 | `tower` | `--idol <路线的偶像名>`、`--layers N`、`--no-llm` | 偶像之路 |
+| `tops` | `--max-runs N`（1 至 10，默认 1）、`--tops-route Sense\|Logic\|Anomaly`（新局或接管）、`--command resume`、`--tops-takeover`、`--tops-retry` | TOPS 等级考试。新局从首页开始，沿用游戏内偶像和回忆编成。续打沿用当前账号和设备的中断记录。无记录时可在奖励、选课、商店或突破页接管，需自行确认账号和路线，按可见手牌出牌，不能同时要求续打。考试没通过也正常结算。仅在玩家明确同意使用免费次数和再挑战券后加 `--tops-retry` |
 | `daily` | `--items activity_funds,presents,assignment,contest,shop,coin_gacha,mission_reward,club_reward`（可选，缺省全部）；`--contest-pick lowest\|1\|2\|3`；`--shop off\|recommended\|all`（缺省 off）、`--shop-items 名字,…`；`--shop-ap pt,note,retry,regen`（体力商店，缺省不买）；`--shop-refresh on\|off`（买完用每日免费刷新再买一轮，缺省 off）；`--coin-gacha off\|auto\|friend:1,sense:2`（缺省 off） | 日常：活动费、礼物、工作派遣、竞赛、商店（金币）、体力商店（可选）、硬币扭蛋、任务奖励、社团。结束事件 `done` 的文字是每项结果 |
 | `scan-account` | — | 读首页顶栏的 PLv / AP / ジュエル（只截一张图，不点；游戏要停在首页、没有弹窗） |
 | `scan-supports` | — | 扫描支援卡（只读，不改编成） |
 | `scan-idols` | — | 扫描偶像卡（只读：偶像一览里逐张点开读卡名，最后点「<<」退出，不点決定），结果进 `hiro info idols` |
 | `scan-memories` | — | 扫描回忆（只读，不改编成） |
-| `scan-formations` | `--scenario hif\|hajime\|nia` | 读编成位现状（只读：翻 1–20 号、读图，不点格子），结果进 `hiro info formations` |
+| `scan-formations` | `--scenario hif\|hajime\|nia\|open`（缺省 open） | 读编成位现状（只读：翻 1–20 号、读图，不点格子），结果进 `hiro info formations`。一键全收集读编成位时 18–20 号每次读、1–17 号距上次读超过 7 天才读（`--refresh-days 7`，N345）：没刷新的行 `carried=true`、带 `read_at`，不算进 `empty`，列在 `not_refreshed`；要判断它们现在空不空，单独跑一次 scan-formations（全读）。缺省一次读完所有已开放的模式（没开放的跳过），玩家点名某个模式时才传 |
 | `write-formation` | `--scenario hif\|hajime\|nia`、`--what support,memory`、`--dry-run` | 把编成方案写进游戏的编成位，写完回读核对。**先用 `--dry-run`** 看差在哪几格（不改），再正式写；没有方案时直接报 `no_plan`；方案文件在但读不出来报 `plan_unreadable`（别当成没方案去重新生成，那会覆盖它，先让玩家看错误里的路径） |
 | `check-settings` | — | 检查游戏设置的快进 / 跳过演出（只读：打开菜单看完回首页，不点开关），结果进 `hiro info game-settings` |
 | `fit-window` | — | 只在 Windows DMM 版：把游戏窗口调成适合识别的大小 |
@@ -140,7 +145,8 @@ description: 用 hiro 命令行查学マス账号信息和游戏资料库、开�
 
 | 命令 | 用途 |
 |---|---|
-| `hiro run status` | 当前任务（`running` / `paused` / `takeover` / `stopping`）和最近 10 个任务 |
+| `hiro run tops-routes` | 本机主数据中有完整十关考试配置的 TOPS 路线。实际开放情况以游戏内入口为准 |
+| `hiro run status` | 当前任务（`running` / `paused` / `takeover` / `stopping`）和最近 10 个任务；暂停或接管时须等 `pause_ready: true` 才已停稳 |
 | `hiro run events [--job 编号] [--since N] [--follow]` | 任务事件：每一步的日志和结果。轮询时把上次最后一条的 `seq + 1` 作为 `--since`；`--follow` 一直跟到结束（每条事件一行） |
 | `hiro run pause` | 暂停：主循环停在下一个检查点，不再点击 |
 | `hiro job list [--limit N]` | 最近的任务（新的在前）：编号、种类、状态、出错原因。直接读 `HIRO_HOME/jobs`，服务没开也能用 |
@@ -150,12 +156,13 @@ description: 用 hiro 命令行查学マス账号信息和游戏资料库、开�
 | `hiro report bundle <编号>` | 整理出错任务的材料给开发者：zip（密钥打码）写到 `HIRO_HOME/reports/`，返回固定格式的 issue 正文、群消息和预填的新建 issue 链接；不上传 |
 | `hiro settings show` | 初星助手现在的设置（`settings.json`），密钥一律打码；`model_keys` 只说每家服务商有没有存 Key |
 | `hiro skill list` / `hiro skill read <名字>` | 初星助手内置 agent 的 skill（`HIRO_HOME/agent/skills/`）：列名字和说明、读全文 |
-| `hiro run takeover` | 使用者要自己点几下：自动操作停下 |
+| `hiro run takeover` | 请求接管；等任务确认检查点后再操作游戏 |
 | `hiro run resume` | 继续：从当前画面重新判断在哪一页，接着打 |
 | `hiro run report --job <编号>` | 一局的成绩摘要：每场考试分数、决策来源（规则 / 算法 / LLM）、LLM 次数、故障恢复次数。对局结束时事件流里也有一条 `report` |
 | `hiro run review --job <编号>` | 生成复盘页（逐回合出牌和理由，带截图），返回本机 html 路径 |
 | `hiro run stop` | 停止任务（不放弃培育，游戏停在原地，之后可以 `hif --command resume` 续跑） |
 | `hiro game close [--what game\|emulator]` | 关游戏（缺省只关游戏）；有任务在跑时不关。桌面程序「跑完关游戏」开着时任务结束自动调用 |
+| `hiro game preview` | 连接 scrcpy 实时预览（只读，桌面程序界面用；返回实时流地址与接管状态） |
 | `hiro game screen` | 截一张游戏现在的画面（只读，不点），存到 `HIRO_HOME/work/screen/`，返回 `path` / `width` / `height`；有任务在跑时不截（任务自己会发实时画面）。桌面程序「游戏运行现状」页没任务时用 |
 | `hiro service stop` | 关掉后台服务（正在跑的任务先停）；桌面程序关窗口时调用，平时不用 |
 

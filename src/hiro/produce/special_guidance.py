@@ -220,16 +220,49 @@ def _wait(r: Run, check, timeout=STEP_TIMEOUT):
 _DASHES = str.maketrans({"一": "ー", "－": "ー", "-": "ー", "―": "ー", "ｰ": "ー"})
 
 
+MENU_NAME_REGION = (150, 150, 720, 520)  # 菜单页上方选中卡的卡名
+MENU_NAME_WAIT_S = 2.0  # 菜单页刚出来卡名可能还没画出来：读不到就再等这么久、至少再看 MENU_NAME_CHECKS 帧
+MENU_NAME_CHECKS = 3
+
+
+def _menu_name_ok(r: Run, img, boxes, name: str) -> bool:
+    """菜单页上方的卡名是不是 name（「+」不比）。N255（12-06 Windows 第 35 张）：一览页两种 OCR 都读对「願いの力+」，
+    进菜单页只核对一次就判「不是」退回一览——多半是卡名还没画出来。读不到就再看几帧；最后还不对就把菜单页这帧存下来再判失败。"""
+    want = name.rstrip("+")
+    if _name_in(boxes, want, MENU_NAME_REGION):
+        return True
+    got: dict = {}
+
+    def check(im):
+        got["img"], got["b"] = im, r.ocr(im)
+        return _name_in(got["b"], want, MENU_NAME_REGION)
+
+    ok, _ = r.until(check, MENU_NAME_WAIT_S, min_checks=MENU_NAME_CHECKS)
+    if ok:
+        logger.info("特別指導：菜单页卡名「%s」第一次没读到，再看几帧后对上了", want)
+        return True
+    last_img, last_b = got.get("img", img), got.get("b", boxes)
+    read = [t for t, _, (x1, y1, x2, y2) in last_b
+            if MENU_NAME_REGION[0] <= (x1 + x2) // 2 <= MENU_NAME_REGION[2]
+            and MENU_NAME_REGION[1] <= (y1 + y2) // 2 <= MENU_NAME_REGION[3]]  # fmt: skip
+    logger.warning("特別指導：菜单页卡名对不上「%s」，读到 %s", want, read[:6])
+    r.keep(last_img, "menu-name-mismatch")
+    return False
+
+
 def _name_in(boxes, name: str, region) -> bool:
-    """卡名在不在区域里：长音符号统一后再比（RapidOCR 常把「ー」读成「一」，DMM dmm2 第 19 天「えいえいおー+」对不上，退回一览）。"""
-    want = name.replace(" ", "").translate(_DASHES)
+    """卡名在不在区域里：长音符号统一、全角半角统一（NFKC）后再比。RapidOCR 常把「ー」读成「一」（DMM dmm2 第 19 天「えいえいおー+」
+    对不上，退回一览）；N241（12-06 Windows 第 26 张）：主数据卡名「届いて！」是全角「！」，SIMD / RapidOCR 都读成半角「届いて!+」，
+    两次定制都在菜单页核对失败退回一览。"""
+    import unicodedata
+
+    def norm(s: str) -> str:
+        return unicodedata.normalize("NFKC", s).replace(" ", "").translate(_DASHES)
+
+    want = norm(name)
     for text, _, (x1, y1, x2, y2) in boxes:
         cx, cy = (x1 + x2) // 2, (y1 + y2) // 2
-        if (
-            region[0] <= cx <= region[2]
-            and region[1] <= cy <= region[3]
-            and want in text.replace(" ", "").translate(_DASHES)
-        ):
+        if region[0] <= cx <= region[2] and region[1] <= cy <= region[3] and want in norm(text):
             return True
     return False
 
@@ -321,17 +354,20 @@ def leave(
 
 CONFIRM_TAPS = 2  # 「実行する」最多点几次（第一下没落上、框还在就再点）
 CONFIRM_GONE_S = 3.0  # 点完等确认框消失 / 出提示的时间，过了框还在（按钮也还读得到）才再点
+# 点「実行する」后等确认框出现 / 停稳的时间。第 2 级起上一级扣 P 的数字动画还在播，框要 3 s 多才弹出（12-13 Windows 第 88 张
+# job 20261213-210643-af5c：等 STEP_TIMEOUT 3 s 没看到就判没出框退出，框弹出后没人点 → 180 s 停机）
+CONFIRM_APPEAR_S = 8.0
 
 
 def _exec_confirm(r: Run, level: int) -> bool:
     """「カスタマイズ実行確認」：等框停稳（标题 + 底部右侧「実行する」都读到）再点「実行する」；点完框还在就再点（最多 CONFIRM_TAPS 次）。
     N186（12-03 Windows）：框还在滑入时就读到标题，按钮还没进底部区域，原来用兜底坐标点在框体上，框停稳后没人点 → 180s 停机。
-    一直只读到标题（按钮 OCR 漏读）时沿用兜底坐标。没出现确认框返回 False（不点）。"""
+    一直只读到标题（按钮 OCR 漏读）时沿用兜底坐标。CONFIRM_APPEAR_S 内没出现确认框返回 False（不点）。"""
 
     def settled(b, im):
         return find_text(b, ("実行確認",)) is not None and find_text(b, ("実行する",), region=BOTTOM_RIGHT) is not None
 
-    ok, img, b = _wait(r, settled)
+    ok, img, b = _wait(r, settled, CONFIRM_APPEAR_S)
     r.snap(img, f"exec-confirm-{level}")
     if not ok and find_text(b, ("実行確認",)) is None:
         return False
@@ -402,7 +438,7 @@ def customize(
     r.snap(img, "menu")
     if not ok:
         return r.result(False, "点「カスタマイズ」后没进定制菜单")
-    if name and not _name_in(boxes, name.rstrip("+"), (150, 150, 720, 520)):
+    if name and not _menu_name_ok(r, img, boxes, name):
         r.tap(BACK_TAP)
         return r.result(False, f"菜单页的卡不是「{name}」，已回到一览")
     done = 0

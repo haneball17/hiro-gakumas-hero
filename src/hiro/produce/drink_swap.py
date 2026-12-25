@@ -449,7 +449,9 @@ def discard_owned(
     r.tap(center)
     pos, img = r.until_text(DISCARD_TEXT + DETAIL_TITLE, DETAIL_TIMEOUT)
     if pos is None and r.real_click is not None and not slot_empty(img, center):
-        logger.warning("%s：点饮料栏第 %d 格后 %.0fs 没出详情框，改用真实鼠标再点", r.label, slot, DETAIL_TIMEOUT)
+        logger.warning(
+            "%s：点饮料栏第 %d 格后 %.0fs 没出详情框，改用真实鼠标再点", r.label, slot, DETAIL_TIMEOUT
+        )  # 不算降级：同一下换种点法重试
         try:
             r.real_click(*center)
             r.real_taps += 1

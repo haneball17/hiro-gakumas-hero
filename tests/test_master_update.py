@@ -8,7 +8,10 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import re
+import shlex
 import sqlite3
+import subprocess
 import zlib
 from pathlib import Path
 
@@ -124,6 +127,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.delenv("HIRO_MASTER_DB", raising=False)
     monkeypatch.delenv("HIRO_APP_VERSION", raising=False)
     monkeypatch.setenv("HIRO_MASTER_URL", www.as_uri())
+    monkeypatch.setenv("HIRO_MASTER_UPSTREAM", "")  # 测试不联网查上游（上游的用例自己打桩）
     monkeypatch.setattr(master_update, "program_tables", dict)
     monkeypatch.setattr(master_update, "_after_update", lambda say: {})
     return {"src": src, "www": www, "home": home, "data": data, "tmp": tmp_path}
@@ -765,6 +769,52 @@ def test_check_when_latest(env):
     assert r["update_available"] is False and r["current"]["commit"] == C1
 
 
+def _fake_upstream(monkeypatch, head: str, ahead: int | None = None, fail: bool = False):
+    calls = []
+
+    def api(url, timeout):
+        calls.append(url)
+        if fail:
+            raise OSError("offline")
+        if "/commits?" in url:
+            return [{"sha": head, "commit": {"committer": {"date": "2026-12-10T11:04:59Z"}}}]
+        assert "/compare/" in url
+        return {"ahead_by": ahead}
+
+    monkeypatch.setattr(master_update, "_api_json", api)
+    monkeypatch.setenv("HIRO_MASTER_UPSTREAM", "https://api.example/repos/x/gakumasu-diff")
+    return calls
+
+
+def test_check_reports_upstream_ahead_of_published(env, monkeypatch):
+    """N319：发布的数据包已是最新（update_available=False），但上游 gakumasu-diff 还有新提交：报上游和落后几个。"""
+    publish(env["www"], env["src"], C1)
+    master_update.update()
+    up = "06fa354" + "0" * 33
+    calls = _fake_upstream(monkeypatch, up, ahead=3)
+    r = master_update.check()
+    assert r["update_available"] is False
+    assert r["upstream"]["commit"] == up and r["upstream"]["behind"] == 3
+    assert (
+        "06fa354" in r["upstream"]["note"] and "3 个提交" in r["upstream"]["note"] and C1[:7] in r["upstream"]["note"]
+    )
+    assert any(f"/compare/{C1}...{up}" in c for c in calls)
+
+
+def test_check_upstream_same_or_unreachable(env, monkeypatch):
+    publish(env["www"], env["src"], C1)
+    master_update.update()
+    calls = _fake_upstream(monkeypatch, C1)
+    r = master_update.check()
+    assert r["upstream"]["behind"] == 0 and "一致" in r["upstream"]["note"]
+    assert not any("/compare/" in c for c in calls)  # 一样就不用比
+    _fake_upstream(monkeypatch, C1, fail=True)
+    r = master_update.check()  # 查不到上游：检查照常，只多一条 error
+    assert r["update_available"] is False and "error" in r["upstream"]
+    monkeypatch.setenv("HIRO_MASTER_UPSTREAM", "")
+    assert "upstream" not in master_update.check()  # 关掉就不查
+
+
 def test_manifest_without_tables_is_rejected(env):
     out = env["www"] / f"master-{C1[:12]}"
     out.mkdir(parents=True)
@@ -1237,34 +1287,15 @@ _FAKE_BIN = {
     "python": 'if [ "$2" = --release-state ]; then echo done; fi\n',
 }
 
-# macOS 自带的 grep 没有 -P：用 Python 照着 -oP 的意思做（\K 之后的部分才输出），Linux CI 上照样用它，结果一样
-_FAKE_GREP = """import re, sys
-pat = sys.argv[-1].replace("\\\\K", "(?P<k>)")
-for line in sys.stdin:
-    m = re.search(pat, line.rstrip("\\n"))
-    if m:
-        print(line[m.start("k") if "k" in m.groupdict() else m.start():m.end()])
-        sys.exit(0)
-sys.exit(1)
-"""
 
-
-def _run_pointer_step(tmp_path: Path, main_commit: str, commit: str, *, fake_grep: bool = True) -> list[str]:
+def _run_pointer_step(tmp_path: Path, main_commit: str, commit: str) -> list[str]:
     import shutil
-    import subprocess
-    import sys
 
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     for name, body in _FAKE_BIN.items():
         (bin_dir / name).write_text("#!/bin/sh\n" + body, encoding="utf-8")
         (bin_dir / name).chmod(0o755)
-    if fake_grep:
-        (bin_dir / "grep.py").write_text(_FAKE_GREP, encoding="utf-8")
-        (bin_dir / "grep").write_text(
-            f'#!/bin/sh\nexec "{sys.executable}" "{bin_dir / "grep.py"}" "$@"\n', encoding="utf-8"
-        )
-        (bin_dir / "grep").chmod(0o755)
     calls = tmp_path / "calls.txt"
     calls.write_text("", encoding="utf-8")
     env = {
@@ -1278,7 +1309,10 @@ def _run_pointer_step(tmp_path: Path, main_commit: str, commit: str, *, fake_gre
     }
     bash = shutil.which("bash")
     assert bash is not None
-    r = subprocess.run([bash, "-e", "-c", _pointer_step_script()], env=env, capture_output=True, text=True, timeout=30)
+    # 和 CI 一样用 bash -eo pipefail：workflow 顶层 defaults.run.shell 是 bash（见 test_workflow_runs_with_pipefail）
+    r = subprocess.run(
+        [bash, "-eo", "pipefail", "-c", _pointer_step_script()], env=env, capture_output=True, text=True, timeout=30
+    )
     assert r.returncode == 0, r.stdout + r.stderr
     return calls.read_text(encoding="utf-8").splitlines()
 
@@ -1299,59 +1333,52 @@ def test_master_latest_pointer_uploaded_when_commit_is_mains(tmp_path):
     assert any(c.startswith("gh release upload master-latest") for c in calls), calls
 
 
-def _grep_p_works() -> bool:
+# master-update.yml 取 DEFAULT_COMMIT 的写法（四处一样）：grep -E + cut，BSD / GNU 都能跑，原来的 grep -oP 只有 GNU grep 有
+_EXTRACT = "grep -oE '^DEFAULT_COMMIT = \"[0-9a-f]{40}' {file} | cut -d'\"' -f2"
+
+
+def _extract(path: Path) -> subprocess.CompletedProcess:
     import shutil
-    import subprocess
 
-    if shutil.which("grep") is None:
-        return False
-    try:
-        r = subprocess.run(["grep", "-oP", r"a\Kb"], input="ab\n", capture_output=True, text=True, timeout=10)
-    except OSError:
-        return False
-    return r.returncode == 0 and r.stdout.strip() == "b"
+    bash = shutil.which("bash")
+    assert bash is not None
+    cmd = _EXTRACT.replace("{file}", shlex.quote(str(path)))
+    return subprocess.run([bash, "-o", "pipefail", "-c", cmd], capture_output=True, text=True, timeout=10)
 
 
-# 上面两条用假的 grep（macOS 也能跑）；下面两条用真的 grep -oP，核对 yml 里那句提取在 GNU grep 上的实际行为
-_needs_grep_p = pytest.mark.skipif(
-    not _grep_p_works(), reason="本机 grep 没有 -P（macOS 自带的 BSD grep）；CI 的 ubuntu 有"
-)
-
-
-@_needs_grep_p
-def test_workflow_default_commit_extraction_with_real_grep(tmp_path):
-    """master-update.yml 里取 DEFAULT_COMMIT 的 grep -oP 各处写法一样，用真 grep 跑：从真的 fetch_master.py 取出钉的提交号，
-    注释掉的、名字带前缀的、不是 40 位的都不算。"""
-    import re
-    import subprocess
-
+def test_workflow_runs_with_pipefail():
+    """取提交号的 grep | cut 读不到时，要靠 pipefail 让步骤失败。Actions 不写 shell 时 Linux 缺省是 bash -e（没有 pipefail），
+    显式 shell: bash 才是 bash --noprofile --norc -eo pipefail：workflow 顶层必须声明，否则这里测试用的 shell 和 CI 对不上（#606 CodeRabbit）。"""
     wf = (ROOT / ".github" / "workflows" / "master-update.yml").read_text(encoding="utf-8")
-    pats = set(re.findall(r"grep -oP '([^']+)'", wf))
-    assert len(pats) == 1, pats
-    pat = pats.pop()
+    assert re.search(r"^defaults:\n  run:\n    shell: bash\n", wf, re.M), (
+        "master-update.yml 顶层要有 defaults.run.shell: bash"
+    )
+    assert not re.search(r"^\s+shell:(?! bash$)", wf.split("\njobs:\n", 1)[1], re.M), "有步骤把 shell 改成了别的"
+
+
+@_needs_bash
+def test_workflow_default_commit_extraction(tmp_path):
+    """master-update.yml 里取 DEFAULT_COMMIT 的四处写法一样，照原样跑：从真的 fetch_master.py 取出钉的提交号，
+    注释掉的、名字带前缀的、不是 40 位的都不算；读不到时退出码非 0（workflow 用 shell: bash = -eo pipefail，靠它让那步失败）。"""
+    wf = (ROOT / ".github" / "workflows" / "master-update.yml").read_text(encoding="utf-8")
+    sites = re.findall(r"grep -o[A-Z] '[^']+'[^|)]*\| cut -d'\"' -f2", wf)
+    assert len(sites) == 4 and "grep -oP" not in wf, sites
+    assert all(_EXTRACT.split(" {file}")[0] in site for site in sites), sites
     fetch = ROOT / "vendor" / "gakumas-player" / "scripts" / "fetch_master.py"
     want = re.search(r'^DEFAULT_COMMIT = "([0-9a-f]{40})"$', fetch.read_text(encoding="utf-8"), re.M)
     assert want is not None
-    r = subprocess.run(["grep", "-oP", pat, str(fetch)], capture_output=True, text=True, timeout=10)
+    r = _extract(fetch)
     assert r.returncode == 0 and r.stdout == want.group(1) + "\n", r.stdout + r.stderr
     fake = tmp_path / "fetch_master.py"
     fake.write_text(
         f'# DEFAULT_COMMIT = "{C2}"\nOLD_DEFAULT_COMMIT = "{C2}"\nDEFAULT_COMMIT = "abc"\nDEFAULT_COMMIT = "{C1}"\n',
         encoding="utf-8",
     )
-    r = subprocess.run(["grep", "-oP", pat, str(fake)], capture_output=True, text=True, timeout=10)
+    r = _extract(fake)
     assert r.stdout == C1 + "\n"
     fake.write_text("X = 1\n", encoding="utf-8")
-    r = subprocess.run(["grep", "-oP", pat, str(fake)], capture_output=True, text=True, timeout=10)
-    assert r.returncode == 1 and r.stdout == ""  # 读不到：指针那步靠 || true 接住，走「不更新指针」
-
-
-@_needs_bash
-@_needs_grep_p
-@pytest.mark.parametrize(("main_commit", "uploaded"), [(C1, True), (C2, False)])
-def test_master_latest_pointer_step_with_real_grep(tmp_path, main_commit, uploaded):
-    calls = _run_pointer_step(tmp_path, main_commit=main_commit, commit=C1, fake_grep=False)
-    assert any(c.startswith("gh release upload master-latest") for c in calls) is uploaded, calls
+    r = _extract(fake)
+    assert r.returncode != 0 and r.stdout == ""  # 读不到：指针那步靠 || true 接住，走「不更新指针」
 
 
 def test_release_state(tmp_path):

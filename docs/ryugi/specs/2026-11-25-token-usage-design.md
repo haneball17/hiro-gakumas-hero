@@ -8,7 +8,7 @@
 
 - Python 侧每次调用其实已经算好用量（`hiro.brain.llm.LLMResult` 有输入 / 输出 / 缓存读 / 缓存写、`claude -p` 还给 `total_cost_usd`），只是散在各局 trace 的 `decision.llm` 里，没人汇总；兜底的用量连 trace 都没进。
 - Go 对话助手解析回复时直接丢掉了 `usage`。
-- 11-25 账号 3 打初星課題时发现：命令行确认的任务拿不到界面设置里的模型，悄悄退回 `claude:sonnet`（走本机 `claude -p`）。用户以为在用 DeepSeek，实际用的是 Claude。
+- 11-25 打初星課題时发现：命令行确认的任务拿不到界面设置里的模型，悄悄退回 `claude:sonnet`（走本机 `claude -p`）。用户以为在用 DeepSeek，实际用的是 Claude。
 
 用户要的（11-25 原话）：**每局花了多少钱最想看**，月度 / 日度汇总也要。
 
@@ -161,4 +161,4 @@ hiro usage recent [--limit 20] [--json]   # 最近每局（读任务目录的 us
 - 11-25 设计审阅（builder check，sonnet 子代理）提出的 7 个问题都已按上面「我的判断」写进各节。
 
 - 本对话 11-25：用户要求「逻辑参考 ccusage」「每局花了多少钱最想看，日 / 月汇总也要」「直接做进 desktop 里面，以 plugin 的形式去提供」。
-- 11-25 账号 3 实测：本会话 Claude Code 自身约 2.65 亿 token；初星助手的 6 次兜底调用实际走了 `claude -p`（Sonnet），合计约 2.3 万 token，DeepSeek 0 次 —— 第 5 节的来由。
+- 11-25 实测：本会话 Claude Code 自身约 2.65 亿 token；初星助手的 6 次兜底调用实际走了 `claude -p`（Sonnet），合计约 2.3 万 token，DeepSeek 0 次 —— 第 5 节的来由。

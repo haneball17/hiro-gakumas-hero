@@ -2,6 +2,7 @@ package extplugin
 
 import (
 	"fmt"
+	"strconv"
 
 	"github.com/egoist/mygo/ui"
 
@@ -10,7 +11,7 @@ import (
 
 // Node 是插件用 JSON 描述的一个界面件（§5.4 第一版的件）。字符串一律当纯文字画。
 type Node struct {
-	Type        string     `json:"type"` // column row text heading tag button card list table image divider progress input select
+	Type        string     `json:"type"` // column row text heading tag button segmented card list table image divider progress input select
 	ID          string     `json:"id,omitempty"`
 	Text        string     `json:"text,omitempty"`
 	Variant     string     `json:"variant,omitempty"` // button: primary；text: muted；tag: brand / good / bad
@@ -22,7 +23,8 @@ type Node struct {
 	Width       float32    `json:"width,omitempty"`
 	Height      float32    `json:"height,omitempty"`
 	Value       string     `json:"value,omitempty"`    // input / select 的初值
-	Options     []string   `json:"options,omitempty"`  // select
+	Selected    int        `json:"selected,omitempty"` // segmented 的当前项（从 0 数）
+	Options     []string   `json:"options,omitempty"`  // select / segmented
 	Progress    float64    `json:"progress,omitempty"` // 0–1
 	Placeholder string     `json:"placeholder,omitempty"`
 }
@@ -88,6 +90,22 @@ func (v *view) render(c *ui.Context, n Node, path string) {
 		}
 		if b.Key(key).Disabled(v.busy != "").Clicked() && n.ID != "" {
 			v.onEvent(n.ID, "", false)
+		}
+	case "segmented":
+		// 分段按钮：text 是左边的标签，点了另一项就发 event，value 是选中项的下标（"0"、"1"…）；不到两项不画
+		if len(n.Options) < 2 {
+			return
+		}
+		initial := min(max(n.Selected, 0), len(n.Options)-1)
+		selected := initial
+		ui.Row(c).Key(key).Gap(kit.S2).AlignItems(ui.Center).Children(func() {
+			if n.Text != "" {
+				ui.Text(c, n.Text).FontSize(kit.FSmall).TextColor(kit.Ink)
+			}
+			ui.Segmented(c, &selected, n.Options...).Disabled(v.busy != "")
+		})
+		if selected != initial && n.ID != "" {
+			v.onEvent(n.ID, strconv.Itoa(selected), false)
 		}
 	case "list":
 		ui.Column(c).Key(key).Gap(kit.S1).Children(func() {

@@ -185,14 +185,14 @@ func (s *state) dailyChecklist(c *ui.Context, h plugin.Host) {
 	ui.Row(c).Gap(kit.S2).AlignItems(ui.Center).Children(func() {
 		ui.Text(c, fmt.Sprintf("已选 %d / %d 项", len(s.dailyChosen()), len(dailyTasks))).FontSize(kit.FNote).TextColor(kit.Ink3)
 		ui.Spacer(c)
-		if kit.Ghost(c, "全选").Key("daily-all").Tooltip("要花金币 / 硬币的商店和扭蛋不动，按你设好的来").Clicked() {
+		if kit.Ghost(c.Key("daily-all"), "全选").Tooltip("要花金币 / 硬币的商店和扭蛋不动，按你设好的来").Clicked() {
 			for _, t := range dailyTasks {
 				if t.id != "shop" && t.id != "coin_gacha" {
 					s.setTask(t.id, true)
 				}
 			}
 		}
-		if kit.Ghost(c, "全不选").Key("daily-none").Clicked() {
+		if kit.Ghost(c.Key("daily-none"), "全不选").Clicked() {
 			for _, t := range dailyTasks {
 				s.setTask(t.id, false)
 			}
@@ -388,7 +388,11 @@ type produceOpt struct {
 func (s *state) produceOpts(h plugin.Host, cat *common.Catalog) []produceOpt {
 	var out []produceOpt
 	for _, r := range s.replays(h, cat) {
-		out = append(out, produceOpt{key: "replay:" + r.job, title: "再打一把 " + r.label, sub: "按上次的设置新开一局（" + r.when + "）", art: r.art, attr: r.attr, icon: kit.IcPlay, run: r.run})
+		sub := "按上次的设置新开一局（" + r.when + "）"
+		if r.boost != "" {
+			sub += " · " + r.boost
+		}
+		out = append(out, produceOpt{key: "replay:" + r.job, title: "再打一把 " + r.label, sub: sub, art: r.art, attr: r.attr, icon: kit.IcPlay, run: r.run})
 	}
 	kind := recentProduceKind(s.recent)
 	sub := "按「" + modeName(kind) + "」接着打；游戏里要先停在培育中"
@@ -410,9 +414,24 @@ func (s *state) produceOpts(h plugin.Host, cat *common.Catalog) []produceOpt {
 		unknown: why != "",
 		why:     why,
 		icon:    kit.IcPlay,
+		// 不直接开：不知道游戏里是哪张偶像卡（12-10 用户：原来不发 --idol，后端沿用上一局的偶像，打错人）。
+		// 带上模式、勾好「接着打」去开局页，选了偶像卡再开始
+		// 偶像卡清掉、要重新选：会话里上一次选的偶像预填着，顺手一点又是打错人（12-10 审查）；
+		// 刷回忆不带（原来接着打从不带）；H.I.F 阶段按最近一局 H.I.F 的，不沿用开局页上次停的
 		run: func(h plugin.Host) {
-			argv := append([]string{"run", "start", kind, "--command", "resume"}, s.search.args(examGroups(kind, 0, true))...)
-			h.RunArgs("开始培育（接着打）", argv)
+			for i, m := range modes {
+				if m.id == kind {
+					s.mode, s.resume = i, true
+				}
+			}
+			s.pick.Chosen, s.farm = idol{}, false
+			if kind == "hif" {
+				s.hifMain = 0
+				if lastHIFMode(s.recent) == "main" {
+					s.hifMain = 1
+				}
+			}
+			h.OpenPanel("start", "")
 		},
 	})
 	out = append(out, produceOpt{key: "other", title: "选别的偶像", sub: "去开局页选模式、偶像和难度", icon: kit.IcSearch, goStart: true})
@@ -442,7 +461,7 @@ func (s *state) produceDialog(c *ui.Context, h plugin.Host) {
 	case strings.HasPrefix(pick.key, "replay:"): // 主按钮写这一下做什么（11-30 critique：「开始培育」和标题重复）
 		primary = "再打一把"
 	case pick.key == "resume":
-		primary = "接着打"
+		primary = "去选偶像卡"
 	}
 	switch {
 	case pick == nil, pick.goStart:
@@ -453,12 +472,16 @@ func (s *state) produceDialog(c *ui.Context, h plugin.Host) {
 	case live:
 		foot, disabled = "有任务在跑，跑完再开始", true
 	case pick.key == "resume": // 用户 11-30：接着打不会再用掉培育次数
-		foot = "接着游戏里那一局，不另用培育次数；非「全自动」档开始后还会再确认"
+		foot = "到开局页选好游戏里正在打的偶像卡再开始；接着打不另用培育次数"
 	default:
 		foot = "会用掉 1 次培育；非「全自动」档开始后还会再确认"
 	}
 	if dialog(c, &s.produceOpen, "produce-dialog", "开始培育", "选一种开始方式。",
 		func() {
+			if kit.Secondary(c, "选择育成设备").Key("home-device-picker").Clicked() {
+				s.produceOpen = false
+				h.OpenPanel("settings", "game")
+			}
 			ui.Column(c).Gap(kit.S3).Children(func() {
 				for _, o := range opts {
 					s.produceRow(c, o)
@@ -467,6 +490,7 @@ func (s *state) produceDialog(c *ui.Context, h plugin.Host) {
 		}, primary, disabled, foot) && pick != nil {
 		s.produceOpen = false
 		if pick.goStart {
+			s.resume = false // 选别的偶像是新开一局：之前「接着打」勾上的复位（12-10 审查）
 			h.OpenPanel("start", "")
 			return
 		}
@@ -539,11 +563,26 @@ func recentProduceKind(recent []plugin.Job) string {
 	return best
 }
 
+// lastHIFMode 是最近一局 H.I.F 任务的阶段（qualify / main）；没有记录时 ""。
+func lastHIFMode(recent []plugin.Job) string {
+	best, at := "", -1.0
+	for _, j := range recent {
+		if j.Kind == "hif" && j.StartedAt > at {
+			best, at = "qualify", j.StartedAt
+			if m, _ := j.Params["mode"].(string); m != "" {
+				best = m
+			}
+		}
+	}
+	return best
+}
+
 // replay 是「再打一把」的一项：最近两局里不同的偶像 + 模式、能按上次参数重开的。
 type replayItem struct {
 	job                    string // 任务编号：弹窗里按它选（同一偶像两张卡、同模式时 label 会一样，#248 复审）
 	label, when, art, attr string
 	full                   string // 带【卡名】的全名：label 重名时换成它
+	boost                  string // 这一局用不用双倍券（本次的选择，不是上次那局的）
 	run                    func(h plugin.Host)
 }
 
@@ -556,6 +595,9 @@ func (s *state) replays(h plugin.Host, cat *common.Catalog) []replayItem {
 			break
 		}
 		id, _ := j.Params["idol"].(string)
+		if j.Params["chained"] == true {
+			continue // 选拔后接着开的本战：再打一把落到前面那条选拔记录上（选拔 → 本战），不单开本战
+		}
 		if id == "" || (j.Kind != "hajime" && j.Kind != "nia" && j.Kind != "hif" && j.Kind != "tower") || seen[id+j.Kind] {
 			continue
 		}
@@ -569,7 +611,18 @@ func (s *state) replays(h plugin.Host, cat *common.Catalog) []replayItem {
 			name, full = shortIdol(e.Name), e.Name
 		}
 		// 重放不了的记录（刷回忆的局等）不占名额、不写 seen：同一偶像 + 模式更早的普通局照样能出（CodeRabbit #198）
-		run := replay(j, name, mode)
+		rj := j
+		if j.Kind != "tower" { // 新开的培育按现在的「使用双倍券」选择开（旧记录没有这一项）
+			s.search.load(h)
+			rj.Params = s.search.withBoost(j.Params)
+			if eventKind(j.Kind) { // H.I.F / 初 / N.I.A 也按现在的「活动模式」选择开；H.I.F 还按「打完选拔接着打本战」
+				rj.Params = s.search.withEvent(j.Kind, rj.Params)
+				if j.Kind == "hif" {
+					rj.Params = s.search.withThenMain(rj.Params)
+				}
+			}
+		}
+		run := replay(rj, name, mode)
 		if run == nil {
 			continue
 		}
@@ -579,6 +632,15 @@ func (s *state) replays(h plugin.Host, cat *common.Catalog) []replayItem {
 			key = id + "@" + j.Kind
 		}
 		it := replayItem{job: key, label: mode + " · " + name, full: mode + " · " + full, when: "上次 " + time.Unix(int64(j.StartedAt), 0).Format("01-02") + " · " + labels.State(j.State), run: run}
+		if j.Kind != "tower" {
+			it.boost = s.search.boostLabel()
+			if eventKind(j.Kind) && s.search.useEvent() {
+				it.boost += " · 活动模式"
+			}
+			if j.Kind == "hif" && rj.Params["then_main"] == true {
+				it.boost += " · 接着打本战"
+			}
+		}
 		if e != nil {
 			it.art, it.attr = cat.Sprite(h, e.Asset), e.Attr
 		}

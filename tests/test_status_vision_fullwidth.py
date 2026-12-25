@@ -74,7 +74,9 @@ def test_extra_turns_falls_back_to_dddd(monkeypatch):
     import hiro.vision.ocr
     from hiro.vision import hif
 
-    img = np.full((1280, 720, 3), 255, np.uint8)  # 全白：胶囊判成「有」
+    img = np.full((1280, 720, 3), 255, np.uint8)  # 白底加一块蓝字：胶囊判成「有」
+    x1, y1, x2, y2 = hif.EXTRA_PILL
+    img[y1 + 8 : y2 - 8, x1 + 14 : x2 - 14] = (230, 160, 30)
     monkeypatch.setattr(hiro.vision.ocr, "ocr_boxes", lambda crop, scale=3: [("十", 0.3, (0, 0, 10, 10))])
     monkeypatch.setattr(hiro.vision.digits, "read_dddd", lambda im, box: 1)
     assert hif.read_extra_turns(img) == 1

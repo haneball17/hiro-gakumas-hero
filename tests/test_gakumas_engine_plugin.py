@@ -537,3 +537,28 @@ def test_gakumas_engine_honors_strategy_options(monkeypatch: pytest.MonkeyPatch,
     assert client.begins[0]["budget_ms"] == 1450
     assert client.begins[0]["threads"] == 6
     assert client.begins[0]["mode"] == "seedlock-fast"
+
+
+def test_waiting_for_permils_is_not_degraded_but_engine_error_is(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """12-09 日志重构 + 审查 #3：画面还没读到三项倍率退回内置出招是在等，不记降级；引擎出错退回才记。"""
+    from hiro import outcome
+
+    monkeypatch.setenv(outcome.ENV, str(tmp_path / "outcome.jsonl"))
+    monkeypatch.setattr(
+        ge.SearchAdvisor,
+        "decide",
+        lambda self, s, m, p, lg: Decision(action=lg[-1], reason="fallback", source="bench"),
+    )
+    legal = [Action.play_card(0), Action.skip()]
+    adv = _make_advisor(monkeypatch, tmp_path, FakeClient(raise_on_decide=ge.GakumasEngineError("boom")))
+    adv.on_round_start(1, {"exam": "r1"})
+    fix = adv._fix_obs
+    monkeypatch.setattr(adv, "_fix_obs", lambda obs: obs.setdefault("exam", {}).update(permil=[0, 0, 0]))
+    assert adv.decide(_fake_state(), SimpleNamespace(turn=1), None, legal).source == "bench"
+    assert outcome.read(tmp_path / "outcome.jsonl").degraded == []
+    monkeypatch.setattr(adv, "_fix_obs", fix)
+    adv.decide(_fake_state(), SimpleNamespace(turn=1), None, legal)
+    [d] = outcome.read(tmp_path / "outcome.jsonl").degraded
+    assert d["what"] == "gakumas-engine" and "boom" in next(iter(d["why"]))

@@ -40,7 +40,7 @@ def test_finish_stops_at_start_confirm_and_never_presses_start(monkeypatch):
 
 
 def test_finish_go_home_from_menu_page_uses_toolbar_home(monkeypatch):
-    """メモリー編成 等菜单页：左下工具栏 ⌂（Common.ButtonToolbarHome）回首页，不再一直点 (12,12) 到 180 秒超时（Mac 账号 2，11-14）。"""
+    """メモリー編成 等菜单页：左下工具栏 ⌂（Common.ButtonToolbarHome）回首页，不再一直点 (12,12) 到 180 秒超时（Mac，11-14）。"""
     menu = frame({"Common.ButtonToolbarHome": (85, 1211)}, [T("メモリー編成1", 360, 125), T("サポート編成", 130, 1092)])
     rt, _ = rig(monkeypatch, [menu], on_tap=lambda taps: [frame(HOME)])
     assert finish.finish_produce_end(rt, go_home=True) is True and rt.raw_device.taps == [(85, 1211)]
@@ -57,10 +57,10 @@ def test_toolbar_home_template_on_real_menu_page():
     path = (
         Path(os.environ.get("HIRO_FIXTURES", Path(__file__).parent / "fixtures"))
         / "pages"
-        / "menu-memory-formation-acct2.png"
+        / "menu-memory-formation.png"
     )
     if not path.exists():
-        pytest.skip("需要实机截图 pages/menu-memory-formation-acct2.png")
+        pytest.skip("需要实机截图 pages/menu-memory-formation.png")
     m = tpl("Common.ButtonToolbarHome").find(cv2.imread(str(path)))
     assert m is not None and abs(m.rect.center.x - 85) < 15 and abs(m.rect.center.y - 1211) < 15
 
@@ -90,7 +90,7 @@ def test_run_stops_on_end(monkeypatch):
 
 
 def test_resume_unknown_is_not_in_produce(monkeypatch):
-    """认不出的画面不当成「已在培育内」（Mac 账号 2 11-17：主页通知框判 unknown → 直接开主循环，182 秒停机）：
+    """认不出的画面不当成「已在培育内」（Mac 11-17：主页通知框判 unknown → 直接开主循环，182 秒停机）：
     认不出时不点，UNKNOWN_HOME_S 秒后按回首页的按钮点；到首页再点「プロデュース中」→「再開する」。"""
     monkeypatch.setattr("hiro.vision.quick.quick_page", lambda img: None)
     monkeypatch.setattr("hiro.vision.classify.classify_scene", lambda img: UNKNOWN)
@@ -139,6 +139,9 @@ def test_goto_home_from_tower_result(monkeypatch):
     assert rt.raw_device.taps == [(351, 1160), (85, 1211)]
 
 
+TOWER_BACK_BUTTON = (256, 1130, 464, 1190)  # 结果页「一覧に戻る」按钮（720x1280）
+
+
 @pytest.mark.parametrize("name", ["09_result.png", "100_perfect_result.png", "60_failed_ranking.png"])
 def test_tower_back_on_real_frames(name):
     import os
@@ -153,7 +156,10 @@ def test_tower_back_on_real_frames(name):
     if not path.exists():
         pytest.skip(f"需要实机截图 tower/pages/{name}")
     b = nav.tower_back(Frame(cv2.resize(cv2.imread(str(path)), (720, 1280)), 0.0))
-    assert b is not None and abs(b.rect.center.x - 350) < 20 and abs(b.rect.center.y - 1160) < 20
+    # 点落在「一覧に戻る」按钮里就行（看图量的按钮范围，两端圆角往里收了一点；左边的「再挑戦」在 x < 210）。
+    # 原来比 OCR 框中心 350±20：那是 Apple Vision 的框（含左边箭头），SIMD 只框文字、中心 379，点的仍是同一个按钮
+    x1, y1, x2, y2 = TOWER_BACK_BUTTON
+    assert b is not None and x1 <= b.rect.center.x <= x2 and y1 <= b.rect.center.y <= y2, b
 
 
 def test_resume_already_on_nia_page(monkeypatch):
@@ -197,6 +203,36 @@ def test_resume_hajime_briefing_on_real_frame(monkeypatch, tmp_path):
     assert finish.resume_produce(rt) == "already"
 
 
+def test_resume_briefing_with_hidden_tap_hint(monkeypatch):
+    """N231（12-06 Mac 手毬）：考前说明页「タップして次へ」被手挡住，采样器认不出；有「審査基準」+「合格条件」就算已在培育内。"""
+    monkeypatch.setattr("hiro.vision.quick.quick_page", lambda img: None)
+    monkeypatch.setattr("hiro.vision.classify.classify_scene", lambda img: UNKNOWN)
+    rt, _ = rig(monkeypatch, [frame({}, [T("審査基準", 150, 715), T("合格条件", 450, 715), T("3位以上", 450, 760)])])
+    rt.classify = lambda img: UNKNOWN
+    assert finish.resume_produce(rt) == "already" and rt.raw_device.taps == []
+
+
+def test_resume_briefing_titles_with_spaces(monkeypatch):
+    """OCR 把标题读成带空格的「審査 基準」「合格 条件」：去空格后照样算考前说明页（CodeRabbit #402）。"""
+    monkeypatch.setattr("hiro.vision.quick.quick_page", lambda img: None)
+    monkeypatch.setattr("hiro.vision.classify.classify_scene", lambda img: UNKNOWN)
+    rt, _ = rig(monkeypatch, [frame({}, [T("審査 基準", 150, 715), T("合格 条件", 450, 715), T("3位以上", 450, 760)])])
+    rt.classify = lambda img: UNKNOWN
+    assert finish.resume_produce(rt) == "already" and rt.raw_device.taps == []
+
+
+def test_resume_briefing_needs_both_titles(monkeypatch):
+    """只有「審査基準」（H.I.F HUD 等）不算：照旧按认不出处理。"""
+    monkeypatch.setattr("hiro.vision.quick.quick_page", lambda img: None)
+    monkeypatch.setattr("hiro.vision.classify.classify_scene", lambda img: UNKNOWN)
+    rt, _ = rig(monkeypatch, [frame({}, [T("審査基準", 150, 715)])])
+    rt.classify = lambda img: UNKNOWN
+    from hiro.loop.errors import ResumeBlocked
+
+    with pytest.raises(ResumeBlocked, match="续跑进培育"):
+        finish.resume_produce(rt, timeout=20)
+
+
 def test_resume_nia_page_on_real_frame(monkeypatch, tmp_path):
     """实机帧（营業话题，左上「営業」+ 三个话题）：采样的判页包装认出 NIA_SALES_EVENT，resume 直接开始。"""
     import os
@@ -222,7 +258,7 @@ def test_resume_nia_page_on_real_frame(monkeypatch, tmp_path):
 
 
 def test_resume_comm_error_taps_retry_never_to_title(monkeypatch):
-    """11-19 账号 2：续跑入口碰上 E209 通信エラー，判 unknown 9 秒后点了「X タイトルへ」上的 X，游戏回标题。
+    """11-19：续跑入口碰上 E209 通信エラー，判 unknown 9 秒后点了「X タイトルへ」上的 X，游戏回标题。
     现在先按通信错误处理：只点リトライ；认不出的画面上有「タイトルへ」时也不点关闭按钮。"""
     monkeypatch.setattr("hiro.vision.quick.quick_page", lambda img: None)
     monkeypatch.setattr("hiro.vision.classify.classify_scene", lambda img: UNKNOWN)
@@ -249,7 +285,7 @@ def test_resume_unknown_with_to_title_text_does_not_tap_close(monkeypatch):
 
 
 def test_finish_taps_end_button_read_with_arrow(monkeypatch):
-    """11-25 账号 3 初结算总览页（最終試験 1位 / プロデュース評価 B）：按钮带箭头图标，OCR 读成「→完了する」，
+    """11-25 初结算总览页（最終試験 1位 / プロデュース評価 B）：按钮带箭头图标，OCR 读成「→完了する」，
     END_BUTTON_TEXTS 精确比对不上，一直点空白 180 秒超时停机。"""
     pages = [
         frame({}, [T("最終試験", 200, 1025), T("プロデュース評価", 525, 1025), T("→完了する", 360, 1160)]),

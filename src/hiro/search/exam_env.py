@@ -37,6 +37,22 @@ LESSON_STEP_TYPES = {1: (1, "NORMAL"), 2: (1, "SP"), 3: (1, "HARD"), 4: (2, "NOR
                      32: (2, "SP"), 33: (3, "NORMAL"), 34: (3, "SP")}  # fmt: skip
 
 
+def _missing_exam_why(lo: dict) -> str:
+    """编成里没有考试设置（battle config）时说清楚为什么（12-09 Windows 爬塔：原来是 KeyError，日志里看不出是缺层绑定）。"""
+    if lo.get("tower_id") or lo.get("produce_id") == "tower":
+        from hiro.bench_bridge import tower as tw
+
+        p = tw.bindings_path()
+        where = f"{lo.get('tower_id') or '?'} 第 {lo.get('layer') or '?'} 层"
+        if not p.is_file():
+            return (
+                f"不知道偶像之路{where}的考试设置：本机没有偶像之路层绑定 {p}"
+                "（python -m hiro.bench_bridge.tower bindings 生成）"
+            )
+        return f"不知道偶像之路{where}的考试设置：层绑定 {p} 里没有 {where}"
+    return "编成里没有这场考试的考试设置（battle config），出牌搜索开不了局"
+
+
 class ExamUnsupported(ValueError):
     """这种场次 / 写法我们的引擎开不了局（课程、查不到的试镜）。"""
 
@@ -84,7 +100,9 @@ def exam_env(lo: dict, seed: int, *, guid_prefix: str = "card-exam"):
         turns = {"turn_types": [int(lesson["parameter_type"])] * int(lesson["limit_turn"]), "exam_type": 0}
         gimmick = lo.get("gimmick_group_id")
     else:
-        ex_ = lo["exam"]
+        ex_ = lo.get("exam") or {}
+        if not ex_.get("produce_exam_battle_config_id"):
+            raise ExamUnsupported(_missing_exam_why(lo))
         cfg = next(
             (r for r in m.table("ProduceExamBattleConfig") if r["id"] == ex_["produce_exam_battle_config_id"]), None
         )

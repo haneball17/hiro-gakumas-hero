@@ -14,11 +14,12 @@ FIX = Path(__file__).parent / "fixtures" / "exam" / "status" / "dmmw1q-133-faint
 
 
 class Screen:
-    def __init__(self, exam_img, close_by):
+    def __init__(self, exam_img, close_by, swallow=0):
         # 「盖上来的面板」：考试帧中间一大块刷白（打开按白色大面板认，hiro.vision.schedule.panel_open）
         self.exam, self.panel = exam_img, exam_img.copy()
         self.panel[300:1100, 40:680] = 255
         self.state, self.close_by, self.taps, self.t, self.logged = "exam", close_by, [], 0.0, []
+        self.swallow, self.notes = swallow, []  # swallow：前几下打开点击被吞（选拔 2、3 开场动画，#453）
 
     def shoot(self):
         return self.exam if self.state == "exam" else self.panel
@@ -26,7 +27,10 @@ class Screen:
     def click(self, x, y):
         self.taps.append((x, y))
         if self.state == "exam" and (x, y) == sp.BONUS_TAP and self.close_by != "never_opens":
-            self.state = "panel"
+            if self.swallow > 0:
+                self.swallow -= 1
+            else:
+                self.state = "panel"
         elif self.state == "panel" and (
             (self.close_by == "text" and (x, y) == (360, 1180)) or (self.close_by == "retap" and (x, y) == sp.BONUS_TAP)
         ):
@@ -43,7 +47,21 @@ class Screen:
 
     def run(self):
         return sp.probe(self.exam, exam="qualify-1", shoot=self.shoot, click=self.click, ocr_boxes=self.ocr, is_exam=lambda im: im is self.exam,
-                        log=lambda kind, **k: self.logged.append(kind), clock=self.clock, sleep=self.sleep)  # fmt: skip
+                        log=lambda kind, **k: self.logged.append(kind), note=self.notes.append, clock=self.clock,
+                        sleep=self.sleep)  # fmt: skip
+
+
+@pytest.fixture(autouse=True)
+def _calib(tmp_path, monkeypatch):
+    """关键点击失败 / 重试时存前后帧（hiro.exec.step）：存到临时目录，不写进仓库的 reports/。
+    截图设置固定成缺省（不保存、出错留画面），不受跑测试的人自己的环境变量影响（CodeRabbit #460）。"""
+    from hiro.exec import step
+
+    monkeypatch.setattr(step, "_kept", {})
+    monkeypatch.setenv("HIRO_CALIB_DIR", str(tmp_path))
+    monkeypatch.setenv("HIRO_SAVE_SHOTS", "off")
+    monkeypatch.delenv("HIRO_SHOTS_KEEP_ERROR", raising=False)
+    return tmp_path
 
 
 @pytest.fixture
@@ -68,7 +86,14 @@ def test_closes_with_close_text(exam_img):
         sp.CLOSE_X,
         (360, 1180),
     ]  # 先点底部 ✕ 两次（这个假面板不认），再点「閉じる」
-    assert s.logged == ["exam_schedule_probe_open", "exam_schedule_probe_closed"]
+    # 每次关键点击都写一条 step_press：打开 1 次，关闭 ✕（点了两下，一条）、「閉じる」各一条
+    assert s.logged == [
+        "step_press",
+        "exam_schedule_probe_open",
+        "step_press",
+        "step_press",
+        "exam_schedule_probe_closed",
+    ]
     assert out["total_ms"] >= out["open_ms"]
 
 
@@ -80,10 +105,24 @@ def test_retap_when_no_close_text(exam_img):
     )
 
 
-def test_not_opened_taps_once(exam_img):
+def test_not_opened_retaps_then_gives_up(exam_img, _calib):
+    """#453：原来只点一次、5 秒没出来就放弃。现在等稳再补点，最多 OPEN_RETRIES 次；都没开照常继续，不点关闭。"""
     s = Screen(exam_img, "never_opens")
     out = s.run()
-    assert not out["opened"] and out["closed"] and s.taps == [sp.BONUS_TAP]
+    assert not out["opened"] and out["closed"] and out["close_by"] == "not_opened"
+    assert s.taps == [sp.BONUS_TAP] * (sp.OPEN_RETRIES + 1) and out["open_taps"] == sp.OPEN_RETRIES + 1
+    assert any(f"点 {sp.OPEN_RETRIES + 1} 次" in n for n in s.notes)
+    assert len(list(_calib.rglob("*.jpg"))) == 2 * (sp.OPEN_RETRIES + 1)  # 每次点击前后各一帧，出错现场
+
+
+def test_swallowed_first_tap_opens_on_retry(exam_img, _calib):
+    """#453 群友 Win11 + MuMu H.I.F 选拔 2、3：第一下被吞，补点一次打开，照常读完、关掉。"""
+    s = Screen(exam_img, "retap", swallow=1)
+    out = s.run()
+    assert out["opened"] and out["open_taps"] == 2 and out["closed"] and out["close_by"] == "retap"
+    assert s.taps == [sp.BONUS_TAP, sp.BONUS_TAP, sp.CLOSE_X, sp.CLOSE_X, sp.BONUS_TAP]
+    assert any("点 2 次" in n for n in s.notes)
+    assert list(_calib.rglob("*.jpg"))  # 用了重试：前后帧存下来（截图设置为不保存时也存）
 
 
 def test_stuck_panel_stops(exam_img):
@@ -342,7 +381,8 @@ def test_nia_dancing_idol_is_not_opened():
                    ocr_boxes=lambda img: [], is_exam=lambda im: True, clock=lambda: t[0],
                    sleep=lambda s: t.__setitem__(0, t[0] + s))  # fmt: skip
     assert sp.screen_diff(before, dancing) >= sp.CHANGED_MIN
-    assert out["opened"] is False and out["close_by"] == "not_opened" and taps == [sp.BONUS_TAP]
+    # 没出来就不点关闭（补点打开那一块，#453），不去点出牌区下面 ✕ 的位置
+    assert out["opened"] is False and out["close_by"] == "not_opened" and taps == [sp.BONUS_TAP] * (sp.OPEN_RETRIES + 1)
 
 
 # ---------------------------------------------------------------- 倍率合理性 / 当前回合那一行（协调 11-19 N.I.A MASTER 最終）
@@ -426,3 +466,62 @@ def test_closed_but_exam_not_recognized_does_not_reopen():
     assert out["closed"] and out["close_by"] == "panel_gone" and s2.state == "exam"
     assert s2.taps.count(sp.BONUS_TAP) == 1
     assert s2.taps.count(sp.CLOSE_X) == 1  # 第一下已经关上：第二下 ✕ 不再盲点在考试页上（#211 review）
+
+
+@pytest.mark.synthetic
+def test_open_retaps_when_bonus_area_was_animating_at_first_tap(_calib):
+    """审查 I1（#453）：第一下点之前左上那块正好在闪（开场效果），等稳拿到的是闪的那一帧；之后画面回到正常考试页，
+    点击位置那块和第一帧差得多。还在考试页、面板没开就该补点，不能判成「目标不在了」放弃。"""
+    exam_img = np.full((1280, 720, 3), 70, np.uint8)
+    flash = exam_img.copy()
+    flash[40:140, 9:222] = 250  # BonusButtonArea 闪白
+    s = Screen(exam_img, "retap", swallow=1)
+    n = [0]
+
+    def shoot():
+        n[0] += 1
+        if s.state == "panel":
+            return s.panel
+        return flash if n[0] <= 2 else s.exam  # 第一下点之前的两帧在闪（两帧一样：等稳认成稳了）
+
+    out = sp.probe(s.exam, exam="qualify-2", shoot=shoot, click=s.click, ocr_boxes=s.ocr,
+                   is_exam=lambda im: im is s.exam or im is flash, clock=s.clock, sleep=s.sleep)  # fmt: skip
+    assert out["opened"] and out["open_taps"] == 2 and out["open_reason"] == "confirmed"
+
+
+# ---------------------------------------------------------------- 倍率格前面的属性图标被 OCR 读成数字（rc.3 A1 本战两轮，协调 12-08）
+def _texts(*items):
+    from types import SimpleNamespace as NS
+
+    return [NS(text=t, rect=NS(center=NS(x=x, y=y))) for t, x, y in items]
+
+
+@pytest.mark.parametrize(("vo_text", "da_text", "vi_text", "want"), [
+    # Windows SIMD 实读：Vo 格的麦克风图标读成「8」粘在数字前（82894% → 828940‰，被比例校验整项丢掉，permil 只剩 Da / Vi）
+    ("82894%", "3366%", "2448%", {"Vo": 28940, "Da": 33660, "Vi": 24480}),  # r1，面板写 2894% / 3366% / 2448%
+    ("82298%", "2673%", "1944%", {"Vo": 22980, "Da": 26730, "Vi": 19440}),  # r2，面板写 2298% / 2673% / 1944%
+    # 初 / N.I.A 的三位数倍率被图标粘成四位：比例校验丢掉后，去掉第一位能和另外两项对上就用
+    ("8644%", "680%", "428%", {"Vo": 6440, "Da": 6800, "Vi": 4280}),
+])  # fmt: skip
+def test_permil_icon_read_as_leading_digit(vo_text, da_text, vi_text, want):
+    from hiro.vision.schedule import read_schedule_panel
+
+    img = np.zeros((1280, 720, 3), np.uint8)
+    tx = _texts(("現在1ターン目", 130, 150), ("1位でラウンド2突破", 160, 185), ("ボーカル", 150, 70), ("12894%", 155, 100),
+                (vo_text, 180, 248), (da_text, 375, 248), (vi_text, 570, 248), ("現在のターン", 120, 356))  # fmt: skip
+    assert read_schedule_panel(img, texts=tx)["permil"] == want
+
+
+@pytest.mark.parametrize(("name", "want"), [
+    ("exam-schedule-panel-hif-r1-dmm-20261208.jpg", {"Vo": 28940, "Da": 33660, "Vi": 24480}),
+    ("exam-schedule-panel-hif-r2-dmm-20261208.jpg", {"Vo": 22980, "Da": 26730, "Vi": 19440}),
+])  # fmt: skip
+def test_hif_finals_panel_real_frames(name, want):
+    """H.I.F 本战两轮的面板实拍帧（rc.3 A1，Windows DMM，job 20261208-170621-f51f）：三项倍率都要读到
+    （rapidocr 读成「3366」「2298“」「2673:」，SIMD 读成「82894%」，见上一个用例）。"""
+    from hiro.vision.schedule import read_schedule_panel
+
+    p = Path(__file__).parent / "fixtures" / "pages" / name
+    if not p.exists():
+        pytest.skip(f"需要实机截图 pages/{name}")
+    assert read_schedule_panel(cv2.imread(str(p)))["permil"] == want

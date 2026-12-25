@@ -52,6 +52,17 @@ class Step(Contract):
     version: str = VERSION
 
 
+def _account_meta() -> dict[str, Any]:
+    """开局时信息库里的当前账号（プロデューサーID）：续跑只接同账号的 trace（N205）。不知道就不写。"""
+    try:
+        from hiro.state import idol_locks
+
+        account = idol_locks.current_account_info()[0]
+    except Exception:  # noqa: BLE001  拿不到账号不影响写 trace
+        account = None
+    return {"account": account} if account else {}
+
+
 class TraceWriter:
     def __init__(self, root: Path = TRACES, name: str | None = None, meta: dict[str, Any] | None = None):
         self.dir = root / (name or datetime.now().strftime("%Y%m%d-%H%M%S"))
@@ -62,7 +73,7 @@ class TraceWriter:
         self._steps = (self.dir / "steps.jsonl").open("a", encoding="utf-8")
         run = self.dir / "run.json"
         self._native_known = False
-        this = {"started": time.time(), "platform": _platform_meta(), **(meta or {})}
+        this = {"started": time.time(), "platform": _platform_meta(), **_account_meta(), **(meta or {})}
         try:
             old = json.loads(run.read_text(encoding="utf-8")) if run.exists() else None
         except (OSError, ValueError):

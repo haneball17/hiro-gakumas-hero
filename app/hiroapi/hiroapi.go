@@ -15,6 +15,8 @@ type CliError struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
 	Hint    string `json:"hint,omitempty"`
+	// Data 是要界面接着处理的结构化数据（可空）：支援卡升级要问玩家时（code support_upgrade_ask）带要升级的卡和重发参数（N278）。
+	Data json.RawMessage `json:"data,omitempty"`
 }
 
 // Pending 是会动游戏的命令返回的待确认：用户点了确认卡才 confirm。

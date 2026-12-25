@@ -73,6 +73,7 @@ def test_event_choice_goes_through_event_choice_decider(monkeypatch):
     core = hif.HifCore.__new__(hif.HifCore)
     seen = {}
     core._event_options = lambda: ["a", "b"]
-    core._event_page = lambda page, commit, n: seen.update(page=page, n=n)
+    core._event_page = lambda page, commit, n, page_kind=None: seen.update(page=page, n=n, page_kind=page_kind)
     core.on_event_choice()
-    assert seen == {"page": "EVENT_CHOICE", "n": 2}
+    # page_kind：没 LLM 时按默认项兜底只管 INITIAL_CHOICE（N222，#389）
+    assert seen == {"page": "EVENT_CHOICE", "n": 2, "page_kind": "INITIAL_CHOICE"}

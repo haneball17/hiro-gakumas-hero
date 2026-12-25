@@ -274,3 +274,97 @@ def test_evaluate_workers_preflight_explains_native_mismatch(monkeypatch):
     monkeypatch.setitem(__import__("sys").modules, "gkbench.engine", fake_engine)
     with pytest.raises(RuntimeError, match="GKMSCLIGPU_LIB"):
         T.evaluate([{}], [1], workers=2)
+
+
+# ---------------------------------------------------------------- 没有层绑定时反推 battle_config（N243）
+
+BC2 = "p_exam_battle_config-tower_001-300_500_700-700_1100_1500-turn_18"  # 同路线同回合数、审查基准不同的另一份
+BC3 = "p_exam_battle_config-tower_001-700_500_300-1500_1100_700-turn_12"  # 回合数不同
+OTHER = "p_exam_battle_config-tower_002-700_500_300-1500_1100_700-turn_18"  # 别的路线
+
+
+@pytest.fixture
+def m2():
+    rows = dict(ROWS)
+    rows["IdolCard"] = [{"id": "i_card-shro-x", "examEffectType": "ProduceExamEffectType_ExamReview"},
+                        {"id": "i_card-hmsz-y", "examEffectType": "ProduceExamEffectType_ExamCardPlayAggressive"}]  # fmt: skip
+    rows["ProduceExamBattleConfig"] = [
+        *ROWS["ProduceExamBattleConfig"],
+        {"id": BC2, "turn": 18, "vocal": 300, "dance": 500, "visual": 700, "produceExamBattleScoreConfigId": SC},
+        {"id": BC3, "turn": 12, "vocal": 700, "dance": 500, "visual": 300, "produceExamBattleScoreConfigId": SC},
+        {"id": OTHER, "turn": 18, "vocal": 700, "dance": 500, "visual": 300, "produceExamBattleScoreConfigId": SC},
+    ]
+    return T.Master(rows=rows)
+
+
+def test_infer_battle_config_picks_the_only_matching_one(m2):
+    """12-10 秦谷美鈴第 26 层（tower_001 16 回合 25 个候选里只有一个倍率对得上）同样的做法：同路线、回合数对得上的候选里，
+    按编成页三属性算倍率，三项都和画面一致的只有一个才认。"""
+    params = [800, 500, 400]  # 都不低于 BC 的基准（700 / 500 / 300）、Vi 低于 BC2 的 700：BC2 扣分，倍率分得开
+    want = T.score_bonus_permils(BC, params, m2)
+    assert want != T.score_bonus_permils(BC2, params, m2)
+    cid, how = T.infer_battle_config("tower_001-hmsz", params, want, 18, m2)
+    assert cid == BC and "唯一" in how
+    # 不给回合数：BC3 也对得上，分不出
+    assert T.infer_battle_config("tower_001-hmsz", params, want, None, m2)[0] is None
+    assert T.infer_battle_config("tower_001-hmsz", params, [1, 2, 3], 18, m2)[0] is None  # 都对不上
+    assert T.infer_battle_config("tower_001-hmsz", [600, 600], want, 18, m2)[0] is None  # 画面没读全
+
+
+def test_complete_loadout_without_bindings_raises_clear_error_or_infers(m2, bindings, monkeypatch):
+    """N243：没有层绑定时原来在 exam_env 里裸抛 KeyError('produce_exam_battle_config_id')，执行层报「TowerGnrpa 开局失败（KeyError…）」。
+    现在：开关关着（缺省）抛 TowerExamUnknown 写清原因和开关；开着按画面倍率反推，推出来就用。
+    倍率定不出机关：这一层机关有几个变体时不开局（CodeRabbit #540），只有一个变体 / 没有机关的层照常。"""
+    from hiro.search import tower as st
+
+    bindings.write_text(json.dumps({"schema": "hiro.tower_bindings.v1", "exams": []}), encoding="utf-8")
+    monkeypatch.setattr(T, "master", lambda: m2)
+    params = [800, 500, 400]
+    lo = {"tower_id": "tower_001-shro", "layer": 13, "idol_card_id": "i_card-shro-x", "turns": 18, "stage_params": params,
+          "score_bonus_permils": T.score_bonus_permils(BC, params, m2), "produce_cards": []}  # fmt: skip
+    monkeypatch.delenv(st.INFER_ENV, raising=False)
+    with pytest.raises(st.TowerExamUnknown, match=r"没有层绑定.*HIRO_TOWER_INFER_CONFIG=1"):
+        st.complete_loadout(lo)
+    monkeypatch.setenv(st.INFER_ENV, "1")
+    out = st.complete_loadout(lo)
+    assert out["exam"]["produce_exam_battle_config_id"] == BC
+    # 机制按主回忆偶像卡的考试类型推（ExamReview → exam_review），对手组按命名规则补上，唯一的机关变体照用
+    assert out["mechanic"] == "exam_review"
+    assert out["exam"]["produce_exam_battle_npc_group_id"] == "p_npc_group-tower_001-shro-exam_review-stage_013"
+    assert out["exam"]["produce_exam_gimmick_effect_group_id"] == "p_exam_gimmick-tower_001-exam_review-0001-stage_013"
+    # 第 12 层机关有 0001 / 0002 两个变体，倍率分不出：不开局（整场 uinet），不按「没有机关」去打
+    with pytest.raises(st.TowerExamUnknown, match="机关不确定：2 个变体"):
+        st.complete_loadout({**lo, "layer": 12})
+    # 第 14 层没有机关：照常开局
+    none = st.complete_loadout({**lo, "layer": 14})
+    assert (
+        none["exam"]["produce_exam_battle_config_id"] == BC
+        and none["exam"].get("produce_exam_gimmick_effect_group_id") is None
+    )
+    # 机制推不出（偶像卡不认识）：列不出机关变体，不开局
+    with pytest.raises(st.TowerExamUnknown, match="机关查不到"):
+        st.complete_loadout({**lo, "idol_card_id": "i_card-unknown"})
+    with pytest.raises(st.TowerExamUnknown, match="反推不出"):
+        st.complete_loadout({**lo, "score_bonus_permils": [1, 2, 3]})
+    # 题目 / 缓存里本来就有 battle_config：不反推、照用
+    have = {**lo, "exam": {"produce_exam_battle_config_id": BC2, "produce_exam_gimmick_effect_group_id": "g"}}
+    assert st.complete_loadout(have)["exam"]["produce_exam_battle_config_id"] == BC2
+
+
+def test_tower_loadout_carries_stage_params():
+    from hiro.runtime.tower_play import loadout
+
+    lo = loadout(
+        {"turns": 16, "score_bonus_permils": [42790, 13580, 20170], "params": [4220, 2592, 2366]}, "tower_001-hmsz", 26
+    )
+    assert lo["stage_params"] == [4220, 2592, 2366] and lo["score_bonus_permils"] == [42790, 13580, 20170]
+    assert "stage_params" not in loadout({}, "tower_001-hmsz", 26)  # 读不到的不写
+
+
+def test_idol_mechanic_from_exam_effect_type(m2):
+    """同抓包绑定的写法：PRODUCE_EXAM_EFFECT_TYPE_EXAM_CARD_PLAY_AGGRESSIVE → exam_card_play_aggressive。
+    12-10 实机：秦谷美鈴【Star-mine】ExamParameterBuff → exam_parameter_buff，这个机制的对手组上限 492,267 / 351,905 / 211,543，
+    结算页实际 491,352 / 351,064 / 210,636，落在区间里。"""
+    assert T.idol_mechanic("i_card-shro-x", m2) == "exam_review"
+    assert T.idol_mechanic("i_card-hmsz-y", m2) == "exam_card_play_aggressive"
+    assert T.idol_mechanic("i_card-none", m2) is None and T.idol_mechanic(None, m2) is None

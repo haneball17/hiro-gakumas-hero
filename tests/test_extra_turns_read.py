@@ -12,7 +12,16 @@ def _img(pill: bool):
     if pill:
         x1, y1, x2, y2 = hif.EXTRA_PILL
         img[y1:y2, x1:x2] = 255
+        img[y1 + 8 : y2 - 8, x1 + 14 : x2 - 14] = (230, 160, 30)  # 蓝字「+n」（BGR，色相约 100）
     return img
+
+
+def test_white_background_without_blue_text_is_no_pill(ocr):
+    """main9 #198：本战浅色点阵背景让白色占比过线，但没有蓝字「+n」：不算胶囊（原来判成有胶囊、读不出 → 剩余回合 None）。"""
+    fake, calls = ocr
+    fake("+1")
+    img = np.full((1280, 720, 3), 250, np.uint8)
+    assert hif.read_extra_turns(img) == 0 and calls == []
 
 
 @pytest.fixture

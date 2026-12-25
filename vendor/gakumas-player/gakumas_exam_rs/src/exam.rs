@@ -120,6 +120,7 @@ pub struct Obs {
 pub enum Ev {
     HandAdd { cards: Vec<CardId>, frm: i64, etype: i64 },
     Move { cards: Vec<CardId>, pos: i64 },
+    CardAdd { cards: Vec<CardId>, pos: i64 },
     Stamina { mix: bool },
     Status,
 }
@@ -476,6 +477,9 @@ impl Exam {
         }
         if p != mv::Hand {
             self.note_diff(Ev::Move { cards: cards.to_vec(), pos: p });
+        }
+        if !cards.is_empty() {
+            self.note_diff(Ev::CardAdd { cards: cards.to_vec(), pos: p });
         }
         if !added_hand.is_empty() {
             self.support_upgrade(&added_hand);
@@ -2558,6 +2562,9 @@ impl Exam {
                         out.extend(self.move_card_triggers(c, *p, ctx));
                     }
                     out.extend(self.move_effects_for(e));
+                }
+                Ev::CardAdd { .. } => {
+                    out.extend(self.phase_l_c(ph::ExamCardAdd, ctx, None));
                 }
                 _ => {}
             }

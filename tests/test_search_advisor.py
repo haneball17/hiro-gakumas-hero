@@ -178,3 +178,23 @@ def test_known_schedule_switch_reads_session_exam(adv, monkeypatch):
     monkeypatch.setenv("HIRO_SEARCH_KNOWN_TURNS", "1")
     adv.decide(state, SimpleNamespace(turn=1), None, legal)
     assert seen["types"] == [2] * 12 and seen["free"] == []
+
+
+def test_single_realign_step_after_search_is_not_counted(adv, monkeypatch, tmp_path):
+    """复审 #1（12-06 任务 576b）：搜过之后，审查日程改回合属性那一步单独「没对齐」、下一步接着搜，是正常的重新对齐，不记；
+    连着两步以上都没对齐（12-04 5cc5、12-08 61b5 场尾跟踪丢了）才记，每一步都算。"""
+    from hiro import outcome
+
+    monkeypatch.setenv(outcome.ENV, str(tmp_path / "outcome.jsonl"))
+    game = _game()
+    good, legal = _screen(game)
+    lost = SimpleNamespace(**{**vars(good), "sim_game": None})
+    mem = SimpleNamespace(turn=1)
+    for s in (good, lost, good, lost):
+        adv.decide(s, mem, None, legal)
+    adv.on_round_end(None)
+    assert outcome.read(tmp_path / "outcome.jsonl").degraded == []
+    for s in (good, lost, lost, lost):
+        adv.decide(s, mem, None, legal)
+    [d] = outcome.read(tmp_path / "outcome.jsonl").degraded
+    assert d["count"] == 3

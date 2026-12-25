@@ -49,6 +49,8 @@ type UpdateInfo struct {
 	NewContext bool     `json:"new_context,omitempty"`
 	NewCommand bool     `json:"new_command,omitempty"`
 	NewWeb     bool     `json:"new_web,omitempty"`
+	// Advisors 是新要的接管 / 隐藏信息（「新增接管：育成 · H.I.F · 相谈」「开始使用隐藏信息…」）。
+	Advisors []string `json:"advisors,omitempty"`
 	// Reapprove 是更新后要重新同意才启用。
 	Reapprove bool `json:"reapprove,omitempty"`
 }

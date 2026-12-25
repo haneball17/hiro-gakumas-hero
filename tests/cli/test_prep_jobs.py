@@ -18,14 +18,34 @@ def test_write_formation_argv_and_flags(hiro_home, tmp_path):
     assert "对比" in k.summary({"dry_run": True}) and "写入" in k.summary({})
 
 
-def test_scan_formations_defaults_to_hajime(tmp_path):
-    """一键全收集的「编成」这步不传模式：缺省读「初」的编成位，不再写死 H.I.F（12-03 低等级账号 H.I.F 没解锁，切不过去整个任务停下）。"""
+def test_scan_formations_defaults_to_all_open_modes(tmp_path):
+    """N246（12-10）：同一句「扫描一下游戏里的编成」，AI 有时只传初、有时初 + N.I.A（第 29 / 43 / 69 张只读了初）。
+    不传模式就一次读完所有已开放的模式（formation_survey --mode open：没解锁的按档案跳过、切的时候撞到锁也只跳过那一个，
+    不像原来写死 H.I.F 那样整个任务停下，12-03 低等级账号）；点名某个模式才只读那个。"""
     k = KINDS["scan-formations"]
     argv = k.argv({}, tmp_path)
-    assert argv[argv.index("--mode") + 1] == "hajime"
-    assert k.summary({}) == "读取 初 编成位"
+    assert argv[argv.index("--mode") + 1] == "open"
+    assert k.summary({}) == "读取所有已开放模式的编成位"
     argv = k.argv({"scenario": "hif"}, tmp_path)
     assert argv[argv.index("--mode") + 1] == "hif" and k.summary({"scenario": "hif"}) == "读取 H.I.F 编成位"
+
+
+def test_run_start_scan_formations_without_scenario_reads_all_modes(run_cli):
+    """命令行 / 初星助手不传 --scenario：待确认卡写「所有已开放模式」，job.json 里记 scenario=open。"""
+    code, env = run_cli("run", "start", "scan-formations")
+    assert code == 3 and env["data"]["pending"]["summary"] == "读取所有已开放模式的编成位"
+    code, env = run_cli("run", "start", "scan-formations", "--scenario", "open")
+    assert code == 3 and env["data"]["pending"]["summary"] == "读取所有已开放模式的编成位"
+    code, env = run_cli("run", "start", "scan-formations", "--scenario", "nia")
+    assert code == 3 and env["data"]["pending"]["summary"] == "读取 N.I.A 编成位"
+
+
+def test_write_formation_refuses_open(run_cli, hiro_home):
+    """open 只用于读编成位：写编成必须点名一个模式。"""
+    hiro_home.mkdir(parents=True, exist_ok=True)
+    (hiro_home / "formation-plan.json").write_text("{}", encoding="utf-8")
+    code, env = run_cli("run", "start", "write-formation", "--scenario", "open")
+    assert env["ok"] is False and env["error"]["code"] == "bad_args" and code == 2
 
 
 def test_write_formation_summary_defaults_to_hajime():
@@ -133,6 +153,6 @@ def test_params_record_actual_scenario_for_formation_jobs():
     from hiro.cli import cmd_run
 
     assert cmd_run._params({"kind": "write-formation"})["scenario"] == "hajime"
-    assert cmd_run._params({"kind": "scan-formations"})["scenario"] == "hajime"
+    assert cmd_run._params({"kind": "scan-formations"})["scenario"] == "open"  # N246：读编成位缺省读所有已开放模式
     assert cmd_run._params({"kind": "write-formation", "scenario": "nia"})["scenario"] == "nia"
     assert "scenario" not in cmd_run._params({"kind": "daily"})

@@ -89,6 +89,18 @@
       "object",
       "null"
      ]
+    },
+    "pending_remaining": {
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "unread_remaining": {
+     "type": "integer"
+    },
+    "left_exam": {
+     "type": "boolean"
     }
    },
    "required": [

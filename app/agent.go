@@ -21,6 +21,7 @@ import (
 
 	agentdocs "github.com/matto49/hiro-gakumas-hero/app/agent"
 	"github.com/matto49/hiro-gakumas-hero/app/plugin"
+	"github.com/matto49/hiro-gakumas-hero/app/shell"
 	"github.com/matto49/hiro-gakumas-hero/app/usagelog"
 )
 
@@ -111,10 +112,20 @@ const SystemPrompt = `你是「初星助手」，《学园偶像大师》（学�
    - 玩家在对话里亲口点了号（「回忆 13 号可以覆盖」「支援卡用 18 号覆盖」）：再调 run_start（同 kind、同 --idol），
      加 --overwrite，写成 memory=13 / support=18（两样都有就 support=18,memory=13），不要再加 --support-set / --memory-set、也不用加 --prepare。
      确认卡上会写明要覆盖哪一号，玩家点确认才写。
+   - support_upgrade_ask（「发现了更好的支援卡，是否将支援卡升级？」）：方案里有支援卡还没升到能升到的等级，升不升级由玩家决定。
+     绝不替玩家选，也不要自己加 --support-upgrade：告诉玩家界面上有一张卡（列着要升级的卡和大约要多少 Pt），请他在卡上点「升级」或「不升级」，然后停下等。
+     只有玩家在对话里明说「升级」或「不升级」时，才再调 run_start（同样的参数），加 --support-upgrade yes（升级）或 --support-upgrade no（不升级，按现在的等级重排方案）。
+     这一问缺省开着（设置 HIRO_SUPPORT_UPGRADE_ASK=0 才不问）。error.data 里 upgrade_supported 是 false 时，这台设备还不能自动升级：
+     卡上「升级」点不了，把 upgrade_reason 那句告诉玩家（到游戏里手动升级后重扫支援卡，并在「编成方案」页重新生成方案，或选「不升级」），不要加 --support-upgrade yes。
    - plan_no_set：方案出好了，但不知道写进第几号编成位。问玩家用第几号（支援卡编成、回忆编成各一个），再用 plan_formation 带 --mode、--support-set、--memory-set 重出。
    - no_plan：没有支援卡 / 回忆库存，出不了方案。告诉玩家先扫描（scan-supports、scan-memories）。
    不要自己挑编成号去覆盖玩家的编成，也不要改别的偶像、别的模式的方案。
 4. 回复一两句：开哪个模式、哪张卡，然后就停，让玩家点确认卡。
+
+玩家只说了模式、没点名偶像（例：「打一把初」「来一局 N.I.A」）时，不要先列卡问玩家：直接 run_start（kind 照上面第 2 步，不带 --idol），
+会报「开新的一局要指定偶像卡」（bad_args），error.data.candidates 是候选偶像卡编号（这个模式最近开局用过的在前，再补库存里的 SSR）。
+有两张以上就调用 choose_idol（idols 照抄 candidates，question 例：用哪张偶像卡打初？），等玩家点了再按上面第 1 步的回话开局；
+只有一张就问玩家用不用这张；一张都没有就告诉玩家先扫描偶像卡（scan-idols）。不要用文字列表让玩家打字。
 
 绝不做：花钻石、放弃培育（破棄 / リタイア）、读种子或存档里的隐藏信息、让账号密码明文出现（只能用 secret_copy 复制到剪贴板）。`
 
@@ -340,6 +351,7 @@ func (a *Agent) Ask(ctx context.Context, history []Turn, text string) (Reply, er
 		var pendings []*Pending
 		var frames []string
 		chose := false
+		asked := false // 出了支援卡升级问卡（N278）
 		for _, c := range m.ToolCalls {
 			a.last = nil
 			if used >= MaxToolCalls {
@@ -378,6 +390,9 @@ func (a *Agent) Ask(ctx context.Context, history []Turn, text string) (Reply, er
 			}
 			if card != nil {
 				cards = append(cards, card)
+				if card["type"] == "support_upgrade" {
+					asked = true
+				}
 			}
 			if pending != nil {
 				pendings = append(pendings, pending)
@@ -388,6 +403,15 @@ func (a *Agent) Ask(ctx context.Context, history []Turn, text string) (Reply, er
 		}
 		if chose && len(pendings) == 0 {
 			return Reply{Text: strings.TrimSpace(m.Content), Cards: withoutInfo(cards, text)}, nil
+		}
+		if asked && len(pendings) == 0 {
+			// N278：升不升级支援卡由玩家在问卡上点，这一轮就此结束：不让模型在同一轮里自己带 --support-upgrade 重发
+			// （重发出的确认卡在「全自动」下会被直接开始，等于替玩家选了）。模型没说话时补一句，下一轮的对话历史里才知道问过
+			msg := strings.TrimSpace(m.Content)
+			if msg == "" {
+				msg = askUpgradeSay
+			}
+			return Reply{Text: msg, Cards: withoutInfo(cards, text)}, nil
 		}
 		if len(pendings) > 0 {
 			cards = withoutInfo(cards, text)
@@ -400,6 +424,9 @@ func (a *Agent) Ask(ctx context.Context, history []Turn, text string) (Reply, er
 	}
 	return Reply{Text: "调用步数已达上限，未完成该请求。请简化指令后重试。", Cards: cards}, nil
 }
+
+// askUpgradeSay 是出了支援卡升级问卡、模型又没说话时这一轮的那句话。
+const askUpgradeSay = "编成方案里有支援卡还没升满：升不升级请在下面的卡上选。"
 
 // confirmNudge：模型没调工具却说「请确认以下操作」时补的一句（N152）。
 const confirmNudge = "（系统提示：你上一条回复没有调用工具，所以不会出现确认卡。要开局 / 发起任务，请调用 run_start 等工具；不需要确认就直接回答。）"
@@ -491,6 +518,9 @@ type ExtTool struct {
 	Run  func(ctx context.Context, args map[string]any) Result
 }
 
+// upgradeAskSummary 是开局检查问「要不要升级支援卡」（support_upgrade_ask）时的工具行：在等玩家在问卡上选，不算失败（N278 PR 6）。
+const upgradeAskSummary = "等你选是否升级支援卡"
+
 // toolSummary 把工具结果缩成一句给人看的话。
 func toolSummary(r *Result, content string, pending *Pending) string {
 	if pending != nil {
@@ -501,13 +531,13 @@ func toolSummary(r *Result, content string, pending *Pending) string {
 			Error *CliError `json:"error"`
 		}
 		if json.Unmarshal([]byte(content), &e) == nil && e.Error != nil {
-			return "失败：" + e.Error.Message
+			return errSummary(e.Error)
 		}
 		return ""
 	}
 	if !r.OK {
 		if r.Error != nil {
-			return "失败：" + r.Error.Message
+			return errSummary(r.Error)
 		}
 		return "失败"
 	}
@@ -518,6 +548,14 @@ func toolSummary(r *Result, content string, pending *Pending) string {
 		return fmt.Sprintf("%d 条", len(d.Items))
 	}
 	return "完成"
+}
+
+// errSummary 是出错结果的工具行：问要不要升级支援卡是在等玩家选、不是失败；别的写「失败：原话」。
+func errSummary(e *CliError) string {
+	if e.Code == shell.SupportUpgradeAsk {
+		return upgradeAskSummary
+	}
+	return "失败：" + e.Message
 }
 
 // runExt 跑外部插件的工具：参数原样交给插件，结果截断后交回模型。
@@ -560,6 +598,11 @@ func (a *Agent) runTool(ctx context.Context, byName map[string]ToolSpec, c toolC
 		return content, map[string]any{"type": "confirm", "pending": r.Pending, "status": "waiting"}, r.Pending
 	case !r.OK && r.Error != nil && (r.Error.Code == "hiro_missing" || r.Error.Code == "bad_output" || r.Error.Code == "service_down"):
 		return content, map[string]any{"type": "error", "error": r.Error}, nil
+	case !r.OK && r.Error != nil && r.Error.Code == shell.SupportUpgradeAsk:
+		// N278：开局要问升不升级支援卡：出问卡让玩家点（不替玩家选）；data 不全（旧 CLI）时只把结果交给模型
+		if card, ok := shell.AskCard(r.Error); ok {
+			return content, card, nil
+		}
 	case r.OK && (t.Name == "plan formation" || t.Name == "plan show"):
 		var plan map[string]any
 		if json.Unmarshal(r.Data, &plan) == nil {

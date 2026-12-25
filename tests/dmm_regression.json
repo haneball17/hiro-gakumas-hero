@@ -1294,7 +1294,7 @@
   "quick": null,
   "scene": "HIF_EXAM",
   "fields": {
-   "remaining_turns": 5,
+   "remaining_turns": 6,
    "attr": "visual",
    "multiplier_pct": 1576,
    "finals_round": 2,

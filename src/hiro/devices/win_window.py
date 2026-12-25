@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import sys
 
+from hiro import outcome
+
 MIN_SIZE, MAX_SIZE = (540, 960), (1080, 1920)
 WINDOW_CLASS, WINDOW_TITLE = "UnityWndClass", "gakumas"
 
@@ -194,17 +196,22 @@ def ensure(size: tuple[int, int] | None = None, title: str = WINDOW_TITLE) -> tu
 def main(argv: list[str]) -> int:
     hwnd = find()
     if hwnd is None:
-        print("找不到游戏窗口")
+        outcome.stop("找不到游戏窗口：DMM 版学マス没开，或窗口最小化了")
         return 2
     if argv:
         want = None if argv[0] == "fit" else (int(argv[0]), int(argv[1]))
         before, after = ensure(want)
-        print(f"client {before[0]}x{before[1]} -> {after[0]}x{after[1]}（目标 {want or target_size(hwnd)}）")
-        return 0 if after == (want or target_size(hwnd)) else 1
+        target = want or target_size(hwnd)
+        print(f"client {before[0]}x{before[1]} -> {after[0]}x{after[1]}（目标 {target}）")
+        if after != target:
+            want_txt = f"{target[0]}x{target[1]}" if target else "合适的大小（算不出目标大小）"
+            outcome.stop(f"游戏窗口调不到 {want_txt}（现在 {after[0]}x{after[1]}）：屏幕放不下或窗口被系统限制了")
+            return 1
+        return 0
     w, h = client_size(hwnd)
     print(f"client {w}x{h}，work area {work_area()}，frame {frame_size(hwnd)}，target {target_size(hwnd)}")
     return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main(sys.argv[1:]))
+    raise SystemExit(outcome.main(main, sys.argv[1:]))

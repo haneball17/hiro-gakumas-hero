@@ -127,7 +127,7 @@ def live_start(rt, frame) -> bool:
     done = live_mode.driver().step(
         img.shape[1], img.shape[0], items(frame), lambda x, y: rt.device.tap(x, max(0, y - dy)), shoot, img=img
     )
-    return done is not None and done != "watched"
+    return done is not None and done not in ("watched", "noted")
 
 
 def commu_skip(rt, frame) -> bool:
@@ -166,8 +166,12 @@ def unread_confirm(rt) -> bool:
 
         return go
 
+    from hiro.vision.pages import EVENT_TAP
+
     got = unread_story.handle(cancel=tap("キャンセル"), confirm=tap("決定"), texts=lambda: unread_story.read_screen(rt.screen.shot().img, getattr(rt, "classify", None)),
-                              snap=lambda: rt.screen.shot().img, sleep=rt.sleep)  # fmt: skip
+                              snap=lambda: rt.screen.shot().img, sleep=rt.sleep,
+                              intro=lambda: unread_story.is_lesson_intro(screen_texts(rt.screen.shot().img)),
+                              advance=lambda: rt.device.tap(*EVENT_TAP))  # fmt: skip
     logger.warning("未读剧情确认框：%s", got)
     if rt.session is not None:
         rt.session.recover("dialog", f"未读剧情：{got}")

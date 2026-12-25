@@ -369,6 +369,69 @@ func TestRatePlanShowsShareSPAndMissing(t *testing.T) {
 	}
 }
 
+// N278：要先升级的卡在「先升级」提示里写约多少支援卡强化 Pt（plan show 的 support.upgrade / upgrade_pt）；
+// 两张以上时另写合计。查不到消耗（pt 为 null）的卡照旧只写等级。
+const upgradeJSON = `{"created":"2026-12-10 20:00","idol":{"id":"i_card-skin-ttmr-3-0012","name":"月村手毬"},"main_attr":"Vo",
+ "support":{"set":2,"method":"rate","sub_attr":"Da","sp_cards":{"Vo":0,"Da":0,"Vi":0},"sp_need":{"Vo":0,"Da":0},
+  "own":[{"id":"s_card-3-0070","name":"光に向かって","attr":"Vo","level":1,"level_now":1,"level_reach":40,"share":0.5,"sp_attrs":[]},
+         {"id":"s_card-2-0001","name":"一緒に行こう！","attr":"Vo","level":1,"level_now":1,"level_reach":30,"share":0.4,"sp_attrs":[]},
+         {"id":"s_card-1-0001","name":"新しいカード","attr":"Vo","level":1,"level_now":1,"level_reach":20,"share":0.3,"sp_attrs":[]}],
+  "upgrade":[{"support_card_id":"s_card-3-0070","name":"光に向かって","rarity":"SSR","level_now":1,"level_target":40,"pt":75900},
+             {"support_card_id":"s_card-2-0001","name":"一緒に行こう！","rarity":"SR","level_now":1,"level_target":30,"pt":21600},
+             {"support_card_id":"s_card-1-0001","name":"新しいカード","rarity":"R","level_now":1,"level_target":20,"pt":null}],
+  "upgrade_pt":null},
+ "memory":{"set":1,"chosen":[]},"notes":[]}`
+
+func TestUpgradeHintShowsPt(t *testing.T) {
+	h := plugintest.New(map[string]string{"plan show": upgradeJSON, "catalog lookup": `{"items":{}}`, "catalog sprite": `{"path":""}`})
+	p := New()
+	tt := ui.NewTester(plugintest.PanelView(func(c *ui.Context) { p.Panel(c, h, "") }), 900, 1600)
+	tt.Frame()
+	tt.Frame()
+	for _, s := range []string{
+		"光に向かって 现在 Lv1，开局前先升到 Lv40（约 75,900 Pt）。",
+		"一緒に行こう！ 现在 Lv1，开局前先升到 Lv30（约 21,600 Pt）。",
+		"新しいカード 现在 Lv1，开局前先升到 Lv20。", // 查不到消耗：只写等级
+		"Lv1，能升到 40，约 75,900 Pt",
+		"Lv1，能升到 20",
+	} {
+		if !hasSub(tt, s) {
+			t.Errorf("方案页没有 %q：%q", s, tt.Texts())
+		}
+	}
+	if hasSub(tt, "合计") {
+		t.Errorf("有一张查不到消耗时不写合计：%q", tt.Texts())
+	}
+}
+
+func TestUpgradeHintShowsTotalPt(t *testing.T) {
+	js := strings.Replace(strings.Replace(upgradeJSON, `"pt":null`, `"pt":6080`, 1), `"upgrade_pt":null`, `"upgrade_pt":103580`, 1)
+	h := plugintest.New(map[string]string{"plan show": js, "catalog lookup": `{"items":{}}`, "catalog sprite": `{"path":""}`})
+	p := New()
+	tt := ui.NewTester(plugintest.PanelView(func(c *ui.Context) { p.Panel(c, h, "") }), 900, 1600)
+	tt.Frame()
+	tt.Frame()
+	if !hasSub(tt, "3 张卡先升级合计约 103,580 Pt。") {
+		t.Errorf("没写合计：%q", tt.Texts())
+	}
+}
+
+// 方案里 level_reach 和 support.upgrade 的 level_target 对不上（比如旧的 upgrade 段）时，Pt 不是升到这一级的消耗，不写。
+func TestUpgradeHintSkipsPtWhenTargetMismatch(t *testing.T) {
+	js := strings.Replace(upgradeJSON, `"level_now":1,"level_target":40,"pt":75900`, `"level_now":1,"level_target":60,"pt":207700`, 1)
+	h := plugintest.New(map[string]string{"plan show": js, "catalog lookup": `{"items":{}}`, "catalog sprite": `{"path":""}`})
+	p := New()
+	tt := ui.NewTester(plugintest.PanelView(func(c *ui.Context) { p.Panel(c, h, "") }), 900, 1600)
+	tt.Frame()
+	tt.Frame()
+	if !hasSub(tt, "光に向かって 现在 Lv1，开局前先升到 Lv40。") {
+		t.Errorf("目标等级对不上时应只写等级：%q", tt.Texts())
+	}
+	if hasSub(tt, "207,700") || hasSub(tt, "75,900") {
+		t.Errorf("目标等级对不上时不该写 Pt：%q", tt.Texts())
+	}
+}
+
 // 12-01 用户：回忆也按排行榜使用率排、告诉玩家还差哪些回忆（同支援卡的「缺的卡」）。
 const memRateJSON = `{"created":"2026-12-01 20:00","idol":{"id":"i_card-kcna-3-019","name":"倉本千奈"},"main_attr":"Vi",
  "support":{"set":2,"own":[]},
@@ -832,5 +895,29 @@ func TestCollectAllEndReloadsSlotsAndIdols(t *testing.T) {
 	}
 	if n := count("info idols"); n != idols+1 {
 		t.Errorf("一键全收集结束没重读偶像列表：%d → %d", idols, n)
+	}
+}
+
+// N345 审查：一键全收集这次没刷新、沿用旧读数的号（carried）不能写成现在空着：写上哪天读的、写入可能换掉原来的卡
+func TestCarriedSlotIsNotShownAsEmpty(t *testing.T) {
+	h := plugintest.New(map[string]string{
+		"plan show":       planJSON,
+		"catalog lookup":  `{"items":{}}`,
+		"catalog sprite":  `{"path":""}`,
+		"info formations": `{"items":[{"mode":"hajime","kind":"support","set":3,"filled":0,"carried":true,"read_at":"2026-12-10 10:00:00"},{"mode":"hajime","kind":"support","set":18,"filled":0,"read_at":"2026-12-15 10:00:00"}]}`,
+	})
+	s := newState()
+	tt := ui.NewTester(panelOf(s, h), 900, 2000)
+	tt.Frame()
+	tt.Frame()
+	if got := s.slotLabel("hajime", "support", 3); got != "3 号 · 空（12-10 读）" {
+		t.Errorf("沿用的读数：%q", got)
+	}
+	if got := s.slotLabel("hajime", "support", 18); got != "18 号 · 空" {
+		t.Errorf("这次读到的：%q", got)
+	}
+	s.supSet = "3"
+	if note := s.overwriteNote("hajime", &Summary{}); !strings.Contains(note, "支援卡 3 号 12-10 读到是空的，现在可能有卡") {
+		t.Errorf("写入说明：%q", note)
 	}
 }

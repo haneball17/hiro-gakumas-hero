@@ -165,12 +165,11 @@ func TestFailedPageJobFixedAdviceOnToast(t *testing.T) {
 	}
 }
 
-// Q3 安全边界：自动分析仅做只读诊断，生成的修复卡即使在「全自动」档位下也必须等玩家手动点击确认。
-func TestAutoAnalysisCardsFollowPermission(t *testing.T) {
-	for _, tc := range []struct {
-		perm string
-		auto bool
-	}{{PermAll, false}, {PermAsk, false}} {
+// 12-04 用户：自动分析给的修复卡按对话权限档走——「全自动」直接开始，「每次确认」等玩家点（取代终审 C1 的「一律等玩家点」）
+// 12-07 用户定：出错可以自动分析，但修复不能自动开始——不管对话权限档是哪一档，修复卡都等玩家点；
+// 等着的修复卡也不算「有确认卡在等」，不挡资料库 / 开局页的手动重试
+func TestAutoAnalysisFixCardsNeverAutoStart(t *testing.T) {
+	for _, perm := range []string{PermAll, PermReadWrite, PermRead, PermAsk} {
 		call := liveCall("running")
 		call.resp["confirm p9"] = ok(`{"job":{"id":"j8","kind":"scan-memories"}}`)
 		pend := map[string]any{"id": "p9", "command": "hiro run start scan-memories", "summary": "扫描回忆", "expires_at": 4102444800, "access": "read"}
@@ -180,18 +179,21 @@ func TestAutoAnalysisCardsFollowPermission(t *testing.T) {
 		a, run := newTestApp(newMem(), call, ask, nil)
 		a.d.HasModel = func() bool { return true }
 		a.d.AssistantOn = func() bool { return true }
-		a.d.Permission = func() string { return tc.perm }
+		a.d.Permission = func() string { return perm }
 		a.NewThread()
 		ownJob(a, "j7")
 		failJob(a, call, run)
-		if call.called("confirm p9") != tc.auto {
-			t.Fatalf("权限 %s：自动开始应为 %v，调用 %v", tc.perm, tc.auto, call.calls)
+		if call.called("confirm p9") {
+			t.Fatalf("权限 %s：修复卡不能自动开始，调用 %v", perm, call.calls)
+		}
+		if a.Pending() {
+			t.Fatalf("权限 %s：等着的修复卡不能挡住手动重试（Pending 应为 false）", perm)
 		}
 	}
 }
 
-// 防循环（原终审 C1 的担心）：自动开始的修复任务自己又出错了，那一轮分析给的卡等玩家点，不再自动开始
-func TestAutoFixThatFailsAgainWaitsForPlayer(t *testing.T) {
+// 12-07 用户：玩家自己点了修复卡、修复任务又出错了，下一轮分析给的卡照样等玩家点（任何时候都不自动开始）
+func TestPlayerClickedFixFailsAgainNextFixStillWaits(t *testing.T) {
 	call := liveCall("running")
 	call.resp["confirm p9"] = ok(`{"job":{"id":"j8","kind":"scan-memories"}}`)
 	n := 0
@@ -208,18 +210,12 @@ func TestAutoFixThatFailsAgainWaitsForPlayer(t *testing.T) {
 	a.NewThread()
 	ownJob(a, "j7")
 	failJob(a, call, run)
-	if call.called("confirm p9") {
-		t.Fatalf("Q3 安全边界：第一次修复卡也应等玩家点击确认：%v", call.calls)
+	m, card := findConfirmMsg(a, "p9")
+	if card == nil || call.called("confirm p9") {
+		t.Fatalf("第一张修复卡应停在等确认：%+v %v", card, call.calls)
 	}
-	c9 := findConfirm(a, "p9")
-	if c9 == nil {
-		t.Fatalf("未找到 p9 确认卡")
-	}
-	a.resolve(a.threads[0].Messages[len(a.threads[0].Messages)-1], c9, "confirm")
+	a.resolve(m, card, "confirm") // 玩家点了
 	run.Drain()
-	if !call.called("confirm p9") {
-		t.Fatalf("玩家点击确认后应启动修复任务 j8：%v", call.calls)
-	}
 	call.resp["run status"] = ok(`{"current":{"id":"j8","kind":"scan-memories","state":"running","summary":"扫描回忆","started_at":2},"recent":[]}`)
 	call.resp["run events"] = ok(`{"state":"running","events":[]}`)
 	for i := 0; i < 2; i++ {
@@ -235,11 +231,8 @@ func TestAutoFixThatFailsAgainWaitsForPlayer(t *testing.T) {
 	if n != 2 {
 		t.Fatalf("修复任务出错也应分析一次：%d", n)
 	}
-	if call.called("confirm p10") {
-		t.Fatalf("自动开始的修复又出错：这次的卡要等玩家点：%v", call.calls)
-	}
-	if c := findConfirm(a, "p10"); c == nil || c["status"] != "waiting" {
-		t.Fatalf("第二轮的修复卡应停在等确认：%+v", c)
+	if c := findConfirm(a, "p10"); c == nil || c["status"] != "waiting" || call.called("confirm p10") {
+		t.Fatalf("第二轮的修复卡也应停在等确认：%+v %v", c, call.calls)
 	}
 }
 
@@ -461,6 +454,19 @@ func TestQueuedAutoFixJobsAreRecorded(t *testing.T) {
 }
 
 // findConfirm 在所有对话里找 pending id 为 pid 的确认卡。
+func findConfirmMsg(a *App, pid string) (*Message, plugin.Card) {
+	for _, th := range a.allThreads() {
+		for _, m := range th.Messages {
+			for _, c := range m.Cards {
+				if p, ok := pendingOf(c); ok && p.ID == pid {
+					return m, c
+				}
+			}
+		}
+	}
+	return nil, nil
+}
+
 func findConfirm(a *App, pid string) plugin.Card {
 	for _, th := range a.Threads() {
 		for _, m := range th.Messages {
@@ -475,78 +481,6 @@ func findConfirm(a *App, pid string) plugin.Card {
 		}
 	}
 	return nil
-}
-
-// autoFixScenario：全自动档，j7 出错 → 分析给修复卡 p9 → 自动开始 j8。返回 app、call、run、对话存储和问了几次。
-func autoFixScenario(t *testing.T, mem *memThreads) (*App, *fakeCall, *SyncRunner, *int) {
-	t.Helper()
-	call := liveCall("running")
-	call.resp["confirm p9"] = ok(`{"job":{"id":"j8","kind":"scan-memories"}}`)
-	n := new(int)
-	ask := func(ctx context.Context, history []Turn, text, extra string, onTool func(name, summary string)) (Reply, error) {
-		*n++
-		id := fmt.Sprintf("p%d", 8+*n)
-		pend := map[string]any{"id": id, "command": "hiro run start scan-memories", "summary": "扫描回忆", "expires_at": 4102444800, "access": "read"}
-		return Reply{Text: "再扫一次：", Cards: []plugin.Card{{"type": "confirm", "status": "waiting", "pending": pend}}}, nil
-	}
-	a, run := newTestApp(mem, call, ask, nil)
-	a.d.HasModel = func() bool { return true }
-	a.d.AssistantOn = func() bool { return true }
-	a.d.Permission = func() string { return PermAll }
-	a.NewThread()
-	ownJob(a, "j7")
-	failJob(a, call, run)
-	if call.called("confirm p9") {
-		t.Fatalf("Q3 安全边界：第一次修复卡也应等玩家点击确认：%v", call.calls)
-	}
-	c9 := findConfirm(a, "p9")
-	if c9 == nil {
-		t.Fatalf("未找到 p9 确认卡")
-	}
-	a.resolve(a.threads[0].Messages[len(a.threads[0].Messages)-1], c9, "confirm")
-	run.Drain()
-	if !call.called("confirm p9") {
-		t.Fatalf("玩家点击确认后应启动修复任务 j8：%v", call.calls)
-	}
-	return a, call, run, n
-}
-
-func j8RunsThenFails(a *App, call *fakeCall, run *SyncRunner) {
-	call.resp["run status"] = ok(`{"current":{"id":"j8","kind":"scan-memories","state":"running","summary":"扫描回忆","started_at":2},"recent":[]}`)
-	call.resp["run events"] = ok(`{"state":"running","events":[]}`)
-	for i := 0; i < 2; i++ {
-		a.PollJobs()
-		run.Drain()
-	}
-	call.resp["run status"] = ok(`{"current":null,"recent":[{"id":"j8","kind":"scan-memories","state":"failed","summary":"扫描回忆","reason":"设筛选出错","started_at":2}]}`)
-	call.resp["run events"] = ok(`{"state":"failed","events":[]}`)
-	for i := 0; i < 3; i++ {
-		a.PollJobs()
-		run.Drain()
-	}
-}
-
-// #383 复审 M1：自动修复的标记跟着确认卡存盘，桌面程序重开后修复任务再出错，照样等玩家点
-func TestAutoFixGuardSurvivesRestart(t *testing.T) {
-	mem := newMem()
-	_, call, _, _ := autoFixScenario(t, mem)
-	n := 0
-	ask := func(ctx context.Context, history []Turn, text, extra string, onTool func(name, summary string)) (Reply, error) {
-		n++
-		pend := map[string]any{"id": "p20", "command": "hiro run start scan-memories", "summary": "扫描回忆", "expires_at": 4102444800, "access": "read"}
-		return Reply{Text: "再扫一次：", Cards: []plugin.Card{{"type": "confirm", "status": "waiting", "pending": pend}}}, nil
-	}
-	b, run := newTestApp(mem, call, ask, nil) // 重开：内存里的记录没了，只剩存盘的对话
-	b.d.HasModel = func() bool { return true }
-	b.d.AssistantOn = func() bool { return true }
-	b.d.Permission = func() string { return PermAll }
-	j8RunsThenFails(b, call, run)
-	if n != 1 {
-		t.Fatalf("重开后 j8 出错也应分析一次：%d", n)
-	}
-	if call.called("confirm p20") {
-		t.Fatalf("重开后自动修复又出错：卡要等玩家点：%v", call.calls)
-	}
 }
 
 // #383 复审 M2：自动修复又出错的那一轮，提示词告诉模型这次的修复卡会等玩家点，回复别写「会直接开始」
@@ -680,5 +614,57 @@ func TestAutoFixMarkCheckedAgainWhenPostingCards(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("模型回复没提要确认时，补一句说明为什么要点确认")
+	}
+}
+
+// #424 CodeRabbit：别的任务在跑时点修复卡，不发确认（确认是一次性的，服务会因为忙拒绝、卡就废了）；卡照旧等着，写一句为什么
+func TestFixCardClickedWhileJobRunningStaysWaiting(t *testing.T) {
+	call := liveCall("running")
+	call.resp["confirm p9"] = ok(`{"job":{"id":"j8","kind":"scan-memories"}}`)
+	pend := map[string]any{"id": "p9", "command": "hiro run start scan-memories", "summary": "扫描回忆", "expires_at": 4102444800, "access": "read"}
+	ask := func(ctx context.Context, history []Turn, text, extra string, onTool func(name, summary string)) (Reply, error) {
+		return Reply{Text: "先重扫：", Cards: []plugin.Card{{"type": "confirm", "status": "waiting", "pending": pend}}}, nil
+	}
+	a, run := newTestApp(newMem(), call, ask, nil)
+	a.d.HasModel = func() bool { return true }
+	a.d.AssistantOn = func() bool { return true }
+	a.NewThread()
+	ownJob(a, "j7")
+	failJob(a, call, run)
+	m, card := findConfirmMsg(a, "p9")
+	a.live = "j9" // 玩家手动开了别的任务，正在跑
+	a.resolve(m, card, "confirm")
+	run.Drain()
+	if call.called("confirm p9") || card["status"] != "waiting" {
+		t.Fatalf("有任务在跑：不发确认、卡照旧等着：%v %v", card["status"], call.calls)
+	}
+	if msg, _ := card["message"].(string); !strings.Contains(msg, "等") {
+		t.Errorf("卡上要写为什么没开始：%q", msg)
+	}
+	if len(a.toasts) == 0 || !strings.Contains(a.toasts[len(a.toasts)-1].Title, "有任务在跑") {
+		t.Errorf("点了没开始要弹提示条说为什么：%+v", a.toasts)
+	}
+}
+
+// #424 CodeRabbit：人工重试刚开始、下一次轮询之前点修复卡，同样不发确认（任务一开始就算「在跑」，不等轮询）
+func TestFixCardGuardRightAfterManualStart(t *testing.T) {
+	call := liveCall("running")
+	call.resp["confirm p9"] = ok(`{"job":{"id":"j8","kind":"scan-memories"}}`)
+	pend := map[string]any{"id": "p9", "command": "hiro run start scan-memories", "summary": "扫描回忆", "expires_at": 4102444800, "access": "read"}
+	ask := func(ctx context.Context, history []Turn, text, extra string, onTool func(name, summary string)) (Reply, error) {
+		return Reply{Text: "先重扫：", Cards: []plugin.Card{{"type": "confirm", "status": "waiting", "pending": pend}}}, nil
+	}
+	a, run := newTestApp(newMem(), call, ask, nil)
+	a.d.HasModel = func() bool { return true }
+	a.d.AssistantOn = func() bool { return true }
+	a.NewThread()
+	ownJob(a, "j7")
+	failJob(a, call, run)
+	a.onJobStarted(map[string]any{"type": "run", "jobId": "j9"}) // 人工重试刚确认成功，还没轮询
+	m, card := findConfirmMsg(a, "p9")
+	a.resolve(m, card, "confirm")
+	run.Drain()
+	if call.called("confirm p9") || card["status"] != "waiting" {
+		t.Fatalf("重试刚开始：修复卡不发确认、照旧等着：%v %v", card["status"], call.calls)
 	}
 }

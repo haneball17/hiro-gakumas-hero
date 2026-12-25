@@ -86,3 +86,63 @@ func TestLogoInSidebarAndWelcome(t *testing.T) {
 		}
 	}
 }
+
+// N340：右边面板开着时点「新对话」，欢迎页的引导卡和输入框还按 680 宽居中，左右溢出被裁、输入框被面板挡住。
+// 窄窗口开着面板时（对话栏只剩约 400 宽），欢迎页内容要缩进对话栏、留出两边的内边距。
+// Find 给的是被裁过的框：溢出时框正好贴着对话栏两边，所以按内边距判。
+func TestWelcomeFitsChatColumnWithPanelOpen(t *testing.T) {
+	for _, w := range []int{960, 1280} {
+		a, _ := newTestApp(newMem(), &fakeCall{}, nil, welcomeReg())
+		a.NewThread()
+		a.OpenPanel("start", "")
+		tt := ui.NewTester(a.View, w, 800)
+		main := float32(w) - SidebarWidth
+		pad := a.chatPad()
+		left, right := SidebarWidth+pad, SidebarWidth+main*a.ui.chatPct/100-pad
+		for _, s := range []string{"用月村手毬再打一把初", "领日常奖励", "输入框"} {
+			r, ok := tt.Find(s)
+			if !ok {
+				t.Fatalf("w=%d 新对话页没有 %q：%q", w, s, tt.Texts())
+			}
+			if r.X < left-1 || r.X+r.W > right+1 {
+				t.Errorf("w=%d %q 超出对话栏内边距 [%.0f, %.0f]：%+v", w, s, left, right, r)
+			}
+		}
+		if w == 960 {
+			snap(t, tt, "welcome-panel-open")
+		}
+	}
+}
+
+// #600 审（CodeRabbit）：最后一行落单的引导卡要和成对的卡一样宽（只占半行）。
+// 原来落单时补一个空 Box 平分，可卡片的基础宽度会先抬到内边距 + 边框，空 Box 没有，两边分不均，落单卡宽 12px 左右。
+func TestWelcomeLoneStarterSameWidthAsPair(t *testing.T) {
+	reg := func(n int) *plugin.Registry {
+		r := viewReg()
+		all := []plugin.Starter{{Label: "AAAA一", Say: "a"}, {Label: "BBBB二", Sub: "x", Say: "b"}, {Label: "CCCC三", Sub: "y", Say: "c"}, {Label: "DDDD四", Say: "d"}}
+		r.Add(&plugin.Plugin{ID: "w", Name: "w", Starters: func(plugin.Host) []plugin.Starter { return all[:n] }})
+		return r
+	}
+	for _, w := range []int{1280, 960} {
+		a, _ := newTestApp(newMem(), &fakeCall{}, nil, reg(4)) // 第一张整行，剩下三张：一行两张 + 一张落单
+		a.NewThread()
+		if w == 960 {
+			a.OpenPanel("start", "")
+		}
+		tt := ui.NewTester(a.View, w, 900)
+		width := func(s string) float32 {
+			r, ok := tt.Find(s)
+			if !ok {
+				t.Fatalf("w=%d 没有 %q：%q", w, s, tt.Texts())
+			}
+			return r.W
+		}
+		b, c, d := width("BBBB二"), width("CCCC三"), width("DDDD四")
+		if diff := b - c; diff > 1 || diff < -1 {
+			t.Errorf("w=%d 成对两张不一样宽：%.1f / %.1f", w, b, c)
+		}
+		if diff := d - b; diff > 1 || diff < -1 {
+			t.Errorf("w=%d 落单卡 %.1f 和成对卡 %.1f 不一样宽", w, d, b)
+		}
+	}
+}

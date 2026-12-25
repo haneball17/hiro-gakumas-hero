@@ -384,3 +384,26 @@ def test_overwrite_without_idol_is_rejected(run_cli, hiro_home, on):
     with pytest.raises(CliError) as e:
         cmd_run._check_formation_plan({"kind": "hajime", "command": "new", "overwrite": "memory=13"})
     assert e.value.code == "bad_overwrite" and "--idol" in e.value.message
+
+
+def test_carried_slots_are_surveyed_not_full(run_cli, hiro_home, on):
+    """N345 审查：一键全收集只读了 18–20（都有卡），1–17 沿用 12-10 的读数（当时空着）。沿用的行不算空位，
+    但也不能当成「都满了」报 formations_full：要在任务里先读再挑。"""
+    from hiro.cli import cmd_info
+
+    _plan(hiro_home)
+
+    def rows(sets, filled):
+        return [{"mode": "hajime", "kind": k, "set": n, "filled": filled, "cards": []}
+                for k in ("support", "memory") for n in sets]  # fmt: skip
+
+    cmd_info.import_inventory("formations", {"scanned_at": "2026-12-10 10:00:00", "mode": "open", "complete": True,
+                              "sets": rows(range(1, 18), 0) + rows((18, 19, 20), 5)}, source="t")  # fmt: skip
+    cmd_info.import_inventory("formations", {"scanned_at": "2026-12-15 10:00:00", "mode": "open", "complete": True,
+                              "sets": rows((18, 19, 20), 5),
+                              "not_refreshed": [{"mode": "hajime", "kind": k, "sets": list(range(1, 18))}
+                                                for k in ("support", "memory")]}, source="t")  # fmt: skip
+    code, env = run_cli("run", "start", "hajime", "--idol", KOTONE_SKIN)
+    assert code == 3, env
+    pend = env["data"]["pending"]
+    assert pend["args"]["prepare"] is True and "先读取" in pend["summary"]

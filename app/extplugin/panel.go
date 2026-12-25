@@ -69,26 +69,27 @@ func (m *Manager) run(h plugin.Host, key, label string, work func() (string, err
 	})
 }
 
-// Panel 是「管理插件」页。
+// Panel 是原来的「管理插件」页（官方清单 + 已安装）；插件 tab 的「已安装」栏用 installedBody。
 func (m *Manager) Panel(c *ui.Context, h plugin.Host) {
-	m.mu.Lock()
-	m.initLocked()
-	ids := make([]string, 0, len(m.installed))
-	for id := range m.installed {
-		ids = append(ids, id)
-	}
-	m.mu.Unlock()
-	sort.Strings(ids)
-	if m.ShowInList != nil {
-		ids = slices.DeleteFunc(ids, func(id string) bool { return !m.ShowInList(h, id) })
-	}
-	official := m.Official()
-	// 有局在跑（或马上要开）时，会换掉、删掉插件目录的按钮都禁用；点下去那一刻在界面线程上再看一次，
-	// 紧接着在界面线程上换目录，中间不留空（LiveJob 只能在界面线程读）
 	live := liveJob(h)
 	anyBusy := len(m.busy) > 0 // 后台在下载时，别的会改插件目录的按钮先禁用
-
 	ui.Text(c, "外部插件").FontSize(kit.FLead).FontWeight(650).TextColor(kit.Ink)
+	m.noteBlock(c)
+	if live {
+		kit.Note(c, "正在打局，打完再安装、更新、退回或卸载插件。")
+	}
+	if official := m.Official(); len(official) > 0 {
+		kit.Section(c, "官方")
+		for _, o := range official {
+			m.officialCard(c, h, o)
+		}
+		kit.Section(c, "已安装")
+	}
+	m.installedBody(c, h, live, anyBusy)
+}
+
+// noteBlock 是页首的信任提示和装 / 更新 / 退回 / 卸载的结果。
+func (m *Manager) noteBlock(c *ui.Context) {
 	// 装第三方代码是风险最高的操作之一：这句放成页首的提示块，不再是最淡的一行灰字（11-30 critique）
 	kit.Callout(c, "plugin-trust", kit.CalloutWarn, "只装信得过的插件", PluginTrustNote, false)
 	// 装 / 更新 / 退回 / 卸载的结果画在页首（11-30 critique：原来在整页最底，点完「安装」看不到反应）
@@ -104,16 +105,21 @@ func (m *Manager) Panel(c *ui.Context, h plugin.Host) {
 		}
 		kit.Callout(c, "plugin-note", kind, title, m.note, false, kit.Act{Label: "知道了", Do: func() { m.note, m.noteBad = "", false }})
 	}
-	if live {
-		kit.Note(c, "正在打局，打完再安装、更新、退回或卸载插件。")
-	}
+}
 
-	if len(official) > 0 {
-		kit.Section(c, "官方")
-		for _, o := range official {
-			m.officialCard(c, h, o)
-		}
-		kit.Section(c, "已安装")
+// installedBody 是已装插件的卡片、出错的插件、从 GitHub / 文件夹安装（有局在跑时会改目录的按钮都禁用：
+// 点下去那一刻在界面线程上再看一次，紧接着在界面线程上换目录，中间不留空）。
+func (m *Manager) installedBody(c *ui.Context, h plugin.Host, live, anyBusy bool) {
+	m.mu.Lock()
+	m.initLocked()
+	ids := make([]string, 0, len(m.installed))
+	for id := range m.installed {
+		ids = append(ids, id)
+	}
+	m.mu.Unlock()
+	sort.Strings(ids)
+	if m.ShowInList != nil {
+		ids = slices.DeleteFunc(ids, func(id string) bool { return !m.ShowInList(h, id) })
 	}
 	if len(ids) == 0 {
 		kit.Note(c, "尚未安装外部插件。")
@@ -222,7 +228,11 @@ func (m *Manager) pluginCard(c *ui.Context, h plugin.Host, ci cardInfo, live, an
 			kit.KV(c, "对话上下文", "已启用")
 		}
 		github := ci.hasSrc && ci.src.Type == "github"
+		market := ci.hasSrc && ci.src.Type == SourceMarket
+		tracked := github || market // 查得了更新：能固定、能跳过
 		switch {
+		case market:
+			kit.KV(c, "来源", "插件市场")
 		case github:
 			from := "GitHub " + ci.src.Repo
 			if ci.src.Channel == ChannelPrerelease {
@@ -232,7 +242,10 @@ func (m *Manager) pluginCard(c *ui.Context, h plugin.Host, ci cardInfo, live, an
 		case ci.hasSrc && ci.src.Type == "local":
 			kit.KV(c, "来源", "本机文件夹")
 		}
-		if github && ci.src.Pinned {
+		if !market {
+			kit.KV(c, "市场", "未上架（不是从插件市场装的）")
+		}
+		if tracked && ci.src.Pinned {
 			kit.KV(c, "版本", "已固定在 "+man.Version+"，不提示更新")
 		}
 		if ci.blocked != "" {
@@ -241,15 +254,19 @@ func (m *Manager) pluginCard(c *ui.Context, h plugin.Host, ci cardInfo, live, an
 		if ci.checkErr != "" {
 			kit.Note(c, "上次检查更新没查到："+ci.checkErr)
 		}
-		if ci.hasUpd && github && !ci.src.Pinned {
+		if ci.hasUpd && tracked && !ci.src.Pinned {
 			m.updateBox(c, h, ci, live, locked)
 		}
+		m.decisionToggles(c, h, man, live)
 		if busy != "" {
 			kit.Note(c, busy)
 		}
 		if m.confirmRm == id {
 			m.confirmRemove(c, h, man, locked || live)
 			return
+		}
+		if ci.blocked == "" && (!ci.approved || !ci.ap.Covers(man)) {
+			hiddenConsentNotes(c, man) // 同意之前说清隐藏信息和「读数压过画面」
 		}
 		ui.Row(c).Gap(kit.S3).Wrap().Children(func() {
 			if ci.blocked == "" && (!ci.approved || !ci.ap.Covers(man)) &&
@@ -266,7 +283,7 @@ func (m *Manager) pluginCard(c *ui.Context, h plugin.Host, ci cardInfo, live, an
 					m.setNote("已退回「"+got.Name+"」"+got.Version+"，之后不再提示 "+man.Version+"。", false)
 				}
 			}
-			if github && ci.src.Pinned && kit.Secondary(c, "取消固定").Key("unpin-"+id).Disabled(locked).Clicked() {
+			if tracked && ci.src.Pinned && kit.Secondary(c, "取消固定").Key("unpin-"+id).Disabled(locked).Clicked() {
 				if err := m.SetPinned(id, false); err != nil {
 					m.setNote(err.Error(), true)
 				}
@@ -286,7 +303,7 @@ func (m *Manager) pluginCard(c *ui.Context, h plugin.Host, ci cardInfo, live, an
 				switch {
 				case liveJob(h):
 					m.setNote(errLiveChange.Error(), true)
-				case hasData(m.Home, id):
+				case hasData(m.Home, id) || m.StrategyKeys(id) > 0:
 					m.confirmRm = id
 				default:
 					if err := m.Remove(id); err != nil {
@@ -416,7 +433,7 @@ func permChanges(u UpdateInfo) []string {
 	if u.NewWeb {
 		out = append(out, "换了网页面板")
 	}
-	return out
+	return append(out, u.Advisors...)
 }
 
 // shortNotes 是更新说明（Release 正文，当纯文字画），太长截断。
@@ -437,25 +454,67 @@ func hasData(home, id string) bool {
 // confirmRemove 是卸载时问一句要不要连插件数据一起删。locked 是后台在下载（拿不到 op 时界面线程会卡住）或有局在跑。
 func (m *Manager) confirmRemove(c *ui.Context, h plugin.Host, man *Manifest, locked bool) {
 	id := man.ID
-	kit.Note(c, "「"+man.Name+"」在 plugin-data/"+id+" 里存了自己的数据。要一起删掉吗？")
-	uninstall := func(withData bool) {
+	data, keys := hasData(m.Home, id), m.StrategyKeys(id)
+	if data {
+		kit.Note(c, "「"+man.Name+"」在 plugin-data/"+id+" 里存了自己的数据。要一起删掉吗？")
+	}
+	if keys > 0 {
+		kit.Note(c, fmt.Sprintf("「%s」接管着 %d 处决策点。卸载后这些接管设置不再生效（开局用内置），要一起去掉吗？", man.Name, keys))
+	}
+	uninstall := func(withData, dropStrategy bool) {
 		if liveJob(h) {
 			m.setNote(errLiveChange.Error(), true)
 			return
 		}
 		m.confirmRm = ""
-		if err := m.Uninstall(id, withData); err != nil {
-			m.setNote(err.Error(), true)
+		err := m.Uninstall(id, withData)
+		if installed, _, _ := m.State(id); installed {
+			// 插件目录没删掉：插件还在，接管设置也留着
+			if err != nil {
+				m.setNote(err.Error(), true)
+			}
+			return
+		}
+		// 插件已经卸了：数据、备份这些清理出错也照样按用户的选择去掉接管设置，最后一起报
+		var problems []string
+		if err != nil {
+			problems = append(problems, "已卸载，但有些清理没做完："+err.Error())
+		}
+		if dropStrategy {
+			if _, err := m.RemoveStrategyKeys(id); err != nil {
+				problems = append(problems, "接管设置没去掉（"+err.Error()+"）。这些设置已经不生效，开局会用内置；"+
+					"想清干净可以在设置里打开数据目录，删掉 strategy.json 里写着这个插件 id 的项")
+			}
+		}
+		if len(problems) > 0 {
+			m.setNote(strings.Join(problems, "；"), true)
 		}
 	}
 	ui.Row(c).Gap(kit.S3).Wrap().Children(func() {
-		if kit.Secondary(c, "卸载并删除数据").Key("remove-data-" + id).Disabled(locked).Clicked() {
-			uninstall(true)
+		switch {
+		case data && keys > 0:
+			if kit.Secondary(c, "卸载并删除数据和设置").Key("remove-all-" + id).Disabled(locked).Clicked() {
+				uninstall(true, true)
+			}
+			if kit.Secondary(c, "卸载，保留数据和设置").Key("remove-keep-" + id).Disabled(locked).Clicked() {
+				uninstall(false, false)
+			}
+		case data:
+			if kit.Secondary(c, "卸载并删除数据").Key("remove-data-" + id).Disabled(locked).Clicked() {
+				uninstall(true, false)
+			}
+			if kit.Secondary(c, "卸载，保留数据").Key("remove-keep-" + id).Disabled(locked).Clicked() {
+				uninstall(false, false)
+			}
+		default:
+			if kit.Secondary(c, "卸载并去掉设置").Key("remove-strategy-" + id).Disabled(locked).Clicked() {
+				uninstall(false, true)
+			}
+			if kit.Secondary(c, "卸载，保留设置").Key("remove-keep-" + id).Disabled(locked).Clicked() {
+				uninstall(false, false)
+			}
 		}
-		if kit.Secondary(c, "卸载，保留数据").Key("remove-keep-" + id).Disabled(locked).Clicked() {
-			uninstall(false)
-		}
-		if kit.Ghost(c, "取消").Key("remove-cancel-" + id).Clicked() {
+		if kit.Ghost(c.Key("remove-cancel-"+id), "取消").Clicked() {
 			m.confirmRm = ""
 		}
 	})
@@ -539,6 +598,8 @@ func sourceLabel(s Source) string {
 		return "来自 GitHub " + s.Repo
 	case "local":
 		return "来自本机文件夹 " + s.Path
+	case SourceMarket:
+		return "来自插件市场"
 	}
 	return "来源没有记录"
 }
@@ -684,9 +745,23 @@ func (m *Manager) installConfirmBox(c *ui.Context, h plugin.Host, live, busy boo
 			} else if kit.Secondary(c, "覆盖安装").Key("overwrite").Disabled(live || busy).Clicked() {
 				do(false)
 			}
-			if kit.Ghost(c, "不装了").Key("overwrite-cancel").Clicked() {
+			if kit.Ghost(c.Key("overwrite-cancel"), "不装了").Clicked() {
 				m.dropConfirm()
 			}
 		})
 	})
+}
+
+// hiddenConsentNotes：点「同意」之前写明这个插件会用隐藏信息（对局单独标记、不算进正常战绩），
+// 以及声明了 trust=save 的数据来源读数会压过画面。
+func hiddenConsentNotes(c *ui.Context, man *Manifest) {
+	if man.UsesHidden {
+		kit.Note(c, "这个插件会用画面上看不到的信息（比如存档、种子）。用了它的对局会单独标记，不算进正常战绩。")
+	}
+	for _, a := range man.Contributes.Advisors {
+		if a.Kind == "observation_source" && a.Trust == "save" {
+			kit.Note(c, "它提供的读数按「存档级」处理：和画面读到的不一样时，以插件为准。")
+			break
+		}
+	}
 }

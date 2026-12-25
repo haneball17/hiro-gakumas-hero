@@ -11,9 +11,9 @@
   Mac / Windows 结果一致。中日混合模型会把部分汉字认成简体（强化、交换済），按 _SIMPLIFIED 换回日文写法。
 
 - simd：本机 SIMD PaddleOCR PP-OCRv6 medium（.NET 10 辅助进程，GPU 走 Vulkan / Metal），供 Hiro 使用（安装见 docs/assets.md）。
-  Windows 上装好了就是缺省：识别测试集（11-24）上准确率和 Apple Vision 差不到 1 个点，比 RapidOCR CPU 快 5–6 倍。
+  Mac / Windows 上装好了就是缺省：识别测试集（11-24）上准确率和 Apple Vision 差不到 1 个点，比 RapidOCR CPU 快 5–6 倍。
 
-HIRO_OCR=auto（缺省：macOS 且能导入 Vision → vision；Windows 装好了 SIMD → simd；否则 rapidocr）/ vision / rapidocr / winocr / ppocr5 / simd。
+HIRO_OCR=auto（缺省：macOS / Windows 装好了 SIMD → simd；否则 macOS 能导入 Vision → vision，都不行 rapidocr；见 engine）/ vision / rapidocr / winocr / ppocr5 / simd。
 rapidocr 的推理设备：HIRO_OCR_DEVICE=auto（缺省 CUDA → DirectML → CPU）/ cuda / dml / cpu；CPU 线程数 HIRO_OCR_THREADS（见 ocr_device_order）；
 DirectML 用哪块显卡 HIRO_OCR_DML_DEVICE（缺省按 rapidocr 用 0 号，见 dml_device_id）。
 """
@@ -25,6 +25,7 @@ import logging
 import os
 import re
 import sys
+import threading
 import unicodedata
 from collections.abc import Callable
 from pathlib import Path
@@ -37,6 +38,7 @@ logger = logging.getLogger(__name__)
 
 ENGINES = ("auto", "vision", "rapidocr", "winocr", "ppocr5", "simd")
 _engine: str | None = None
+_OCR_LOCK = threading.RLock()
 
 
 def _vision_available() -> bool:
@@ -118,7 +120,7 @@ def _vision_request(
         )
         ok2, err2 = handler.performRequests_error_([retry], None)
         if ok2:
-            logger.warning("文字识别：Apple Vision 请求失败（%s），改用 CPU 重试成功", err)
+            logger.warning("文字识别：Apple Vision 请求失败（%s），改用 CPU 重试成功", err)  # 不算降级：重试成功了
             ok, request = True, retry
         else:
             err = err2 or err
@@ -178,14 +180,19 @@ def _note_vision(error: str | None) -> None:
         # 改在子进程里跑 Vision，子进程坏了重启（_vision_child_raw）；重启也救不回来再退到 RapidOCR
         _vision_fail["child"] = True  # 引擎名仍是 vision：各处按 engine() != "vision" 放宽匹配的逻辑不变
         _vision_fail["streak"] = 0
-        logger.error("文字识别：Apple Vision 连续 %d 次失败（%s），改到子进程里跑 Vision", VISION_FALLBACK_AFTER, error)
+        # 不是错误（换个进程照样用 Vision）：记 warning，免得被当成任务的出错原因
+        logger.warning(
+            "文字识别：Apple Vision 连续 %d 次失败（%s），改到子进程里跑 Vision", VISION_FALLBACK_AFTER, error
+        )
         return
     global _engine
     if _rapid_ready():
         # 同一进程里 Vision 坏了重开进程才好（G1-F6 / F7 / F8）：别再悄悄读空，这个进程余下的识别改用 RapidOCR
         _engine = "rapidocr"
-        logger.error(
-            "文字识别：Apple Vision 连续 %d 次失败（%s），这个进程改用 RapidOCR", _vision_fail["streak"], error
+        from hiro import outcome
+
+        outcome.degraded(
+            "Apple Vision 文字识别", f"连续 {_vision_fail['streak']} 次失败（{error}）", fallback="RapidOCR"
         )
 
 
@@ -218,10 +225,12 @@ def _vision_child_raw(img: MatLike, w: int, h: int, languages) -> list[tuple[str
     vision_child.stop()
     if _rapid_ready():
         _engine = "rapidocr"
-        logger.error(
-            "文字识别：Vision 子进程重启 %d 次都读不出（%s），这个进程改用 RapidOCR",
-            CHILD_RESTARTS,
-            _vision_fail["error"],
+        from hiro import outcome
+
+        outcome.degraded(
+            "Apple Vision 文字识别",
+            f"子进程重启 {CHILD_RESTARTS} 次都读不出（{_vision_fail['error']}）",
+            fallback="RapidOCR",
         )
         return _rapid_raw(img, img.shape[1] / w if w else 1.0, languages)
     return []
@@ -607,23 +616,24 @@ def ocr_boxes(
     弹窗标题条贴着画面底边，正文裁出空图，cv2.resize 报 !ssize.empty()，主循环崩溃）。"""
     if img is None or getattr(img, "size", 0) == 0 or min(img.shape[:2]) < 1:
         return []
-    eng = engine()
-    if eng == "simd":
-        from hiro.vision.simd_ocr import simd_engine
+    with _OCR_LOCK:
+        eng = engine()
+        if eng == "simd":
+            from hiro.vision.simd_ocr import simd_engine
 
-        return simd_engine().read(img, scale=scale)
-    h, w = img.shape[:2]
-    if scale != 1:
-        img = cv2.resize(img, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
-    if eng == "vision":
-        if _vision_fail.get("child"):
-            return _vision_child_raw(img, w, h, languages)
-        return _vision_raw(img, w, h, languages)
-    if eng == "winocr":
-        return _win_raw(img, scale, languages)
-    if eng == "ppocr5":
-        return _pp_raw(img, scale, languages)
-    return _rapid_raw(img, scale, languages)
+            return simd_engine().read(img, scale=scale)
+        h, w = img.shape[:2]
+        if scale != 1:
+            img = cv2.resize(img, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+        if eng == "vision":
+            if _vision_fail.get("child"):
+                return _vision_child_raw(img, w, h, languages)
+            return _vision_raw(img, w, h, languages)
+        if eng == "winocr":
+            return _win_raw(img, scale, languages)
+        if eng == "ppocr5":
+            return _pp_raw(img, scale, languages)
+        return _rapid_raw(img, scale, languages)
 
 
 def ocr(img: MatLike, *, scale: float = 3.0, languages=("ja-JP", "en-US")) -> list[tuple[str, float]]:
@@ -634,10 +644,11 @@ def ocr_line(img: MatLike, *, scale: float = 3.0, languages=("ja-JP", "en-US")) 
     """已知只有一行字的框（比如 HUD 上固定位置的数字）：SIMD 后端跳过文字检测、只跑识别。"""
     if img is None or not img.size:
         return ""
-    if engine() == "simd":
-        from hiro.vision.simd_ocr import simd_engine
+    with _OCR_LOCK:
+        if engine() == "simd":
+            from hiro.vision.simd_ocr import simd_engine
 
-        return "".join(t for t, _, _ in simd_engine().read(img, scale=scale, only_rec=True))
+            return "".join(t for t, _, _ in simd_engine().read(img, scale=scale, only_rec=True))
     return "".join(t for t, _ in ocr(img, scale=scale, languages=languages))
 
 

@@ -7,7 +7,7 @@ SetUpExam 挂上的开考附魔（偶像卡 / 支援卡 / 回忆，存档里带 
 其余状态（第 1 回合开始后产生的）全部丢弃，P 道具附魔按 items 重新挂。
 
 流程（原生 ExamStandBy → TurnStart 1）：
-  [对战考试] 生成回合属性（消耗随机数，可选）→ P 道具附魔（ItemList 顺序；ProduceItemEffect.effectTurn / effectCount，每回合上限 -1）
+  [对战考试] 生成回合属性（消耗随机数，可选）→ P 道具附魔（ItemList 顺序；ProduceItemEffect.effectTurn / effectCount / effectCountPerTurn）
   → 洗牌（Fisher–Yates，len−1 次 integer(0,n)）→ ExamStartExam(6) 附魔 + 卡附魔 → 第 1 回合开始
   （SpendInitialTurn：计时 / 间隔附魔 TurnCount+1；ExamStartTurn；SetInitialCard；StartExamPlay / StartPlay / 计时）。
 
@@ -27,7 +27,7 @@ PH = E('ProduceExamPhaseType')
 
 
 def item_enchants(master, item_id):
-    """ProduceItem.skills → ProduceItemEffect(effectType 2 考试附魔) → (turn, count, 附魔行)。"""
+    """ProduceItem.skills → ProduceItemEffect(effectType 2 考试附魔) → (turn, count, per_turn, 附魔行)。"""
     rows = [r for r in master.table('ProduceItem') if r['id'] == item_id]
     if not rows:
         return None
@@ -35,7 +35,8 @@ def item_enchants(master, item_id):
     for sk in rows[0].get('skills') or []:
         eff = master.get('ProduceItemEffect', sk.get('produceItemEffectId'))
         if eff and eff.get('produceExamStatusEnchantId'):
-            out.append((eff.get('effectTurn', 0), eff.get('effectCount', 0), master.enchant(eff['produceExamStatusEnchantId'])))
+            out.append((eff.get('effectTurn', 0), eff.get('effectCount', 0),
+                        eff.get('effectCountPerTurn') or 0, master.enchant(eff['produceExamStatusEnchantId'])))
     return rows[0], out
 
 
@@ -179,9 +180,10 @@ def new_exam(save, master, seed, deck=None, items=None, start_enchants=None, ran
         got = item_enchants(master, iid)
         if got is None:
             continue
-        for turn, count, en in got[1]:
+        for turn, count, per_turn, en in got[1]:
             sc.TryAddTriggerEffectStatus(master.trigger(en['produceExamTriggerId']), [master.effect(i) for i in en['produceExamEffectIds']],
-                                         1, turn if turn > 0 else -1, count if count > 0 else -1, -1, en['id'], source={'item': iid})
+                                         1, turn if turn > 0 else -1, count if count > 0 else -1,
+                                         per_turn if per_turn > 0 else -1, en['id'], source={'item': iid})
     ex.rng.shuffle(ex.zones['deck'])
     ex.run(ex.fire(ex.phase_enchants(PH['ExamStartExam'], base))
            + difftrig.card_enchant_cmds(ex, lambda c, tr, se: triggers.phase_trigger(ex, tr, PH['ExamStartExam'], base)))

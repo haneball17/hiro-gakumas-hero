@@ -108,6 +108,13 @@ def fallback_click():
     return None if fn is None else (lambda x, y: fn(int(x), int(y)))
 
 
+def page_name(img) -> str | None:
+    """主循环的判页（Runtime.classify）认这张图是哪一页；没接上 Runtime 时 None。执行层（考试循环）用它看画面是不是已经离开自己管的页面。"""
+    if _RT is None:
+        return None
+    return _RT.classify(img).name
+
+
 def clock() -> float:
     """新主循环的活动时钟（录屏暂停期间不走，同 sleep 用的那个）；没接上 Runtime 时是 time.monotonic。"""
     return time.monotonic() if _RT is None else _RT.clock()
@@ -139,4 +146,15 @@ def Loop(*, interval: float = 0.3) -> Iterator[None]:  # noqa: N802  名字沿�
             _RT.sleep(interval)
 
 
-__all__ = ["Loop", "NoActiveDevice", "active", "device", "fallback_click", "show", "sleep", "tick_hooks", "use"]
+__all__ = [
+    "Loop",
+    "NoActiveDevice",
+    "active",
+    "device",
+    "fallback_click",
+    "page_name",
+    "show",
+    "sleep",
+    "tick_hooks",
+    "use",
+]

@@ -166,10 +166,11 @@ func (a *App) autoStart(m *Message, card plugin.Card) {
 			return
 		}
 	}
-	card["auto"] = level
-	// N6（11-26 G1）：回复里那句「要开始「…」吗？点下面的确认卡。」是按要确认写的；自动开始了就去掉，下面那行会写「已自动开始…不用确认」
-	m.Text = strings.TrimSpace(askConfirm.ReplaceAllString(m.Text, ""))
-	a.resolve(m, card, "confirm")
+	if a.resolve(m, card, "confirm") {
+		card["auto"] = level
+		// N6（11-26 G1）：回复里那句「要开始「…」吗？点下面的确认卡。」是按要确认写的；自动开始了就去掉，下面那行会写「已自动开始…不用确认」
+		m.Text = strings.TrimSpace(askConfirm.ReplaceAllString(m.Text, ""))
+	}
 }
 
 var askConfirm = regexp.MustCompile(`(?:要开始「[^」]*」吗？点下面的确认卡。|请确认以下操作：)`)

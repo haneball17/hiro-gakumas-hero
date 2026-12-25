@@ -39,6 +39,7 @@ type storageJob struct {
 
 type storageData struct {
 	Home       string       `json:"home"`
+	Free       int64        `json:"free"` // 数据目录所在盘还剩多少（0 = 读不到）
 	Total      int64        `json:"total"`
 	Categories []storageCat `json:"categories"`
 	Jobs       []storageJob `json:"jobs"`
@@ -58,7 +59,11 @@ type storageState struct {
 	saveErr string // 「保存什么」没存上的原因
 	live    string // 上次画的时候在跑的任务：变了（任务开始 / 结束）就重读占用
 	stale   bool   // 读占用的途中任务开始 / 结束了：这次读回来的作废，再读一次（CodeRabbit #215）
-	prefs   bool   // 「自动保存与清理设置」展开了（缺省收起：来这页多半是要腾空间，11-30 critique）
+	// 换数据目录（设计 2026-12-07 2.2，12-08 改为只改路径）：movePick 是选好的新位置（非空 = 确认卡开着）
+	movePick string
+	moveBusy bool
+	moveErr  string
+	prefs    bool // 「自动保存与清理设置」展开了（缺省收起：来这页多半是要腾空间，11-30 critique）
 }
 
 // storageCats 是每类的名字、说明、标签、颜色（顺序同工具层；颜色取 kit 的色板，只做色块不写字）。
@@ -187,7 +192,7 @@ func (s *S) storagePanel(c *ui.Context, h plugin.Host) {
 	}
 	ui.Row(c).Gap(kit.S3).AlignItems(ui.Center).Children(func() {
 		ui.Text(c, "存储空间").FontSize(kit.FHead).FontWeight(650).TextColor(kit.Ink).Grow(1)
-		if kit.Ghost(c, "刷新").Key("storage-reload").Disabled(st.loading).Clicked() {
+		if kit.Ghost(c.Key("storage-reload"), "刷新").Disabled(st.loading).Clicked() {
 			st.data = nil
 		}
 	})
@@ -206,6 +211,7 @@ func (s *S) storagePanel(c *ui.Context, h plugin.Host) {
 	kit.Disclosure(c, "storage-prefs", "自动保存与清理设置", s.storagePrefsSummary(), &st.prefs, func() {
 		ui.Column(c).Gap(kit.S3).Padding(kit.S2, 0, 0, 0).Children(func() { s.storagePrefs(c) })
 	})
+	s.storageHome(c, h, d)
 	kit.Section(c, "其他")
 	cache := int64(0)
 	for _, x := range d.Categories {
@@ -223,6 +229,74 @@ func (s *S) storagePanel(c *ui.Context, h plugin.Host) {
 		}
 	})
 	kit.Note(c, "资料库、扫描结果、设置、编成方案不在这里删。")
+}
+
+// storageHome 是「数据目录」一节：在哪、所在盘还剩多少、更改…（选文件夹 → 确认卡 → 记下新位置、重启；不复制数据）。
+func (s *S) storageHome(c *ui.Context, h plugin.Host, d *storageData) {
+	st := &s.storage
+	kit.Section(c, "数据目录")
+	if s.d.SwitchHome == nil || s.d.PickFolder == nil {
+		ui.Text(c, d.Home).FontSize(kit.FNote).TextColor(kit.Ink2).Wrap().Selectable()
+		return
+	}
+	live := h.LiveJob() != "" || h.Pending()
+	ui.Row(c).Gap(kit.S3).AlignItems(ui.Center).Wrap().Key("storage-home").Children(func() {
+		ui.Column(c).Gap(kit.S0).Grow(1).Basis(260).Children(func() {
+			ui.Text(c, d.Home).FontSize(kit.FSmall).FontWeight(600).TextColor(kit.Ink).Wrap().Selectable()
+			if d.Free > 0 {
+				ui.Text(c, "所在盘还剩 "+SizeText(d.Free)).FontSize(kit.FNote).FontWeight(600).TextColor(kit.Ink2)
+			}
+			ui.Text(c, "资料库、对局记录、截图、运行环境都放在这里").FontSize(kit.FNote).TextColor(kit.Ink2).Wrap()
+		})
+		if kit.Secondary(c, "更改数据目录…").Key("storage-move").Disabled(live || st.moveBusy || st.movePick != "").Clicked() {
+			st.moveErr = ""
+			h.Go(func() func() {
+				dir, err := s.d.PickFolder()
+				return func() {
+					if err != nil {
+						st.moveErr = err.Error()
+						return
+					}
+					st.movePick = dir
+				}
+			})
+		}
+	})
+	if live {
+		kit.Note(c, "有任务在跑，结束后才能换。")
+	}
+	if st.moveErr != "" {
+		kit.Callout(c, "storage-move-err", kit.CalloutBad, "没换成", st.moveErr, false, kit.Act{Label: "知道了", Do: func() { st.moveErr = "" }})
+	}
+	if st.movePick == "" {
+		return
+	}
+	kit.Card(c).Key("storage-move-ask").Children(func() {
+		ui.Column(c).Gap(kit.S2).Children(func() {
+			ui.Text(c, "改用 "+st.movePick+" 存放数据？").FontSize(kit.FSmall).FontWeight(650).TextColor(kit.Ink).Wrap()
+			ui.Text(c, "只改位置，不会复制现有数据：资料库、对局记录、设置都还留在 "+d.Home+"。"+
+				"新文件夹是空的话，重启后要重新准备运行环境、重新设置；要带上现有数据，先关掉初星助手，把里面除了 src 以外的东西都拷过去（src 是运行环境，换了位置要重新准备），再选拷过去的那个文件夹。"+
+				"选的文件夹里本来就是初星助手的数据（以前用过的目录、自己拷过去的）就直接用它；里面是别的东西时，会用它下面的「初星助手数据」。").FontSize(kit.FNote).TextColor(kit.Ink2).Wrap()
+			ui.Row(c).Gap(kit.S2).Children(func() {
+				if kit.Primary(c, "改用这里并重启").Key("storage-move-go").Disabled(st.moveBusy || live).Clicked() {
+					dest := st.movePick
+					st.moveBusy = true
+					h.Go(func() func() {
+						err := s.d.SwitchHome(dest)
+						return func() {
+							st.moveBusy = false
+							if err != nil {
+								st.moveErr, st.movePick = err.Error(), ""
+							}
+						}
+					})
+				}
+				if kit.Ghost(c.Key("storage-move-cancel"), "取消").Disabled(st.moveBusy).Clicked() {
+					st.movePick = ""
+				}
+			})
+		})
+	})
 }
 
 // oldJobs 是 7 天前结束、不在跑、还占着地方的局（kind 是「按任务看」的分类，0 = 全部）；shots 是能腾出的截图 + 复盘页大小。
@@ -394,7 +468,7 @@ func (s *S) storageJobs(c *ui.Context, h plugin.Host, d *storageData) {
 			// 换了分类：清掉之前勾的，不然看不见的那一类也会被「整局删掉」一起删（确认框只显示数量；CodeRabbit #215）
 			st.sel = map[string]bool{}
 		}
-		if kit.Ghost(c, "只选 7 天前的").Key("storage-old").Clicked() { // 主按钮在上面的总量卡里，这里降成小按钮
+		if kit.Ghost(c.Key("storage-old"), "只选 7 天前的").Clicked() { // 主按钮在上面的总量卡里，这里降成小按钮
 			st.sel, _ = oldJobs(h, d, st.kind)
 		}
 	})

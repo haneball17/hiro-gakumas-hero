@@ -1,4 +1,4 @@
-"""认不出的画面交给 LLM 看图（hiro.loop.rescue）：安全拦截、框复核、同屏次数上限、调用失败停机、留档。"""
+"""认不出的画面交给 LLM 看图（hiro.loop.rescue）：安全拦截、框复核、同屏次数上限、调用失败 / 回复读不出不放弃画面、留档。"""
 
 import json
 
@@ -133,6 +133,7 @@ def test_verify_box_before_tap():
     f.ocr = r.ocr = ocr
     rec = r.tick(f.img, {})
     assert f.clicks == [] and "复核" in rec["skipped"]
+    assert "没点" in r.describe() and "复核" in r.describe()  # 停机说明不能读成已经点了
 
 
 def test_screen_changed_while_thinking_no_tap():
@@ -142,6 +143,7 @@ def test_screen_changed_while_thinking_no_tap():
     f.img = _img(220)  # LLM 想的时候画面变了
     rec = r.tick(img, {})
     assert f.clicks == [] and rec["changed"] and "画面已变" in rec["skipped"] and rec["action"]["action"] == "none"
+    assert "没有问过" in r.describe()  # 作废的是旧画面的回复，不算新画面问过
 
 
 @NEED_IMAGE
@@ -197,18 +199,55 @@ def test_window_limit():
 
 
 @NEED_IMAGE
-def test_llm_failure_stops():
+def test_llm_failure_is_not_giving_up():
+    """12-08 筱泽広选拔：GIFT 页交 LLM，Codex 超时；调用失败被当成「LLM 说停」，这个画面记成放弃、再也不问，180 秒停机。
+    调用失败不是 LLM 的判断：不放弃这个画面，隔 RESCUE_EVERY 再问，这次答上来了就照做。"""
     f = _Fake(PLAIN)
-    r, _ = _rescuer(f, [TimeoutError("timeout")])
+    r, t = _rescuer(f, [TimeoutError("timeout"), {"action": "tap_blank"}])
     rec = r.tick(f.img, {})
-    assert rec["action"]["action"] == "stop" and "调用失败" in rec["blocked"] and f.clicks == []
+    assert rec["action"]["action"] != "stop" and "调用失败" in rec["blocked"] and f.clicks == []
+    t[0] += rescue.RESCUE_EVERY
+    assert r.due(100, img=f.img), "调用失败后同一画面还要再问"
+    assert r.tick(f.img, {})["action"]["action"] == "tap_blank" and f.clicks
 
 
 @NEED_IMAGE
-def test_garbage_reply_stops():
-    f = _Fake(PLAIN)
-    r, _ = _rescuer(f, ["我觉得应该点 OK"])
-    assert r.tick(f.img, {})["action"]["action"] == "stop" and f.clicks == []
+def test_llm_failure_every_time_stops_at_screen_limit():
+    """一直调用失败：同一画面照常按 MAX_PER_SCREEN 次放弃，不无限问下去。"""
+    f = _Fake(PLAIN, change=False)
+    r, t = _rescuer(f, [TimeoutError("timeout")] * (rescue.MAX_PER_SCREEN + 1))
+    acts = []
+    for _ in range(rescue.MAX_PER_SCREEN + 1):
+        acts.append(r.tick(f.img, {})["action"]["action"])
+        t[0] += rescue.RESCUE_EVERY
+    assert acts[-1] == "stop" and "stop" not in acts[:-1] and f.clicks == []
+
+
+@NEED_IMAGE
+def test_describe_last_rescue_for_stop_message():
+    """停机说明要带上兜底的结果：问了几次、最后一次怎样（调用失败 / LLM 说停 / 被拦截）。画面有进展后重新算。"""
+    f = _Fake(PLAIN, change=False)
+    r, t = _rescuer(f, [TimeoutError("timeout"), {"action": "stop", "reason": "看不懂"}])
+    assert "没有问过" in r.describe()
+    r.tick(f.img, {})
+    t[0] += rescue.RESCUE_EVERY
+    assert "1 次" in r.describe() and "调用失败" in r.describe() and "timeout" in r.describe()
+    r.tick(f.img, {})
+    assert "2 次" in r.describe() and "看不懂" in r.describe()
+    r.progressed()
+    assert "没有问过" in r.describe()
+
+
+@NEED_IMAGE
+def test_garbage_reply_is_not_giving_up():
+    """回复读不出 JSON（空回复、截断、拒答）也不是 LLM 的判断：不点、不放弃画面，隔 RESCUE_EVERY 再问。"""
+    f = _Fake(PLAIN, change=False)
+    r, t = _rescuer(f, ["我觉得应该点 OK", {"action": "tap_blank"}])
+    rec = r.tick(f.img, {})
+    assert rec["action"]["action"] != "stop" and "读不出" in rec["blocked"] and f.clicks == []
+    t[0] += rescue.RESCUE_EVERY
+    assert r.due(100, img=f.img)
+    assert r.tick(f.img, {})["action"]["action"] == "tap_blank" and f.clicks
 
 
 @NEED_IMAGE
@@ -366,3 +405,42 @@ def test_tap_close_rechecks_fresh_frame(extra):
     r, _ = _rescuer(f, [{"action": "tap_close"}])
     rec = r.tick(f.img, {})
     assert f.clicks == [] and "复核" in rec["skipped"]
+
+
+def test_check_failed_result_with_retry_never_tapped():
+    """N250（12-06 Windows 第 30 张续打）：不合格结果页还有「再挑戦」，兜底 LLM 点了「次へ」= 替用户决定不再挑战。一律不点，停下。"""
+    boxes = [("不合格", 1.0, (30, 120, 130, 160)), ("2nd 葛城リーリヤ 17,132Pt", 1.0, (60, 600, 600, 640)),
+             ("再挑戦", 1.0, (60, 1110, 200, 1150)), ("次へ", 1.0, (330, 1110, 450, 1150))]  # fmt: skip
+    for reply in (
+        {"action": "tap_box", "box": 3},
+        {"action": "tap_box", "box": 2},
+        {"action": "tap_blank"},
+        {"action": "tap_close"},
+    ):
+        a, why = check(reply, boxes)
+        assert a["action"] == "stop" and "再挑戦" in why
+    assert check({"action": "wait", "seconds": 3}, boxes)[0]["action"] == "wait"
+    # 合格页（没有「不合格」）照旧可以点次へ
+    ok = [("合格", 1.0, (30, 120, 130, 160)), ("次へ", 1.0, (330, 1110, 450, 1150))]
+    assert check({"action": "tap_box", "box": 1}, ok)[0]["action"] == "tap_box"
+
+
+def test_check_failed_result_real_frame():
+    import os
+    from pathlib import Path
+
+    from hiro.vision.ocr import ocr_boxes
+
+    import cv2
+
+    p = (
+        Path(os.environ.get("HIRO_FIXTURES", Path(__file__).parent / "fixtures"))
+        / "dialogs"
+        / "nia-failed-result-retry-left-win-20261206.jpg"
+    )
+    if not p.exists():
+        pytest.skip("需要实机截图 dialogs/nia-failed-result-retry-left-win-20261206.jpg")
+    boxes = ocr_boxes(cv2.imread(str(p)))
+    nxt = next(i for i, (t, _, _) in enumerate(boxes) if t.replace(" ", "") == "次へ")
+    a, why = check({"action": "tap_box", "box": nxt}, boxes)
+    assert a["action"] == "stop" and "再挑戦" in why

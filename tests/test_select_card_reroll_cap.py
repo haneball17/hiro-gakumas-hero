@@ -94,13 +94,9 @@ def test_reroll_confirm_taps_reroll_button_with_arrow(monkeypatch):
 
     import cv2
 
-    path = (
-        Path(os.environ.get("HIRO_FIXTURES", Path(__file__).parent / "fixtures"))
-        / "settings"
-        / "reroll-confirm-acct2.png"
-    )
+    path = Path(os.environ.get("HIRO_FIXTURES", Path(__file__).parent / "fixtures")) / "settings" / "reroll-confirm.png"
     if not path.exists():
-        pytest.skip("需要实机截图 settings/reroll-confirm-acct2.png")
+        pytest.skip("需要实机截图 settings/reroll-confirm.png")
     texts = screen_texts(cv2.imread(str(path)))
     hif, fake, d, clicks = _confirm_env(monkeypatch, texts)
     assert hif.HifCore._reroll_confirm(fake, d) is True

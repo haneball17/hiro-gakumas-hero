@@ -30,6 +30,7 @@ var modes = []mode{
 	{"nia", "N.I.A", "PRO / MASTER，遇到未知页面自动暂停接管。", []string{"pro", "master"}},
 	{"tower", "偶像之路", "按偶像路线逐层推进，优先三星。", nil},
 	{"daily", "日常", "自动清理日常任务、活动费、礼物、竞赛与商店，不消耗钻石。", nil},
+	{"tops", "TOPS", "等级考试（实验） · 新局从首页开始，达到 1 级后提前结束。", nil},
 }
 
 func modeName(kind string) string {
@@ -65,9 +66,16 @@ func defaultDiff(kind string) string {
 type idol = common.IdolItem
 
 type state struct {
-	moreOpen bool // 开局页「更多设置」（刷回忆、考试出牌）展开了
-	mode     int
-	resume   bool
+	topsRuns    int
+	topsRetry   bool
+	topsEntry   int
+	topsRoutes  []string
+	topsRoute   int
+	topsLoading bool
+	topsLoaded  time.Time
+	moreOpen    bool // 开局页「更多设置」（刷回忆、考试出牌）展开了
+	mode        int
+	resume      bool
 	// 刷回忆（只有「初」，HIRO_FARM=bad，实验）：BAD 育成、目标评价 B；farmTarget 是转写目标技能卡 id（可空）
 	farm       bool
 	farmTarget string
@@ -114,10 +122,14 @@ type planBrief struct {
 	} `json:"idol"`
 	Support struct {
 		Set *int `json:"set"`
-		Own []struct {
-			ID    string `json:"id"`
-			Name  string `json:"name"`
-			Level *int   `json:"level"`
+		// Levels 是推荐率选法按哪个等级排的：reach（能升到的等级，缺省）/ now（玩家选了不升级，按现在的等级重排，N278）
+		Levels string `json:"levels"`
+		Own    []struct {
+			ID         string `json:"id"`
+			Name       string `json:"name"`
+			Level      *int   `json:"level"`
+			LevelNow   *int   `json:"level_now"`   // 现在的等级（推荐率选法；同 level）
+			LevelReach *int   `json:"level_reach"` // 不用重复卡能升到的等级（开局前要升级时 > level_now）
 		} `json:"own"`
 		Rental *struct {
 			ID        string `json:"id"`
@@ -136,8 +148,44 @@ type planBrief struct {
 	} `json:"memory"`
 }
 
+// upgradeTo 是这一局开局前要把哪几张支援卡升到几级（N278）：pending 的 prepare_upgrade「卡:目标等级,…」。
+// 玩家选了「升级」但 pending 没带清单时 all 为真，按方案里的 level_reach。没选升级（开关关着、选了不升级、写入编成）时是零值：只写现在等级。
+type upgradeTo struct {
+	to  map[string]int
+	all bool
+}
+
+func upgradeToOf(flags map[string]string) upgradeTo {
+	var u upgradeTo
+	for _, part := range strings.Split(flags["prepare-upgrade"], ",") {
+		id, lv, ok := strings.Cut(strings.TrimSpace(part), ":")
+		n, err := strconv.Atoi(lv)
+		if !ok || id == "" || err != nil {
+			continue
+		}
+		if u.to == nil {
+			u.to = map[string]int{}
+		}
+		u.to[id] = n
+	}
+	u.all = u.to == nil && flags["support-upgrade"] == "yes"
+	return u
+}
+
+// target 是这张卡开局前升到几级（不升返回 0）。
+func (u upgradeTo) target(id string, reach *int) int {
+	if n, ok := u.to[id]; ok {
+		return n
+	}
+	if u.all && reach != nil {
+		return *reach
+	}
+	return 0
+}
+
 // groups 是方案里的支援卡（自有 + 租借，共 6 格）和回忆，确认卡里逐项列出（11-25 review：只列两张、没有回忆）。
-func (pl *planBrief) groups(h plugin.Host, cat *common.Catalog) []plugin.ExplainGroup {
+// up 是开局前要升级的卡（N278）：只有这些卡写「Lv1→60」，其余写现在等级。
+func (pl *planBrief) groups(h plugin.Host, cat *common.Catalog, up upgradeTo) []plugin.ExplainGroup {
 	name := func(id, ja string) string {
 		if id != "" {
 			if en := cat.Get(h, id); en != nil && en.Name != "" {
@@ -154,8 +202,16 @@ func (pl *planBrief) groups(h plugin.Host, cat *common.Catalog) []plugin.Explain
 		nm := name(o.ID, o.Name)
 		it := plugin.ExplainItem{Thumb: cat.Sprite(h, "support-"+o.ID), Name: nm}
 		lv := ""
-		if o.Level != nil {
-			lv = fmt.Sprintf("Lv%d", *o.Level)
+		now := o.LevelNow
+		if now == nil {
+			now = o.Level
+		}
+		if now != nil {
+			lv = fmt.Sprintf("Lv%d", *now)
+			// N278：只有这一局开局前真要升级的卡写「Lv1→60」；开关关着没问、选了不升级（levels=now）都只写现在等级，不暗示会升（review #2）
+			if to := up.target(o.ID, o.LevelReach); to > *now && pl.Support.Levels != "now" {
+				lv = fmt.Sprintf("Lv%d→%d", *now, to)
+			}
 			it.Note = lv
 		}
 		it.Tip = common.Tip(cat.Get(h, o.ID), common.Both(nm, o.Name), lv)
@@ -245,6 +301,10 @@ func New() *plugin.Plugin {
 		Explain: func(h plugin.Host, p hiroapi.Pending) (plugin.Explained, bool) {
 			return s.explain(h, cat, p)
 		},
+		// N278：开局检查问「要不要升级支援卡」的问卡（shell.AskCard 做的，upgrade.go 画）
+		Cards: map[string]plugin.CardView{
+			"support_upgrade": func(c *ui.Context, h plugin.Host, card plugin.Card) { supportUpgradeCard(c, h, cat, card) },
+		},
 		Starters:     func(h plugin.Host) []plugin.Starter { return s.starters(h, cat) },
 		Overlay:      func(c *ui.Context, h plugin.Host) { s.overlay(c, h) },
 		ContextTitle: "最近几局",
@@ -288,6 +348,26 @@ func (s *state) explain(h plugin.Host, cat *common.Catalog, p hiroapi.Pending) (
 	e := plugin.Explained{Title: name, Cost: "将操作游戏"}
 	produce := false
 	switch {
+	case r.Kind == "tops":
+		e.Title = "开始 TOPS 等级考试（实验）"
+		e.Subtitle = "沿用游戏中选好的偶像和回忆编成"
+		if r.Flags["command"] == "resume" {
+			e.Title = "继续 TOPS 等级考试"
+			e.Subtitle = "继续本账号上次中断的对局，当前局计入局数"
+		}
+		if r.Flags["tops-takeover"] == "true" {
+			e.Title = "接管当前 TOPS 对局"
+			e.Subtitle = "请确认游戏账号和路线。按可见手牌出牌，当前局计入局数"
+		}
+		if route := r.Flags["tops-route"]; route != "" {
+			e.Rows = append(e.Rows, [2]string{"考试路线", route})
+		}
+		e.Rows = append(e.Rows, [2]string{"局数上限", or(r.Flags["max-runs"], "1") + " 局，达到 1 级提前结束"})
+		e.Cost = "不再挑战，不使用钻石"
+		if r.Flags["tops-retry"] == "true" {
+			e.Cost = "允许免费重试和使用再挑战券，不使用钻石"
+		}
+		return e, true
 	case r.Flags["command"] == "resume":
 		e.Title, e.Cost = "继续 "+name, "继续游戏内进行中的培育"
 	case r.Kind == "hajime" || r.Kind == "nia" || r.Kind == "tower":
@@ -371,7 +451,7 @@ func (s *state) explain(h plugin.Host, cat *common.Catalog, p hiroapi.Pending) (
 		}
 		pl := planOf(p)
 		if pl != nil {
-			e.Groups = pl.groups(h, cat)
+			e.Groups = pl.groups(h, cat, upgradeTo{}) // 写入编成不升级支援卡
 		}
 		if !dry {
 			if row, ok := writeSetsRow(r.Flags, pl, p.Access); ok {
@@ -414,7 +494,7 @@ func (s *state) explain(h plugin.Host, cat *common.Catalog, p hiroapi.Pending) (
 	if produce && r.Flags["idol"] != "" && r.Flags["command"] != "resume" {
 		switch {
 		case r.Kind == "hif" && r.Flags["mode"] == "main":
-			// 本战不走编成步骤、也不选偶像：打的是游戏里选拔通过的那一局（PUBじ 12-03：原来落到「沿用游戏当前编成」；#372 评审：写明以游戏为准）
+			// 本战不走编成步骤、也不选偶像：打的是游戏里选拔通过的那一局（群友 12-03：原来落到「沿用游戏当前编成」；#372 评审：写明以游戏为准）
 			e.Rows = append(e.Rows, [2]string{"编成", "本战打游戏里选拔通过的那一局（偶像和回忆以游戏为准），不用编成"})
 		case r.Flags["support-set"] != "" || r.Flags["memory-set"] != "":
 			e.Rows = append(e.Rows, [2]string{"编成", fmt.Sprintf("游戏里的支援卡 %s 号、回忆 %s 号", or(r.Flags["support-set"], "当前"), or(r.Flags["memory-set"], "当前"))})
@@ -423,17 +503,23 @@ func (s *state) explain(h plugin.Host, cat *common.Catalog, p hiroapi.Pending) (
 			switch {
 			case pl != nil && pl.Support.Set != nil:
 				e.Rows = append(e.Rows, [2]string{"编成", fmt.Sprintf("沿用编成方案（支援卡 %d 号、回忆 %s 号）", *pl.Support.Set, intOr(pl.Memory.Set))})
-				e.Groups = pl.groups(h, cat)
+				e.Groups = pl.groups(h, cat, upgradeToOf(r.Flags))
 			case pl != nil && r.Flags["prepare"] == "true":
 				// G1-F3（11-26）：方案还没定编成号，开局前在同一个任务里挑空着的编成位写进去；原来这里落到「沿用当前编成」，和上面那句说反了
 				e.Rows = append(e.Rows, [2]string{"编成", "按编成方案（开局前自动选编成位写入）"})
-				e.Groups = pl.groups(h, cat)
+				e.Groups = pl.groups(h, cat, upgradeToOf(r.Flags))
 			default:
 				e.Rows = append(e.Rows, [2]string{"编成", "沿用游戏当前编成"})
 			}
 		}
+		shownNote := ""
 		if note := r.Flags["prepare-note"]; note != "" && r.Flags["prepare"] == "true" {
 			e.Rows = append(e.Rows, [2]string{"开局前", note})
+			shownNote = note
+		}
+		// N278：玩家在问卡上点了「不升级」：写明方案按现在的等级重排了（CLI 已经写进「开局前」时不重复）
+		if r.Flags["support-upgrade"] == "no" && !strings.Contains(shownNote, upgradeNoText) {
+			e.Rows = append(e.Rows, [2]string{"支援卡", upgradeNoText})
 		}
 		if row, ok := overwriteRow(r.Flags); ok {
 			e.Rows = append(e.Rows, row)
@@ -460,6 +546,15 @@ func (s *state) explain(h plugin.Host, cat *common.Catalog, p hiroapi.Pending) (
 		e.Rows = append(e.Rows, [2]string{"刷回忆", "BAD 育成，目标评价 B（实验）"}, [2]string{"转写目标", target})
 	}
 	if row, ok := examSearchRow(r.Kind, r.Flags); ok {
+		e.Rows = append(e.Rows, row)
+	}
+	if row, ok := eventRow(r.Kind, r.Flags); ok {
+		e.Rows = append(e.Rows, row)
+	}
+	if row, ok := thenMainRow(r.Kind, r.Flags); ok {
+		e.Rows = append(e.Rows, row)
+	}
+	if row, ok := boostRowFor(r.Kind, r.Flags); ok {
 		e.Rows = append(e.Rows, row)
 	}
 	return e, true
@@ -542,7 +637,39 @@ func intOr(p *int) string {
 
 // ---- 面板 ----
 
+func (s *state) loadTopsRoutes(h plugin.Host) {
+	if s.topsLoading || (!s.topsLoaded.IsZero() && h.Now().Sub(s.topsLoaded) < time.Minute) {
+		return
+	}
+	s.topsLoading = true
+	h.Go(func() func() {
+		var data struct {
+			Routes []string `json:"routes"`
+		}
+		err := h.Call(context.Background(), []string{"run", "tops-routes"}).Decode(&data)
+		return func() {
+			s.topsLoading, s.topsLoaded = false, h.Now()
+			if err != nil {
+				return
+			}
+			selected := ""
+			if s.topsRoute < len(s.topsRoutes) {
+				selected = s.topsRoutes[s.topsRoute]
+			}
+			s.topsRoutes, s.topsRoute = data.Routes, 0
+			for i, name := range data.Routes {
+				if selected == name {
+					s.topsRoute = i
+				}
+			}
+		}
+	})
+}
+
 func (s *state) panel(c *ui.Context, h plugin.Host) {
+	if kit.Secondary(c, "选择育成设备").Key("start-device-picker").Clicked() {
+		h.OpenPanel("settings", "game")
+	}
 	s.search.load(h) // 「更多设置」收起时也要按存着的考试出牌算摘要和命令（#270 审查：原来只在展开时读）
 	m := modes[s.mode]
 	kit.Section(c, "模式")
@@ -560,9 +687,36 @@ func (s *state) panel(c *ui.Context, h plugin.Host) {
 		}
 	})
 	kit.Note(c, m.desc)
+	if m.id == "tops" {
+		ui.Segmented(c, &s.topsEntry, "新开局", "继续上局", "接管当前局")
+		if s.topsEntry == 1 {
+			kit.Note(c, "请确认游戏仍在同一账号、同一局。当前局计入局数。")
+		} else {
+			s.loadTopsRoutes(h)
+			if len(s.topsRoutes) > 1 {
+				kit.Section(c, "考试路线")
+				ui.Segmented(c, &s.topsRoute, s.topsRoutes...)
+			} else if len(s.topsRoutes) == 1 {
+				kit.Note(c, "考试路线 · "+s.topsRoutes[0])
+			}
+			if s.topsEntry == 2 {
+				kit.Note(c, "请核对账号，停在奖励、选课、商店或突破页。助手按可见手牌出牌，跳过商店换卡和强化。")
+			} else {
+				kit.Note(c, "在游戏里选好偶像和回忆编成，再回到首页。助手只读取编成。")
+			}
+		}
+		kit.Section(c, "最多挑战")
+		ui.Segmented(c, &s.topsRuns, "1 局", "3 局", "5 局", "10 局")
+		ui.Checkbox(c, &s.topsRetry, "允许免费重试和使用再挑战券")
+		kit.Note(c, "重试不计入局数。助手不会使用钻石。")
+		return
+	}
 	produce := m.id == "hif" || m.id == "hajime" || m.id == "nia"
 	if produce {
 		ui.Checkbox(c, &s.resume, "接着游戏里正在进行的培育")
+		if s.resume {
+			kit.Note(c, "下面选游戏里正在打的那张偶像卡（不按上一局猜）。")
+		}
 	}
 	// 顺序：模式 → 偶像卡 → 阶段 / 难度 → 更多设置（11-30 critique：最关键的「选偶像卡」原来排在最后，一次摊开 7 个决定）
 	if s.needIdol() {
@@ -581,11 +735,20 @@ func (s *state) panel(c *ui.Context, h plugin.Host) {
 		s.diff = min(s.diff, len(names)-1)
 		ui.Segmented(c, &s.diff, names...)
 	}
+	if eventKind(m.id) && !s.resume {
+		s.search.drawEvent(c, h, m.id == "hif" && s.hifMain == 1)
+		if m.id == "hif" && s.hifMain == 0 {
+			s.search.drawThenMain(c, h)
+		}
+	}
+	if produce && !s.resume {
+		s.search.drawBoost(c, h, m.id == "hif" && s.hifMain == 1)
+	}
 	if m.id == "daily" {
 		s.dailyChecklist(c, h)
 	}
 	// 不常改的收起来：刷回忆（只有初）、考试出牌；收起时标题后面写现在是什么
-	groups := examGroups(m.id, s.hifMain, s.resume)
+	groups := examGroups(m.id, s.hifMain, s.bothHifGroups())
 	if m.id == "hajime" || len(groups) > 0 {
 		if s.farm {
 			s.moreOpen = true // 刷回忆开着时要填转写目标，展开
@@ -610,11 +773,20 @@ func (s *state) panel(c *ui.Context, h plugin.Host) {
 	}
 }
 
-// needIdol：这一模式要不要选偶像卡（新开的培育、偶像之路、刷回忆；接着打不用）。
+// bothHifGroups：H.I.F 考试出牌要不要选拔、本战两组都列（接着打；或选拔新开一局勾了「打完接着打本战」）。
+func (s *state) bothHifGroups() bool {
+	if s.resume {
+		return true
+	}
+	return modes[s.mode].id == "hif" && s.hifMain == 0 && s.search.useThenMain()
+}
+
+// needIdol：这一模式要不要选偶像卡（培育、偶像之路都要）。
+// 接着打也要选（12-10 用户）：原来接着打藏起偶像卡、不发 --idol，后端沿用最近一局 trace 的偶像，
+// 游戏里手动开的是别的偶像时整局按错的偶像打（12-09 千奈的局被当成广打）。
 func (s *state) needIdol() bool {
 	id := modes[s.mode].id
-	produce := id == "hif" || id == "hajime" || id == "nia"
-	return (produce && !s.resume) || id == "tower" || (id == "hajime" && s.farm)
+	return id == "hif" || id == "hajime" || id == "nia" || id == "tower"
 }
 
 // startBar 是开局页底部钉住的那一行：这一局是什么（或为什么开始不了）+「开始」。
@@ -663,6 +835,9 @@ func (s *state) moreSummary(mode string, groups []string) string {
 		flags := map[string]string{"exam-search": a[1], "mode": []string{"qualify", "main"}[s.hifMain]}
 		if s.resume {
 			flags["command"] = "resume" // 接着打 H.I.F：选拔、本战两组都写（#270 审查）
+		}
+		if s.bothHifGroups() && !s.resume {
+			flags["then-main"] = "true" // 打完选拔接着打本战：同上两组都写
 		}
 		if row, ok := examSearchRow(mode, flags); ok {
 			parts = append(parts, "考试出牌："+row[1])
@@ -814,6 +989,21 @@ func (s *state) args() ([]string, string) {
 	m := modes[s.mode]
 	a := []string{"run", "start", m.id}
 	switch m.id {
+	case "tops":
+		n := strconv.Itoa([...]int{1, 3, 5, 10}[s.topsRuns])
+		a = append(a, "--max-runs", n)
+		if s.topsEntry == 1 {
+			a = append(a, "--command", "resume")
+		} else if s.topsRoute < len(s.topsRoutes) {
+			a = append(a, "--tops-route", s.topsRoutes[s.topsRoute])
+		}
+		if s.topsEntry == 2 {
+			a = append(a, "--tops-takeover")
+		}
+		if s.topsRetry {
+			a = append(a, "--tops-retry")
+		}
+		return a, "TOPS · 最多 " + n + " 局"
 	case "daily":
 		if len(s.dailyChosen()) == 0 { // 一项没选：不发起（#248 复审：原来发 --items ""，后端当成全做）
 			return nil, "日常至少勾选一项"
@@ -834,7 +1024,7 @@ func (s *state) args() ([]string, string) {
 	if m.id == "hif" {
 		a = append(a, "--mode", []string{"qualify", "main"}[s.hifMain])
 	}
-	a = append(a, s.search.args(examGroups(m.id, s.hifMain, s.resume))...)
+	a = append(a, s.search.args(examGroups(m.id, s.hifMain, s.bothHifGroups()))...)
 	farm := m.id == "hajime" && s.farm
 	if farm && !s.resume {
 		// 程序不会选租借回忆：新开一局会按游戏当前的回忆开，花了 AP 却几乎不是目标回忆（审查 #198 第 8 条）
@@ -848,15 +1038,20 @@ func (s *state) args() ([]string, string) {
 		}
 		a = append(a, "--farm", "bad", "--farm-target", t)
 	}
-	if s.resume && !farm {
-		return a, "继续 " + m.name
-	}
 	if s.pick.Chosen.ID == "" {
 		return nil, ""
 	}
 	a = append(a, "--idol", s.pick.Chosen.ID)
-	if s.resume { // 刷回忆接着打：带上偶像卡（考试出牌要知道是谁）
-		return a, "继续 " + m.name + "（刷回忆 · " + s.pick.Chosen.Name + "）"
+	if s.resume { // 接着打也带偶像卡（见 needIdol）：考试出牌、必拿卡、编成方案都按它
+		if farm {
+			return a, "继续 " + m.name + "（刷回忆 · " + s.pick.Chosen.Name + "）"
+		}
+		return a, "继续 " + m.name + "（" + s.pick.Chosen.Name + "）"
+	}
+	a = append(a, s.search.boostArgs()...)
+	a = append(a, s.search.eventArgsFor(m.id)...)
+	if m.id == "hif" && s.hifMain == 0 {
+		a = append(a, s.search.thenMainArgs()...)
 	}
 	if len(m.diffs) > 0 {
 		a = append(a, "--difficulty", m.diffs[min(s.diff, len(m.diffs)-1)])
@@ -889,7 +1084,7 @@ func recent(ctx context.Context, h plugin.Host, cat *common.Catalog) string {
 			}
 			idolCount[id]++
 		}
-		if modes := modeName(j.Kind); j.Kind == "hif" || j.Kind == "hajime" || j.Kind == "nia" || j.Kind == "tower" {
+		if modes := modeName(j.Kind); j.Kind == "hif" || j.Kind == "hajime" || j.Kind == "nia" || j.Kind == "tower" || j.Kind == "tops" {
 			modeCount[modes]++
 		}
 	}
@@ -1014,6 +1209,7 @@ func replay(j plugin.Job, name, mode string) func(h plugin.Host) {
 	}
 	// 续打时并进来的记录目录（resume_chain 的 trace）不带：run start 没有 --trace，新局自己建（CodeRabbit #138 / #197）
 	delete(params, "trace")
+	delete(params, "chained") // 选拔任务接着开的本战（服务内部参数）：再打一把是从首页开的本战，run start 也不认这个参数
 	if idol, _ := params["idol"].(string); j.Kind == "tower" && strings.HasPrefix(idol, "i_card") {
 		return nil // 旧的偶像之路记录存的是偶像卡编号：列表页按偶像名找，重放会停在列表页（CodeRabbit #197），首页不出这一项
 	}

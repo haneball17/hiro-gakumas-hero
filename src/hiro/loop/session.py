@@ -90,6 +90,10 @@ class Session:
         from hiro.plugin_record import RECORD
 
         RECORD.bind(trace.dir)  # 2026-11-25 插件架构：插件使用记录写到这一段 trace 的 plugins.json
+        # 每次 observe 并入状态后调一次 f(state)（N324：续跑核对局面是否接得上上一段）；回调出错只记说明，不拖垮主循环
+        self.listeners: list[Callable] = []
+        # 续打核对判定「接上的不是同一局」（HifCore._drop_resume_restore）：同一进程崩溃重启重建 Core 时沿用，不再读回旧 trace 段
+        self.resume_broken = False
 
     # ---------------------------------------------------------------- 观测
     def observe(self, *, scene: str | None = None, area: str = "produce", img=None, fields: bool | dict = True,
@@ -155,6 +159,11 @@ class Session:
         )
         if img is not None:
             self.img = img
+        for f in list(self.listeners):
+            try:
+                f(self.state)
+            except Exception as e:  # noqa: BLE001  回调不能拖垮主循环
+                self.notes.append(f"状态回调出错：{type(e).__name__}: {e}")
         return obs
 
     def _plugin_sources(
@@ -296,6 +305,13 @@ class Session:
         for c in checks:
             self.check_counts[c.verdict] += 1
         self._checks.extend(checks)
+
+    def flush(self) -> None:
+        """会话结束前：缓冲里还有没写进 trace 的观察，就补写一步（不带决策）。N266（12-07 初 3 局）：最終試験的结算名次页
+        按惯例记进下一步的 observations_before，最終之后培育结束、没有下一步，这条观察随会话丢掉，报告的最終分退回
+        考试最后一步的画面分（24,619 Pt 报成 21,019）。"""
+        if self._buffer:
+            self.record(self._buffer[-1])
 
     def record(self, obs: Observation | None = None, *, decision: Decision | None = None, previews: list[Preview] | None = None,
                execution: ExecutionResult | None = None, timings_ms: dict[str, float] | None = None) -> Step:  # fmt: skip

@@ -1,4 +1,4 @@
-"""只开 H.I.F 本战续跑按选拔出牌（Bjan 12-03 群反馈）：界面续跑时一律带 --mode qualify（不知道停在哪一段），
+"""只开 H.I.F 本战续跑按选拔出牌（12-03 群反馈）：界面续跑时一律带 --mode qualify（不知道停在哪一段），
 本战考试被标成 qualify-N，走选拔的出牌 / 判据。现在：选拔模式下考试画面读到本战 3 人名次条，就切到本战。"""
 
 from types import SimpleNamespace as NS

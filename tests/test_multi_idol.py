@@ -1,4 +1,4 @@
-"""初 / N.I.A 支持广以外的偶像（协调 11-19：Mac 账号 2 换 藤田ことね「世界一可愛い私」i_card-fktn-3-000，ロジック・好印象，打初 PRO）。
+"""初 / N.I.A 支持广以外的偶像（协调 11-19：Mac 换 藤田ことね「世界一可愛い私」i_card-fktn-3-000，ロジック・好印象，打初 PRO）。
 第一局暴露：① 构筑表只认广 → 考试中转层偶像为空，GNRPA 全退回 uinet；② 选卡按广的やる気必拿表、把好印象卡当冲突；
 ③ 中間考试开场页（審査基準 / 合格条件 / 倍率）的「タップして次へ」压在亮色衣装上，模板认不出，180 秒停机。"""
 
@@ -119,6 +119,36 @@ def test_hajime_briefing_page_fktn():
     p = FIXP / "hajime-briefing-fktn.png"
     if not p.exists():
         pytest.skip("需要实机截图 pages/hajime-briefing-fktn.png")
-    hit = Sampler(classify, Path(tempfile.mkdtemp()), nia=False)(cv2.imread(str(p)))
+    img = cv2.imread(str(p))
+    sampler = Sampler(classify, Path(tempfile.mkdtemp()), nia=False)
+    hit = sampler(img)
+    if hit.name != "HIF_EXAM_BRIEFING":
+        # RapidOCR 整屏读这帧时底部提示一个字都读不到（SIMD 读成「タップして次」、单帧就认）：走 N236 的两帧路径——倍率读全、
+        # 和上一帧一样才认（12-07：原来这条只在 Vision 下过）
+        hit = sampler(img)
     assert hit.name == "HIF_EXAM_BRIEFING"
     assert hit.fields["multiplier_pct"] == {"Vo": 275, "Da": 461, "Vi": 713} and hit.fields["_quick"]["tap"][1] > 1100
+
+
+def test_read_briefing_needs_all_multipliers(monkeypatch):
+    """提示读成「タップして次」（末尾「へ」读丢）也认；但倍率没读全时不认，交给 N236 的两帧路径（不带着 Vo=None 往下走）。"""
+    from hiro.vision import nia, pages
+
+    import numpy as np
+
+    tx = [
+        ("審査基準", (200, 700, 300, 740)),
+        ("合格条件", (330, 700, 430, 740)),
+        ("タップして次", (280, 1185, 440, 1215)),
+    ]
+    img = np.zeros((1280, 720, 3), np.uint8)
+    full = {"multiplier_pct": {"Vo": 275, "Da": 461, "Vi": 713}, "complete": True}
+    monkeypatch.setattr(pages, "read_exam_briefing", lambda img, boxes: full)
+    got = nia.read_briefing(tx, img)
+    assert got is not None and got["_quick"]["tap"] == (360, 1200)
+    monkeypatch.setattr(
+        pages, "read_exam_briefing", lambda img, boxes: {**full, "multiplier_pct": {"Vo": None, "Da": 461, "Vi": 713}}
+    )
+    assert nia.read_briefing(tx, img) is None
+    monkeypatch.setattr(pages, "read_exam_briefing", lambda img, boxes: {**full, "complete": False})
+    assert nia.read_briefing(tx, img) is None

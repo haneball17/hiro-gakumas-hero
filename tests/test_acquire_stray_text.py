@@ -69,3 +69,20 @@ def test_acquire_bar_retries_smaller_scale_when_empty(monkeypatch):
     )
     got = deck.read_acquire_popup(cv2.imread(str(p)), art=False)
     assert got is not None and got["name"] == "ホットコーヒー" and got["kind"] == "drink"
+
+
+@pytest.mark.master
+def test_banner_fragment_outside_popup_panel_ignored(monkeypatch):
+    """同一帧 SIMD：名称栏右端读出后面横幅的「限R」（x 645–671，带汉字，不算短碎片），整个框在弹窗面板右缘外：不参与判断。"""
+    import hiro.vision.ocr as ocr
+
+    import numpy as np
+
+    x1, y1 = deck.ACQUIRE_BAR[:2]
+    real = [("団ホットコーヒー", (260, 852, 464, 891)), ("又", (607, 857, 637, 887)), ("夏", (84, 859, 109, 884)),
+            ("限R", (645, 866, 671, 909))]  # fmt: skip
+    monkeypatch.setattr(
+        ocr, "ocr_boxes", lambda img, **k: [(t, 0.9, (a - x1, b - y1, c - x1, d - y1)) for t, (a, b, c, d) in real]
+    )
+    item = deck.read_acquire_popup(np.zeros((1280, 720, 3), np.uint8), art=False)
+    assert item is not None and item["drink_id"] == "pdrink_02-1-008"

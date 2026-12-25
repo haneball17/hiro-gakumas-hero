@@ -38,7 +38,7 @@ func (s *state) issueCard(c *ui.Context, h plugin.Host, card plugin.Card) {
 				if s.copied == key+r.Zip {
 					label = "已复制"
 				}
-				if kit.Ghost(c, label).Key(key).Clicked() {
+				if kit.Ghost(c.Key(key), label).Clicked() {
 					c.WriteClipboard(text)
 					s.copied = key + r.Zip
 					c.Announce("已复制")

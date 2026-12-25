@@ -12,7 +12,7 @@ import logging
 import time
 from collections.abc import Callable
 
-from hiro.vision.textnorm import contains_any
+from hiro.vision.textnorm import contains, contains_any
 
 logger = logging.getLogger(__name__)
 
@@ -35,6 +35,13 @@ TAP_TO_START = ("TAPTOSTART",)
 CLOSE = ("閉じる", "キャンセル")
 PURCHASE_HINTS = ("購入", "ジュエル", "パック", "ショップ", "円")
 LOGIN_BONUS = "ログインボーナス"  # 每日登录奖励页标题（送ジュエル，不是购买）
+
+
+def is_login_bonus(text: str) -> bool:
+    """一段文字是不是登录奖励页标题：容错匹配（N320，12-13 MuMu：Windows 缺省 OCR（SIMD）读成「ログインボーナズ」）。"""
+    return contains(text.replace(" ", ""), LOGIN_BONUS)
+
+
 MAX_RECOVER_S = 900.0  # 下载会续时间，但总共不超过 15 分钟
 BLANK_TAP = (360, 220)  # 登录奖励 / 公告：点空白推进（画面上方，避开底部按钮与横幅）
 
@@ -62,12 +69,65 @@ def _center(b) -> tuple[int, int]:
     return (x1 + x2) // 2, (y1 + y2) // 2
 
 
+def forced_title_dialog(texts) -> bool:
+    """一组 OCR 文字里有日期切换 / 数据更新这类强制回标题的框（标题 + 「タイトルへ」都在）。只看文字，不要坐标。
+    N311（12-10 MuMu）：编成菜单入口只拿得到文字，原来不认这个框，直接「游戏不在首页」。"""
+    ts = [_norm(t) for t in texts]
+    return any(any(k in t for k in FORCED_TITLES) for t in ts) and any(contains_any(t, TO_TITLE) for t in ts)
+
+
+def is_forced_title(dialog: dict | None) -> bool:
+    """pages.read_dialog 读到的弹窗是日期切换 / 数据更新这类强制回标题的框（标题含 FORCED_TITLES）。
+    考试循环（N342）和轮间结束兜底（N343）这类内循环用它认框、立刻交回主循环。"""
+    title = _norm((dialog or {}).get("title") or "")
+    return any(k in title for k in FORCED_TITLES)
+
+
 def date_change_button(boxes) -> tuple[int, int] | None:
     """OCR 结果里有日期切换 / 数据更新弹窗就返回「タイトルへ」的位置，否则 None（要标题和按钮都在）。"""
     texts = [(_norm(t), b) for t, _, b in boxes]
     if not any(any(k in t for k in FORCED_TITLES) for t, _ in texts):
         return None
     return next((_center(b) for t, b in texts if contains_any(t, TO_TITLE)), None)
+
+
+BANNER_NAV_Y = (1000, 1110)  # 横幅上橙色导航按钮「お知らせへ / ガシャへ / イベントへ」的文字行
+BANNER_NAV_SKIP = ("次", "タイトル")  # 「次へ」「タイトルへ」不是横幅导航
+# 本战「開始確認」页底部橙色「H.I.F本戦へ」也以「へ」结尾、居中，下方地板像浅色圆钮面（N347 扫 936 张实机帧，误认 2 张）
+NOT_BANNER_PAGES = ("開始確認",)
+
+
+def _banner_x():
+    from hiro.loop.rescue import CLOSE_TAP
+
+    return CLOSE_TAP  # 底部中间的白色 ✕ 圆钮（同 LLM 兜底的 tap_close 固定点）
+
+
+def banner_close_button(img, boxes) -> tuple[int, int] | None:
+    """首页公告横幅：底部中间有「〜へ」橙色导航按钮（お知らせへ / ガシャへ …，OCR 也会读成片假名「ヘ」），正下方是白色 ✕ 圆钮
+    （rescue.close_face 同一个「浅色圆钮面」核对），✕ 附近没有危险词框。都满足就返回 ✕ 的位置，否则 None。
+    横幅没有「閉じる」，背后首页的「ショップ」、宣传文字会命中购买字样（12-08 Windows DMM 1afa：游戏更新后日切换回首页
+    叠着「年末初星クイズ」横幅，等不存在的「閉じる」240 s 停机）。点 ✕ 只是关横幅，不会进购买。"""
+    from hiro.loop.rescue import CLOSE_ZONE, TARGET_DANGER, close_face
+
+    nav = False
+    for t, _, b in boxes:
+        t = _norm(t)
+        cx, cy = _center(b)
+        if (len(t) >= 3 and t[-1] in "へヘ" and not any(k in t for k in BANNER_NAV_SKIP)
+                and BANNER_NAV_Y[0] <= cy <= BANNER_NAV_Y[1] and 220 <= cx <= 500):  # fmt: skip
+            nav = True
+            break
+    if not nav or img is None or not hasattr(img, "shape"):
+        return None
+    if any(w in _norm(t) for t, _, _ in boxes for w in NOT_BANNER_PAGES):
+        return None
+    x1, y1, x2, y2 = CLOSE_ZONE
+    near = [_norm(t) for t, _, b in boxes if x1 <= _center(b)[0] <= x2 and y1 <= _center(b)[1] <= y2]
+    if any(w in t for t in near for w in TARGET_DANGER):
+        return None
+    xy = _banner_x()
+    return xy if close_face(img, xy) else None
 
 
 def _safe_step(assist, img, boxes) -> bool:
@@ -126,6 +186,9 @@ def recover_to_home(shoot: Callable, click: Callable[[int, int], None], ocr: Cal
             (_center(b) for t, b in texts if any(t == k or t.endswith(k) for k in CLOSE) and _center(b)[1] > 900), None
         ):
             click(*close)
+        elif (x := banner_close_button(img, boxes)) is not None:
+            logger.info("日期切换：首页公告横幅，点下方 × 关掉")
+            click(*x)
         elif _event_login_bonus(img):
             # 活动登录奖励（「開催期間」白字；奖励里有「ジュエル」，会命中下面的购买字样）：点底部空白翻页。
             # DMM dmm2 日切换「学マス水曜日」送 250 ジュエル：以前停在这里等不存在的「閉じる」，240s 后停机
@@ -137,7 +200,7 @@ def recover_to_home(shoot: Callable, click: Callable[[int, int], None], ocr: Cal
 
                 logger.info("日期切换：活动登录奖励，点底部空白")
                 click(*LOGIN_BONUS_TAP)
-        elif any(LOGIN_BONUS in t for t, _ in texts) and not _purchase_texts([t for t, _ in texts]):
+        elif any(is_login_bonus(t) for t, _ in texts) and not _purchase_texts([t for t, _ in texts]):
             # 每日登录奖励（N119 11-30 Mac）：奖励里有「ジュエル」会命中下面的购买字样，这一页没有「閉じる」，点空白翻页
             logger.info("日期切换：登录奖励，点空白")
             click(*BLANK_TAP)

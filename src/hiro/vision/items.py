@@ -163,8 +163,12 @@ def _read_drink_slots(img: MatLike) -> list[dict]:
         entry = {"slot": slot, "state": "unknown", "drink_id": None, "asset": None, "name": None,
                  "rect": [cx - half, cy - half, DRINK_SIZE, DRINK_SIZE], "center": [cx, cy], "available": None,
                  "score": round(score, 3), "margin": round(score - second, 3), "confidence": None}  # fmt: skip
-        if (score >= MIN_SCORE and score - second >= MIN_MARGIN) or (
-            score >= LOW_SCORE and score - second >= LOW_MARGIN
+        if (
+            (score >= MIN_SCORE and score - second >= MIN_MARGIN)
+            or (score >= LOW_SCORE and score - second >= LOW_MARGIN)
+            or (
+                score >= 0.63 and score - second >= 0.08
+            )  # TOPS ラテ系饮料同杯型轮廓（如キャラメルラテ 0.692 vs 次佳 0.543）
         ):
             drink = master.drink_by_asset(asset)
             sat = float(cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)[:, :, 1].mean())
@@ -202,7 +206,7 @@ def drink_full_badge(img: MatLike) -> bool:
     return red >= FULL_BADGE_MIN_PX and any("上限" in t for t, _, _ in ocr_boxes(img[y1:y2, x1:x2]))
 
 
-CUP_MIN = 0.55  # 空槽杯子图标的边缘匹配分：真空槽暗背景 ≥ 0.9、亮背景（白墙）0.67–0.84；账号 2 只有 3 格，第 4 个位置是背景，最高 0.40
+CUP_MIN = 0.55  # 空槽杯子图标的边缘匹配分：真空槽暗背景 ≥ 0.9、亮背景（白墙）0.67–0.84；只有 3 格的饮料栏，第 4 个位置是背景，最高 0.40
 
 
 def _grad(gray: np.ndarray) -> np.ndarray:
@@ -235,7 +239,7 @@ def read_bar_drinks(img: MatLike) -> dict:
     """培育页底栏饮料 → ProduceState 格式 {drinks: [drink_id…]（从左到右）, drink_capacity}。
     有一格没把握（unknown）或认出的饮料没有 id 时 drinks 为 None。
     drink_capacity 只在第 4 格确定存在时给 4（有饮料，或空槽的杯子图标 ≥ CUP_MIN），其余不给（None，状态保留原值）：
-    账号 2 饮料栏只有 3 格（Mac p15-main3 11-17），原来第 4 个位置读成「空槽」、容量写成 4，相談连买饮料都没成。
+    饮料栏只有 3 格时（Mac p15-main3 11-17），原来第 4 个位置读成「空槽」、容量写成 4，相談连买饮料都没成。
     不从底栏读「3」：获得演出 / cut-in 盖住底栏时 4 格账号也会像 3 格（fixtures 9 张）。3 格靠相談页的「Pドリンク所持上限」定。"""
     slots = read_drink_slots(img)
     sure = all(d["state"] in ("drink", "empty") for d in slots) and all(
@@ -305,7 +309,9 @@ SCROLL_TRACK_BOTTOM = 1050  # 滑块下端到这里以下才算滚到底
 def _norm_effect(text: str) -> str:
     import re
 
-    text = text.replace("<nobr>", "").replace("</nobr>", "")
+    from hiro.vision.textnorm import CHAR_VARIANTS
+
+    text = text.replace("<nobr>", "").replace("</nobr>", "").translate(CHAR_VARIANTS)  # SIMD「增加」→「増加」
     return re.sub(r"[\s（）()・%、。<>/a-zA-Z\[\]♥●★◆◇◎○•+＋\-ー.]", "", text)
 
 

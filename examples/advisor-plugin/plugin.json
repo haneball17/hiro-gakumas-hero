@@ -1,0 +1,16 @@
+{
+  "id": "example-advisor",
+  "name": "示例策略插件",
+  "version": "0.1.0",
+  "description": "演示外部策略插件的写法：考试总选第一个合法动作，授業页总选第一项。别拿来实战。",
+  "author": "初星助手",
+  "category": "exam",
+  "command": ["${HIRO_PYTHON}", "advisor.py"],
+  "requires": {"hiro": ">=0.2.0"},
+  "contributes": {
+    "advisors": [
+      {"kind": "exam_advisor", "modes": ["hif", "hajime", "nia"]},
+      {"kind": "produce_advisor", "modes": ["hajime"], "pages": ["STUDY"]}
+    ]
+  }
+}

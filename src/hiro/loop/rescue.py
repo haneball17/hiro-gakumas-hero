@@ -29,7 +29,8 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from hiro import imgio
+from hiro import imgio, outcome
+from hiro.brain.llm import NO_JSON
 from hiro.vision.textnorm import contains, contains_any
 
 logger = logging.getLogger(__name__)
@@ -50,10 +51,13 @@ OUT_DIR = Path("reports/live/rescue")
 
 # 画面上有就一律不点（协调 2026-11-03 规则；「開始確認」：开局确认页的按钮是「H.I.F本戦へ」，没有「開始する」字样）
 SCREEN_DANGER = ("購入", "ジュエル", "破棄", "リタイア", "開始する", "課金", "有償", "開始確認")
-# 目标框含这些不点（通信エラー 有「タイトルへ / リトライ」：只禁点タイトルへ）
+# 目标框含这些不点（通信エラー 有「タイトルへ / リトライ」：只禁点タイトルへ；登录失效款的タイトルへ 只由 hiro.loop.comm_error 认准了点，兜底不点）
 TARGET_DANGER = SCREEN_DANGER + ("タイトルへ", "本戦へ", "選抜試験へ", "除去する", "削除する")  # 删卡确认（决策 c39）
 # 选择页（选卡 / 饮料满 / P 道具 / 轮间商店 / 定制…）是决策层的事：认不出时只能等待 / 点空白 / 停机，不点框（否则就是替决策层默认选择）
 CHOICE_HINTS = ("選んでください", "選択してください", "選んで下さい")
+# 不合格结果页上还有「再挑戦」：再不再挑战按用户定的规则（免费 → 券，绝不花ジュエル）由程序决定。N250（12-06 Windows 第 30 张续打）：
+# 结果页没被 N.I.A 处理器接到，兜底 LLM 以「不点再挑戦，避免额外消耗」点了次へ，替用户做了不再挑战的决定
+RETRY_PAGE = ("不合格", "再挑戦")
 ACTIONS = ("tap_box", "tap_blank", "tap_close", "wait", "stop")
 CLOSE_TAP = (360, 1195)  # 覆盖层底部中间的白色 ✕ 圆钮（日程表 ✕ 中心在 (360, 1190–1200)）；固定点，不让 LLM 给坐标
 CLOSE_ZONE = (280, 1080, 440, 1270)  # ✕ 周围：这里有含危险词的文字框就不点
@@ -83,6 +87,10 @@ def check(reply: dict | None, boxes) -> tuple[dict, str | None]:
         return {"action": "stop"}, "考试画面不点（出牌 / SKIP 归考试决策器；(360,250) 是排名区）"
     if act in ("tap_box", "tap_blank", "tap_close") and danger:
         return {"action": "stop"}, f"画面有危险词 {danger}，不点任何地方"
+    if act in ("tap_box", "tap_blank", "tap_close") and all(any(w in t for t in texts) for w in RETRY_PAGE):
+        return {
+            "action": "stop"
+        }, "不合格结果页还能再挑戦：再不再挑战按规则由程序决定，兜底不点（次へ 会按失败结束这一场）"
     if act == "tap_box":
         k = reply.get("box")
         if not isinstance(k, int) or not 0 <= k < len(boxes):
@@ -98,7 +106,12 @@ def check(reply: dict | None, boxes) -> tuple[dict, str | None]:
     if act == "tap_close":
         x, y = CLOSE_TAP
         m = CLOSE_CLEAR
-        if near := [t for t, (_, _, b) in zip(texts, boxes) if b[0] - m <= x <= b[2] + m and b[1] - m <= y <= b[3] + m]:
+        from hiro.vision.pages import close_glyph_box
+
+        # ✕ 本身被 OCR 读成「×」「X」的单字框不算文字按钮（12-08 5b49：活动介绍横幅因此被拦）；真点之前照旧核对浅色圆钮面
+        near = [t for t, box in zip(texts, boxes) if box[2][0] - m <= x <= box[2][2] + m and box[2][1] - m <= y <= box[2][3] + m
+                and not close_glyph_box([box])]  # fmt: skip
+        if near:
             return {"action": "stop"}, f"{CLOSE_TAP} 处有文字框「{near[0]}」，不是 ✕ 图标"
         zx1, zy1, zx2, zy2 = CLOSE_ZONE
         zone = [t for t, (_, _, b) in zip(texts, boxes) if b[0] < zx2 and b[2] > zx1 and b[1] < zy2 and b[3] > zy1]
@@ -170,6 +183,7 @@ class Rescuer:
         self.last_action: tuple | None = None
         self._job: dict | None = None  # 正在等的 LLM 回复
         self.gave_up = None  # 放弃了的画面缩图（同一画面不再问，交回原来的 30 秒报告 / 180 秒停机）
+        self._mark = 0  # self.log 里从这一条起是当前画面（上次有进展之后）的兜底记录：停机说明用（describe）
         self._pool = None
         self.times: list[float] = []
         self.log: list[dict] = []
@@ -276,9 +290,14 @@ class Rescuer:
         ):
             rec.update(action={"action": "none"}, changed=True, skipped="等 LLM 回复期间画面已变，作废这次回复")
             self.progressed()
-            return self._finish(rec, img)
+            rec = self._finish(rec, img)
+            self._mark = len(self.log)  # 这条是旧画面的，不算进新画面的兜底次数（describe）
+            return rec
         if res.data is None:
-            rec.update(action={"action": "stop"}, blocked=f"LLM 调用失败：{res.error}")
+            # 调用失败（超时 / 退出码 / 网络）或回复读不出 JSON（空回复、截断、拒答）都不是 LLM 的判断：不放弃这个画面，
+            # 隔 RESCUE_EVERY 再问；一直失败照常按 MAX_PER_SCREEN 放弃。12-08 筱泽広选拔：GIFT 页 Codex 超时一次就记成放弃、再也不问，180 秒停机
+            what = "LLM 回复读不出" if res.error == NO_JSON else "LLM 调用失败"
+            rec.update(action={"action": "none"}, failed=True, blocked=f"{what}：{res.error}")
             return self._finish(rec, img)
         action, why = check(res.data, boxes)
         rec.update(action=action, blocked=why)
@@ -303,7 +322,7 @@ class Rescuer:
             if not callable(ask):
                 raise TypeError("LLM 适配器不支持图像问答（ask_json_image）")
             return ask(load_prompt("rescue.md"), user, buf.tobytes()), user
-        except Exception as e:  # noqa: BLE001  适配器不该抛，兜一下：按调用失败停机
+        except Exception as e:  # noqa: BLE001  适配器不该抛，兜一下：按调用失败处理（隔一会儿再问）
             from hiro.brain.llm import LLMResult
 
             return LLMResult(None, "", 0.0, f"{type(e).__name__}: {e}", "error", None), user
@@ -355,6 +374,7 @@ class Rescuer:
         a = rec["action"]
         if a["action"] == "stop":
             self.gave_up = _thumb(img)
+        outcome.degraded("画面识别", f"认不出 {rec.get('page') or '这个画面'}", fallback="LLM 兜底")
         logger.warning("LLM 兜底（同屏第 %d 次）：%s → %s%s（%s）%s", rec["attempts"], rec.get("page"), a.get("action"),
                        f"「{a.get('text')}」" if a.get("text") else "", rec.get("blocked") or rec.get("reason"),
                        f"；{rec['skipped']}" if rec.get("skipped") else "")  # fmt: skip
@@ -370,7 +390,7 @@ class Rescuer:
                     json.dumps(rec, ensure_ascii=False, indent=1, default=str), encoding="utf-8"
                 )
             except Exception:
-                logger.warning("LLM 兜底留档失败", exc_info=True)
+                logger.warning("LLM 兜底留档失败", exc_info=True)  # 不算降级
         self.log.append(rec)
         return rec
 
@@ -378,6 +398,25 @@ class Rescuer:
         """画面认出来了 / 变了：清零同屏计数，丢掉还没回来的回复（回来也不执行）。"""
         self.screen, self.attempts, self.last_action = None, 0, None
         self._job, self.gave_up = None, None
+        self._mark = len(self.log)
+
+    def describe(self) -> str:
+        """当前画面（上次有进展之后）兜底做了什么，给停机说明用：问了几次、最后一次怎样（调用失败 / LLM 说停 / 被拦截 / 照做了）。"""
+        recs = self.log[self._mark :]
+        waiting = "，还在等回复" if self._job is not None else ""
+        if not recs:
+            return f"没有问过{waiting}" if self.enabled else "没开"
+        last = recs[-1]
+        a = (last.get("action") or {}).get("action")
+        if last.get("blocked"):
+            what = last["blocked"]
+        elif last.get("skipped"):
+            what = f"LLM 要 {a}，没点：{last['skipped']}"
+        elif a == "stop":
+            what = f"LLM 说停（{last.get('reason') or '没给原因'}）"
+        else:
+            what = f"{a}（{last.get('reason') or ''}）"
+        return f"问了 {len(recs)} 次，最后一次：{what}{waiting}"
 
     def summary(self) -> dict:
         """本局兜底统计：次数、各动作次数、被拦截次数、LLM 认为的页面。"""

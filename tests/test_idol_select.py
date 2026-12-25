@@ -58,8 +58,8 @@ def test_locate_gives_up_at_list_end(monkeypatch):
         )
         is None
     )
-    # 第二屏和第一屏一样：只有一屏或打开时就在底，分不清，回顶再翻一遍（CodeRabbit #211）
-    assert len(swipes) == 1 + idol_select.TOP_SWIPES + 1
+    # 第二屏和第一屏一样：只有一屏或打开时就在底，分不清，回顶再翻一遍（CodeRabbit #211）；回顶拉一下画面不变 = 已在顶
+    assert len(swipes) == 1 + 1 + 1
 
 
 def test_locate_opened_at_bottom_finds_card_above():
@@ -103,4 +103,27 @@ def test_locate_back_to_top_when_not_found_below():
 
     hit = idol_select.locate(skin, shoot=shoot, swipe=swipe, sleep=lambda s: None)
     assert hit is not None
-    assert sum(1 for y1, y2 in swipes if y2 > y1) == idol_select.TOP_SWIPES
+    assert sum(1 for y1, y2 in swipes if y2 > y1) == 2  # 第一下回到顶（画面变了），第二下画面不变 = 到顶
+
+
+def test_go_top_pulls_until_screen_stops_changing():
+    """CodeRabbit #418：第一遍只认确定的命中（N253），顶部的锁卡要靠回顶后第二遍；固定拉 8 下在卡多的账号回不到顶。
+    改成拉到画面不变为止（上限 MAX_PAGES）：离顶 15 下也能回去、找到顶上的卡。"""
+    key = idols._db()[0][20]
+    skin = key.rsplit("_", 1)[0]
+    state = {"pos": 15, "bottom_seen": False}
+
+    def screen(pos):
+        img = np.full((1280, 720, 3), 235, np.uint8)
+        img[600:620, 100 + pos * 10 : 110 + pos * 10] = 0  # 每个位置画面不同（在偶像列表框里）
+        return img
+
+    def shoot():
+        return _overview(key) if state["pos"] == 0 else screen(state["pos"])
+
+    def swipe(x1, y1, x2, y2, d):
+        if y2 > y1:
+            state["pos"] = max(0, state["pos"] - 1)  # 往下拉 = 往顶部走一下
+
+    hit = idol_select.locate(skin, shoot=shoot, swipe=swipe, sleep=lambda s: None)
+    assert hit is not None and state["pos"] == 0

@@ -294,16 +294,16 @@ func TestProduceDialogRereadsOnOpen(t *testing.T) {
 	if !tt.HasText("正在读最近几局…") {
 		t.Errorf("重读完之前要等：%q", tt.Texts())
 	}
-	_ = plugintest.ClickButton(tt, "接着打")
-	if len(h2.RunArgs_) != 0 {
-		t.Fatalf("重读完之前不能按旧列表开始：%v", h2.RunArgs_)
+	_ = plugintest.ClickButton(tt, "去选偶像卡")
+	if h2.Panel[0] != "" || s2.resume {
+		t.Fatalf("重读完之前不能按旧列表去开局页：%v", h2.Panel)
 	}
 	flush()
 	tt.Frame()
-	_ = plugintest.ClickButton(tt, "接着打")
+	_ = plugintest.ClickButton(tt, "去选偶像卡")
 	tt.Frame()
-	if len(h2.RunArgs_) != 1 || !strings.Contains(strings.Join(h2.RunArgs_[0], " "), "run start hajime --command resume") {
-		t.Errorf("读完后按最新一局（初）接着打：%v", h2.RunArgs_)
+	if h2.Panel[0] != "start" || modes[s2.mode].id != "hajime" || !s2.resume || len(h2.RunArgs_) != 0 {
+		t.Errorf("读完后按最新一局（初）去开局页接着打：%v %s %v", h2.Panel, modes[s2.mode].id, h2.RunArgs_)
 	}
 }
 

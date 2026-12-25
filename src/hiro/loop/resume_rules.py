@@ -63,6 +63,9 @@ def reward_tap(boxes) -> tuple[int, int] | None:
     return REWARD_TAP
 
 
+HOME_MOVE_OK = (500, 1160)  # 「ホーム移動確認」的 OK 读不到时点的位置（runtime.finish / nav.goto_home / 编成菜单共用）
+
+
 def is_home_move_confirm(texts: list[str]) -> bool:
     """「ホーム移動確認」弹窗：标题或正文「ホームに移動しますか」「プロデュース > 本戦」任一命中。"""
     joined = "".join(t.replace(" ", "") for t in texts)

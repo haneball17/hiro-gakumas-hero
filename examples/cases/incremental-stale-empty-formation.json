@@ -1,0 +1,7 @@
+{
+  "id": "incremental-scan-rechecks-empty-formations",
+  "source": "合成案例：写入后的编成快照仍标为空，扫描必须依据现场核对而不是退回非空编成全读",
+  "saved_empty_sets": [18, 19],
+  "occupied": [19],
+  "expected_empty_set": 18
+}

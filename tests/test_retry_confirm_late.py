@@ -36,3 +36,35 @@ def test_late_confirm_dialog_is_pressed(monkeypatch):
     kind = st._click_retry("r2", b("再挑戦", 1160), [b("再挑戦", 1160), b("本日あと1回無料", 940)])
     assert kind == "free"
     assert len(clicks) == 2 and clicks[1][1] == 1160  # 第 2 下点的是确认框「決定」
+
+
+def test_no_confirm_dialog_on_result_page_is_not_a_retry(monkeypatch):
+    """12-10 第 75 张（初 LEGEND）：这一局的再挑戦次数用完，结算页「再挑戦」按钮变灰，点了不弹确认框。原来等满 15s 一次「決定」
+    都没点也当成免费再挑戦，初不核对重开，停在不合格页 180s 停机。现在：还在结算页 → 没再挑戦（None）。"""
+    clock = {"t": 0.0}
+    clicks = []
+    notes = []
+    result_page = [b("不合格", 160), b("再挑戦", 1132), b("次へ", 1132)]
+    monkeypatch.setattr(hif, "screen_texts", lambda *a, **k: result_page)
+    monkeypatch.setattr(hif, "device", NS(click=lambda *r: clicks.append(r), screenshot=lambda: None))
+    monkeypatch.setattr(hif, "sleep", lambda s: clock.__setitem__("t", clock["t"] + s))
+    monkeypatch.setattr(hif.time, "monotonic", lambda: clock["t"])
+    st = HifCore.__new__(HifCore)
+    st._retries_so_far = lambda label: 2
+    st.s = NS(note=notes.append)
+    assert st._click_retry("hajime-final", b("再挑戦", 1132), result_page) is None
+    assert len(clicks) == 1  # 只点了「再挑戦」本身，没点别的
+    assert st._retry_pending is None and any("没弹确认框" in n for n in notes)
+
+
+def test_no_confirm_dialog_but_page_left_keeps_old_behavior(monkeypatch):
+    """没弹确认框、但已经离开结算页（没有「再挑戦」按钮了）：照旧当成再挑戦（考试可能直接重开），交给调用方核对。"""
+    clock = {"t": 0.0}
+    monkeypatch.setattr(hif, "screen_texts", lambda *a, **k: [b("ターン", 300)])
+    monkeypatch.setattr(hif, "device", NS(click=lambda *r: None, screenshot=lambda: None))
+    monkeypatch.setattr(hif, "sleep", lambda s: clock.__setitem__("t", clock["t"] + s))
+    monkeypatch.setattr(hif.time, "monotonic", lambda: clock["t"])
+    st = HifCore.__new__(HifCore)
+    st._retries_so_far = lambda label: 0
+    st.s = NS(note=lambda *a: None)
+    assert st._click_retry("hajime-final", b("再挑戦", 1132), [b("再挑戦", 1132)]) == "free"

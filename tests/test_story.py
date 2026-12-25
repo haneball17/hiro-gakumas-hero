@@ -1,4 +1,4 @@
-"""看初星コミュ（hiro.daily.story）：解析话列表 / 章列表 / 对话框。数据是 11-25 账号 3 实机画面的 RapidOCR 结果原样抄下。"""
+"""看初星コミュ（hiro.daily.story）：解析话列表 / 章列表 / 对话框。数据是 11-25 实机画面的 RapidOCR 结果原样抄下。"""
 
 from types import SimpleNamespace as NS
 

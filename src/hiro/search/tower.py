@@ -8,17 +8,46 @@ starting_stamina / max_stamina、score_bonus_permils、exam（gimmick / battle_c
 
 from __future__ import annotations
 
-from hiro.search.exam_env import bonus_permils  # noqa: F401  原在这里，别处按 hiro.search.tower.bonus_permils 引用
+import logging
+import os
+
+from hiro.search.exam_env import (
+    ExamUnsupported,
+    bonus_permils,  # noqa: F401  原在这里，别处按 hiro.search.tower.bonus_permils 引用
+)
+
+logger = logging.getLogger(__name__)
+
+# N243：没有层绑定（tower_bindings.json，采集数据、不进仓库）时，按编成页的三属性和倍率反推这一层的 battle_config。
+# 会把这一场的出牌从 uinet 换成偶像之路搜索，按惯例开关缺省关（HIRO_TOWER_INFER_CONFIG=1 开）
+INFER_ENV = "HIRO_TOWER_INFER_CONFIG"
+
+
+class TowerExamUnknown(ExamUnsupported):
+    """偶像之路这一层的考试设置（battle_config）查不到：搜索开不了局。原来是 exam_env 里裸的 KeyError（N243）。"""
+
+
+def _infer_on() -> bool:
+    return os.environ.get(INFER_ENV, "").strip().lower() in ("1", "true", "on", "yes")
 
 
 def complete_loadout(lo: dict) -> dict:
-    """编成缺的考试设置（机关 / battle_config / 对手组 / 层道具）用 layer_exam 补；已有的不动。"""
+    """编成缺的考试设置（机关 / battle_config / 对手组 / 层道具）用 layer_exam 补；已有的不动。
+    battle_config 补不上（没有层绑定）时：开关 HIRO_TOWER_INFER_CONFIG 开着就按编成页三属性 + 倍率反推（tower.infer_battle_config）；
+    还是没有就抛 TowerExamUnknown，原因写清楚（执行层据此整场退回 uinet，并在任务日志打 ⚠）。"""
     from hiro.bench_bridge import tower as tw
 
     lo = dict(lo)
     ex = dict(lo.get("exam") or {})
+    lex = None
     if not (ex.get("produce_exam_battle_config_id") and ex.get("produce_exam_gimmick_effect_group_id")):
-        lex = tw.layer_exam(lo["tower_id"], int(lo["layer"]), lo.get("mechanic"))
+        mechanic = lo.get("mechanic")
+        if mechanic is None and _infer_on() and not tw.layer_mechanics(lo["tower_id"], int(lo["layer"])):
+            # 没有层绑定（N243）：这一层考哪种机制按主回忆偶像卡的考试类型定，机关 / 对手组 / 层道具再按命名规则查
+            mechanic = tw.idol_mechanic(lo.get("idol_card_id"))
+            if mechanic:
+                lo["mechanic"] = mechanic
+        lex = tw.layer_exam(lo["tower_id"], int(lo["layer"]), mechanic)
         for k, v in ((lex or {}).get("exam") or {}).items():
             if v is not None and not ex.get(k):
                 ex[k] = v
@@ -27,9 +56,49 @@ def complete_loadout(lo: dict) -> dict:
             if i not in items:
                 items.append(i)
         lo["produce_item_ids"] = items
+    if not ex.get("produce_exam_battle_config_id"):
+        where = f"偶像之路 {lo.get('tower_id')} 第 {lo.get('layer')} 层"
+        why = "没有层绑定（tower_bindings.json）"
+        if _infer_on():
+            cid, how = tw.infer_battle_config(
+                lo["tower_id"],
+                lo.get("stage_params") or [],
+                _permil_list(lo.get("score_bonus_permils")),
+                lo.get("turns"),
+            )
+            if cid:
+                logger.info("%s：%s，%s → %s", where, why, how, cid)
+                ex["produce_exam_battle_config_id"] = cid
+                _check_gimmick(ex, lex, where)
+            else:
+                raise TowerExamUnknown(f"{where}的考试设置查不到：{why}，按画面倍率也反推不出（{how}）")
+        else:
+            raise TowerExamUnknown(f"{where}的考试设置查不到：{why}；设 {INFER_ENV}=1 可按编成页三属性 + 倍率反推")
     lo["exam"] = ex
     lo["produce_cards"] = with_initial_cards(list(lo.get("produce_cards") or []), lo.get("idol_card_id"))
     return lo
+
+
+def _check_gimmick(ex: dict, lex: dict | None, where: str) -> None:
+    """反推出 battle_config 之后：机关（gimmick）要么已经定了，要么这一层没有机关；有几个变体分不出时不开局（CodeRabbit #540）。
+    倍率只定得出 battle_config，定不出机关；按「没有机关」的模型出牌不如整场 uinet。机制都不知道时列不出变体，同样不开局。"""
+    if ex.get("produce_exam_gimmick_effect_group_id"):
+        return
+    variants = (lex or {}).get("gimmick_variants")
+    if variants is None:
+        raise TowerExamUnknown(f"{where}的机关查不到：不知道这一层考哪种机制，列不出机关变体")
+    if len(variants) > 1:
+        raise TowerExamUnknown(f"{where}的机关不确定：{len(variants)} 个变体（{', '.join(variants)}），画面上分不出")
+
+
+def _permil_list(pm) -> list[int]:
+    """score_bonus_permils 的两种写法（[Vo, Da, Vi] / {"1": …, "2": …, "3": …}）→ [Vo, Da, Vi]；读不全返回 []。"""
+    if isinstance(pm, dict):
+        pm = [pm.get(k, pm.get(int(k))) for k in ("1", "2", "3")]
+    if not isinstance(pm, (list, tuple)) or len(pm) != 3:
+        return []
+    vals = [int(v) for v in pm if isinstance(v, (int, float))]
+    return vals if len(vals) == 3 else []
 
 
 def with_initial_cards(cards: list, idol: str | None) -> list:

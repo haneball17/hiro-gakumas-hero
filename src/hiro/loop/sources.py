@@ -44,6 +44,8 @@ def ensure_started(sid: str, src: Any, lab: str, context: dict[str, Any]) -> str
     if sid in _failed:
         return ""
     try:
+        if (bind := getattr(src, "bind", None)) is not None:  # 外部插件代理：按偶像取超时
+            bind(mode=context.get("family"), idol=context.get("idol"))
         src.start(context)
     except Exception as e:  # noqa: BLE001
         _failed.add(sid)
@@ -112,11 +114,14 @@ def read_sources(
             continue
         try:
             view = copy.deepcopy(state)  # 插件拿副本，超时后也碰不到主循环的状态
-            r = call_with_timeout(
-                lambda src=src, view=view: src.read(page, frame_t, view),
-                cfg.source_timeout_for(sid),
-                key=f"source:{sid}",
-            )
+            if getattr(src, "enforces_timeout", False):  # 外部插件代理自己限时并杀进程
+                r = src.read(page, frame_t, view)
+            else:
+                r = call_with_timeout(
+                    lambda src=src, view=view: src.read(page, frame_t, view),
+                    cfg.source_timeout_for(sid),
+                    key=f"source:{sid}",
+                )
         except PluginTimeout as e:
             why = f"数据来源 {lab} {e}，这帧只用画面读数"
             RECORD.error(point, lab, why)

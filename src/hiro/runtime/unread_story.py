@@ -12,6 +12,8 @@
   「有没有人在看」只看剧情框文字（OCR）：剧情里人物待机、风吹等画面一直在动，按像素变化判不了（用户 11-20）。
   剧情里插的过场动画 / LIVE（没有剧情底栏、或横屏）是剧情自己在播，不计空闲（最多 PLAYING_MAX_S）；横屏帧也不算「回到游戏」（用户 11-21）。
   对话文字逐字打出来也算变化，那只在有人点了之后才发生。
+- 授業开场（左上页签只写「授業」，只是训练员的提示）例外：点キャンセル后再点一下台词框，点完剧情就没了（进了授業三选一）就不等人、
+  不通知；进了下一句 / 认不出照常等人（用户 12-16）。真剧情不多点这一下。
 - 等的时间按暂停计（pause_flag.hold），空转看门狗、收尾超时不会把它算成没进展。
 - 进入等待时存一帧到 reports/live/unread/（剧情框位置的校准样本）。
 另外 stop 时开局的「早送り設定」不再打开「未読コミュでも早送り」，「演出スキップ設定」不动剧情类开关（skip_settings）。
@@ -42,6 +44,14 @@ LEFT_POLLS_SURE = 2  # 认出明确的游戏页面词（GAME_PAGE_WORDS）时：
 # 但一直没有底栏超过这么久（比如你把界面隐藏了走开），照常计时
 PLAYING_MAX_S = 600.0
 ALLOW_SKIP_S = 120.0  # 删等人文件后这么久内的未读确认框按「決定」
+# 授業开场（训练员一两句、セレクトチェンジ的「AをBにチェンジ」）也用剧情框，游戏也弹未读确认框，但不是剧情（用户 12-16）。
+# 认出来时点キャンセル后再点一下台词框：这么久内剧情页没了、回到游戏 = 只是提示，不停；进了下一句 / 认不出 = 照常当剧情停下
+LESSON_TAB = "授業"
+LESSON_TAB_BOX = (330, 110)  # 左上页签：中心 x、y 都小于这个（720×1280）
+INTRO_CHECK_S = 5.0  # 授業开场点完到授業三选一的过渡时长没有实机数据，宽一点（超了只是照常通知）
+INTRO_BAR_WAIT_S = 1.5  # 点キャンセル后等剧情底栏重新认出来最多这么久（确认框淡出、底栏淡入）
+INTRO_SURE = 2  # 连续这么多帧认出游戏页才算授業开场结束（单帧 OCR 漏读剧情底栏时不误判，同 LEFT_POLLS_SURE）
+INTRO_POLL_S = 0.5
 
 
 class UnreadStoryTimeout(ResumeBlocked):
@@ -165,6 +175,54 @@ def _kana(text: str) -> int:
     return sum(1 for ch in text if "ぁ" <= ch <= "ゟ" or "ァ" <= ch <= "ヺ")
 
 
+def is_lesson_intro(boxes) -> bool:
+    """授業开场：左上页签只写「授業」（前面偶尔多一个图标读成的单字）。真剧情写「親愛度 第N話」「プロデュースコミュ」「おでかけ」等。
+    12-16 本机 100 多张未读剧情帧离线核对，「授業」只出现在授業开场。boxes：OCR 框（.text、.rect.center.x / .y）。"""
+    bx, by = LESSON_TAB_BOX
+    # 页签前的图标偶尔和字读成一个框（「签授業」）：允许前面多一个字
+    return any(
+        b.rect.center.x < bx and b.rect.center.y < by and (n := _norm(b.text)).endswith(LESSON_TAB) and len(n) <= 3
+        for b in boxes
+    )
+
+
+def _intro_ends(advance: Callable[[], object], texts: Callable[[], list], sleep, clock) -> bool:
+    """授業开场：点一下台词框，INTRO_CHECK_S 内回到认得出的游戏页（授業三选一等）返回 True；进了下一句 / 一直认不出返回 False。"""
+    t0 = clock()
+    while True:
+        try:
+            cur = texts()
+        except Exception as e:  # noqa: BLE001
+            logger.info("未读剧情：授業开场点之前截图失败：%r", e)
+            cur = None
+        if cur is not None and is_commu(cur) and not is_unread_dialog(cur):
+            break
+        if clock() - t0 >= INTRO_BAR_WAIT_S:
+            logger.info("未读剧情：授業开场点之前画面不是剧情（确认框还在？），不点，照常等人")  # 不算降级
+            return False
+        sleep(INTRO_POLL_S)
+    before = dialog_text(cur)
+    advance()
+    t0, sure = clock(), 0
+    while clock() - t0 < INTRO_CHECK_S:
+        sleep(INTRO_POLL_S)
+        try:
+            cur = texts()
+        except Exception:  # noqa: BLE001  截图失败：再看一次
+            continue
+        portrait = getattr(cur, "portrait", True)
+        if is_commu(cur):
+            sure = 0
+            if _changed(before, dialog_text(cur)):
+                return False  # 进了下一句（或台词逐字打完）：当剧情
+            continue
+        known = getattr(cur, "page", None) not in NOT_GAME_PAGES
+        sure = sure + 1 if portrait and not is_unread_dialog(cur) and (known or is_game_page(cur)) else 0
+        if sure >= INTRO_SURE:
+            return True
+    return False
+
+
 def is_commu(texts) -> bool:
     """剧情页底栏：「早送り」+ ログ / AUTO / SKIP 任一（同 HiroController._skip_commu 的判据）；汉化插件的译名也认。"""
     texts = _texts_only(texts)
@@ -258,18 +316,40 @@ def _show_game(env: Mapping[str, str], why: str = "未读剧情") -> None:
         logger.warning("%s：挪游戏窗口失败：%r", why, e)
 
 
+def _is_intro(intro: Callable[[], bool]) -> bool:
+    """intro() 出了普通异常（截图 / OCR）：当不是授業开场，照常通知等人（#654 CodeRabbit：原来整个 handle 抛出去，跳过等人）。
+    停机 / 日切换 / 设备没了这类主循环兜底也不接的照样往外抛。"""
+    from hiro.runtime.loop import _pass_through
+
+    try:
+        return bool(intro())
+    except _pass_through():
+        raise
+    except Exception as e:  # noqa: BLE001
+        logger.warning("未读剧情：判授業开场时截图 / 识别出错（%r），按剧情暂停等人", e)  # 不算降级：退回原来的停下等人
+        return False
+
+
 def handle(*, cancel: Callable[[], object], confirm: Callable[[], object], texts: Callable[[], list],
            snap: Callable[[], object] | None = None,
            sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic,
            close: Callable[..., object] | None = None, notifier: Callable[[str, str], None] = notify,
-           env: Mapping[str, str] | None = None) -> str:  # fmt: skip
+           env: Mapping[str, str] | None = None, intro: Callable[[], bool] | None = None,
+           advance: Callable[[], object] | None = None) -> str:  # fmt: skip
     """未读确认框在屏幕上时调。skip 模式 / 刚同意过跳过：点「決定」返回 "skipped"。
-    stop 模式：点「キャンセル」，等人；返回 "user"（删了等人文件）/ "left"（剧情页不在了）；超时关游戏并抛 UnreadStoryTimeout。"""
+    stop 模式：点「キャンセル」，等人；返回 "user"（删了等人文件）/ "left"（剧情页不在了）；超时关游戏并抛 UnreadStoryTimeout。
+    intro() 为真（授業开场）且给了 advance（点台词框）：先点一下，点完剧情就没了返回 "intro"（不等人、不通知）；
+    还有下一句就照常等人。真剧情不多点（不跳过第一句）。"""
     env = env if env is not None else os.environ
     if not stopping(env) or allow_skip(clock()):
         confirm()
         return "skipped"
     cancel()
+    if intro is not None and advance is not None and _is_intro(intro):
+        if _intro_ends(advance, texts, sleep, clock):
+            logger.info("未读剧情：授業开场，点一下就结束了（只是提示，不是剧情），不暂停")
+            return "intro"
+        logger.info("未读剧情：授業开场点一下后还有下一句（或认不出），按剧情暂停等人")
     _show_game(env)
     path = wait_file(env)
     limit = timeout_s(env)

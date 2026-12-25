@@ -203,7 +203,7 @@ def test_left_picker_in_after_game_rescan_keeps_game_result(st, tmp_path, capsys
     rc = mr.refresh_and_start(
         "sense", ["game"], store=st, scan=scan, run=lambda cmd: 0, plan_path=tmp_path / "none.json"
     )
-    assert rc == 0 and len(calls) == 2 and "打完补扫时停下" in capsys.readouterr().out
+    assert rc == 0 and len(calls) == 2 and "补扫回忆没用上：打完后补扫" in capsys.readouterr().out
 
 
 def test_plan_file_off_skips_check_plan_memories(st, tmp_path, monkeypatch):

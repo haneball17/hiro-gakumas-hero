@@ -24,6 +24,7 @@ import os
 import time
 from pathlib import Path
 
+from hiro import outcome
 from hiro.loop.errors import ResumeBlocked
 from hiro.runtime import nav, opening
 
@@ -77,20 +78,47 @@ def _other_hajime_page(texts, words) -> bool:
     return legend and not any(w in t for t in band for w in ("ギュラー", "ギユラー", "REGULAR"))
 
 
+EVENT_RESETS = 2  # 点难度前发现开关又不对时最多再切几次（接管时被改了）
+
+
 def choose_difficulty(
-    rt, difficulty: str, timeout: float = opening.MODE_TIMEOUT, *, words: tuple[str, ...] | None = None
+    rt,
+    difficulty: str,
+    timeout: float = opening.MODE_TIMEOUT,
+    *,
+    words: tuple[str, ...] | None = None,
+    mode: str = "nia",
+    event: bool | None = None,
+    set_event: bool = False,
 ) -> None:
     """剧本页点难度按钮（OCR 找「プロ / PRO」），直到进了第 1 步。AP 不足只喝 APドリンク（同 opening.choose_mode）。
-    words：按钮字样（初的「レギュラー / REGULAR」由 hiro.runtime.hajime 传），不给按 DIFFICULTY_WORDS。"""
+    words：按钮字样（初的「レギュラー / REGULAR」由 hiro.runtime.hajime 传），不给按 DIFFICULTY_WORDS。
+    set_event：第一次认出要点的难度按钮时（已经在对的那一种初上：初 / 初 LEGEND 要先点「初 ⇄」切）、点它之前，
+    按 event 切剧本页的「イベントモード」开关（opening.set_event_mode，event=None 只读不点）。必须在点「初 ⇄」换好页之后读开关，
+    否则读到的是换页前那一页的。"""
     from hiro.loop import ap_refill
+    from hiro.state import unlocks
 
     words = words or DIFFICULTY_WORDS[difficulty]
-    state = {"refilled": False, "taps": 0, "hint": None, "switched": None, "switches": 0}
+    state = {
+        "refilled": False,
+        "taps": 0,
+        "hint": None,
+        "switched": None,
+        "switches": 0,
+        "event_pending": set_event,
+        "mismatch": 0,
+    }
+
+    feature = f"features.difficulty.{mode}.{difficulty}"
 
     def step(f):
         if nav.find(f, "Produce.TextStepIndicator1") is not None:
+            if state["taps"]:
+                unlocks.record(feature, unlocks.OPEN)  # 点了这一档进了第 1 步：开放的（档案误记 locked 时改回来）
             return True
         if nav.find(f, "Produce.TextAPInsufficient") is not None:
+            state["mismatch"] = 0
             if state["refilled"]:
                 raise ResumeBlocked("喝过 APドリンク 后仍然 AP 不足，停下")
             r = ap_refill.refill(lambda: rt.screen.shot().img, rt.device.tap, opening._ocr, extra_ap=0, sleep=rt.sleep, clock=rt.clock,
@@ -106,10 +134,33 @@ def choose_difficulty(
             (t for t in f.texts if lo <= t.rect.center.y <= hi and any(w == t.text.replace(" ", "") for w in words)),
             None,
         )
+        if btn is None:
+            # 「连着 2 帧对不上」要真的连着：没认出难度按钮的帧（过渡帧）打断计数（#652 CodeRabbit）
+            state["mismatch"] = 0
         if btn is not None:
+            if state["event_pending"]:
+                return "event"  # 到了对的那一页：先出去切活动模式开关，回来再点难度
+            # 切好之后、第一次点难度之前开关又不对了（手动接管时被改了，drive 接管回来重新截图接着走）：连着 2 帧对不上才回去再切。
+            # 只在还没点过难度、画面上没弹框时看（点过之后的过渡帧 / AP 不足框会把开关那块压暗，单帧会误判）；读不清沿用刚才核对的结果
+            recheck = set_event and event is not None and not state["taps"] and not getattr(f, "has_dialog", False)
+            sw = opening.read_event_switch(f, mode) if recheck else None
+            if sw is not None and sw[0] is not None and sw[0] is not event:
+                state["mismatch"] += 1
+                if state["mismatch"] >= 2:
+                    state["mismatch"] = 0
+                    logger.warning(
+                        "剧本页难度：点之前开关又是%s的（接管时改过？），回去再切一次", "开" if sw[0] else "关"
+                    )
+                    return "event"
+                return None
+            state["mismatch"] = 0
             if state["taps"] >= LOCKED_AFTER_TAPS:
-                # 11-25 账号 3 初 プロ：按钮带锁，点了不进第 1 步。锁图标和按钮外圈都是白线，像素判据分不开，按点击次数停
+                # 11-25 初 プロ：按钮带锁，点了不进第 1 步。锁图标和按钮外圈都是白线，像素判据分不开，按点击次数停
                 hint = state["hint"] or _unlock_hint(f)
+                # N235（12-06 Mac N.I.A MASTER）：见到「解放」字样才记进账号开放档案，下次开局前（写编成之前）就停，
+                # 不再白写 5 分钟编成。没见到字样多半只是点偏了，只停不记（记了也没有出口）
+                if hint:
+                    unlocks.record(feature, unlocks.LOCKED, hint)
                 raise ResumeBlocked(
                     f"难度「{btn.text}」点了 {state['taps']} 次还在剧本页，多半还没解放"
                     + (f"：{hint}" if hint else "（按钮上有锁时看剧本页的解放条件）")
@@ -134,17 +185,72 @@ def choose_difficulty(
             rt.sleep(1.5)
         return None
 
-    rt.drive(step, timeout, f"进 {difficulty}")
+    if rt.drive(step, timeout, f"进 {difficulty}", progress_text="选择培育难度") != "event":
+        return
+    for _ in range(EVENT_RESETS + 1):
+        event_on = opening.set_event_mode(rt, event, scenario=mode)
+        state["event_pending"] = False
+        try:
+            if rt.drive(step, timeout, f"进 {difficulty}", progress_text="选择培育难度") != "event":
+                return
+        except ResumeBlocked as e:
+            if event_on and "没完成" in str(e):  # 只补超时：AP / 锁住等别的停下原因照原样
+                e.args = (f"{e}；活动模式开着：活动模式下难度按钮可能换了位置或少了一档，可以改用普通模式试试",)
+            raise
+    raise ResumeBlocked(
+        f"点难度之前读到活动模式开关和要的（{'开' if event else '关'}）不一样，重新核对了 {EVENT_RESETS + 1} 次还是这样"
+        "（接管时被改了，或者开关读不稳），停下，没开局（游戏里开关可能已经切过）"
+    )
 
 
-def new_produce(rt, difficulty: str, **prep) -> None:
-    """培育入口 → N.I.A → 难度 → 第 1–4 步（同 H.I.F 选拔）→ プロデュース開始（使用者放行开局后才跑）。"""
+def new_produce(rt, difficulty: str, *, event: bool | None = None, **prep) -> None:
+    """培育入口 → N.I.A →（按 event 切剧本页イベントモード）→ 难度 → 第 1–4 步（同 H.I.F 选拔）→ プロデュース開始（使用者放行开局后才跑）。"""
     if opening.enter_produce(rt, new=True) != "new":
         raise ResumeBlocked("没进到剧本选择页")
     opening.select_scenario(rt, "Produce.LogoNia")
-    choose_difficulty(rt, difficulty)
+    choose_difficulty(
+        rt, difficulty, event=event, set_event=True
+    )  # 点难度之前切「イベントモード」（None = 保持游戏现状）
     opening.prepare(rt, "qualify", scope=f"nia:{difficulty}", **prep)
     opening.start(rt)
+
+
+# ---------------------------------------------------------------- 续跑：接上选档记录
+def inherit_next_exam(out: Path, trace: str | None) -> Path | None:
+    """N237（12-06 Mac N.I.A PRO 花海咲季）：选档时把这一场的场次 / 档位写进存帧目录的 next-exam.json；桌面端「接着打」
+    开的是新任务（新目录、trace 名带 -rN），读不到它，试镜开考时档位成了 None（「查不到试镜行」，审查基准 / 倍率只靠画面）。
+    新目录里没有时，从同一局（trace 基名相同）最近一个任务的存帧目录移过来。存帧目录不是 <资料库>/jobs/<任务>/frames 时什么都不做。"""
+    import re
+    import shutil
+
+    if out.name != "frames" or out.parent.parent.name != "jobs":
+        return None
+    dst = out / "next-exam.json"
+    if dst.exists() or not trace:
+        return None
+    base = re.sub(r"-r\d+$", "", trace)
+    found = []
+    for p in out.parent.parent.glob("*/frames/next-exam.json"):
+        if p.parent == out:
+            continue
+        job = p.parent.parent
+        try:
+            tr = (json.loads((job / "job.json").read_text(encoding="utf-8")).get("params") or {}).get(
+                "trace"
+            ) or job.name
+        except (OSError, ValueError):
+            tr = job.name
+        if job.name == base or re.sub(r"-r\d+$", "", str(tr)) == base:
+            found.append(p)
+    if not found:
+        return None
+    src = max(found, key=lambda p: p.stat().st_mtime)
+    shutil.move(src, dst)  # 移动：已消费的旧选档不会在之后的续跑里被带回
+    for p in found:  # 同一局里更旧的记录也清掉，之后的续跑不会再拿到过期的选档（别的局的不动）
+        if p != src:
+            p.unlink(missing_ok=True)
+    logger.info("续跑：从上一段 %s 接上选档记录 %s", src.parent.parent.name, dst.read_text(encoding="utf-8").strip())
+    return src
 
 
 # ---------------------------------------------------------------- 采样：存帧 + 判页改名 + 认不出就停
@@ -162,6 +268,8 @@ class Sampler:
         self.index = self.out / "frames.jsonl"
         self.seq = sum(1 for _ in self.index.open(encoding="utf-8")) if self.index.exists() else 0
         self.last_thumb, self.last_page = None, None
+        self._brief_prev = None  # N236：上一帧「没有提示字的考前说明页」读到的倍率（连着两帧一样才认）
+        self._brief_checked = False  # 本次 __call__ 是否走过 _briefing_hidden_tap（没走就清 _brief_prev）
 
     # 这些判法下再整帧 OCR 看是不是 N.I.A 特有页。TOWER_RANKING：N.I.A 试镜名次页（「合格 / 不合格」+ 1st–6th）被偶像之路的
     # 名次页判据认中（N221：日切换续跑后落回不合格页，转成 unknown 16 s 停），按 N.I.A 的试镜结果页（NIA_EXAM_RESULT）再认
@@ -169,6 +277,7 @@ class Sampler:
 
     def __call__(self, img):
         hit = self.classify(img)
+        self._brief_checked = False
         if not self.nia and hit.name == "unknown" and img is not None and img.shape[0] > img.shape[1]:
             # 初：认不出时只查考前说明页（審査基準 + 合格条件 + 倍率）。广那几局靠「タップして次へ」模板当过场点过去；
             # ことね（初 PRO 11-19）亮色衣装压住了提示，模板 0.23，判 unknown 180 秒停机
@@ -176,7 +285,10 @@ class Sampler:
             from hiro.vision.nia import read_briefing
             from hiro.vision.ocr import screen_texts
 
-            if (brief := read_briefing(screen_texts(img), img)) is not None:
+            tx = screen_texts(img)
+            if (brief := read_briefing(tx, img)) is not None or (
+                brief := self._briefing_hidden_tap(tx, img)
+            ) is not None:
                 hit = PageHit("HIF_EXAM_BRIEFING", "briefing_ocr", "produce", brief)
         if self.nia and hit.name in self.NIA_RECHECK and img is not None and img.shape[0] > img.shape[1]:
             from hiro.vision.classify import PageHit
@@ -184,8 +296,13 @@ class Sampler:
             from hiro.vision.ocr import screen_texts
 
             # 営業场所的黄色卡片被当成弹窗标题条（DIALOG）、试镜选档被当成剧情（commu）、営業话题认不出（N.I.A 采样 11-17）
-            if (nia := read_nia_page(screen_texts(img), img)) is not None:
+            tx = screen_texts(img)
+            if (nia := read_nia_page(tx, img)) is not None:
                 hit = PageHit(nia[0], "nia_ocr", "produce", nia[1])
+            elif hit.name == "unknown" and (brief := self._briefing_hidden_tap(tx, img)) is not None:
+                hit = PageHit("HIF_EXAM_BRIEFING", "briefing_ocr", "produce", brief)
+        if not self._brief_checked:
+            self._brief_prev = None  # 这一帧没走 _briefing_hidden_tap：中间隔了别的帧，只有紧邻两帧一样才算
         if hit.name == "TOWER_EXAM":
             import dataclasses
 
@@ -196,6 +313,19 @@ class Sampler:
             hit = UNKNOWN
         self.save(img, hit)
         return hit
+
+    def _briefing_hidden_tap(self, texts, img) -> dict | None:
+        """N236：考前说明页「タップして次へ」读不到时，倍率读全、且和上一帧一样（演出结束、数字不跳了）才认，点固定位置。"""
+        from hiro.vision.nia import read_briefing_loose
+
+        self._brief_checked = True
+        brief = read_briefing_loose(texts, img)
+        key = tuple(sorted((brief.get("multiplier_pct") or {}).items())) if brief else None
+        same = key is not None and key == self._brief_prev
+        self._brief_prev = key
+        if same:
+            logger.info("考前说明页：「タップして次へ」读不到，倍率连着两帧一样 %s，按说明页处理", dict(key or ()))
+        return brief if same else None
 
     def save_tap(self, frame, x: int, y: int) -> None:
         """每次点击前存一帧（点之前看到的画面），页面名记成 tap-x-y（开局阶段 rt.drive 不走 classify，原来一帧都没存）。"""
@@ -418,6 +548,14 @@ def nia_core(scenario_mode: str):
                     self.next_exam_file.unlink()
                 except (OSError, ValueError) as e:
                     logger.warning("N.I.A：读下一场考试的场次失败：%s", e)
+            # 续跑进了还没打完的考试、选档记录已被前一段消费掉（A→B→C 两次交接）：从 trace 恢复带档位的完整标签
+            if (
+                self.nia_stage is None
+                and self.nia_audition_number is None
+                and (cont := self._unfinished_exam_label_from_trace()) is not None
+            ):
+                logger.info("N.I.A：续跑进未结束的考试，沿用 trace 里的标签 %s", cont)
+                return cont
             label = f"nia-{self.nia_stage}" if self.nia_stage else STAGES[min(n, len(STAGES) - 1)]
             self.nia_stage = None
             if self.nia_audition_number is not None:
@@ -441,6 +579,7 @@ def nia_core(scenario_mode: str):
             while True:
                 img = hifmod.device.screenshot()
                 if is_hif_result(img):
+                    # H.I.F 版式：父类等入场动画过去、稳定读到结果后调 _on_exam_result 记档位
                     return super()._retry_if_failed(label, timeout=timeout)
                 res = hv.exam_rank(img)
                 if res is not None or time.monotonic() >= deadline:
@@ -512,6 +651,7 @@ def nia_core(scenario_mode: str):
             sess, rec = self.s, self.rec
             assert sess is not None and rec is not None  # 跑局时都在（HifCore.__init__）
             rec.log("exam_result", image=img, exam=label, result={**res, "passed": passed})
+            self._remember_tier_result(label, passed, res)
             fields = {
                 "my_score": res.get("score"),
                 "rank": res.get("rank"),
@@ -527,6 +667,60 @@ def nia_core(scenario_mode: str):
                 "合格" if passed else "不合格",
             )
             return passed
+
+        def _on_exam_result(self, label: str, res: dict) -> None:
+            """H.I.F 版式结果页（父类 _retry_if_failed 等入场动画过去、读到结果之后）：passed 读得出才记进 nia_tiers；一直读不出就跳过。"""
+            passed = res.get("passed")
+            if passed is not None:
+                self._remember_tier_result(label, bool(passed), res)
+
+        def _exam_attempt_from_trace(self) -> int | None:
+            """这一局第几次进入考试页（含再挑戦）：本局各 trace 段里连续 HIF_EXAM 页的段数，当前目录里已写的步骤也算。
+            考试里每步都写 trace，结果页记档位时这一次考试的那一段已在里面；续跑新进程从 trace 数，结果和原进程一致
+            （停在考试中途续跑，接着同一段不新增）。没有 trace / 读不了 / 一段也没有：None（nia_tiers 退回按分数名次去重）。"""
+            n, last_page = 0, None
+            try:
+                dirs = self._prior_trace_dirs()
+            except Exception:  # noqa: BLE001  没有 trace（测试替身）
+                return None
+            for d in dirs:
+                try:
+                    with (d / "steps.jsonl").open(encoding="utf-8") as f:
+                        for line in f:
+                            try:
+                                step = json.loads(line)
+                            except ValueError:
+                                continue
+                            page = ((step.get("observation") or {}).get("page") or {}).get("name") or last_page
+                            if page == "HIF_EXAM" and last_page != "HIF_EXAM":
+                                n += 1
+                            last_page = page
+                except OSError:
+                    continue
+            return n or None
+
+        def _remember_tier_result(self, label: str, passed: bool, res: dict | None = None) -> None:
+            """按账号记这一场这一档的结果（hiro.state.nia_tiers，选档参考）；标签里没有档位（续跑丢了）就不记。
+            带上分数 / 名次 / 第几次进考试（attempt），让同一次考试的结果页重复调用时只记一次、真实再挑戦各记一条。出任何错只写 warning，不打断结果页处理。"""
+            import re
+
+            try:
+                from hiro.state import nia_tiers
+
+                m = re.match(r"nia-(mid1|mid2|final)#audition-(\d+)", label or "")
+                if m:
+                    res = res or {}
+                    nia_tiers.record(
+                        scenario_mode,
+                        m.group(1),
+                        int(m.group(2)),
+                        passed,
+                        score=res.get("score"),
+                        rank=res.get("rank"),
+                        attempt=self._exam_attempt_from_trace(),
+                    )
+            except Exception:
+                logger.warning("记 nia_tiers 档位结果失败（%s），跳过", label, exc_info=True)
 
         def _arm_rerun(self, label: str) -> None:
             """再挑戦同一场：重进考试时沿用 label（含 #audition-N），场次不加。重复调用只减一次场次。"""
@@ -566,6 +760,45 @@ def nia_core(scenario_mode: str):
                 except OSError:
                     continue
             return last
+
+        def _unfinished_exam_label_from_trace(self) -> str | None:
+            """本局各 trace 段最后停在考试页（HIF_EXAM）、且这一场带 #audition-N 的 N.I.A 考试：返回这一场的完整标签。
+            exam_session.label 考完后不清空，新一场考试头几帧 trace 里还是上一场的旧标签（on_exam_entered 才写新的），
+            所以按「连续 HIF_EXAM 页的一段」扫描：每段开始时记下进入前沿用的旧标签，这一段里只有和旧标签不同的 label（本场真正
+            写入的）才算这段的标签；最后一段（trace 末尾仍在考试页）没有本段标签就返回 None。同一场再挑戦标签不变也是 None
+            （退回不带档位的标签，宁缺勿错）。最后一步已经是结果页等别的页面、或标签不带档位：返回 None（不复用）。"""
+            last_page, cur_label, stale, seg_label = None, None, None, None
+            try:
+                dirs = self._prior_trace_dirs()
+            except Exception:  # noqa: BLE001  没有 trace（测试替身）
+                return None
+            for d in dirs:
+                try:
+                    with (d / "steps.jsonl").open(encoding="utf-8") as f:
+                        for line in f:
+                            try:
+                                step = json.loads(line)
+                            except ValueError:
+                                continue
+                            page = ((step.get("observation") or {}).get("page") or {}).get("name") or last_page
+                            if page == "HIF_EXAM" and last_page != "HIF_EXAM":
+                                stale, seg_label = cur_label, None  # 新的一段考试页：进入前沿用的标签是旧的
+                            last_page = page
+                            es = (step.get("state") or {}).get("exam_session")
+                            if es is not None and es.get("label"):
+                                cur_label = es["label"]
+                                if page == "HIF_EXAM" and cur_label != stale:
+                                    seg_label = cur_label
+                except OSError:
+                    continue
+            if (
+                last_page == "HIF_EXAM"
+                and seg_label
+                and "#audition-" in str(seg_label)
+                and str(seg_label).startswith("nia-")
+            ):
+                return str(seg_label)
+            return None
 
         def _result_label(self) -> tuple[str, str]:
             """主循环落在试镜结果页时这是哪一场：(标签, 依据)。依次：①本进程里点了再挑戦、没确认重开时记下的这一场；②本进程上一场考试
@@ -670,7 +903,7 @@ def run(args) -> int:
     support_set = sup_arg if sup_arg is not None else formation_env.SUPPORT_SET
     memory_set = mem_arg if mem_arg is not None else formation_env.MEMORY_SET
     if args.command == "new" and (support_set is None or memory_set is None):
-        logger.error("new 开局要编成号：--support-set / --memory-set，或开局编成方案")
+        outcome.stop("new 开局要编成号：--support-set / --memory-set，或开局编成方案", kind="usage")
         return 2
     from hiro.runtime.segments import resume_difficulty, trace_name
 
@@ -697,9 +930,13 @@ def run(args) -> int:
     sampler = Sampler(classify, Path(args.out))
     from hiro.produce.nia import NiaPages
 
-    next_exam_file = Path(args.out) / "next-exam.json"
-    Core.next_exam_file = next_exam_file
-    nia_pages = NiaPages(core, persist=next_exam_file)
+    if args.command == "resume":
+        try:
+            inherit_next_exam(Path(args.out), args.trace)
+        except OSError as e:
+            logger.warning("续跑：继承上一段选档记录失败（按原样续跑）：%s", e)
+    Core.next_exam_file = Path(args.out) / "next-exam.json"
+    nia_pages = NiaPages(core, persist=Core.next_exam_file)
     from hiro.devices import device_name
     from hiro.devices.dmm_components import PendingVerificationBlockedError, assert_dmm_tasks_allowed
     from hiro.devices.dmm_lifecycle import ManualInterventionRequired, prepare_gaku_task_device
@@ -738,7 +975,7 @@ def run(args) -> int:
         rt.screen.shot = opening_shot
         finish.finish_produce_end(rt, go_home=True)
         new_produce(rt, args.difficulty, idol=args.idol, support_set=support_set, memory_set=memory_set, plan=formation_env.ACTIVE_PLAN,
-                    rental_attr=args.main_attr, main_attr=args.main_attr)  # fmt: skip
+                    rental_attr=args.main_attr, main_attr=args.main_attr, **opening.start_kw(args))  # fmt: skip
 
     def resume():
         rt.screen.shot = opening_shot
@@ -754,14 +991,8 @@ def run(args) -> int:
         play.segment_with_date_changes(rt, session, new=start_new if args.command == "new" else None, resume=resume,
                                        play_until=play_until)  # fmt: skip
         return 0
-    except ResumeBlocked as e:
-        logger.error("%s", e)
-        print(str(e))
-        return 3
-    except DeviceError as e:
-        logger.error("设备出错，停机：%s: %s", type(e).__name__, e)
-        print(f"设备出错，停机：{e}")
-        return 3
+    except (ResumeBlocked, DeviceError) as e:  # 停机交给人（设备没了 / 连续空帧也是），不带着 traceback 整个崩掉
+        return outcome.stop_for(e)
     finally:
         active.use(None)
         device.close()
@@ -777,6 +1008,18 @@ def main(argv=None) -> int:
         "--difficulty", choices=sorted(MODES), default=None, help="new 缺省 pro；resume 缺省接上一段 trace 的难度"
     )
     ap.add_argument("--main-attr", default=None)
+    ap.add_argument(
+        "--boost",
+        choices=("on", "off"),
+        default=None,
+        help="开局用不用双倍券（獲得量上昇アイテム）；不给 = off（缺省不用券）",
+    )
+    ap.add_argument(
+        "--event",
+        choices=("on", "off"),
+        default=None,
+        help="new 时剧本页「イベントモード」开关：on = 活动模式、off = 普通模式；不给 = 保持游戏现状",
+    )
     ap.add_argument("--support-set", type=int, default=None)
     ap.add_argument("--memory-set", type=int, default=None)
     ap.add_argument("--no-llm", action="store_true")
@@ -788,4 +1031,4 @@ def main(argv=None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(outcome.main(main))

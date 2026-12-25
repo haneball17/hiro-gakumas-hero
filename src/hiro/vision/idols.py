@@ -14,6 +14,7 @@ import cv2
 import numpy as np
 
 BINS = 8
+DIM = BINS**3 * 9  # 描述子长度：3×3 块 × 每块 8³ 档
 
 
 def descriptor(img: np.ndarray) -> np.ndarray:
@@ -49,12 +50,43 @@ def _db() -> tuple[tuple[str, ...], np.ndarray]:
     return tuple(keys), (np.stack(vecs) if vecs else np.zeros((0, BINS**3 * 9), np.float32))
 
 
-def query(img: np.ndarray, threshold: float | None = None) -> tuple[str, float] | None:
-    """最像的一张：(文件名, 卡方距离)；库是空的或距离 ≥ threshold 时 None。"""
+# 图库之外再比的 (键, 描述子矩阵)：记下的一览缩略图（hiro.state.idol_thumbs，N304）
+Extra = tuple[tuple[str, ...], np.ndarray]
+
+
+def _distances(img: np.ndarray, extra: Extra | None) -> tuple[tuple[str, ...], np.ndarray]:
+    """图库（+ extra）每张图和 img 的卡方距离。extra 单独算再拼，不把整个图库矩阵复制一遍（每页要查约 100 个窗口）。"""
     keys, mat = _db()
-    if not keys:
-        return None
     q = descriptor(img)
     d = 0.5 * np.sum((mat - q) ** 2 / (mat + q + 1e-10), axis=1)
+    if extra is not None and extra[0]:
+        ek, em = extra
+        keys = keys + tuple(ek)
+        d = np.concatenate([d, 0.5 * np.sum((em - q) ** 2 / (em + q + 1e-10), axis=1)])
+    return keys, d
+
+
+def query(img: np.ndarray, threshold: float | None = None, extra: Extra | None = None) -> tuple[str, float] | None:
+    """最像的一张：(文件名, 卡方距离)；库（含 extra）是空的或距离 ≥ threshold 时 None。"""
+    keys, d = _distances(img, extra)
+    if not keys:
+        return None
     i = int(np.argmin(d))
     return None if threshold is not None and d[i] >= threshold else (keys[i], float(d[i]))
+
+
+def _card(name: str) -> str:
+    """图库文件名 → 卡（去掉 _<n>.png 的卡面序号：同一张卡的几张图算一张）。"""
+    return name.rsplit("_", 1)[0]
+
+
+def query_margin(img: np.ndarray, extra: Extra | None = None) -> tuple[str, float, float] | None:
+    """最像的一张和它领先多少：(文件名, 卡方距离, 别的卡里最近的距离)；库（含 extra）是空的 None。
+    哪张都不像的格（错位、被角标盖住）各卡距离挤在一起，最小的那张只领先零点几，靠这个和真命中区分（N253）。"""
+    keys, d = _distances(img, extra)
+    if not keys:
+        return None
+    i = int(np.argmin(d))
+    best = _card(keys[i])
+    others = [float(v) for k, v in zip(keys, d, strict=True) if _card(k) != best]
+    return keys[i], float(d[i]), min(others, default=float("inf"))

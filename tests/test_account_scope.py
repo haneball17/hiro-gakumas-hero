@@ -1,4 +1,4 @@
-"""信息库按账号分开（11-25：Mac 在账号 2 / 3 之间切换，切号后信息库还是上一个账号的库存）。
+"""信息库按账号分开（11-25：Mac 在两个账号之间切换，切号后信息库还是上一个账号的库存）。
 
 快照记上当时的账号（プロデューサーID）；查询只看当前账号的；读到新的プロデューサーID 就切过去。
 """
@@ -27,7 +27,7 @@ def test_snapshots_are_scoped_to_current_account(tmp_path):
     st.switch_account("QWER5678")
     assert st.latest("supports") == (None, [])  # 切到账号后旧数据不再采用（要重扫）
     st.save_snapshot("supports", _sup(3), source="t")
-    st.switch_account("LHLB56ZP")
+    st.switch_account("ZXCV9012")
     assert st.latest("supports") == (None, [])
     st.save_snapshot("supports", _sup(5), source="t")
     assert st.latest("supports")[0]["count"] == 5

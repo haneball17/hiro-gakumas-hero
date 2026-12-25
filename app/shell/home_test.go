@@ -22,12 +22,19 @@ type homeFx struct {
 	fixed  []string // 被点的入口 / 下一步
 	probed int
 	only1  bool // 插件只给「开始培育」一个入口
+	stock  bool // 另有一个先注册的插件报「库存」（Last，同资料库，N70）
 }
 
 func (f *homeFx) app(t *testing.T) (*App, *SyncRunner, *fakeCall, *ui.Tester) {
 	t.Helper()
 	reg := viewReg()
 	reg.Add(&plugin.Plugin{ID: "cockpit", Name: "运行状态", Panel: func(c *ui.Context, _ plugin.Host, route string) { ui.Text(c, "运行状态页"+route) }})
+	if f.stock {
+		reg.Add(&plugin.Plugin{ID: "lib-fx", Checks: func(plugin.Host) []plugin.Check {
+			return []plugin.Check{{Name: "库存", Value: "偶像卡还没扫过", Option: true, Last: true, Fix: "去扫描",
+				Run: func(plugin.Host) { f.fixed = append(f.fixed, "去扫描") }}}
+		}})
+	}
 	reg.Add(&plugin.Plugin{ID: "home-fx",
 		Checks: func(plugin.Host) []plugin.Check {
 			g := plugin.Check{Name: "游戏", Value: "学マス（PlayCover）已连接", OK: true}
@@ -119,7 +126,7 @@ func TestHomeRunning(t *testing.T) {
 	a.PollJobs()
 	run.Drain()
 	tt.Frame()
-	for _, s := range []string{"运行中", "初 · 月村手毬", "现在：相谈", "算法", "买「青汁」", "已用时 12 分钟", "任务进行中，跑完再开始"} {
+	for _, s := range []string{"运行中", "初 · 月村手毬", "最近完成：相谈", "算法", "买「青汁」", "已用时 12 分钟", "任务进行中，跑完再开始"} {
 		if !tt.HasText(s) {
 			t.Errorf("在跑没有 %q：%q", s, tt.Texts())
 		}
@@ -217,7 +224,7 @@ func countText(tt *ui.Tester, s string) int {
 	return n
 }
 
-// CLI 给了日程进度（#263 的 turn / turns）：只在 1 ≤ turn ≤ turns 时写「第 N / M 步」，否则退回「现在：页面」（#262 审查）。
+// CLI 给了日程进度（#263 的 turn / turns）：只在 1 ≤ turn ≤ turns 时写「第 N / M 步」，否则退回「最近完成：页面」（#262 审查）。
 func TestHomeRunningProgress(t *testing.T) {
 	st := fmt.Sprintf(`{"current":{"id":"j7","kind":"hajime","state":"running","summary":"初 · 月村手毬","started_at":%d},"recent":[]}`, at(12*time.Minute))
 	ev := func(turn string) string {
@@ -225,10 +232,10 @@ func TestHomeRunningProgress(t *testing.T) {
 	}
 	for _, c := range []struct{ turn, want, not string }{
 		{`"turn":9,"turns":13,`, "第 9 / 13 步 · 相谈", ""},
-		{`"turn":9,`, "现在：相谈", "第 9"},
-		{`"turn":14,"turns":13,`, "现在：相谈", "第 14"},
-		{`"turn":0,"turns":13,`, "现在：相谈", "第 0"},
-		{``, "现在：相谈", "第"},
+		{`"turn":9,`, "最近完成：相谈", "第 9"},
+		{`"turn":14,"turns":13,`, "最近完成：相谈", "第 14"},
+		{`"turn":0,"turns":13,`, "最近完成：相谈", "第 0"},
+		{``, "最近完成：相谈", "第"},
 	} {
 		f := &homeFx{gameOK: true, status: st, events: ev(c.turn)}
 		a, run, _, tt := f.app(t)
@@ -297,8 +304,8 @@ func TestHomeKeepsLiveWhenStatusFails(t *testing.T) {
 
 // 在跑卡的状态照实写：暂停时写「已暂停」，不写死运行中（#262 审查 / CodeRabbit）。
 func TestHomeLivePillFollowsState(t *testing.T) {
-	f := &homeFx{gameOK: true, status: fmt.Sprintf(`{"current":{"id":"j7","kind":"hajime","state":"paused","summary":"初","started_at":%d},"recent":[]}`, at(time.Minute)),
-		events: `{"state":"paused","events":[]}`}
+	f := &homeFx{gameOK: true, status: fmt.Sprintf(`{"current":{"id":"j7","kind":"hajime","state":"paused","pause_ready":true,"summary":"初","started_at":%d},"recent":[]}`, at(time.Minute)),
+		events: `{"state":"paused","events":[{"seq":1,"t":2,"type":"step","page":"CONSULT","turn":9,"turns":13}]}`}
 	a, run, _, tt := f.app(t)
 	a.PollJobs()
 	run.Drain()
@@ -306,8 +313,13 @@ func TestHomeLivePillFollowsState(t *testing.T) {
 	if a.homeModel().Live == nil || a.homeModel().Live.State != "paused" {
 		t.Fatalf("要读到暂停：%+v", a.homeModel().Live)
 	}
-	if !tt.HasText(labels.StateOf("hajime", "paused")) {
-		t.Errorf("暂停要照实写：%q", tt.Texts())
+	if !tt.HasText(labels.StateOf("hajime", "paused")) || !tt.HasText("第 9 / 13 步 · 相谈") || a.homeModel().Live.Progress != 9.0/13 {
+		t.Errorf("暂停时首页保留日程和状态：%q", tt.Texts())
+	}
+	a.SetMode(ModeChat)
+	tt.Frame()
+	if !tt.HasText(labels.State("paused")+" · 第 9 / 13 步 · 相谈") || tt.HasText("运行中 · 已暂停") {
+		t.Errorf("对话顶栏使用实际状态：%q", tt.Texts())
 	}
 }
 
@@ -381,8 +393,24 @@ func TestHomeDataDetails(t *testing.T) {
 		a.PollJobs()
 		run.Drain()
 		l := a.homeModel().Live
-		if l == nil || l.Phase != "现在：相谈" || l.Detail != "买「青汁」" {
+		if l == nil || l.Phase != "最近完成：相谈" || l.Detail != "买「青汁」" {
 			t.Errorf("更新的日志不能占住这一步：%+v", l)
+		}
+		v := a.Job("j7")
+		v.Events = append(v.Events, plugin.JobEvent{Type: "progress", Page: "HIF_EXAM", Text: "读取审查日程", At: 1795999002},
+			plugin.JobEvent{Type: "step", Page: "CONSULT", T: 1795999003, At: 1795999001})
+		if l = a.homeModel().Live; l == nil || l.Phase != "考试中" || l.Detail != "读取审查日程" {
+			t.Errorf("晚到的相谈步骤不能覆盖现在的考试进度：%+v", l)
+		}
+		for i, tc := range []struct{ page, text, phase string }{
+			{"ALLOWANCE", "", "活动支给"},
+			{"UNMAPPED_PAGE", "正在领取奖励", "正在领取奖励"},
+			{"UNMAPPED_PAGE", "", "正在处理游戏画面"},
+		} {
+			v.Events = append(v.Events, plugin.JobEvent{Type: "progress", Page: tc.page, Text: tc.text, At: float64(1795999004 + i)})
+			if l = a.homeModel().Live; l == nil || l.Phase != tc.phase {
+				t.Errorf("%s 的进度要显示 %q：%+v", tc.page, tc.phase, l)
+			}
 		}
 	})
 	t.Run("jobTitle", func(t *testing.T) {
@@ -440,17 +468,30 @@ func TestChatHeaderStatus(t *testing.T) {
 	}
 
 	f2 := &homeFx{gameOK: true, status: fmt.Sprintf(`{"current":{"id":"j7","kind":"hajime","state":"running","summary":"初","started_at":%d},"recent":[]}`, at(time.Minute))}
-	a2, run, _, t2 := f2.app(t)
+	a2, run, call2, t2 := f2.app(t)
 	a2.SetMode(ModeChat)
 	a2.PollJobs()
 	run.Drain()
 	t2.Frame()
-	if err := plugintest.ClickButton(t2, "运行中 · 现在：相谈（查看运行状态）"); err != nil {
+	if err := plugintest.ClickButton(t2, "运行中 · 最近完成：相谈（查看运行状态）"); err != nil {
 		t.Fatalf("在跑要写跑到哪：%v %q", err, t2.Texts())
 	}
 	t2.Frame()
 	if a2.ui.panelPlugin != "cockpit" {
 		t.Errorf("点了去运行状态：%q", a2.ui.panelPlugin)
+	}
+	for _, tc := range []struct {
+		ready bool
+		label string
+	}{{false, "等待暂停"}, {true, "已暂停"}} {
+		call2.resp["run status"] = ok(fmt.Sprintf(`{"current":{"id":"j7","kind":"hajime","state":"paused","pause_ready":%t,"summary":"初","started_at":%d},"recent":[]}`, tc.ready, at(time.Minute)))
+		call2.resp["run events"] = ok(fmt.Sprintf(`{"state":"paused","pause_ready":%t,"events":[]}`, tc.ready))
+		a2.PollJobs()
+		run.Drain()
+		t2.Frame()
+		if _, ok := t2.AccessByRole(ui.RoleButton, tc.label+" · 最近完成：相谈（查看运行状态）"); !ok {
+			t.Fatalf("暂停状态没显示在对话顶栏：%s，%v", tc.label, t2.Texts())
+		}
 	}
 }
 
@@ -510,5 +551,63 @@ func TestChatHeaderBusyAndWelcomeRunning(t *testing.T) {
 	t2.Frame()
 	if !t2.HasText("任务进行中，跑完再开始") {
 		t.Errorf("在跑时第一张卡写原因：%q", t2.Texts())
+	}
+}
+
+// #454：首页「现在」和对话页顶栏用最新一条日志时去掉「[时间] [INFO] [模块]」前缀；回忆按片扫描的行按第几片 / 共几片画进度条。
+func TestLogPhase(t *testing.T) {
+	for _, c := range []struct {
+		in, want string
+		prog     float64
+	}{
+		{"[2026-12-08 10:20:00,000] [INFO] [hiro.produce.memory_picker] 回忆扫描 第 3 / 12 片（センス · H.I.F）：第 22 页，这片已读 134 张", "回忆扫描 第 3 / 12 片（センス · H.I.F）：第 22 页，这片已读 134 张", 0.25},
+		{"回忆扫描 第 12 / 12 片（共通 · H.I.F）：读了 9 份", "回忆扫描 第 12 / 12 片（共通 · H.I.F）：读了 9 份", 1},
+		{"回忆扫描 第 13 / 12 片（共通 · H.I.F）：读了 9 份", "回忆扫描 第 13 / 12 片（共通 · H.I.F）：读了 9 份", -1},
+		{"[2026-12-08 10:20:00,000] [INFO] [hiro.produce.memory_picker] 回忆扫描：第 5 页，已读 33 格", "回忆扫描：第 5 页，已读 33 格", -1},
+		{"一键全收集：第 5/5 步 回忆", "一键全收集：第 5/5 步 回忆", -1},
+	} {
+		got, prog := logPhase(c.in)
+		if got != c.want || prog != c.prog {
+			t.Errorf("%q → %q %v，要 %q %v", c.in, got, prog, c.want, c.prog)
+		}
+	}
+}
+
+// N70：库存没扫全时首页那一行准备状态里有「库存 · 偶像卡还没扫过 · 去扫描 ›」，点了去扫描；排在游戏、AI 模型后面。
+// 第一次用（游戏没连上）的清单里它也在最后，主按钮仍是「检测连接」。
+func TestHomeShowsStockHint(t *testing.T) {
+	f := &homeFx{gameOK: true, stock: true}
+	_, _, _, tt := f.app(t)
+	if !tt.HasText("库存") || !tt.HasText("偶像卡还没扫过") {
+		t.Fatalf("首页没有库存提示：%q", tt.Texts())
+	}
+	if err := plugintest.ClickButton(tt, "去扫描 ›"); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.fixed) != 1 || f.fixed[0] != "去扫描" {
+		t.Errorf("点「去扫描」：%v", f.fixed)
+	}
+	idx := func(tt *ui.Tester, s string) int {
+		for i, x := range tt.Texts() {
+			if x == s {
+				return i
+			}
+		}
+		return -1
+	}
+	if g, m, k := idx(tt, "游戏"), idx(tt, "AI 模型"), idx(tt, "库存"); !(g >= 0 && g < m && m < k) {
+		t.Errorf("准备状态顺序：游戏 %d、AI 模型 %d、库存 %d", g, m, k)
+	}
+
+	f2 := &homeFx{stock: true}
+	_, _, _, tt2 := f2.app(t)
+	if !tt2.HasText("先连上游戏") || !tt2.HasText("库存（可以先跳过）") {
+		t.Fatalf("第一次用：%q", tt2.Texts())
+	}
+	if err := plugintest.ClickButton(tt2, "检测连接"); err != nil {
+		t.Fatal(err)
+	}
+	if f2.probed != 1 || len(f2.fixed) != 0 {
+		t.Errorf("主按钮该是检测连接：probed %d fixed %v", f2.probed, f2.fixed)
 	}
 }

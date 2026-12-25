@@ -115,14 +115,14 @@ def test_voice_keeps_voice_on():
     assert r["kind"] == "ボイス再生確認" and r["ok"] and clicks == [(260, 417), (470, 1161)]
 
 
-@_real("settings/acquire-guide-acct2.png")
+@_real("settings/acquire-guide.png")
 def test_acquire_guide_picks_hide_then_decides():
-    """獲得ガイド表示設定（新账号第一次拿技能卡，选卡三选一中途弹）：选「獲得ガイドを表示しない」，再点決定（协调 11-14，Mac 账号 2）。"""
+    """獲得ガイド表示設定（新账号第一次拿技能卡，选卡三选一中途弹）：选「獲得ガイドを表示しない」，再点決定（协调 11-14，Mac）。"""
     from hiro.produce.ops import ocr_boxes
 
     import cv2
 
-    boxes = ocr_boxes(cv2.imread(str(FIX / "acquire-guide-acct2.png")))
+    boxes = ocr_boxes(cv2.imread(str(FIX / "acquire-guide.png")))
     clicks = []
     r = skip_settings.handle(
         boxes, shoot=lambda: None, ocr=lambda img: [], click=lambda x, y: clicks.append((x, y)), sleep=lambda s: None

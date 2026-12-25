@@ -10,7 +10,7 @@ PRODUCE_PAGES = {
     "IDLE", "ACTION_SELECT", "PRACTICE", "EXAM", "STUDY", "OUTING", "CONSULT", "ALLOWANCE", "HIF_ROUND_INTERVAL",
     "SELECT_DRINK", "SELECT_CARD", "SELECT_PITEM", "SKILL_CARD_ENHANCE", "SKILL_CARD_REMOVAL", "SKILL_CARD_CHANGE_1",
     "SKILL_CARD_CHANGE_2", "INITIAL_DRINK_OR_CARD_SELECT", "PDRINK_MAX", "PDRINK_MAX_CONFIRM", "OUTING_STAMINA_MAX",
-    "PRODUCE_END", "HIF_EXAM", "HIF_EXAM_RESULT", "DECK_LIST",
+    "PRODUCE_END", "HIF_EXAM", "HIF_EXAM_RESULT", "DECK_LIST", "EXAM_CARD_MOVE",
     "DIALOG", "MENU", "ACQUIRE", "STAR_GAIN", "HIF_EXAM_BRIEFING", "PITEM_CUSTOMIZE", "PITEM_CUSTOMIZE_DONE", "UPGRADE_RESULT",
     "SPECIAL_GUIDANCE", "HIF_FINALS_RANKING", "HIF_FINALS_START", "PRODUCE_LOG",
     # 识屏 ce615b6 快速判页：底部结果气泡。DELETE_RESULT（「A と B を削除しました」→ CARD_DELETE 事件，考试后自动删基础卡 / 相談删卡）、
@@ -18,7 +18,11 @@ PRODUCE_PAGES = {
     "DELETE_RESULT", "CUSTOMIZE_RESULT", "GIFT",
     "INITIAL_CHOICE", "EVENT_CHOICE",  # 事件选项页：随机事件 / 开局二选一，几乎在任何行动之后都可能出现，当枢纽
 }  # fmt: skip
-EXAM_PAGES = {"HIF_EXAM", "HIF_EXAM_RESULT"}
+EXAM_PAGES = {
+    "HIF_EXAM",
+    "HIF_EXAM_RESULT",
+    "EXAM_CARD_MOVE",
+}  # EXAM_CARD_MOVE 盖在考试上：进出它不算换场（不清本场考试记录）
 HUB = {
     "IDLE",
     "commu",
@@ -65,6 +69,10 @@ for _p in SELECTS:
     )
 for _p in DECK_LIST_FROM:
     _NEXT.setdefault(_p, set()).add("DECK_LIST")
+# 考试里卡效果 / 饮料弹的技能卡移动选卡页（N280，「移動」）：盖在考试上，选完回到考试
+_NEXT["EXAM_CARD_MOVE"] = {"HIF_EXAM", "EXAM"}
+for _p in ("HIF_EXAM", "EXAM"):
+    _NEXT.setdefault(_p, set()).add("EXAM_CARD_MOVE")
 
 # H.I.F 页面地图（识别-01 54a368b，docs/pages-hif.md §3）
 ACQUIRE_FROM = {"ACTION_SELECT", "STUDY", "OUTING", "CONSULT", "SELECT_CARD", "SELECT_DRINK", "SELECT_PITEM", "PRACTICE", "EXAM",
@@ -78,10 +86,19 @@ _NEXT["ACQUIRE"].add("CONSULT")  # 相談购买后的获得演出（6c6f0b0）
 for _p in {"ACQUIRE", "SELECT_CARD", "STUDY", "OUTING", "CONSULT", "PRACTICE"}:
     _NEXT.setdefault(_p, set()).add("STAR_GAIN")
 _NEXT["ACTION_SELECT"] |= {"HIF_EXAM_BRIEFING", "SPECIAL_GUIDANCE"}
+# 事件选项（开局二选一「特定のPドリンク / スキルカードを選択して獲得」、随机事件）选完：选卡 / 饮料三选一、获得演出、强化 / 删卡是正常去向
+# （N222 12-06 实机：选完直接到 ACQUIRE，trace 记了 recover:page_misjudged）
+for _p in ("INITIAL_CHOICE", "EVENT_CHOICE"):
+    _NEXT.setdefault(_p, set()).update({"ACTION_SELECT", "ACQUIRE", "STAR_GAIN"} | SELECTS | CARD_OPS | DRINK_FULL)
 _NEXT["HIF_EXAM_BRIEFING"] = {"HIF_EXAM", "HIF_FINALS_RANKING"}
 _NEXT["HIF_FINALS_RANKING"] = {"HIF_EXAM", "ACTION_SELECT", "HIF_ROUND_INTERVAL", "PRODUCE_END"}
 _NEXT["ACTION_SELECT"].add("HIF_FINALS_RANKING")
 _NEXT["HIF_EXAM_RESULT"].add("HIF_FINALS_RANKING")
+# 偶像之路（N306）：名次页的结算分记成 TOWER_EXAM_RESULT（tower_play._observe_result）。偶像之路的会话只看得到考试帧，
+# 结算之后紧接着就是下一层 / 再挑戦的考试，要能直接回 HIF_EXAM；不在 EXAM_PAGES 里，回考试时清掉上一场的考试数据。
+# 培育的 HIF_EXAM_RESULT → HIF_EXAM 仍要防抖（test_reduce.test_exam_entry_resets_and_counts_turns），不全局放开。
+_NEXT["HIF_EXAM"].add("TOWER_EXAM_RESULT")
+_NEXT["TOWER_EXAM_RESULT"] = {"HIF_EXAM"}
 _NEXT["HIF_EXAM"].add("HIF_FINALS_RANKING")
 # 本战开始确认（e5e48d5）：结算 / 首页 → HIF_FINALS_START →（设置弹窗）→ 本战选行动
 _NEXT["HIF_FINALS_START"] = {"ACTION_SELECT", "DIALOG", "home"}

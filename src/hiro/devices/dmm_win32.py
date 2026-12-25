@@ -5,6 +5,8 @@
     printwindow  缺省。PrintWindow(PW_CLIENTONLY | PW_RENDERFULLCONTENT)，和 KAA 现在的 DMM 截图同一种，窗口不用在前台。
                  游戏以管理员运行，hiro 也要以管理员跑（点击本来就要），2026-11-11 管理员下约 0.19 秒一张。
     gdi          BitBlt 窗口 DC。2026-11-11 普通权限实测约 11 ms 一张、画面正常；窗口被挡住 / 挪出屏幕的部分截不到，先作实验选项。
+    wgc          Windows.Graphics.Capture（hiro.devices.wgc_capture，N191，缺省关）：DWM 出帧、不经游戏窗口线程，游戏「応答なし」时
+                 截图不跟着卡；遮挡 / 部分出屏也截得到。要装 windows-capture（不进可选组，setup.ps1 --no-deps 装 + 自检）。
 点击 / 滑动：DMM 版游戏认的是真实光标位置。做法同 KAA（SendMessageImpl）：等光标停稳 → 把窗口挪到「目标点落在光标下」→
     PostMessage 发鼠标消息，不动真实鼠标。滑动到终点原地停 hold 秒再松手（列表不按松手速度惯性多滑，原 hiro.loop.win_desktop 的做法）。
     读光标报「拒绝访问」（UAC / 锁屏 / 远程切桌面）时等桌面恢复再做这一下，最多 hiro.devices.desktop.DESKTOP_WAIT_S 秒。
@@ -32,7 +34,7 @@ from .base import DeviceGone, DeviceUnavailable, LogicalScreen, settled_frame
 
 WINDOW_TITLE = "gakumas"
 WINDOW_CLASS = "UnityWndClass"
-CAPTURES = ("printwindow", "gdi")
+CAPTURES = ("printwindow", "gdi", "wgc")
 SWIPE_FPS = 60
 CURSOR_IDLE_SPEED = 50  # 像素 / 秒：光标比这慢就算停稳（同 KAA）
 CURSOR_SAMPLE_S = 0.05
@@ -47,8 +49,10 @@ CAPTURE_TIMEOUT_S = 10.0
 # 游戏是前台活动窗口时，PostMessage 发的点击 / 滑动会被游戏当成长按（进回忆 / 支援卡详情页；12-03 Windows：之前 11 局 0 次，
 # 把游戏切到前台后扫描 13 次、写编成直接失败）。发输入前先把焦点交给任务栏；交不出去就记警告（N185）。
 FOREGROUND_WARN_EVERY_S = 300.0
-# 初星助手主窗口标题：游戏被它盖住时先在 Z 序上把游戏提上来（不激活）。最大化的助手盖住游戏时游戏偶发「応答なし」（N181），
-# 把游戏切成前台又会让点击变长按（N185），任务进程还交不出前台（前台锁）——所以既不动光标、也不激活，只改 Z 序（N189）
+# 初星助手主窗口标题。游戏被它盖住时，HIRO_DMM_RAISE_COVERED=1 才在 Z 序上把游戏提上来（不激活，N189）。
+# 缺省不提：助手在前台时每点一下游戏就盖到助手上面，运行时没法看助手（12-15 用户）。提上来也没防住「応答なし」
+# （12-15 job 165609-c614 前面反复提过照样卡住），但「被盖住容易卡」（N181）也没被否定。被挡着时 PostMessage 点击能不能生效
+# 没专门测过（N189 之前没提 Z 序也跑过局），要实机确认。gdi 截图截不到被挡住的部分，所以 gdi 缺省照旧提
 HELPER_TITLE = "初星助手"
 COVER_WARN_EVERY_S = 300.0
 
@@ -71,6 +75,7 @@ class Win32:
     _wt: Any
     user32: Any
     gdi32: Any
+    _wgc: Any = None  # HIRO_DMM_CAPTURE=wgc 时第一次截图才建（hiro.devices.wgc_capture.WgcCapturer）
 
     def __init__(self) -> None:
         if not sys.platform.startswith("win"):  # 不写 != "win32"：类型检查按 Linux 分析时会把后面整段当成走不到
@@ -207,8 +212,23 @@ class Win32:
         if not self.user32.PostMessageW(hwnd, msg, wparam, lparam):
             raise self._err("PostMessage")
 
+    def frame_bounds(self, hwnd: int) -> tuple[int, int, int, int]:
+        """窗口可见边框（DWMWA_EXTENDED_FRAME_BOUNDS，不含看不见的缩放边）：WGC 出的整窗画面就是这块。"""
+        r = self._wt.RECT()
+        dwm = getattr(self._ct, "WinDLL")("dwmapi")  # noqa: B009  同 __init__：按名字取
+        if dwm.DwmGetWindowAttribute(self._wt.HWND(hwnd), 9, self._ct.byref(r), self._ct.sizeof(r)) != 0:
+            left, top, w, h = self.window_rect(hwnd)
+            return left, top, left + w, top + h
+        return r.left, r.top, r.right, r.bottom
+
     def capture(self, hwnd: int, method: str) -> np.ndarray:
-        """客户区截图（BGR）。printwindow / gdi。"""
+        """客户区截图（BGR）。printwindow / gdi / wgc。"""
+        if method == "wgc":
+            if self._wgc is None:
+                from .wgc_capture import WgcCapturer
+
+                self._wgc = WgcCapturer(self)
+            return self._wgc.grab(hwnd)
         import cv2
 
         ct, u, g = self._ct, self.user32, self.gdi32
@@ -266,7 +286,8 @@ class DmmWin32Device:
     name = "dmm-win32"
 
     def __init__(self, *, capture: str | None = None, title: str = WINDOW_TITLE, api=None,
-                 sleep: Callable[[float], None] = time.sleep) -> None:  # fmt: skip
+                 sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic,
+                 raise_covered: bool | None = None) -> None:  # fmt: skip
         self.capture = (capture or os.environ.get("HIRO_DMM_CAPTURE") or "printwindow").strip().lower()
         if self.capture not in CAPTURES:
             if capture:  # 代码里直接传错：照旧报错
@@ -277,15 +298,30 @@ class DmmWin32Device:
                 "HIRO_DMM_CAPTURE=%r 不认识（可选：%s），这次按 printwindow 截图", self.capture, " / ".join(CAPTURES)
             )
             self.capture = "printwindow"
+        if raise_covered is None:
+            env = os.environ.get("HIRO_DMM_RAISE_COVERED", "").strip().lower()
+            # gdi 截的是窗口 DC：被助手挡住的部分会截成助手的画面，所以没设时照旧提上来
+            raise_covered = env in ("1", "true", "on", "yes") if env else self.capture == "gdi"
+        self.raise_covered = raise_covered
+        if self.capture == "wgc":
+            from .wgc_capture import available
+
+            if not available():  # 开关开了但没装上 windows-capture：退回 PrintWindow，不停机（N191）
+                logger.warning(
+                    "HIRO_DMM_CAPTURE=wgc 但没装 windows-capture（setup 时设 HIRO_DMM_CAPTURE=wgc 才装）：这次用 PrintWindow 截图"
+                )
+                self.capture = "printwindow"
         self.title = title
         self._api_override = api  # 测试注入假的 Win32
         self._api = None
         self._hwnd: int | None = None
         self._sleep = sleep
+        self._clock = clock  # 滑动按真实时间推进（N300）；测试注入假时钟
         self.screen = LogicalScreen()
         self._stuck: threading.Thread | None = None  # 卡在游戏窗口线程上、还没返回的截图线程（N190）
         self._fg_warned_at: float | None = None
         self._cover_warned_at: float | None = None
+        self._cover_noted = False  # 缺省不提 Z 序时「盖住了」只提示一次
         self._raise_failed_at: float | None = None  # 上次提 Z 序没提上去的时间：COVER_WARN_EVERY_S 内不再重试
         self._promoted = (
             False  # 我们设过置顶、还没确认取消（只补自己留下的置顶，不动用户 / 别的程序设的，CodeRabbit #336）
@@ -356,8 +392,9 @@ class DmmWin32Device:
         )
 
     def _uncover(self, hwnd: int) -> bool:
-        """游戏被初星助手窗口盖住就把游戏在 Z 序上提到上面（不激活）；提不上去记警告（每 COVER_WARN_EVERY_S 秒最多一条），照常点。
-        不替用户改助手窗口大小、不动光标（N189）。接口没有 covering_helper（测试替身）就不查。
+        """游戏被初星助手窗口盖住时：缺省只提示一次、照常点；raise_covered（HIRO_DMM_RAISE_COVERED=1）才把游戏在 Z 序上提到上面
+        （不激活），提不上去记警告（每 COVER_WARN_EVERY_S 秒最多一条），照常点。不替用户改助手窗口大小、不动光标（N189）。
+        只补本实例自己设过、没取消掉的置顶。接口没有 covering_helper（测试替身）就不查。
         返回这次有没有动过 Z 序 / 等过：动过的话调用方要重新对齐光标下的点（等的那一下光标可能挪了，CodeRabbit #336）。"""
         a = self.api()
         topmost, demote = getattr(a, "is_topmost", None), getattr(a, "demote", None)
@@ -367,8 +404,18 @@ class DmmWin32Device:
                 logger.info("游戏窗口还带着我们设的置顶，已取消")
             else:
                 self._promoted = False
+        if not self.raise_covered and self._cover_noted:
+            return False  # 已经提示过：不再每次沿 Z 序读窗口标题
         covering = getattr(a, "covering_helper", None)
         if covering is None or covering(hwnd) is None:
+            return False
+        if not self.raise_covered:
+            if not self._cover_noted:
+                self._cover_noted = True
+                logger.info(
+                    "初星助手盖住了游戏：不把游戏提到上面，照常在后台点。游戏被盖住时偶发卡成「未响应」（N181），"
+                    "卡了就把助手挪开，或设 HIRO_DMM_RAISE_COVERED=1 让程序每次点击前把游戏提上来"
+                )  # 不算降级：缺省做法
             return False
         raise_ = getattr(a, "raise_no_activate", None)
         # 游戏本来就置顶（用户或 PowerToys 设的）：不走 TOPMOST→NOTOPMOST，末尾的 NOTOPMOST 会去掉用户的置顶
@@ -605,17 +652,30 @@ class DmmWin32Device:
             if self._uncover(hwnd):
                 self._align(hwnd, a1, b1)
             a.post(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, _lparam(a1, b1))
+            # 按真实时间推进（N300）：原来按步数每步睡 1/60 s，可 Windows 上 Python 3.10 的 time.sleep 按系统时钟 15.6 ms 取整
+            # （12-09 实测 sleep(1/60) 每次 31.3 ms），再加上每步挪窗口（_align），名义 1.0 s + 停 0.4 s 的滑动实际 4.3 s，
+            # 起步太慢被游戏当成长按、打开起点那张卡的详情页（12-09 Windows 第 62 张：支援卡 N291、回忆 N300）。
+            # 现在每步按已过的时间算该到的位置、睡到下一步的时刻（睡过头了下一步就不睡）：总时长贴近名义 duration，
+            # 每步耗时短时和原来一样一步 1/60 s；步数上限不变（时钟不走时也会结束）
             steps = max(2, int(duration * SWIPE_FPS))
+            start = self._clock()
             for i in range(1, steps + 1):
-                t = i / steps
+                t = min(1.0, max(i / steps, (self._clock() - start) / duration))
                 px, py = round(a1 + (a2 - a1) * t), round(b1 + (b2 - b1) * t)
                 a.post(hwnd, WM_MOUSEMOVE, MK_LBUTTON, _lparam(px, py))
                 self._align(hwnd, px, py)
-                self._sleep(duration / steps)
-            for _ in range(int(hold * SWIPE_FPS)):  # 原地停：继续发同一位置的移动，让滚动列表的速度衰减到 0
+                if t >= 1.0:
+                    break
+                self._sleep(max(0.0, start + (i + 1) * duration / steps - self._clock()))
+            # 原地停：继续发同一位置的移动，让滚动列表的速度衰减到 0；同样按真实时间停够 hold 秒
+            start = self._clock()
+            for k in range(int(hold * SWIPE_FPS)):
                 a.post(hwnd, WM_MOUSEMOVE, MK_LBUTTON, _lparam(a2, b2))
                 self._align(hwnd, a2, b2)
-                self._sleep(1 / SWIPE_FPS)
+                left = start + hold - self._clock()
+                if left <= 0:
+                    break
+                self._sleep(min(left, max(0.0, start + (k + 1) / SWIPE_FPS - self._clock())))
             a.post(hwnd, WM_LBUTTONUP, 0, _lparam(a2, b2))
 
         self._input("滑动", go)

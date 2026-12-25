@@ -11,6 +11,12 @@ from dataclasses import asdict, dataclass, field
 from hiro.brain.cards import CardView, DrinkView
 
 SCORE_MAX = 10_000_000  # 考试分数上限（H.I.F 本战 / 初 LEGEND 实际最高百万出头）：更大的读数一定是读错
+# 剩余回合上限（N352）：主数据 ProduceExamBattleConfig.turn 最大 25（偶像之路 tower_001 …-turn_25，699 行里 10 行；H.I.F / 初 / N.I.A
+# 都不超过 20），加上开考前就有的追加回合（初练习课同样按最多 3 回合算读错，hiro.runtime.hajime.EXTRA_TURN_MAX）。
+# 剩余回合 = limit + extra − current + 1（vendor/gakumas-player/gakumas_exam/exam.py）。更大的读数一定是读错（两位数读错一位：13 → 73）。
+# 不按模式 / 场次细分：exam_session.label 换场时会晚一拍（lead35-main33 seq 124 R2 第一拍还标着 r1、读数 12，R1 只有 9 回合），
+# 追加回合也能让读数超过本场的回合数。
+REMAINING_MAX = 25 + 3
 
 
 @dataclass
@@ -44,9 +50,7 @@ CAMPUS_HIRO = IdolProfile(
     item_trigger_card="p_card-02-men-1_031",
     item_charges=5,
     item_needs_high_hp=True,
-    known_max_hp={
-        "hif": 33
-    },  # Windows 账号 1 的 H.I.F（PR #5 合并前写死的值；Mac 账号 2 初是 30，所以初 / N.I.A 不填）
+    known_max_hp={"hif": 33},  # Windows 的 H.I.F（PR #5 合并前写死的值；Mac 初是 30，所以初 / N.I.A 不填）
 )
 
 IDOLS = {p.idol_id: p for p in [CAMPUS_HIRO]}
@@ -60,6 +64,47 @@ class Installed:
     kind: str  # sustained（N 回合）/ permanent（到考试结束）/ delayed（N 回合后一次）
     turns_left: int | None  # sustained/delayed 剩余触发次数；permanent 为 None
     note: str = ""
+
+
+def plausible_remaining(
+    last: int | None,
+    new: int | None,
+    pending: int | None,
+    *,
+    resync: bool = False,
+    unread: int = 0,
+    left_exam: bool = False,
+    cap: int | None = REMAINING_MAX,
+) -> tuple[int | None, int | None, str | None]:
+    """剩余回合单拍读数的一致性检查（N352）。返回 (采信的值或 None, 新的待确认读数, 说明或 None)。
+
+    同一场考试里剩余回合只会不变、少 1，或加回合（ターン追加）多 1。12-15 job 1d2f 最終試験有一拍把 10 读成 1，决策当成最后一回合
+    打了收尾牌、换回合把整手牌记进弃牌，下一拍读回 10 又让复盘多切出一场 final_score 10 的假考试。所以对不上的读数这一拍按未识别
+    处理（调用方沿用上一次的值），记成待确认；下一拍读到的数和待确认的对得上（相同或差 1）才采信，真的连跳几回合只晚一拍。
+    - 本拍没读到（new 为 None）：不改待确认读数；
+    - 超过 cap（任何模式的回合数上限 REMAINING_MAX）：一定是读错，不采信、也不挂起（待确认读数照旧），调用方按没读到算；
+    - 还没有上一次（开考第一拍）或 resync（手动接管后按画面校准、存档来源）：直接采信；
+    - unread = 上一次采信之后有几拍没读到剩余回合：每拍都可能过了一回合，允许多少 unread 回合。重放 12-04～12-08 的 trace，
+      读数稀疏时真实的连跳（11、空 ×3、9）都隔着没读到的拍；错读（10 → 1、12 → 1、10 → 0、12 → 2）都紧挨着上一次读数；
+    - 一下多了 2 以上：只有 (a) 上一次采信的 ≤ 2（考试快结束了）或 (b) left_exam（上一次采信之后见过结算 / 名次 / 再挑戦确认 /
+      过场 / 加载页，调用方记）时直接采信、按新的一场算 —— 再挑戦 / 下一场常常不经过非考试页面（结算页算考试页），exam_session
+      不清空；重放 103 个 trace 里真的新开考全满足其一。别的上跳（考试中途 3 → 13）和大跌一样先挂起。"""
+    if new is None:
+        return None, pending, None
+    if cap is not None and new > cap:
+        return None, pending, f"剩余回合读数 {new} 超过任何模式的回合数上限 {cap}，按未识别处理"
+    if last is None or resync or -1 - max(0, unread) <= new - last <= 1:
+        return new, None, None
+    if new > last and (last <= 2 or left_exam):
+        why = f"上一次采信的是 {last}，考试快结束了" if last <= 2 else "上一次采信之后离开过考试（结算 / 过场页）"
+        return new, None, f"剩余回合从 {last} 跳到 {new}（多了 2 以上，{why}），按新的一场采信"
+    if pending is not None and abs(new - pending) <= 1:
+        return new, None, f"剩余回合连续两拍对得上（{pending} → {new}，上一次采信 {last}），采信"
+    if new > last:
+        gap = f"比上一次采信的 {last} 多了 {new - last}（考试中途、也没见过结算 / 过场页，加回合每拍最多多 1）"
+    else:
+        gap = f"比上一次采信的 {last} 少了 {last - new}（同一场考试里每拍最多少 1，加回合多 1）"
+    return None, new, f"剩余回合读数 {new} {gap}，本拍按未识别处理，下一拍对得上再采信"
 
 
 @dataclass
@@ -86,6 +131,9 @@ class ExamMemory:
     max_hp: int | None = None
     max_hp_source: str | None = None
     hp_over: int | None = None  # 上一帧看到的、超过最大体力的当前体力（连续两帧一致才抬上限）
+    resync_turn: bool = False  # 手动接管后，用第一帧可靠的剩余回合数校准效果持续时间
+    pending_remaining: int | None = None  # 和 last_remaining 对不上、等下一拍确认的剩余回合读数（N352）
+    unread_remaining: int = 0  # 上一次采信剩余回合之后，连着几拍没读到（N352：每拍可能过了一回合）
 
     def set_max_hp(self, value: int | None, source: str) -> bool:
         """记下最大体力（> 0 才算）。返回是否采用。"""
@@ -137,7 +185,14 @@ class ExamMemory:
         return score, None
 
     def to_dict(self) -> dict:
-        return asdict(self)
+        data = asdict(self)
+        if not self.resync_turn:
+            del data["resync_turn"]
+        if data["pending_remaining"] is None:
+            del data["pending_remaining"]  # 默认值不写：旧记忆文件格式不变；挂起的 0 要写（10 → 0 的错读）
+        if data["unread_remaining"] == 0:
+            del data["unread_remaining"]
+        return data
 
     @classmethod
     def from_dict(cls, d: dict) -> "ExamMemory":
@@ -154,17 +209,19 @@ class ExamMemory:
         """根据剩余回合数判断是否进入了新回合；新回合时推进持续效果的计数。返回是否换回合。"""
         if remaining is None:
             return False
-        new_turn = self.last_remaining is None or remaining < self.last_remaining
-        # 加回合卡会让剩余回合数变大，此时不算新回合
+        delta = 1 if self.last_remaining is None else self.last_remaining - remaining
+        # 通常只记观测到的换回合；手动接管时才按剩余回合差计入漏掉的回合。
+        elapsed = delta if self.resync_turn else 1
+        self.resync_turn = False
         self.last_remaining = remaining
-        if not new_turn:
+        if delta <= 0:  # 加回合卡会让剩余回合变大，不算新回合
             return False
         if self.turn > 0:
             for e in self.installed:
                 if e.kind in ("sustained", "delayed") and e.turns_left is not None:
-                    e.turns_left -= 1
+                    e.turns_left -= elapsed
             self.installed = [e for e in self.installed if e.turns_left is None or e.turns_left > 0]
-        self.turn += 1
+        self.turn += elapsed
         self.this_turn = []
         self.plan = []
         self.expected_hand = None
@@ -279,6 +336,15 @@ class BattleState:
     hidden: dict = field(
         default_factory=dict
     )  # 2026-11-25 插件架构：数据来源插件给的、画面上看不到的信息（牌库顺序、种子…）；用过的对局打 uses_hidden
+
+    def to_dict(self) -> dict:
+        """只含公开字段的字典（外部策略插件收到的考试局面，docs/contracts.md「BattleState」）：去掉 hidden
+        （数据来源插件给的、画面上看不到的信息）。值都是 JSON 能表示的类型。"""
+        d = asdict(self)
+        d.pop("hidden", None)
+        if isinstance(d.get("trend"), tuple):
+            d["trend"] = list(d["trend"])
+        return d
 
     def gives_action(self, card: CardView) -> bool:
         """打出这张牌后行动数不减：自带使用数追加，或会触发固有道具（えいえいおー，HP≥50% 且有剩余次数）。"""
@@ -677,7 +743,8 @@ class BattleState:
             max_hp=memory.max_hp,
             item_charges_left=memory.item_charges_left,
             actions_left=memory.actions_left,
-            installed=list(memory.installed),
+            # 接管后的回合数还没读出来，暂不把可能已到期的效果交给决策。
+            installed=[e for e in memory.installed if not memory.resync_turn or e.kind == "permanent"],
             this_turn=list(memory.this_turn),
             history=list(memory.history),
             blocked=list(memory.blocked),

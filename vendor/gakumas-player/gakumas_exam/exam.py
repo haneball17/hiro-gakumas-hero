@@ -238,6 +238,8 @@ class Exam:
             self.note_diff('hand_add', cards=list(added_hand), frm=0, etype=0)
         if pos != MOVE['Hand']:
             self.note_diff('move', cards=list(cards), pos=pos)
+        if cards:
+            self.note_diff('card_add', cards=list(cards), pos=pos)
         if added_hand:
             self.support_upgrade(added_hand)
 

@@ -257,6 +257,26 @@ func TestConfirmCardWarnsGameOff(t *testing.T) {
 	}
 }
 
+// N259：游戏连上了、差权限（修复动作不是「检测连接」）时，确认卡照写原因，不叫人去检测连接。
+func TestConfirmCardWarnsGamePermission(t *testing.T) {
+	call := &fakeCall{resp: map[string]hiroapi.Result{}}
+	ask := func(context.Context, []Turn, string, string, func(string, string)) (Reply, error) {
+		return Reply{Text: "要开这一局吗？", Cards: []plugin.Card{ConfirmCard(hiroapi.Pending{ID: "p1", Command: "hiro run start hajime", Summary: "初", ExpiresAt: 4102444800})}}, nil
+	}
+	reg := viewReg()
+	reg.Add(&plugin.Plugin{ID: "game", Checks: func(plugin.Host) []plugin.Check {
+		return []plugin.Check{{Name: "游戏", Value: "Mac · PlayCover：已连接，但初星助手还没有「辅助功能」权限", Fix: "去设置"}}
+	}})
+	a, run := newTestApp(newMem(), call, ask, reg)
+	tt := ui.NewTester(a.View, 1280, 800)
+	a.Send("开一局")
+	run.Drain()
+	tt.Frame()
+	if !tt.HasText("游戏连接还差一步：Mac · PlayCover：已连接，但初星助手还没有「辅助功能」权限。") || tt.HasText("先在左下角检测连接") {
+		t.Fatalf("要照写权限原因：%q", tt.Texts())
+	}
+}
+
 // #277 审查：点的是「取消」时，在等回话期间取消键写「正在取消…」，主按钮不写「正在开始…」（不让人以为要开局了）。
 func TestConfirmCardCancelingLabel(t *testing.T) {
 	a, _, _, tt := confirmApp(t, 4102444800)

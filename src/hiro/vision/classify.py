@@ -102,8 +102,9 @@ def option_regions(img) -> list:
     return [r[3] for r in regions if r[1]]
 
 
-def _outing_options(img) -> int:
-    """外出页的选项数：亮按钮（option_regions）+ 灰色选不了的（P 不够；初 Mac 11-17 外出三档两档是灰的，原来只数到 1 个判 IDLE，180 秒停）。"""
+def _event_options(img) -> int:
+    """授業 / 外出页的选项数：亮按钮（option_regions）+ 灰色选不了的。外出 P 不够（初 Mac 11-17 外出三档两档是灰的）、授業体力不够
+    （12-13 Windows 第 88 张：体力 3，两项要 8 体力变灰，只剩トラブル那项亮）时，只数亮按钮会数到 1 个判 IDLE，180 秒停。"""
     from hiro.vision.event import grey_rows
 
     return option_buttons(img) + len(grey_rows(img))
@@ -208,9 +209,9 @@ def template_scene(img) -> str | None:
         if _any(img, "InProduce.TextPDiary", "InProduce.ButtonFinalPracticeVisual"):
             return "ACTION_SELECT"
         if _any(img, "InProduce.IconTitleStudy"):
-            return "STUDY" if option_buttons(img) > 1 else "IDLE"
+            return "STUDY" if _event_options(img) > 1 else "IDLE"
         if _any(img, "InProduce.TitleIconOuting"):
-            return "OUTING" if _outing_options(img) > 1 else "IDLE"
+            return "OUTING" if _event_options(img) > 1 else "IDLE"
         if _any(img, "InProduce.IconTitleConsult"):
             return "CONSULT"
         if _any(img, "InProduce.IconTitleAllowance"):
@@ -224,7 +225,7 @@ def template_scene(img) -> str | None:
         # 支援能力横幅盖住时签名也认不出。相談标题图标只在培育的相談页出现，单独认
         return "CONSULT"
     elif _any(img, "InProduce.TitleIconOuting"):
-        return "OUTING" if _outing_options(img) > 1 else "IDLE"
+        return "OUTING" if _event_options(img) > 1 else "IDLE"
     if _any(img, "InProduce.TextClearUntil", "InProduce.TextPerfectUntil"):
         return "PRACTICE"
     if _any(img, "InProduce.TextExamRankSmallFirst", "InProduce.TextExamRankLargeFirst"):
@@ -357,5 +358,20 @@ def classify(img) -> PageHit:
     from hiro.vision.quick import quick_page
 
     if img is not None and img.shape[0] > img.shape[1] and (q := quick_page(img)) is not None:
-        return PageHit(q["page"], "quick", fields={**q.get("fields", {}), "_quick": q})
-    return classify_scene(img)
+        return _not_card_move(PageHit(q["page"], "quick", fields={**q.get("fields", {}), "_quick": q}), img)
+    return _not_card_move(classify_scene(img), img)
+
+
+def _not_card_move(hit: PageHit, img) -> PageHit:
+    """考试里的技能卡移动页（标题 / 按钮「移動」）和删卡页同一个布局，签名判页会判成 SKILL_CARD_REMOVAL（N280：
+    12-07 初星黒酢，交回主循环后按删卡规则选了「勢い任せ」）；刚弹出的那几帧签名还没对上时判 unknown。
+    判成删卡页 / 认不出时再看标题（像素预检过了才 OCR），读到「移動」改判 EXAM_CARD_MOVE（交考试处理）。"""
+    if hit.name not in ("SKILL_CARD_REMOVAL", UNKNOWN.name):
+        return hit
+    if hit.name == "SKILL_CARD_REMOVAL" and _any(img, "InProduce.DialogCardChange2.Title"):
+        # N330（12-14 Windows 第 89 张）：授業トラブル项之后的「チェンジ」选卡页和换卡第 2 步同一个对话框，签名判页排在模板前面判成删卡页，
+        # 按删卡规则选了眠気（换不了）；标题是「チェンジ」就交给换卡第 2 步（换卡规则排除トラブル）
+        return PageHit("SKILL_CARD_CHANGE_2", "template")
+    from hiro.vision.card_move import is_card_move
+
+    return PageHit("EXAM_CARD_MOVE", "page_ocr") if is_card_move(img) else hit

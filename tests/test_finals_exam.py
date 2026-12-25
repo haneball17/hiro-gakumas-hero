@@ -351,3 +351,45 @@ def test_finals_my_score_box_covers_overhang(monkeypatch):
     assert {k for k, _ in mine} == {"ocr", "font", "dddd"}
     for _, (_x1, _y1, x2, _y2) in mine:
         assert right + 5 <= x2 < right + 8
+
+
+def _revote(monkeypatch, reads):
+    """reads[格][裁法] = 这一裁法的 SIMD 读数；不靠截图和 OCR 引擎，CI 上也跑。"""
+    from hiro.vision import hif
+
+    import numpy as np
+
+    crops = hif.FINALS_NPC_SIMD_CROPS
+    xs = [500, 569]
+    monkeypatch.setattr(hif, "_simd_npc", lambda img, x, dl=0, dr=5: reads[xs.index(x)][crops.index((dl, dr))])
+    npc = [reads[0][0], reads[1][0]]
+    assert hif._npc_conflict(npc) == (hif.finals_round_from_npc(npc) is None and None not in npc)
+    return hif._simd_npc_revote(np.zeros((1280, 720, 3), np.uint8), xs, npc)
+
+
+def test_simd_npc_conflict_revote_picks_consistent_round(monkeypatch):
+    """SIMD 把第一位 R1 的 399645 读成 599645（首位 3→5，落进 R2 区间），第二位 304890 是 R1：两位矛盾，原来整组作废、
+    finals_round=None。换裁法重读，第一位有两种裁法读回 399645：R1 票多，取 [399645, 304890]（exam-r1-t8 / t9、r2seg-00143 实测）。"""
+    got = _revote(monkeypatch, [[599645, 399645, 399645, 599645], [304890, 304890, 304890, 304890]])
+    assert got == [399645, 304890]
+
+
+def test_simd_npc_revote_tie_keeps_reads(monkeypatch):
+    """两轮票数相同：不判，原样交回（finals_round_from_npc 照旧给 None）。"""
+    got = _revote(monkeypatch, [[599645, 599645, 599645, 599645], [304890, 304890, 304890, 304890]])
+    assert got == [599645, 304890]
+
+
+def test_simd_npc_revote_cell_without_round_reading_keeps_reads(monkeypatch):
+    """胜出一轮里某格一次也没读到该轮区间内的值：不判，原样交回（不只凭另一格定轮）。"""
+    got = _revote(monkeypatch, [[599645, None, 599645, 599645], [304890, 304890, 304890, 304890]])
+    assert got == [599645, 304890]
+
+
+def test_simd_npc_revote_r2_misread_as_r1_not_adopted(monkeypatch):
+    """d23553b #613 审查用例：真实 R2 [598000, 450000]，第一位首位 5→3、四种裁法都读成 398000（落进 R1），
+    第二位三次读对、一次没读出。R1 4 票胜 R2 3 票，但 R1 里第二位一票都没有：原样交回，不把 R2 当成 R1。"""
+    from hiro.vision import hif
+
+    got = _revote(monkeypatch, [[398000, 398000, 398000, 398000], [450000, 450000, None, 450000]])
+    assert got == [398000, 450000] and hif.finals_round_from_npc(got) is None

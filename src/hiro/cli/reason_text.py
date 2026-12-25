@@ -7,14 +7,25 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 
 _CARD_ID = re.compile(r"(?<![\w-])[spi]_card-[A-Za-z0-9_\-]*[A-Za-z0-9_](?![\w-])")
 _CJK = r"[^\x00-\x7f「」]"
 
 _NEW_NEEDS_SETS = "开局没有定用游戏里的哪一套编成：先给方案选好支援卡和回忆的编成号，或开局时指定编成号"
 
+_STALL_NEXT = "看看游戏停在哪一页，处理好后可以接着打"
+
+
+def _dur(m: re.Match[str], group: int = 1) -> str:
+    """停机原话里的秒数（「180s」）→「3 分钟」/「95 秒」（N122：小白看「177s」不直观）。"""
+    sec = int(m.group(group))
+    return f"{round(sec / 60)} 分钟" if sec >= 120 else f"{sec} 秒"
+
+
 # 程序原话 → 玩家看得懂的话（按顺序试，每条只改它匹配的那一段；匹配不上的原因原样保留）。卡号已经先换成「卡名」。
-_PHRASES: tuple[tuple[re.Pattern[str], str], ...] = tuple(
+# 换成的可以是字符串（re.sub 的替换模板）或函数（要换算秒数的几条）
+_PHRASES: tuple[tuple[re.Pattern[str], str | Callable[[re.Match[str]], str]], ...] = tuple(
     (re.compile(p), r)
     for p, r in (
         (r"new 开局要编成号.*", _NEW_NEEDS_SETS),
@@ -59,6 +70,14 @@ _PHRASES: tuple[tuple[re.Pattern[str], str], ...] = tuple(
             "游戏画面一直截不到（多为横屏 LIVE 未刷新）：点击游戏画面或重开游戏后点「开始培育」→「接着游戏里正在进行的培育」",
         ),
         (
+            # N297（12-09 MuMu 里开飞行模式）：adb 命令超时（hiro.devices.adb.AdbTimeout；截图等只读命令会先重连重试一次）
+            r"^AdbTimeout: .*",
+            "和设备的 adb 连接断了（截图 / 操作一直超时）：模拟器或手机可能卡住、断网或开了飞行模式。"
+            "确认模拟器 / 手机和游戏还开着、能正常操作后点「重试」",
+        ),
+        # 其它以 Timeout 结尾的异常（TaskTimeout 等，N297 起尾行也认 Timeout 后缀）：保持原来「程序出错停下了」的说法（#522 review）
+        (r"^([A-Za-z]\w*Timeout): (.*)", r"程序出错停下了（\1）：\2"),
+        (
             r"^Device(?:Unavailable|Gone): .*",
             "和游戏设备的连接出了问题，任务已停止：请检查游戏或模拟器状态后重试",
         ),
@@ -70,7 +89,24 @@ _PHRASES: tuple[tuple[re.Pattern[str], str], ...] = tuple(
         (r"^[A-Za-z]\w*(?:Page|Blocked): (.*)", r"\1"),  # UnhandledPage / ResumeBlocked 的说明本来就是白话
         # 夹在句中括号里的也去掉（日常「礼物出错（ResumeBlocked: 回首页：60s 没完成）」，11-30 首页出错卡露出原话）
         (r"（[A-Za-z]\w*(?:Page|Blocked): ", "（"),
+        # N122：看门狗停机句尾的 LLM 兜底情况（runtime.loop._rescue_state）是排查用的，不给人看（看明细里的日志还有）。
+        # 它在 ResumeBlocked 原话的行尾，里面常有自己的括号（「LLM 说停（…）」），所以吃到行尾最后一个「）」，不数括号
+        (r"(?m)，停机（LLM 兜底.*）$", "，停机"),
         (r"LIVE 页面和画面 (\d+)s 没变化，停机", r"LIVE 画面 \1 秒没变化，任务已停下"),
+        # N122：别的页（DIALOG / ACTION_SELECT …，内部页名）同一个看门狗、画面认不出看门狗（runtime.loop._watch_progress）
+        (
+            r"\b[A-Za-z_]+ 页面和画面 (\d+)s 没变化，停机",
+            lambda m: f"游戏画面 {_dur(m)}没有变化，任务已停下：{_STALL_NEXT}",
+        ),
+        (
+            r"画面连续 (\d+)s 认不出，停机",
+            lambda m: f"游戏画面 {_dur(m)}都没认出是哪一页，任务已停下：{_STALL_NEXT}",
+        ),
+        # N122：N.I.A 采样停机（runtime.nia_sample）带内部页名和存帧的本机路径
+        (
+            r"N\.I\.A 采样：\S+ 页 (\d+)s 认不出 / 没有处理器，存帧 .*?，停下交人",
+            lambda m: f"N.I.A 遇到程序还不会处理的画面，{_dur(m)}没认出，已存下画面并停下：处理好后可以接着打",
+        ),
         (r"判页 / 处理器抛了异常（连续第 (\d+) 次，到 \d+ 次停机）", r"程序处理页面连续出错 \1 次，任务已停下"),
         (r"未接管的页面 / 钩子：.*?。已存帧，停止运行", "遇到程序还不会处理的页面，已存下画面并停下"),
         (r"编成格子不够放方案的卡：.*", "游戏编成里能换的格子不够放下方案里的卡"),

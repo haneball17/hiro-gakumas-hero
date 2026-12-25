@@ -162,9 +162,7 @@ def read_icon(icon: MatLike, expect: list[str] | None = None) -> dict:
     return out
 
 
-EMPTY_STD = (
-    20.0  # 第 3 步空格（「+」，没编回忆）图标区灰度标准差 12.9–15.1；有图标 32–69（账号 2 11-16 第 120 / 132 号帧）
-)
+EMPTY_STD = 20.0  # 第 3 步空格（「+」，没编回忆）图标区灰度标准差 12.9–15.1；有图标 32–69（11-16 第 120 / 132 号帧）
 PLAN_RED_MIN = 0.3  # 图标上方「プラン不一致」红标签的红色比例：有标签 0.50，没有 0
 PLAN_BOOST = (
     1.3  # プラン不一致 的卡图被压暗：饱和度、亮度各乘这个再认（魅惑の視線：原样 25.1 认成别的，提亮后 13.1、领先 4.6）
@@ -187,7 +185,7 @@ def _brighten(icon: MatLike, gain: float = PLAN_BOOST) -> MatLike:
 def read_step3_icons(img: MatLike, expect: list[str] | None = None) -> list[dict]:
     """第 3 步截图（720x1280）→ 四格回忆的图标读数，顺序为 左上、右上、左下、右下。
     空格（「+」）给 empty=True、card=None；图标上方有「プラン不一致」红标签的给 plan_mismatch=True，
-    它的卡图被压暗，原样认不出时提亮再认一次（账号 2 11-16：一格 プラン不一致 + 三格空，四格都报认不出）。"""
+    它的卡图被压暗，原样认不出时提亮再认一次（11-16：一格 プラン不一致 + 三格空，四格都报认不出）。"""
     out = []
     for i, (x1, y1, x2, y2) in enumerate(STEP3_ICONS):
         icon = img[y1:y2, x1:x2]

@@ -83,11 +83,12 @@ GRAY_TPL = {  # 名称 → (搜索区域, 阈值)
         (100, 640, 620, 760),
         0.85,
     ),  # 「カスタム後を選択してください」：正例 0.98–1.0，反例 ≤ 0.30
-    "quick_gift_label": ((40, 20, 200, 90), 0.9),  # 左上「差し入れ」标签（选饮料 / 选卡页也有，要再看没有选择面板）
-    "quick_drink_gain": (
-        (150, 660, 560, 800),
-        0.8,
-    ),  # 礼物袋打开后的「Pドリンク獲得」光效：正例 0.93–1.0（q15–q18 9 帧），反例 ≤ 0.52
+    # 左上「差し入れ」标签（选饮料 / 选卡页也有，要再看没有选择面板）：MuMu 0.93–0.97，DMM 小窗口等部分 trace 0.866–0.89（渲染不同，
+    # 原阈值 0.9 在 DMM 上从没认出，礼物箱一直靠 LLM 兜底，12-08 兜底超时停机）；本机 9019 张竖屏帧其余 ≤ 0.6
+    "quick_gift_label": ((40, 20, 200, 90), 0.8),
+    # 礼物袋打开后的「Pドリンク獲得」光效：MuMu 正例 0.93–1.0（q15–q18 9 帧），DMM 0.74–0.78（本机 152 帧，haiku 逐张看过 14 帧
+    # 都是光效）；反例 ≤ 0.57（本机 9019 帧）
+    "quick_drink_gain": ((150, 660, 560, 800), 0.65),
     "quick_tap_en": ((300, 1180, 420, 1260), 0.85),  # 「TAP」：正例 0.95–1.0，反例 ≤ 0.63
     "quick_tap_ja": ((240, 1160, 490, 1240), 0.85),  # 「タップして次へ」：正例 0.92–1.0（动画中 0.74，下一帧再认）
     "quick_hud_label": (
@@ -483,7 +484,13 @@ def quick_page(img: MatLike) -> dict | None:
         # 礼物袋已打开、「Pドリンク獲得」光效：接着淡入饮料三选一弹窗。光效是最大的高亮色块，原来被当礼物袋点，
         # 点击落在淡入中的弹窗说明文字上（第十八局 #21 #22，执行 23e6965 报）。不点，等弹窗。
         return done("TRANSITION", fields={"kind": "gift_effect"})
-    if _hit(gray, "quick_gift_label") and not _runs(white, *PANEL_Y, 40) and not _receive_button(hsv):
+    # 礼物箱：没有选择面板、没有底部消息气泡（「…にチェンジしました」时卡图是最大的彩色块，不当礼物袋点，交给下面的气泡）
+    if (
+        _hit(gray, "quick_gift_label")
+        and not _runs(white, *PANEL_Y, 40)
+        and not _runs(white, *BUBBLE_Y, 40)
+        and not _receive_button(hsv)
+    ):
         from hiro.vision.pages import read_gift
 
         bag = read_gift(img)["bag"]
