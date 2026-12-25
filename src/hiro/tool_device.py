@@ -57,7 +57,6 @@ class ToolDevice(GuardedDevice):
 
         return checked
 
-
     def close(self) -> None:
         try:
             self._device.close()

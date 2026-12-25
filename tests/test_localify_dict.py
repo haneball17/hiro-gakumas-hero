@@ -694,7 +694,9 @@ def test_risk4_active_hosted_dict_wired_into_runtime_reader_and_ja_isolated(tmp_
         assert norm_amb == "结束" and not any(v.startswith("dict:") for v in vars_amb)
         norm_unk, vars_unk = normalize_display_text("完全未知词", locale="zh-CN", use_active_dict=True)
         assert norm_unk == "完全未知词" and not any(v.startswith("dict:") for v in vars_unk)
-        norm_num, vars_num = normalize_display_text(unique_zh_v1, field_scope="number", locale="zh-CN", use_active_dict=True)
+        norm_num, vars_num = normalize_display_text(
+            unique_zh_v1, field_scope="number", locale="zh-CN", use_active_dict=True
+        )
         assert norm_num == unique_zh_v1 and vars_num == ()
 
         # 危险词在 normalize_display_text 中绝不折叠
@@ -740,4 +742,3 @@ def test_risk4_active_hosted_dict_wired_into_runtime_reader_and_ja_isolated(tmp_
         assert hits_bad[0].status is MatchStatus.UNKNOWN
     finally:
         set_active_dictionary(None)
-

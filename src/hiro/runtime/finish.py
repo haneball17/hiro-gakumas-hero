@@ -219,6 +219,7 @@ def finish_produce_end(rt, *, go_home: bool = False, timeout: float = FINISH_TIM
         if text != last_progress:
             report_progress(text)
             last_progress = text
+
     photo_state = {"confirmed": False, "noted_confirm": False}
     memory_gen = {"clicked": False, "result_observed": False, "result_saved": False, "result_path": None}
     memory_result_features = (

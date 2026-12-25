@@ -57,7 +57,7 @@ def test_r4g_bundle_provenance_and_real_parsers_pass() -> None:
     assert res["sample_count"] == 23
     assert res["parsed_positive"] >= 10
     assert res["parsed_rejected"] >= 10
-    assert res["provenance"]["sourceSha"] == "1bebf49276af243dc319144b755c0f625a3c888d"
+    assert res["provenance"]["sourceSha"] == "3d888faa03a4b4acade8c6454801ac411cf8e4e4"
     assert (
         res["provenance"]["canonicalBundleSha256"] == "3a57038515e85352f533daf01a7d643bdf5660d01b012ff749f0d1bb28f1155d"
     )

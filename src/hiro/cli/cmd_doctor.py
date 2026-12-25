@@ -140,7 +140,9 @@ def _platform(probe: bool) -> dict:
                     next_msg = "请先完成候选组件就绪验证或回滚上一套可用组合"
                 else:
                     ok_val = report.ready
-                    detail_msg = detail if report.ready else f"{detail}（{'; '.join(report.errors) or '组件未完全就绪'}）"
+                    detail_msg = (
+                        detail if report.ready else f"{detail}（{'; '.join(report.errors) or '组件未完全就绪'}）"
+                    )
                     next_msg = "" if report.ready else "请检查 GakuLoader / GakuAutoTools 版本、游戏窗口及本地令牌配置"
                 it = _item(
                     "platform",

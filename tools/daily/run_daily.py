@@ -159,7 +159,9 @@ def run_own(names: list[str], timeout: float | None, out: Path) -> list[dict]:
             except PartialStop as e:  # 做到一半停下：已经做了的照样报（结果行），这一项算失败
                 rec["ok"] = False
                 rec["result"], rec["error"] = e.result, e.reason
-                rec["stop_all"] = e.stop_all  # 画面可能还停在框 / 抽卡结果页上：后面的项都不跑，交给人（CodeRabbit #197）
+                rec["stop_all"] = (
+                    e.stop_all
+                )  # 画面可能还停在框 / 抽卡结果页上：后面的项都不跑，交给人（CodeRabbit #197）
             except TaskTimeout:
                 rec["ok"] = False
                 rec["error"] = f"超时 {deadline.seconds:.0f}s，已打断"
@@ -167,7 +169,9 @@ def run_own(names: list[str], timeout: float | None, out: Path) -> list[dict]:
             except Exception as e:  # noqa: BLE001  一项失败（ResumeBlocked / DangerBlocked …）记下来，继续下一项
                 rec["ok"] = False
                 _error(rec, e)
-                rec["stop_all"] = getattr(e, "stop_all", False)  # 画面上留着关不掉的框（商店免费刷新后）：后面的项都不跑
+                rec["stop_all"] = getattr(
+                    e, "stop_all", False
+                )  # 画面上留着关不掉的框（商店免费刷新后）：后面的项都不跑
             if popups:
                 rec["popups"] = list(popups)
             rec["seconds"] = round(time.monotonic() - t0, 1)

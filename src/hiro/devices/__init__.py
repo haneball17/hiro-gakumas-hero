@@ -97,8 +97,11 @@ def open_device(name: str | None = None) -> Device:
             raise InputFrozenError(f"无法检查 DMM 输入冻结目录，拒绝切换到 dmm-win32：{exc}") from exc
         if blocked:
             raise InputFrozenError("检测到活跃或损坏的 DMM 输入冻结记录，严禁切换到 dmm-win32 后端绕过冻结")
+        from pathlib import Path
+
         try:
-            assert_dmm_tasks_allowed(os.environ.get("HIRO_HOME") or None)
+            raw_home = (os.environ.get("HIRO_HOME") or "").strip()
+            assert_dmm_tasks_allowed(Path(raw_home) if raw_home else None)
         except PendingVerificationBlockedError as exc:
             raise InputFrozenError(f"DMM 组件处于未收口/待恢复状态，拒绝切换到 dmm-win32：{exc}") from exc
 

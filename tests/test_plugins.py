@@ -157,7 +157,9 @@ def test_id_plugin_resolution_order_and_shadowing(monkeypatch):
     from hiro import plugins_external
 
     monkeypatch.setattr(plugins, "entry_points", lambda group: [EP()])
-    monkeypatch.setattr(plugins_external, "external_ids", lambda kind: {"same": {"id": "same"}} if kind == "produce_advisor" else {})
+    monkeypatch.setattr(
+        plugins_external, "external_ids", lambda kind: {"same": {"id": "same"}} if kind == "produce_advisor" else {}
+    )
     monkeypatch.setattr(plugins_external, "make_proxy", lambda kind, ext: ProduceExt())
 
     # 1. external only (no bundled/register/ep)
