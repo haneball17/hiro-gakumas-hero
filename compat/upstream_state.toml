@@ -1,18 +1,19 @@
 [meta]
 schema_version = 1
 adr = "ADR-0003"
-stage = "M4"
+stage = "P0"
 approved_live_combination = false
 default_check_mode = "manual"
 scheduled_remote_enabled = true
-note = "Tracks checked, adopted, and candidate upstream SHAs separately; never auto-merges. Daily read-only scheduled compat-watch enabled per maintainer 2026-12-22 authorization."
+note = "Tracks checked, adopted, and candidate upstream SHAs separately; never auto-merges. P0 re-pinned upstream candidate from 15e43a4a to latest upstream/main 7451f1c7 (adds TOPS #660 and desktop 0.1.5 #674). Raw upstream remains blocked on REDLINE_COMM_ERROR_TITLE."
 
 [upstream]
 repo = "matto49/hiro-gakumas-hero"
 ref = "upstream/main"
 last_adopted_sha = "d04bd1e3fdf09abb675aff13daae1d52f2e88dad"
 last_checked_sha = "45bfabc2a8757ccf00c752a086139e7ebe6e37fe"
-candidate_sha = "15ecc6ba6a7ac13efcc860f04689b2b7ef9b1e2d"
+previous_candidate_sha = "15e43a4a300c66924bb3303ac050eb3bb882298e"
+candidate_sha = "7451f1c74f23562e1ea4796bd17c2a0318a6eb90"
 previous_merge_base_sha = "d04bd1e3fdf09abb675aff13daae1d52f2e88dad"
 pre_rewrite_baseline_sha = "9ca980a8999dc8642fd5b97f259b7b85e343dc7d"
 rewritten_from_sha = "b9cadb10e049eaee61c8b8ac3296e43f99c6a6b3"
@@ -20,4 +21,4 @@ rewritten_to_sha = "45bfabc2a8757ccf00c752a086139e7ebe6e37fe"
 
 [fork]
 ref = "main"
-sha = "72b06bb6f02691e0a2707245a71786037132294e"
+sha = "e753b428656059c0f91423eee8713dc9d7c31043"
