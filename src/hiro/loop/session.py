@@ -95,14 +95,21 @@ class Session:
         # 续打核对判定「接上的不是同一局」（HifCore._drop_resume_restore）：同一进程崩溃重启重建 Core 时沿用，不再读回旧 trace 段
         self.resume_broken = False
 
+    def clear_sample_cache(self) -> None:
+        """清除上一帧 sample_id 去重缓存（换场 / 开考 / 结束考试时避免复用旧观测）。"""
+        self._last_sample_key = None
+        self._last_sample_obs = None
+
     # ---------------------------------------------------------------- 观测
     def observe(self, *, scene: str | None = None, area: str = "produce", img=None, fields: bool | dict = True,
                 ready: bool = False, source: str = "screen", save_frame: bool = True, seq: int | None = None,
                 page_source: str | None = None, lock_fields: frozenset[str] = frozenset(),
-                sample_id: str | None = None) -> Observation:  # fmt: skip
+                sample_id: str | None = None, field_meta_overrides: dict[str, Any] | None = None) -> Observation:  # fmt: skip
         """截图（或用给定的 img）→ 分类（或用给定的 scene）→ 提取字段（fields=True 走 extract，dict 为原始字段，ready=True 表示已是契约字段）→ reduce。"""
         from hiro.vision.observe import observation
 
+        if self._last_sample_key is not None and scene is not None and self._last_sample_key[0] != scene:
+            self.clear_sample_cache()
         if (
             sample_id is not None
             and scene is not None
@@ -134,6 +141,8 @@ class Session:
         stable = self.state.page.frames + 1 if self.state.page.name == scene else 1
         obs = observation(seq, time.time(), scene, raw, area=area, screenshot=shot, source=source, stable_frames=stable,
                           timings_ms=timings, ready=ready, page_source=page_source)  # fmt: skip
+        if field_meta_overrides:
+            obs.field_meta.update(field_meta_overrides)
         if fields is not False and source == "screen":
             self._decision_state = None  # 新的决策帧：上一次执行校验没有 record 时不能沿用旧快照
         self.state = self._reduce_checked(obs)
@@ -149,8 +158,7 @@ class Session:
             self._last_sample_key = (scene, sample_id)
             self._last_sample_obs = obs
         elif fields is not False and source == "screen":
-            self._last_sample_key = None
-            self._last_sample_obs = None
+            self.clear_sample_cache()
         from hiro.loop.repeat_guard import state_sig
 
         self.guard.seen(
@@ -312,6 +320,7 @@ class Session:
         考试最后一步的画面分（24,619 Pt 报成 21,019）。"""
         if self._buffer:
             self.record(self._buffer[-1])
+        self.clear_sample_cache()
 
     def record(self, obs: Observation | None = None, *, decision: Decision | None = None, previews: list[Preview] | None = None,
                execution: ExecutionResult | None = None, timings_ms: dict[str, float] | None = None) -> Step:  # fmt: skip
