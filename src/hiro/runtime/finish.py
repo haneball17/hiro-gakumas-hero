@@ -71,7 +71,7 @@ def leave_title(rt) -> None:
     try:
         try_click_rule(rt, "title.tap_to_start")
     except (MissingTargetError, UnknownMenuPathError, CapabilityMissingError) as exc:
-        logger.debug("标题页 Unity 节点不可用，退回视觉恢复：%s", exc)
+        logger.debug("标题页 Unity 节点不可用，退回视觉恢复：%s", exc)  # 不算降级
     ok = date_change.recover_to_home(
         lambda: rt.screen.shot().img, rt.device.tap, ocr_boxes, lambda img: classify(img).name == "home"
     )

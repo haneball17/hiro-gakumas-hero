@@ -30,6 +30,12 @@ class ToolDevice(GuardedDevice):
         self._flow = flow
         self._lease = lease
         self._interrupted = False
+        # GuardedDevice.__init__ assigns self.type_text/self.backspace as instance attributes,
+        # so rebind them here to keep _checkpoint() enforced on pause/takeover.
+        if callable(getattr(device, "type_text", None)):
+            self.type_text = self._checked_type_text
+        if callable(getattr(device, "backspace", None)):
+            self.backspace = self._checked_backspace
 
     def _checkpoint(self) -> None:
         if self._interrupted or (self._flow is not None and self._flow.wait()):
@@ -45,6 +51,18 @@ class ToolDevice(GuardedDevice):
     def tap(self, x: int, y: int) -> None:
         self._checkpoint()
         super().tap(x, y)
+
+    def swipe(self, x1: int, y1: int, x2: int, y2: int, *, duration: float = 0.3, hold: float = 0.0) -> None:
+        self._checkpoint()
+        super().swipe(x1, y1, x2, y2, duration=duration, hold=hold)
+
+    def _checked_type_text(self, text: str) -> None:
+        self._checkpoint()
+        return self._type_text(text)
+
+    def _checked_backspace(self, n: int = 1) -> None:
+        self._checkpoint()
+        return self._backspace(n)
 
     def __getattr__(self, name):
         method = super().__getattr__(name)

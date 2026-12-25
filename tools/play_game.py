@@ -78,6 +78,13 @@ def icon_spans(img, box) -> list[tuple[int, int]]:
     return spans
 
 
+def icon_right_edge(img, box) -> int | None:
+    """数字框左端的属性图标（粉 / 蓝 / 橙的实心圆，高饱和高亮）右缘 x；左端没有图标返回 None。"""
+    x1, y1, x2, y2 = (int(v) for v in box)
+    spans = icon_spans(img, (x1, y1, min(x2, x1 + ICON_SCAN), y2))
+    return spans[0][1] if spans else None
+
+
 def parse_memory_img(img, boxes, ocr) -> tuple[int, int, int] | None:
     """parse_memory 加一步：数字框左端有属性图标就把图标裁掉，只放大 OCR 数字部分。ocr(img) → [(text, conf, box)]。"""
     from hiro.vision.pages import icon_runs

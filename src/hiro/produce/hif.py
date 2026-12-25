@@ -2606,16 +2606,18 @@ class HifCore:
         if getattr(self, "_change_missing_key", object()) != step:
             self._change_missing_key, self._change_missing = step, {}
         missing = getattr(self, "_change_missing", None) or {}
-        if card_id and card_id in missing:
+        failed_ids = set(getattr(self, "_change_failed_ids", set()))
+        skip_ids = set(missing) | failed_ids
+        if card_id and card_id in skip_ids:
             # 12-08 Windows DMM H.I.F 94c3…8f17：账本把第二张 落ち着きの基本+ 读成了 気合十分！（卡面几乎一样），决策每次都换出它，
-            # 执行侧翻屏、详情栏挨格核对都没有，取消绕回阶段 1，看门狗停机。核对过找不到的卡不再换它，改换出换卡页上价值最低的非保护卡
+            # 执行侧翻屏、详情栏挨格核对都没有，取消绕回阶段 1，看门狗停机。核对过找不到/失败的卡不再换它，改换出换卡页上价值最低的非保护卡
             from hiro.brain.deciders import choose_cell_to_change
 
-            if len(missing) > self.CHANGE_FORCED_MAX:
-                self._stop("SKILL_CARD_CHANGE_2", f"换卡页找不到决策要换的卡（{', '.join(missing)}，详情栏核对过），牌组账本多半读错了",
+            if len(skip_ids) > self.CHANGE_FORCED_MAX:
+                self._stop("SKILL_CARD_CHANGE_2", f"换卡页找不到决策要换的卡（{', '.join(sorted(skip_ids))}，详情栏核对过），牌组账本多半读错了",
                            obs=obs, decision=d)  # fmt: skip
             shown = self.s.state.page_fields.get("cards") if self.s is not None else None
-            grid = [c for c in shown or [] if c.get("card_id") not in missing]
+            grid = [c for c in shown or [] if c.get("card_id") not in skip_ids]
             cell = choose_cell_to_change(grid)
             alt = cell.get("card_id") if cell else None
             if cell is None or alt is None:

@@ -679,7 +679,7 @@ def send_windows_graceful_close(
         except SessionMismatchError:
             raise
         except (OSError, ValueError, RuntimeError) as exc:  # v0.1.0 无此端点或连接已断开时退回 WM_CLOSE
-            logger.debug("POST /lifecycle/exit 不可用，退回 WM_CLOSE：%s", exc)
+            logger.debug("POST /lifecycle/exit 不可用，退回 WM_CLOSE：%s", exc)  # 不算降级
 
     if os.name != "nt" or not allow_wm_close:
         return

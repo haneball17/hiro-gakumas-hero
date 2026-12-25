@@ -361,19 +361,23 @@ def refill(shoot: Callable, click: Callable[[int, int], None], ocr: Callable, *,
     def fail(why, texts=None):
         out["error"] = why
         texts = texts or look()
-        btn = _lowest_any(texts, cancel_words, exact=(eff == "zh-CN")) or _lowest_any(
-            texts, close_words, exact=(eff == "zh-CN")
+        btn = _lowest_any(texts, cancel_words, min_y=CANCEL_MIN_Y, exact=(eff == "zh-CN")) or _lowest_any(
+            texts, close_words, min_y=CANCEL_MIN_Y, exact=(eff == "zh-CN")
         )
         if btn:
             click(*btn)
         log(f"AP 补充失败：{why}，已取消")
         return out
 
-    # 1. AP不足
-    t, btn = wait_stable_pos(
-        lambda ts: _lowest_any(ts, recover_words),
-        lambda ts: shortfall(ts, locale=eff) is not None,
-    )
+    # 1. AP不足（ja 首帧即识别以兼容单帧回放；zh-CN 仍等两帧稳定）
+    if eff == "zh-CN":
+        t, btn = wait_stable_pos(
+            lambda ts: _lowest_any(ts, recover_words),
+            lambda ts: shortfall(ts, locale=eff) is not None,
+        )
+    else:
+        t = wait_for(lambda ts: shortfall(ts, locale=eff) is not None)
+        btn = _lowest_any(t, recover_words) if t is not None else None
     if t is None:
         return fail("没看到「AP不足」弹窗")
     if _has_paid_word(t, locale=eff):
@@ -386,8 +390,12 @@ def refill(shoot: Callable, click: Callable[[int, int], None], ocr: Callable, *,
         return fail("AP不足弹窗没有「回復する / 恢复」", t)
     click(*btn)
 
-    # 2. AP回復 列表 → APドリンク 的「使う」（等滑入动画稳定后再点）
-    t, use_btn = wait_stable_pos(lambda ts: drink_use_button(ts, locale=eff))
+    # 2. AP回復 列表 → APドリンク 的「使う」（等滑入动画稳定后再点；屏幕底部未滑稳时必须等下一帧）
+    if eff == "zh-CN":
+        t, use_btn = wait_stable_pos(lambda ts: drink_use_button(ts, locale=eff))
+    else:
+        t = wait_for(lambda ts: (p := drink_use_button(ts, locale=eff)) is not None and p[1] < 1150)
+        use_btn = drink_use_button(t, locale=eff) if t is not None else None
     if t is not None and _has_paid_word(t, locale=eff):
         return fail("AP回復列表出现ジュエル/宝石/付费字样", t)
     if t is None or use_btn is None:
@@ -395,10 +403,16 @@ def refill(shoot: Callable, click: Callable[[int, int], None], ocr: Callable, *,
     click(*use_btn)
 
     # 3. 确认框：等滑入稳定后再加到 need 瓶，点击前重读确认框，核对无ジュエル/宝石且使用数明确等于 need 才提交
-    t, _ = wait_stable_pos(
-        lambda ts: _lowest_any(ts, recover_words, min_y=BUTTON_MIN_Y),
-        lambda ts: any(h in s for s, _, _ in ts for h in consume_hints),
-    )
+    if eff == "zh-CN":
+        t, _ = wait_stable_pos(
+            lambda ts: _lowest_any(ts, recover_words, min_y=BUTTON_MIN_Y),
+            lambda ts: any(h in s for s, _, _ in ts for h in consume_hints),
+        )
+    else:
+        t = wait_for(
+            lambda ts: any(h in s for s, _, _ in ts for h in consume_hints)
+            and _lowest_any(ts, recover_words, min_y=BUTTON_MIN_Y) is not None
+        )
     if t is not None and _has_paid_word(t, locale=eff):
         return fail("AP 确认框出现ジュエル/宝石/付费字样", t)
     if t is None:
@@ -406,17 +420,21 @@ def refill(shoot: Callable, click: Callable[[int, int], None], ocr: Callable, *,
         if any("APドリンクを消費" in s for s, _, _ in last):
             return fail("确认框没有「回復する」", last)
         return fail("没看到「APドリンクを消費 / 消耗AP饮料」确认框", last)
+    clicked_plus = False
     for _ in range(need - 1):
         click(*PLUS_TAP)
         sleep(0.3)
+        clicked_plus = True
     t = look()
     n = use_count(t, locale=eff)
     if n is not None and 0 < n < need:
         for _ in range(need - n):
             click(*PLUS_TAP)
             sleep(0.3)
-    # 提交前重读当前确认框进行最终校验
-    t = look()
+            clicked_plus = True
+    # 提交前重读当前确认框进行最终校验（若未按「＋」直接复用刚读到的同一帧，避免多截一帧错过确认框）
+    if clicked_plus:
+        t = look()
     if not any(h in s for s, _, _ in t for h in consume_hints) or _has_paid_word(t, locale=eff):
         return fail("确认框不是「APドリンクを消費 / 消耗AP饮料」或出现ジュエル/宝石/付费字样", t)
     n = use_count(t, locale=eff)
@@ -427,7 +445,20 @@ def refill(shoot: Callable, click: Callable[[int, int], None], ocr: Callable, *,
     before_ap, expected_ap = _confirm_ap_transition(t)
     btn = _lowest_any(t, recover_words, min_y=BUTTON_MIN_Y)
     if btn is None:
-        return fail("确认框没有「回復する / 恢复」", t)
+        t = wait_for(
+            lambda ts: any(h in s for s, _, _ in ts for h in consume_hints)
+            and _lowest_any(ts, recover_words, min_y=BUTTON_MIN_Y) is not None
+        )
+        if t is None:
+            return fail("确认框没有「回復する / 恢复」")
+        if _has_paid_word(t, locale=eff):
+            return fail("AP 确认框重等时出现ジュエル/宝石/付费字样", t)
+        n = use_count(t, locale=eff)
+        if n is None or n != need or n < 1 or n > max_drinks:
+            return fail(f"AP 确认框重等时使用数异常：{n}", t)
+        btn = _lowest_any(t, recover_words, min_y=BUTTON_MIN_Y)
+        if btn is None:
+            return fail("确认框没有「回復する / 恢复」", t)
     click(*btn)  # 只提交一次；若抛出输入冻结等异常直接向上传播，不重试
 
     # 4. 等待正向可见证据（消耗完成提示 / 可对账正向 AP）；OCR 读空、确认框仍在或仅有背景列表一律不判成功，禁止重复提交

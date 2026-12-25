@@ -143,9 +143,6 @@ def _ensure_home() -> str | None:
         return f"回首页时遇到要玩家处理或未解除冻结/待验证的条件（{e}），没有读 / 写编成，也没有开局"
     except Exception as e:  # noqa: BLE001
         logger.warning("开局前准备：先回首页没成功（%s），照旧进编成菜单", e)
-    finally:
-        if dev is not None and hasattr(dev, "close"):
-            dev.close()
     return None
 
 
