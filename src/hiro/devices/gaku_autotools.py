@@ -482,6 +482,7 @@ class GakuAutoToolsDevice:
         effective_lease_check = (
             lease_check if lease_check is not None else (self._default_lease_check if self._require_lease else None)
         )
+        self._lease_check = effective_lease_check
         self._safety = InputSafetyController(
             self._pending_store,
             require_guard_approval=require_guard_approval,
@@ -845,6 +846,10 @@ class GakuAutoToolsDevice:
             raise PluginNotReadyError("GakuAutoTools /health 返回未就绪", details=health)
         self._connected = True
         self.probe_capabilities()
+        if self._lease_check is None:
+            self.apply_window_preferences()
+
+    def apply_window_preferences(self) -> None:
         if self._keep_bottom is not None and not self.is_input_frozen:
             with contextlib.suppress(GakuDeviceError):
                 self.set_keep_bottom(self._keep_bottom)
@@ -1482,11 +1487,19 @@ class GakuAutoToolsDevice:
         self.fetch_status()
         self._post_input("/input/backspace", "backspace", {"count": count, "activate": False})
 
+    def _check_auxiliary_write(self) -> None:
+        if self._lease_check is not None:
+            self.fetch_status()
+            self._ensure_not_frozen("window")
+            if not self._lease_check():
+                raise PluginNotReadyError("DMM 窗口操作缺少有效目录租约")
+
     def set_keep_bottom(self, enabled: bool) -> dict[str, Any]:
         """显式设置窗口置底守护（keepBottom），绝不解除已有的输入冻结。"""
         self._ensure_not_frozen("window_guard")
         if not self._connected:
             raise PluginNotReadyError("设备未连接，无法切换 keepBottom")
+        self._check_auxiliary_write()
         status, _headers, raw = self._http.request(
             "POST",
             "/window/guard",
@@ -1507,6 +1520,7 @@ class GakuAutoToolsDevice:
         self._ensure_not_frozen("input_guard")
         if not self._connected:
             raise PluginNotReadyError("设备未连接，无法切换 input guard")
+        self._check_auxiliary_write()
         status, _headers, raw = self._http.request(
             "POST",
             "/input/guard",
@@ -1531,6 +1545,7 @@ class GakuAutoToolsDevice:
         bh = _parse_optional_int(before_status.get("clientHeight"))
         before = (bw, bh) if bw and bh else None
 
+        self._check_auxiliary_write()
         status_code, _headers, _raw = self._http.request(
             "POST",
             "/window/fit",

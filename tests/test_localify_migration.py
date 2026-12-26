@@ -679,6 +679,9 @@ def test_runtime_admission_enforces_locale_evidence_config_and_updates(
     game_dir = tmp_path / "game"
     _setup_approved_hosted_game_dir(game_dir, with_log=True, with_resources=True)
 
+    from test_zh_h5_config import VERIFIED_G1_DLL
+
+    shutil.copyfile(VERIFIED_G1_DLL, game_dir / "GakuLoader/plugins/GakuAutoTools.dll")
     # Log parser extracts latest session's activated plugin order (comma AND GakuLoader v1.2.2 '->' format)
     parsed = parse_activated_plugins_from_log(game_dir / "GakuLoader" / "Logs" / "gakuloader.log")
     assert parsed == {"gaku.autotools", "gakumas.localify"}
