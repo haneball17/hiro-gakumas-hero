@@ -141,6 +141,11 @@ def _make_gaku_device(
         token="synthetic-compat-token",
         install_dir="C:/Games/GakumasSynthetic",
         expected_identity=expected_identity,
+        identity_resolver=lambda _port: (
+            SessionIdentity(install_dir="C:/Games/GakumasSynthetic", pid=42420, start_time="2026-12-15T00:00:00Z")
+            if expected_identity is not None
+            else None
+        ),
         clock=lambda: now["t"],
         sleep=lambda s: now.__setitem__("t", now["t"] + s),
         require_identity=expected_identity is not None,
