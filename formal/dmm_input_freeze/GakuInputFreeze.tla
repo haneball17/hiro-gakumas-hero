@@ -10,7 +10,7 @@ EXTENDS Naturals
 
 CONSTANT Policy
 ASSUME Policy \in {
-    "Manual",
+    "Manual", "LegacyPartial",
     "LegacyProvider",
     "LegacyPresent",
     "LegacyMemoryOnly",
@@ -109,7 +109,7 @@ Init ==
 ConnectPartial ==
     /\ ~connected
     /\ boundState = "none"
-    /\ connected' = TRUE
+    /\ connected' = (Policy = "LegacyPartial")
     /\ boundState' = "partial"
     /\ UNCHANGED <<captureSeq, cachedFrame, gameFrame, freezes, persistedPending, frozenPreFrame,
                    sessionUncertain, sentAtFrame, unverifiedSend, staleUnfreeze, tapWithoutFrame,
@@ -128,7 +128,7 @@ ConnectFull ==
 
 ReconnectSame ==
     /\ ~connected
-    /\ boundState \in {"partial", "full"}
+    /\ boundState = "full"
     /\ connected' = TRUE
     /\ reconnectDroppedBoundFreeze' =
         (reconnectDroppedBoundFreeze \/ (boundState = "full" /\ sessionUncertain /\ ~("full" \in freezes) /\ persistedPending = "none"))
@@ -295,7 +295,7 @@ WriteAheadCrash ==
 \* Process restart loads durable pending record; LegacyMemoryOnly drops in-memory freezes across crash!
 RestartAfterCrash ==
     /\ ~connected
-    /\ boundState \in {"partial", "full"}
+    /\ boundState = "full"
     /\ connected' = TRUE
     /\ IF Policy = "LegacyMemoryOnly"
           THEN /\ freezes' = {}
@@ -309,7 +309,7 @@ RestartAfterCrash ==
 
 VerifyFrozenRefused ==
     /\ IsFrozen
-    /\ Policy \in {"Manual", "LegacyMemoryOnly"}
+    /\ Policy \in {"Manual", "LegacyPartial", "LegacyMemoryOnly"}
     /\ UNCHANGED vars
 
 VerifyFrozenUnfreeze ==
@@ -380,6 +380,7 @@ Next ==
     \/ BlindManualRecovery
 
 \* Safety Invariants
+ConnectedRequiresFullIdentity == connected => boundState = "full"
 NoUnverifiedInputAfterUnknown == ~unverifiedSend
 VerifyRequiresFreshFrame == ~staleUnfreeze
 UnknownRemainsFrozen == sessionUncertain => IsFrozen
