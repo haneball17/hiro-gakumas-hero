@@ -152,6 +152,15 @@ def test_other_task_entry_points(device, tmp_path, monkeypatch, mode):
         assert rt.screen.shot().localized_texts[0].jp_label == "現在順位"
         raise Built
 
+    events = []
+    if mode == "tops_play":
+
+        def prepare(dev, *, owner_prefix):
+            assert dev is device
+            events.append(owner_prefix)
+            return SimpleNamespace(release=lambda: events.append("release"))
+
+        monkeypatch.setattr(devices, "prepare_task_device", prepare)
     monkeypatch.setattr(active, "use", check)
     with pytest.raises(Built):
         if mode == "daily":
@@ -159,6 +168,8 @@ def test_other_task_entry_points(device, tmp_path, monkeypatch, mode):
         else:
             entry = {"hajime": hajime, "nia_sample": nia_sample, "tower_play": tower_play, "tops_play": tops_play}
             entry[mode].run(args)
+    if mode == "tops_play":
+        assert events == ["tops", "release"]
 
 
 def test_guard_blocks_stale_or_wrong_dictionary(device, tmp_path, monkeypatch):
@@ -186,7 +197,9 @@ def test_guard_blocks_stale_or_wrong_dictionary(device, tmp_path, monkeypatch):
     assert not writes
 
 
-@pytest.mark.parametrize("translations", [{"破棄": TITLE}, {"現在順位": TITLE, "決定": TITLE}])
+@pytest.mark.parametrize(
+    "translations", [{"破棄": TITLE}, {"現在順位": TITLE, "決定": TITLE}, {"common.cancel": TITLE}]
+)
 def test_guard_rejects_dictionary_conflict(device, tmp_path, monkeypatch, translations):
     from hiro.runtime.guard import TAP_ROI, DangerBlocked
 

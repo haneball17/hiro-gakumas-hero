@@ -2771,7 +2771,7 @@ def run(args) -> int:
     from hiro.cli.home import hiro_home
     from hiro.cli.jobs import tops_checkpoint, tops_device_key
     from hiro.contracts import TraceWriter
-    from hiro.devices import active, device_name, open_device
+    from hiro.devices import active, device_name, open_device, prepare_task_device
     from hiro.loop.session import Session
     from hiro.produce.hif import HifCore
     from hiro.runtime import play
@@ -2807,8 +2807,9 @@ def run(args) -> int:
         not in ("retry_end_confirm", "customize_confirm", "reroll_confirm", "decision_confirm")
     )
 
+    lease = None
     try:
-        device.connect()
+        lease = prepare_task_device(device, owner_prefix="tops")
         if (err := play.fit_dmm_window(device, session)) is not None:
             return outcome.stop_for(ResumeBlocked(err))
         if device_name() == "maatools":
@@ -2845,7 +2846,11 @@ def run(args) -> int:
         return outcome.stop_for(e)
     finally:
         active.use(None)
-        device.close()
+        try:
+            device.close()
+        finally:
+            if lease is not None:
+                lease.release()
         logger.info("tops_play 结束：已完成 %d 局，达成等级=%s", tp.runs_done, tp.achieved_grade)
 
 
