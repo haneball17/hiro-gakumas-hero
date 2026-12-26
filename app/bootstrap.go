@@ -83,6 +83,7 @@ func dmmComponentStep(e BootEnv, py string) Step {
 	if loc := readDmmLocale(e.Home); loc != "" {
 		env = append(env, "HIRO_DMM_LOCALE="+loc)
 	}
+
 	src := filepath.Join(e.Home, "src")
 	return Step{
 		ID:    "dmm-components",
@@ -95,6 +96,9 @@ func dmmComponentStep(e BootEnv, py string) Step {
 
 // PlanBootstrap 算出还差哪几步；已经装好时返回空。缺 uv / 磁盘不够时返回带白话提示的错误。
 func PlanBootstrap(e BootEnv) ([]Step, *CliError) {
+	if offlineRevision != "" {
+		return nil, &CliError{Code: "offline", Message: "请用离线安装包修复运行环境"}
+	}
 	src := filepath.Join(e.Home, "src")
 	py := venvPython(e.Home, e.GOOS)
 	// 装好的判断只看 venv 的 python 和装完标记，不看 .git：新装的源码是压缩包解出来的没有 .git，以前 git clone 的旧安装照样认

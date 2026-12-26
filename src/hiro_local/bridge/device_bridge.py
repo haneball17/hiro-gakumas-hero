@@ -68,5 +68,6 @@ def create_gaku_device(**kwargs: Any) -> Any:
     """Construct the host GakuAutoToolsDevice with local identity resolver."""
     from hiro.devices.gaku_autotools import GakuAutoToolsDevice, resolve_local_port_identity
 
+    kwargs["require_identity"] = True
     kwargs.setdefault("identity_resolver", resolve_local_port_identity)
     return GakuAutoToolsDevice(**kwargs)

@@ -16,7 +16,7 @@ Formally model-checks the Windows DMM `hiro_local_core.input_safety` & `GakuAuto
   - `src/hiro/devices/gaku_autotools.py`: `GakuAutoToolsDevice`, `_verify_and_bind_identity`, `_post_input`, `verify_frozen_outcome`, `confirm_manual_recovery`
 
 - **Coverage manifest**: `formal/coverage.json` (model `dmm_input_freeze`, pins `source_commit` + watched file SHA-256 digests, model actions, positive/negative configs, and implementation tests).
-- **Drift check (R4-D)**: Verified at `bd94080a` — all 10 invariants map to production guards in `InputSafetyController`, `SessionBinder`, `FilePendingRecordStore`, and `GakuAutoToolsDevice`. Note: model uses abstract `FrameIds` (`f1`/`f2`, `seq` 1..2) while production checks monotonic frame IDs, hashes, and `geometry_epoch`.
+- **Drift check (R4-D)**: RC1 checks all 11 invariants map to production guards in `InputSafetyController`, `SessionBinder`, `FilePendingRecordStore`, and `GakuAutoToolsDevice`. Note: model uses abstract `FrameIds` (`f1`/`f2`, `seq` 1..2) while production checks monotonic frame IDs, hashes, and `geometry_epoch`.
 
 ## Properties & harm
 
@@ -30,6 +30,8 @@ Formally model-checks the Windows DMM `hiro_local_core.input_safety` & `GakuAuto
 8. **`RequirePostAcceptObserve`** — Every `accepted` input must consume the cached frame and require a fresh observation (`GrabFrame`) before the next automated input.
 9. **`ZeroPostWhileFrozen`** — While frozen, zero POST requests are allowed (including auxiliary `/window/guard`, `/input/guard`, `/window/fit` calls).
 10. **`StrictManualRecovery`** — Manual recovery must match both the active `action_id` and the current session identity; blind unfreezing is forbidden.
+
+11. **ConnectedRequiresFullIdentity** requires the production factory to resolve PID, process start and matching directory before connection. The model abstracts directory mismatch as partial identity. Check the HTTP regression for the concrete mapping. LegacyPartial.cfg must violate this invariant.
 
 ## Run from the repository root
 

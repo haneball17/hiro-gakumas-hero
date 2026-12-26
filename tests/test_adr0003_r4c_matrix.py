@@ -86,7 +86,7 @@ def test_r4c_matrix_observes_allowed_and_rejected_writes_with_explicit_digests()
 
     # Candidate G binds R4-G artifact digests explicitly.
     cand_digests = by_id["candidate_h_x_candidate_g"].artifact_digests
-    assert cand_digests["r4g_dll_sha256"] == "3d9a96259feb0bc1"
+    assert cand_digests["r4g_dll_sha256"] == "f8a2d12ab190d89a"
     assert cand_digests["r4g_canonical_bundle_sha256"] == "3a57038515e85352"
     assert by_id["current_h_x_current_g"].artifact_digests["hiro_sha"] != cand_digests["hiro_sha"]
     assert by_id["current_h_x_current_g"].artifact_digests["gaku_sha"] != cand_digests["gaku_sha"]
@@ -200,6 +200,7 @@ def test_r4c_frozen_device_emits_zero_writes_at_transport_boundary(tmp_path: Pat
         token=str(synth_id["token"]),
         install_dir=install_dir,
         expected_identity=ident,
+        identity_resolver=lambda _port, identity=ident: identity,
         require_identity=True,
         pending_dir=tmp_path / "pending",
         require_lease=True,

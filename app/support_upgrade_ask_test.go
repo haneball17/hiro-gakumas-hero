@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 )
@@ -22,7 +23,7 @@ esac
 	if err := os.WriteFile(p, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	return &Hiro{Command: []string{p}}
+	return &Hiro{Command: scriptCommand(t, p)}
 }
 
 // N278：agent 发起开局、CLI 问要不要升级支援卡时，对话里出问卡（玩家点按钮决定），这一轮就此结束：
@@ -48,8 +49,17 @@ func TestAgentRunStartSupportUpgradeAskBecomesCard(t *testing.T) {
 // 用命令行 agent（HIRO_ACTION 行）发起的开局同样出问卡。
 func TestCLIAgentActionSupportUpgradeAskBecomesCard(t *testing.T) {
 	dir := t.TempDir()
-	agentBin := filepath.Join(dir, "claude")
-	_ = os.WriteFile(agentBin, []byte("#!/bin/sh\necho '好的。'\necho 'HIRO_ACTION: run start daily'\n"), 0o755)
+	agentBin := filepath.Join(dir, "agent.exe")
+	src := filepath.Join(dir, "agent.go")
+	if err := os.WriteFile(src, []byte(`package main
+import "fmt"
+func main(){fmt.Println("HIRO_ACTION: run start daily")}
+`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if output, err := exec.Command("go", "build", "-o", agentBin, src).CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, output)
+	}
 	c := CLIAgent{Kind: "claude", Bin: agentBin, Hiro: askHiro(t), Home: dir}
 	r, err := c.Ask(context.Background(), nil, "开一局")
 	if err != nil {

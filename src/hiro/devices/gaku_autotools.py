@@ -750,7 +750,9 @@ class GakuAutoToolsDevice:
                         self._FREEZE_ACTION_IDS[new_key] = aid
 
     def _verify_and_bind_identity(self, status_payload: dict[str, Any]) -> SessionIdentity:
-        observed = _identity_from_status(status_payload, fallback_dir=self.install_dir)
+        observed = _identity_from_status(
+            status_payload, fallback_dir="" if self._require_identity else self.install_dir
+        )
         if self._identity_resolver is not None and (
             observed.pid is None or not observed.start_time or not observed.install_dir
         ):
@@ -763,6 +765,14 @@ class GakuAutoToolsDevice:
                         details={"expected": observed.session_key, "observed": resolved.session_key},
                     )
                 observed = observed.merge(resolved)
+        if self._require_identity and (
+            not observed.is_bound()
+            or not observed.start_time
+            or not observed.install_dir
+            or (self.install_dir and not SessionIdentity(install_dir=self.install_dir).matches(observed))
+        ):
+            self._invalidate_cached_frame()
+            raise SessionMismatchError("游戏进程身份不完整或安装目录与任务不符")
         try:
             merged, old_key, changed = self._binder.verify_and_bind(observed)
         except SessionBindingError as exc:

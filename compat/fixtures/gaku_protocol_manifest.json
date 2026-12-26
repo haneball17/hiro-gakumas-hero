@@ -51,15 +51,15 @@
     "ui_snapshot_seq",
     "r2_exam_direct"
   ],
-  "dllSha256": "3d9a96259feb0bc18ef267c3243d812916b00601de2930c63a2f2c80ec207094",
+  "dllSha256": "f8a2d12ab190d89a402fa2a83cd7d9ed117b749631abe1e9ef440d98c733e504",
   "generatorCommand": "python tests/export_protocol_vectors.py --out-dir <out_dir> --perf-runs 20",
   "hiroOnPath": false,
   "perf": {
     "measuredRuns": 20,
-    "statusHttpLoopbackMedianUs": 170,
-    "statusHttpLoopbackP90Us": 270.0,
-    "uiSnapshotToJsonMedianUs": 2,
-    "uiSnapshotToJsonP90Us": 2.0,
+    "statusHttpLoopbackMedianUs": 283,
+    "statusHttpLoopbackP90Us": 328.0,
+    "uiSnapshotToJsonMedianUs": 3,
+    "uiSnapshotToJsonP90Us": 3.0,
     "warmupRuns": 5
   },
   "pluginVersion": "0.2.0",

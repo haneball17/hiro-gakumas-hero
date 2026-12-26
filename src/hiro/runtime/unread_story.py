@@ -109,6 +109,7 @@ class Screen(list):
     """一帧的 OCR 结果 [(文字, 中心 y)]，带 portrait（竖屏）、page（主循环判页结果的页名，没判 None）、locale。"""
 
     portrait = True
+    has_dialog = False
     page: str | None = None
     locale: str | None = None
 
@@ -143,7 +144,6 @@ def read_screen(img, classify: Callable | None = None, *, locale: str | None = N
     out = Screen((b.text, round(b.rect.center.y * y_scale)) for b in boxes)
     out.portrait = portrait
     out.locale = eff_locale
-    out.has_dialog = False
     if eff_locale == "zh-CN" and img is not None and portrait:
         try:
             from hiro.vision.pages import dialog_header

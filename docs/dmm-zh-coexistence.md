@@ -16,7 +16,7 @@
 | 组件 | 版本 | 目标路径 | 大小 / SHA256 |
 |---|---|---|---|
 | `GakuLoader` | `v1.2.2` | `version.dll`（根目录唯一代理） | `e8cc49ee6b5566b6df8518929dda5fd955a0d5ae9bc56b1e54fc4467b06ab3e1` |
-| `GakuAutoTools` | `f08dc05`（G1 本地验证构建，13/13 原生测试通过） | `GakuLoader/plugins/GakuAutoTools.dll` | `799232` bytes / `00945602ad2b46379ab2f699e86f959a8622a8a40714c3399ba9436b800876c7` |
+| `GakuAutoTools` | `3d888fa`（G1 本地验证构建，13/13 原生测试通过） | `GakuLoader/plugins/GakuAutoTools.dll` | `799232` bytes / `f8a2d12ab190d89a402fa2a83cd7d9ed117b749631abe1e9ef440d98c733e504` |
 | `GakuLocalify`（Hosted） | `v3.6.2+gaku.2` | `GakuLoader/plugins/GakuLocalify.dll` | `bbc2e9d61ee820d28d3fc23ed741c8aa8a49c4ed0e844629957b60702cfdcc44` |
 | `LocalifyDataTool` | Hosted 配套工具 | 仅迁移时在数据根外运行 | `22ef847ef66e457e73363905e1c4cac37e6c2dfab5f2e70f8ae58283abef447f` |
 

@@ -928,3 +928,23 @@ def test_text_without_baseline_requires_manual_recovery(server: _FakeGakuServer)
     assert dev.pending_action_record is not None
     dev.confirm_manual_recovery(dev.pending_action_record.action_id)
     assert dev.is_input_frozen is False
+
+
+@pytest.mark.parametrize("fault", ["directory", "start", "pid", "missing_directory"])
+def test_factory_rejects_uncertain_identity_before_write(server, fault):
+    from hiro_local.bridge.device_bridge import create_gaku_device
+
+    dev = create_gaku_device(
+        port=server.port, token=server.token, install_dir=server.install_dir, identity_resolver=lambda _: None
+    )
+    if fault == "directory":
+        server.install_dir = r"E:\different"
+    elif fault == "start":
+        server.start_time = ""
+    elif fault == "pid":
+        server.pid = 0
+    else:
+        server.install_dir = ""
+    with pytest.raises(SessionMismatchError):
+        dev.connect()
+    assert server.received_inputs == []

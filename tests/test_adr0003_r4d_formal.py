@@ -109,9 +109,9 @@ def test_coverage_manifest_is_fresh_and_complete() -> None:
     total_props = sum(len(m["properties"]) for m in models)
     total_pos = len(models)
     total_neg = sum(len(p["negative_configs"]) for m in models for p in m["properties"])
-    assert total_props == 20
+    assert total_props == 21
     assert total_pos == 3
-    assert total_neg == 12
+    assert total_neg == 13
 
     for model in models:
         assert (ROOT / model["spec"]).is_file(), model["spec"]

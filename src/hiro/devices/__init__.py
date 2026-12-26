@@ -29,6 +29,12 @@ NAMES = {
 }
 
 
+def enhanced_distribution() -> bool:
+    from pathlib import Path
+
+    return bool(os.getenv("HIRO_OFFLINE_REVISION")) or (Path(sys.prefix) / "hiro-offline").is_file()
+
+
 def dmm_backend_name(env=None) -> str:
     """返回当前生效的 DMM 后端标识：'gaku-autotools'（正式默认）或 'dmm-win32'（紧急回退）。
     设置 HIRO_DMM_BACKEND=win32|dmm-win32|legacy 可切回旧版 dmm-win32。"""

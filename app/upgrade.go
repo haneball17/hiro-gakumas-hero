@@ -310,6 +310,9 @@ var errNotBehind = errors.New("运行环境已与当前客户端版本一致")
 // Upgrade 把运行环境换成和安装包同版本的程序（设置页「更新运行环境」）。期间 Hiro 的调用一律回「正在更新运行环境」，
 // 不会把后台服务拉起来、也开不了局；关窗口会取消并等回滚做完（StopUpgrade）。
 func (b *Bootstrap) Upgrade(ctx context.Context, send func(Progress)) error {
+	if offlineRevision != "" {
+		return errNoUpdate
+	}
 	if !b.mu.TryLock() {
 		return errors.New("已经在安装了")
 	}

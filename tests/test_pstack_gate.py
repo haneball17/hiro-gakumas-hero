@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from tools.pstack_gate import compare_baselines, verify_junit_cases
@@ -13,6 +14,18 @@ pytestmark = pytest.mark.synthetic
 
 def _entry(col: int = 10, code: str = "reportArgumentType") -> dict:
     return {"code": code, "range": {"startColumn": col, "endColumn": col + 5, "lineCount": 1}}
+
+
+def test_tracked_baseline_has_unique_json_keys():
+    def unique_object(pairs):
+        obj = {}
+        for key, value in pairs:
+            assert key not in obj, f"基线重复键会覆盖之前的豁免记录：{key}"
+            obj[key] = value
+        return obj
+
+    path = Path(__file__).resolve().parents[1] / ".basedpyright/baseline.json"
+    json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_object)
 
 
 def test_baseline_ratchet_tracks_multiset_duplicates() -> None:

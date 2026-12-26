@@ -249,6 +249,24 @@ def _check_danger_dialog(
         )
 
 
+def _check_dictionary(screen: Screen, word: str | None = None) -> None:
+    epoch = getattr(screen, "resource_epoch", None)
+    if epoch is None:
+        return
+    from hiro.vision.localify_dict import current_dictionary
+
+    dic = current_dictionary(locale="zh-CN")
+    if dic is None or dic._epoch_fp != epoch:
+        raise DangerBlocked("中文词典未就绪、已变更或与当前任务不符，停止输入")
+    if word:
+        hit = dic.match(word, field_scope="button")
+        if len(hit.candidates) > 1 or any(
+            c.jp_text and (hits_danger_word(c.jp_text, locale="zh-CN") or c.jp_text in ("タイトルへ", "開始する"))
+            for c in hit.candidates
+        ):
+            raise DangerBlocked(f"中文按钮「{word}」词典含危险或歧义语义，停止输入")
+
+
 def check_tap(
     screen: Screen,
     x: int,
@@ -269,6 +287,7 @@ def check_tap(
         if len(hits) > 1:
             raise DangerBlocked(f"中文模式下点击位置存在重叠文本框 {hits}：拦下 ({x}, {y})")
         word = hits[0] if hits else None
+        _check_dictionary(screen, word)
     else:
         word = word_at(f, x, y)
         hits = [word] if word else []
@@ -305,6 +324,7 @@ def check_swipe(
         if len(hits) > 1:
             raise DangerBlocked(f"中文模式下滑动起点存在重叠文本框 {hits}：拦下 ({x1}, {y1})")
         word = hits[0] if hits else None
+        _check_dictionary(screen, word)
     else:
         word = word_at(f, x1, y1)
         hits = [word] if word else []
@@ -335,6 +355,7 @@ def check_text_input(
     if eff_locale != "zh-CN":
         _check_danger_dialog(f, 0, 0, None, dialog_words, locale=eff_locale)
         return
+    _check_dictionary(screen)
     if f.has_dialog:
         raise DangerBlocked("中文模式下存在打开的弹窗，禁止 text_input / backspace")
     page = getattr(f, "page", None)
