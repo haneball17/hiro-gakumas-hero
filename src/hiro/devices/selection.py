@@ -97,6 +97,8 @@ def _apply_settings(env, settings: dict[str, str]) -> None:
 
 
 def apply_selected(home: Path | None = None, env=None) -> None:
+    if env is None and os.environ.get("HIRO_JOB_ID"):
+        return  # Job 已固定设备，不能让运行中变化的 device.json 覆盖它
     if env is None:
         env, settings = os.environ, _startup_settings().copy()
     else:

@@ -102,7 +102,9 @@ def test_service_starts_main_after_qualify_job_has_ended(monkeypatch):
     svc = object.__new__(service.Manager)
     svc._exited_report = lambda job: None
     svc.home = Path("nowhere")
-    svc.start = lambda kind, params, llm_env=None: started.append((kind, params, llm_env)) or {"ok": True}
+    svc.start = lambda kind, params, llm_env=None, previous=None: (
+        started.append((kind, params, llm_env, previous)) or {"ok": True}
+    )
     job = NS(kind=NS(name="hif"), params=QUAL, exit_code=0, state="running", _llm_env={"HIRO_LLM": "off"}, id="j1",
              emit=lambda *a, **k: None)  # fmt: skip
     svc._exited(job)
@@ -116,7 +118,7 @@ def test_service_starts_main_after_qualify_job_has_ended(monkeypatch):
     )
     chain[0][0](*chain[0][1])
     assert t["now"] == 3  # 等到选拔任务不在跑了才开
-    assert started == [("hif", jobs.chain_main_params("hif", QUAL, 0, "running"), {"HIRO_LLM": "off"})]
+    assert started == [("hif", jobs.chain_main_params("hif", QUAL, 0, "running"), {"HIRO_LLM": "off"}, job)]
     threads.clear()
     svc._exited(NS(**{**vars(job), "exit_code": 3, "state": "running"}))
     assert not [x for x in threads if x[0] == svc._chain_main]

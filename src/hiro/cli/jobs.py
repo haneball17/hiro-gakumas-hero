@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import functools
+import hashlib
 import json
 import logging
 import os
@@ -882,8 +883,6 @@ def _account_info(home: Path) -> tuple[str | None, float | None]:
 
 def tops_device_key(home: Path) -> str:
     """区分本机选中的游戏设备，不把 ADB 地址写入对局记录。"""
-    import hashlib
-
     from hiro.devices import device_name
     from hiro.devices.selection import ANDROID, current
 
@@ -986,10 +985,102 @@ def resume_chain(
         int(m.group(1)) for t in traces.glob(base + "-r*") if (m := re.fullmatch(re.escape(base) + r"-r(\d+)", t.name))
     ]
     out = {"trace": f"{base}-r{max(used, default=0) + 1}"}
-    for key in ("idol", "difficulty", "dmm_locale"):  # 调用方已给的不覆盖；难度和语言不接上会按缺省算
+    for key in ("idol", "difficulty"):
         if not params.get(key) and pp.get(key):
             out[key] = pp[key]
+    if kind == "hif" and pp.get("mode"):
+        if params.get("mode") and params["mode"] != pp["mode"]:
+            raise ValueError("续跑的 H.I.F 阶段与上一段不一致")
+        if pp["mode"] == "main":
+            out["mode"] = "main"
+    for key in DEVICE_FIELDS:
+        if key in pp:
+            if params.get(key) not in (None, "", pp[key]):
+                raise ValueError(f"续跑的 {key} 与上一段不一致，请核对设备与语言")
+            out[key] = pp[key]
     return out
+
+
+DEVICE_FIELDS = ("device", "dmm_backend", "dmm_locale", "localify_root", "device_scope")
+DMM_DEVICES = ("dmm", "dmm-gaku", "dmm-win32")
+
+
+def _device_scope(home: Path, params: dict, account: str | None, env) -> str:
+    """只持久化设备地址与组件状态的摘要。发生变化时拒绝重用旧任务。"""
+    device = params["device"]
+    if device in DMM_DEVICES:
+        keys = (
+            "HIRO_DMM_GAME_DIR",
+            "HIRO_DMM_PENDING_DIR",
+            "HIRO_GAKU_HOST",
+            "HIRO_GAKU_PORT",
+            "HIRO_DMM_GAKU_HOST",
+            "HIRO_DMM_GAKU_PORT",
+            "HIRO_DMM_MANIFEST",
+        )
+    elif device == "maatools":
+        keys = ()
+    else:
+        keys = ("HIRO_ADB", "HIRO_EMULATOR_INSTANCE", "HIRO_SCRCPY_DISPLAY")
+    identity = [account, device, params["dmm_backend"], params["dmm_locale"], params["localify_root"]]
+    digest = hashlib.sha256(json.dumps([*identity, *(env.get(k) for k in keys)]).encode())
+    if device in DMM_DEVICES:
+        from hiro.devices.dmm_components import default_ledger_dir
+        from hiro_local.store.component_store import LEDGER_FILENAME
+
+        try:
+            digest.update((default_ledger_dir(home) / LEDGER_FILENAME).read_bytes())
+        except FileNotFoundError:
+            digest.update(b"absent")
+    return digest.hexdigest()
+
+
+def check_task_device(home: Path, params: dict) -> None:
+    if params["device"] not in DMM_DEVICES:
+        return
+    from hiro.devices.dmm_components import PendingVerificationBlockedError, assert_dmm_tasks_allowed
+
+    assert_dmm_tasks_allowed(home, locale=params["dmm_locale"])
+    # 游戏目录在连接时才能确定，不能把未知目录当成没有未决输入。
+    if not os.environ.get("HIRO_DMM_GAME_DIR"):
+        pending = Path(os.environ.get("HIRO_DMM_PENDING_DIR") or home / "dmm" / "pending")
+        try:
+            if any(p.name.startswith("pending-") and p.suffix == ".json" for p in pending.iterdir()):
+                raise PendingVerificationBlockedError("仍有 DMM 未决输入，请核对设备身份")
+        except FileNotFoundError:
+            pass
+
+
+def task_params(home: Path, kind: str, params: dict, account: str | None, switched_at: float | None) -> dict:
+    """在确认、任务创建和续跑时解析同一份配置，白名单内不含许可、口令或租约。"""
+    from hiro.cli import play_prefs
+    from hiro.devices import NAMES, device_name, dmm_backend_name
+    from hiro.devices.dmm_locale import resolve_dmm_locale
+
+    if params.get("command") == "resume" and kind in RESUME_CHAIN:
+        previous = resume_chain(
+            jobs_dir(home), home / "work" / "traces", kind, params, account=account, switched_at=switched_at
+        )
+        params = {**params, **previous}
+    locale = (
+        resolve_dmm_locale(str(params["dmm_locale"]))
+        if params.get("dmm_locale")
+        else play_prefs.resolve_locale_from_settings(home)[0]
+    )
+    device = device_name(params.get("device"), env=os.environ) or "auto"
+    if device not in NAMES and device != "auto":
+        raise ValueError(f"不支持的设备 {device}")
+    backend = dmm_backend_name({"HIRO_DMM_BACKEND": params.get("dmm_backend") or os.environ.get("HIRO_DMM_BACKEND")})
+    if device in ("dmm-gaku", "dmm-win32"):
+        backend = NAMES[device]
+    root = params.get("localify_root", os.environ.get("HIRO_LOCALIFY_ROOT"))
+    root = str(Path(root).resolve()) if root and locale == "zh-CN" else ""
+    pinned = {**params, "device": device, "dmm_backend": backend, "dmm_locale": locale, "localify_root": root}
+    scope = _device_scope(home, pinned, account, os.environ)
+    if params.get("device_scope", scope) != scope:
+        raise ValueError("账号、设备或组件状态已改变，请重新核实后启动")
+    pinned["device_scope"] = scope
+    return pinned
 
 
 CHAIN_MAIN_KEEP = (
@@ -1000,9 +1091,7 @@ CHAIN_MAIN_KEEP = (
     "plugins",
     "sources",
     "boost",  # 双倍券：12-18 实机选拔勾了、接着的本战没带上（本战开始页的勾要用户自己点）
-    "dmm_locale",  # 选拔接本战必须继承原任务语言配置，重新创建会话与租约（不跨任务复制输入许可）
-    "device",
-    "dmm_backend",
+    *DEVICE_FIELDS,
 )  # 接着开的本战沿用选拔任务的这几项
 
 
@@ -1011,9 +1100,13 @@ def chain_main_params(kind: str, params: dict, exit_code: int | None, state: str
     本战是单独的任务：自己的编号、trace、续打链、成绩和「接着打」的模式都按本战算（不在选拔任务里换段，审查 12-17）。"""
     if kind != "hif" or not params.get("then_main") or (params.get("mode") or "qualify") != "qualify":
         return None
-    if exit_code != 0 or state == "stopping":
+    if exit_code != 0 or state not in (*LIVE, "done"):
         return None
-    out = {k: params[k] for k in CHAIN_MAIN_KEEP if params.get(k) not in (None, "")}
+    out = {
+        k: params[k]
+        for k in CHAIN_MAIN_KEEP
+        if params.get(k) not in (None, "") or (k == "localify_root" and k in params)
+    }
     return {**out, "command": "new", "mode": "main", "chained": True}
 
 
@@ -1128,39 +1221,10 @@ class Job:
         self.outcome_path = self.dir / "outcome.jsonl"
         self.scrcpy_session_file: Path | None = None
         self.account, switched_at = _account_info(home)  # N205：开局时的账号，续打按它挑上一局
-        explicit_locale_param = params.get("dmm_locale")
-        explicit_locale_env = (os.environ.get("HIRO_DMM_LOCALE") or "").strip()
-        if params.get("command") == "resume" and kind.name in RESUME_CHAIN:
-            chained = resume_chain(
-                jobs_dir(home),
-                self.work / "traces",
-                kind.name,
-                params,
-                account=self.account,
-                switched_at=switched_at,
-            )
-            if explicit_locale_env and not explicit_locale_param:
-                # 显式环境变量优先于上一局继承的 dmm_locale
-                chained.pop("dmm_locale", None)
-            self.params = params = {**params, **chained}
-        from hiro.cli import play_prefs
-        from hiro.devices.dmm_locale import resolve_dmm_locale
-
-        if explicit_locale_param is not None and str(explicit_locale_param).strip() != "":
-            pinned_locale = resolve_dmm_locale(str(explicit_locale_param))
-        elif explicit_locale_env:
-            pinned_locale = resolve_dmm_locale(explicit_locale_env)
-        elif params.get("dmm_locale"):
-            pinned_locale = resolve_dmm_locale(str(params["dmm_locale"]))
-        else:
-            pinned_locale, _loc_src = play_prefs.resolve_locale_from_settings(home)
-        self.dmm_locale = pinned_locale
-        self.params = params = {**params, "dmm_locale": pinned_locale}
-        # 固定 device / dmm_backend 快照，避免选拔接本战或排队期间外部环境变化劫持设备或后端
-        raw_dev = str(params.get("device") or os.environ.get("HIRO_DEVICE") or "").strip().lower()
-        raw_backend = str(params.get("dmm_backend") or os.environ.get("HIRO_DMM_BACKEND") or "").strip().lower()
-        self.pinned_device = raw_dev or None
-        self.pinned_dmm_backend = raw_backend or None
+        self.params = params = task_params(home, kind.name, params, self.account, switched_at)
+        self.dmm_locale = params["dmm_locale"]
+        self.pinned_device = params["device"]
+        self.pinned_dmm_backend = params["dmm_backend"]
         # hif / tower / selftest 用 --trace <任务编号>；续打接上一段时是 <上一段基名>-rN（resume_chain）
         self.trace = self.work / "traces" / (params.get("trace") or self.id)
         self.state = "running"
@@ -1306,6 +1370,16 @@ class Job:
 
         paths.apply_defaults(env, self.work.parent)  # self.work = HIRO_HOME/work
         env.update(self.kind.env)
+        env.update(
+            HIRO_DEVICE=self.pinned_device, HIRO_DMM_BACKEND=self.pinned_dmm_backend, HIRO_DMM_LOCALE=self.dmm_locale
+        )
+        env.pop("HIRO_DMM_OWNER_TOKEN", None)
+        if root := self.params["localify_root"]:
+            env["HIRO_LOCALIFY_ROOT"] = root
+        else:
+            env.pop("HIRO_LOCALIFY_ROOT", None)
+        if _device_scope(self.work.parent, self.params, self.account, env) != self.params["device_scope"]:
+            raise ValueError("排队期间设备地址或组件状态已改变，停止启动")
         if not env.get("HIRO_SETTLE_MIN_S"):
             # DMM 截图约 0.19 秒一张，考试里判「画面稳了」要一致读数持续 1.5 秒（同 scripts/play.ps1 -Device dmm；
             # 原来只有脚本开局才设，初星助手开的局没有，回合没切完就决策）
@@ -1316,12 +1390,6 @@ class Job:
         from hiro.cli import play_prefs
 
         # 设置页「培育」那一节（LIVE / 照片 / 未读剧情 / 没过线重打 / H.I.F 攻略包和审查日程）：盖过启动环境（11-27）
-        # HIRO_DMM_LOCALE / HIRO_DEVICE / HIRO_DMM_BACKEND 固定为 Job 创建时的快照，不随运行期外部 settings.json/环境改动漂移
-        env["HIRO_DMM_LOCALE"] = self.dmm_locale
-        if self.pinned_device:
-            env["HIRO_DEVICE"] = self.pinned_device
-        if self.pinned_dmm_backend:
-            env["HIRO_DMM_BACKEND"] = self.pinned_dmm_backend
         for var, val in play_prefs.env_from_settings(self.work.parent, environ=env).items():
             if val:
                 env[var] = val
