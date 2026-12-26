@@ -948,3 +948,52 @@ def test_factory_rejects_uncertain_identity_before_write(server, fault):
     with pytest.raises(SessionMismatchError):
         dev.connect()
     assert server.received_inputs == []
+
+
+@pytest.mark.parametrize("failure", ["missing_loader", "wrong_gaku", "missing_gaku", "stale_log", "conflict", "ok"])
+def test_prepare_hosted_first_post_requires_live_bundle(server, tmp_path, monkeypatch, failure):
+    import shutil
+    import time
+
+    from hiro.devices.dmm_lifecycle import DmmAdmissionError, prepare_gaku_task_device
+    from hiro_local.bridge.device_bridge import create_gaku_device
+
+    from test_localify_migration import _setup_approved_hosted_game_dir
+    from test_zh_h5_config import VERIFIED_G1_DLL
+
+    game = tmp_path / "game"
+    _setup_approved_hosted_game_dir(game)
+    dll = game / "GakuLoader/plugins/GakuAutoTools.dll"
+    shutil.copyfile(VERIFIED_G1_DLL, dll)
+    log = game / "GakuLoader/Logs/gakuloader.log"
+    server.install_dir = str(game)
+    server.start_time = str((int(time.time()) + 11644473600 - 2) * 10_000_000)
+    if failure == "missing_loader":
+        (game / "version.dll").unlink()
+    if failure == "wrong_gaku":
+        dll.write_bytes(b"bad")
+    if failure == "missing_gaku":
+        log.write_text("Session started\n[ActivateSummary] order=[gakumas.localify]")
+    if failure == "stale_log":
+        server.start_time = str((int(time.time()) + 11644473600 + 15) * 10_000_000)
+    if failure == "conflict":
+        (game / "gakumas-local").mkdir()
+        (game / "gakumas-local" / "config.json").write_text("{}")
+    dev = create_gaku_device(port=server.port, token=server.token, install_dir=game, keep_bottom=True)
+
+    def prepare():
+        return prepare_gaku_task_device(dev, locale="zh-CN")
+
+    if failure != "ok":
+        with pytest.raises(DmmAdmissionError):
+            prepare()
+        assert not [r for r in server.request_log if r[0] == "POST"]
+        return
+    lease = prepare()
+    assert server.keep_bottom
+    lease.release()
+    server.request_log.clear()
+    for fn in (lambda: dev.set_keep_bottom(False), lambda: dev.set_input_guard(True), dev.fit_window):
+        with pytest.raises(GakuDeviceError):
+            fn()
+    assert not [r for r in server.request_log if r[0] == "POST"]

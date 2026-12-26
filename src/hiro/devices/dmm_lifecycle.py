@@ -58,6 +58,8 @@ def parse_activated_plugins_from_log(log_path: Path) -> set[str] | None:
         text = log_path.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return None
+    if "Session started" not in text:
+        return None
     last_session = text.rsplit("Session started", 1)[-1]
     matches = _ACTIVATE_SUMMARY_RE.findall(last_session)
     if not matches:
@@ -88,6 +90,7 @@ def verify_dmm_runtime_admission(
     from hiro.devices.dmm_components import (
         APPROVED_HOSTED_LOADER_SHA256S,
         APPROVED_HOSTED_LOCALIFY_SHA256S,
+        GAKU_AUTOTOOLS_ZH_DLL_SHA256,
         HOSTED_GAKULOADER_INI_REL,
     )
     from hiro.devices.localify_migration import (
@@ -121,7 +124,7 @@ def verify_dmm_runtime_admission(
                 "当前为日文模式（HIRO_DMM_LOCALE=ja），但运行中会话已激活汉化插件，已阻止操作",
                 details={"activated_plugins": sorted(eff_activated)},
             )
-        if eff_locale == "zh-CN" and not zh_active:
+        if eff_locale == "zh-CN" and not {"gakumas.localify", "gaku.autotools"} <= eff_activated:
             raise DmmAdmissionError(
                 "zh_mode_missing_activation_evidence",
                 "当前为中文模式（HIRO_DMM_LOCALE=zh-CN），但未检测到 GakuLocalify 插件激活证据",
@@ -130,7 +133,7 @@ def verify_dmm_runtime_admission(
 
     raw_dir = str(game_dir or "").strip()
     if not raw_dir or raw_dir == "dmm-default":
-        if eff_locale == "zh-CN" and eff_activated is None:
+        if eff_locale == "zh-CN":
             raise DmmAdmissionError(
                 "zh_mode_game_dir_missing",
                 "中文模式要求核对真实游戏安装目录与插件激活证据，但未提供有效目录",
@@ -226,6 +229,13 @@ def verify_dmm_runtime_admission(
             "GakuLoader/plugins/GakuLocalify.dll 架构或 SHA256 与已核定候选清单不一致",
         )
 
+    if not (gdir / "version.dll").is_file():
+        raise DmmAdmissionError("zh_mode_root_proxy_missing", "缺少已核定的 GakuLoader")
+    gat = plugins_dir / "GakuAutoTools.dll"
+    if not gat.is_file() or not is_pe_x64(gat) or sha256_file(gat) != GAKU_AUTOTOOLS_ZH_DLL_SHA256:
+        raise DmmAdmissionError("zh_mode_gaku_unapproved", "GakuAutoTools 缺失或与核定版本不一致")
+    if _mig_state != "hosted_ready":
+        raise DmmAdmissionError("zh_mode_conflict", "汉化状态冲突：" + "、".join(mig_reasons))
     for rd in root_dlls:
         if rd.name.lower() == "version.dll" and (
             not is_pe_x64(rd) or sha256_file(rd) not in APPROVED_HOSTED_LOADER_SHA256S
@@ -258,7 +268,7 @@ def verify_dmm_runtime_admission(
     if req_act and eff_activated is None:
         log_path = gakuloader_log_path or (gdir / "GakuLoader" / "Logs" / "gakuloader.log")
         parsed = parse_activated_plugins_from_log(log_path)
-        if parsed is None or not any(_is_localify_plugin_id(pid) for pid in parsed):
+        if parsed is None or not {"gakumas.localify", "gaku.autotools"} <= parsed:
             raise DmmAdmissionError(
                 "zh_mode_missing_activation_evidence",
                 "未在当前会话 gakuloader.log 中确认 GakuLocalify 插件已激活（不能仅凭 INI 配置项放行）",
@@ -728,7 +738,7 @@ def prepare_gaku_task_device(
         return None
 
     try:
-        resolve_dmm_locale(locale)
+        locale = resolve_dmm_locale(locale)
     except ValueError as exc:
         raise DmmAdmissionError("invalid_locale", str(exc)) from exc
 
@@ -747,8 +757,6 @@ def prepare_gaku_task_device(
     owner_token = os.environ.get("HIRO_DMM_OWNER_TOKEN") or f"{owner_prefix}-{os.getpid()}"
     lease = DmmOperationLease(install_dir, owner_token=owner_token)
     lease.__enter__()
-    if hasattr(device, "attach_lease"):
-        device.attach_lease(lease)
     auto_launch = (os.environ.get("HIRO_DMM_AUTO_LAUNCH", "0") == "1") if allow_launch is None else bool(allow_launch)
     try:
         try:
@@ -786,7 +794,28 @@ def prepare_gaku_task_device(
                 poll_launch_step=_poll,
             )
         actual_dir = normalize_install_dir(getattr(device, "install_dir", ""))
+        if locale == "zh-CN":
+            if not actual_dir or actual_dir != normalize_install_dir(install_dir):
+                raise DmmAdmissionError("zh_mode_dir_changed", "会话安装目录不匹配")
+            ident = getattr(device, "session_identity", None)
+            log = gakuloader_log_path or Path(actual_dir) / "GakuLoader/Logs/gakuloader.log"
+            if ident is None:
+                raise DmmAdmissionError("zh_mode_stale_activation", "未绑定游戏进程")
+            try:
+                # G1 exposes the process start as Windows FILETIME, in 100 ns ticks.
+                started_ns = (int(ident.start_time) - 116444736000000000) * 100
+                activated = parse_activated_plugins_from_log(log) or set()
+                if (
+                    not ident.is_bound()
+                    or started_ns <= 0
+                    or log.stat().st_mtime_ns < started_ns
+                    or not {"gakumas.localify", "gaku.autotools"} <= activated
+                ):
+                    raise ValueError
+            except (OSError, ValueError, TypeError, AttributeError) as exc:
+                raise DmmAdmissionError("zh_mode_stale_activation", "缺少当前进程的双插件激活记录") from exc
         if actual_dir:
+            assert_dmm_tasks_allowed(game_dir=Path(actual_dir), allow_verify=allow_verify, locale=locale)
             verify_dmm_runtime_admission(
                 actual_dir,
                 locale=locale,
@@ -799,10 +828,11 @@ def prepare_gaku_task_device(
         if actual_dir and not lease.covers_dir(actual_dir):
             real_lease = DmmOperationLease(actual_dir, owner_token=owner_token)
             real_lease.__enter__()
-            composite = _CompositeOperationLease(lease, real_lease)
-            if hasattr(device, "attach_lease"):
-                device.attach_lease(composite)
-            return composite  # type: ignore[return-value]
+            lease = _CompositeOperationLease(lease, real_lease)  # type: ignore[assignment]
+        if not allow_verify and hasattr(device, "attach_lease"):
+            device.attach_lease(lease)
+        if not allow_verify and hasattr(device, "apply_window_preferences"):
+            device.apply_window_preferences()
         return lease
     except Exception:
         lease.release()
