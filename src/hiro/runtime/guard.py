@@ -259,8 +259,10 @@ def _check_dictionary(screen: Screen, word: str | None = None) -> None:
     if dic is None or dic._epoch_fp != epoch:
         raise DangerBlocked("中文词典未就绪、已变更或与当前任务不符，停止输入")
     if word:
+        from hiro.contracts.localization import MatchStatus
+
         hit = dic.match(word, field_scope="button")
-        if len(hit.candidates) > 1 or any(
+        if hit.status is MatchStatus.AMBIGUOUS or any(
             c.jp_text and (hits_danger_word(c.jp_text, locale="zh-CN") or c.jp_text in ("タイトルへ", "開始する"))
             for c in hit.candidates
         ):

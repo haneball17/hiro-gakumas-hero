@@ -796,7 +796,11 @@ class UnityMenuNavigator:
             raise
 
         self.handoff.assert_auto_input_allowed()
-        self.device.tap(lx, ly)
+        if hasattr(self.device, "begin_guarded_intent"):
+            with self.device.begin_guarded_intent("tap"):
+                self.device.tap(lx, ly)
+        else:
+            self.device.tap(lx, ly)
         if getattr(self.device, "requires_fresh_observation", False) or getattr(
             self.device, "input_outcome_unknown", False
         ):

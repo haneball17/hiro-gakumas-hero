@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from typing import Any
 
 from hiro.devices.unity_menu import (
@@ -32,6 +33,17 @@ class _FakeMenuDevice:
         self.session_key = session_key
         self.taps: list[tuple[int, int]] = []
         self.shots = 0
+        self.intents = []
+        self.approved = False
+
+    @contextmanager
+    def begin_guarded_intent(self, kind):
+        self.intents.append(kind)
+        self.approved = kind == "tap"
+        try:
+            yield
+        finally:
+            self.approved = False
 
     def ui_snapshot(self, **_kw: Any) -> dict[str, Any]:
         if len(self.snapshots) > 1:
@@ -46,6 +58,7 @@ class _FakeMenuDevice:
         return round(cx), round(cy)
 
     def tap(self, x: int, y: int) -> None:
+        assert self.approved
         self.taps.append((x, y))
 
 
@@ -247,7 +260,7 @@ def test_guard_blocks_jewel_discard_and_cross_device_overwrite() -> None:
     dev, nav = _make_nav([snap, snap], guard_fn=strict_guard)
     with pytest.raises(DangerBlocked):
         nav.click_rule(modal_confirm)
-    assert dev.taps == []
+    assert dev.taps == [] and dev.intents == []
 
 
 def test_handoff_pauses_auto_input_and_relocates_after_resume() -> None:
@@ -283,6 +296,7 @@ def test_handoff_pauses_auto_input_and_relocates_after_resume() -> None:
     assert after.top_screen == "IdolMenuScreen"
     assert dev.shots >= 2  # 交回重定位抓帧 + 点击前守卫抓帧
     assert len(dev.taps) == 1
+    assert dev.intents == ["tap"] and not dev.approved
 
 
 def test_runtime_integrates_unity_navigator_and_handoff() -> None:
@@ -319,6 +333,7 @@ def test_runtime_integrates_unity_navigator_and_handoff() -> None:
     rt.end_handoff()
     assert try_click_rule(rt, "home.nav.produce") is True
     assert len(dev.taps) == 1
+    assert dev.intents == ["tap"] and not dev.approved
 
     # 非 GakuAutoTools 设备返回 False，保持原有视觉路径
     other_dev = _FakeMenuDevice([])
