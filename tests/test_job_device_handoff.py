@@ -179,3 +179,30 @@ def test_resume_uses_start_time_not_random_suffix(home):
     job = jobs.Job(home, jobs.KINDS["hif"], {"command": "resume"})
     assert job.params["mode"] == "main"
     assert job.params["trace"] == "20261226-010101-0000-r1"
+
+
+def test_desktop_dmm_directory_pinned_until_launch(home, monkeypatch):
+    monkeypatch.delenv("HIRO_DMM_GAME_DIR", raising=False)
+    monkeypatch.delenv("HIRO_LOCALIFY_ROOT")
+    monkeypatch.delenv("HIRO_DMM_LOCALE")
+    game = home / "Game"
+    game.mkdir()
+    settings = home / "settings.json"
+    settings.write_text(json.dumps({"dmm_game_dir": str(game), "dmm_locale": "zh-CN"}))
+    job = jobs.Job(home, jobs.KINDS["hif"], QUAL)
+    env = job.child_env()
+    assert env["HIRO_DMM_GAME_DIR"] == str(game)
+    assert env["HIRO_DMM_LOCALE"] == "zh-CN"
+    settings.write_text(json.dumps({"dmm_game_dir": str(home / "other")}))
+    with pytest.raises(ValueError, match="设备"):
+        job.child_env()
+    with pytest.raises(ValueError, match="设备"):
+        jobs.Job(home, jobs.KINDS["hif"], jobs.chain_main_params("hif", job.params, 0, "done"))
+
+
+@pytest.mark.parametrize("device", ["mumu", "adb", "leidian", "scrcpy", "maatools"])
+def test_non_dmm_isolated_from_hosted(home, device):
+    job = jobs.Job(home, jobs.KINDS["hif"], {**QUAL, "device": device})
+    env = job.child_env()
+    assert env["HIRO_DMM_LOCALE"] == "ja"
+    assert "HIRO_LOCALIFY_ROOT" not in env

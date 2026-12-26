@@ -198,3 +198,11 @@ def test_guard_rejects_dictionary_conflict(device, tmp_path, monkeypatch, transl
     with pytest.raises(DangerBlocked):
         build(device).device.tap(300, 600)
     assert not writes
+
+
+@pytest.mark.parametrize("name", ["adb", "scrcpy", "maatools"])
+def test_non_dmm_runtime_ignores_chinese_settings(device, name):
+    device.name = name
+    rt = build(device)
+    assert rt.locale == "ja"
+    assert rt.screen.resource_epoch is None
