@@ -1006,8 +1006,21 @@ def resume_chain(
     return out
 
 
-DEVICE_FIELDS = ("device", "dmm_backend", "dmm_locale", "localify_root", "device_scope")
+DEVICE_FIELDS = ("device", "dmm_backend", "dmm_locale", "localify_root", "dmm_game_dir", "device_scope")
 DMM_DEVICES = ("dmm", "dmm-gaku", "dmm-win32")
+
+
+def _game_directory(home: Path, env) -> str:
+    from hiro.cli import play_prefs
+
+    settings, err = play_prefs._read_settings_checked(home)
+    if err:
+        raise ValueError(err)
+    configured = settings.get("dmm_game_dir") or ""
+    if not isinstance(configured, str):
+        raise ValueError("dmm_game_dir 必须是路径")
+    raw = configured.strip() or (env.get("HIRO_DMM_GAME_DIR") or "").strip()
+    return str(Path(raw).resolve()) if raw else ""
 
 
 def _device_scope(home: Path, params: dict, account: str | None, env) -> str:
@@ -1015,7 +1028,6 @@ def _device_scope(home: Path, params: dict, account: str | None, env) -> str:
     device = params["device"]
     if device in DMM_DEVICES:
         keys = (
-            "HIRO_DMM_GAME_DIR",
             "HIRO_DMM_PENDING_DIR",
             "HIRO_GAKU_HOST",
             "HIRO_GAKU_PORT",
@@ -1028,6 +1040,8 @@ def _device_scope(home: Path, params: dict, account: str | None, env) -> str:
     else:
         keys = ("HIRO_ADB", "HIRO_EMULATOR_INSTANCE", "HIRO_SCRCPY_DISPLAY")
     identity = [account, device, params["dmm_backend"], params["dmm_locale"], params["localify_root"]]
+    if device in DMM_DEVICES:
+        identity.append(params["dmm_game_dir"] or None)
     digest = hashlib.sha256(json.dumps([*identity, *(env.get(k) for k in keys)]).encode())
     if device in DMM_DEVICES:
         from hiro.devices.dmm_components import default_ledger_dir
@@ -1045,9 +1059,10 @@ def check_task_device(home: Path, params: dict) -> None:
         return
     from hiro.devices.dmm_components import PendingVerificationBlockedError, assert_dmm_tasks_allowed
 
-    assert_dmm_tasks_allowed(home, locale=params["dmm_locale"])
+    directory = params["dmm_game_dir"]
+    assert_dmm_tasks_allowed(home, game_dir=Path(directory) if directory else None, locale=params["dmm_locale"])
     # 游戏目录在连接时才能确定，不能把未知目录当成没有未决输入。
-    if not os.environ.get("HIRO_DMM_GAME_DIR"):
+    if not directory:
         pending = Path(os.environ.get("HIRO_DMM_PENDING_DIR") or home / "dmm" / "pending")
         try:
             if any(p.name.startswith("pending-") and p.suffix == ".json" for p in pending.iterdir()):
@@ -1067,20 +1082,31 @@ def task_params(home: Path, kind: str, params: dict, account: str | None, switch
             jobs_dir(home), home / "work" / "traces", kind, params, account=account, switched_at=switched_at
         )
         params = {**params, **previous}
-    locale = (
-        resolve_dmm_locale(str(params["dmm_locale"]))
-        if params.get("dmm_locale")
-        else play_prefs.resolve_locale_from_settings(home)[0]
-    )
     device = device_name(params.get("device"), env=os.environ) or "auto"
     if device not in NAMES and device != "auto":
         raise ValueError(f"不支持的设备 {device}")
     backend = dmm_backend_name({"HIRO_DMM_BACKEND": params.get("dmm_backend") or os.environ.get("HIRO_DMM_BACKEND")})
     if device in ("dmm-gaku", "dmm-win32"):
         backend = NAMES[device]
+    locale = "ja"
+    directory = ""
+    if device in DMM_DEVICES:
+        directory = _game_directory(home, os.environ)
+        locale = (
+            resolve_dmm_locale(str(params["dmm_locale"]))
+            if params.get("dmm_locale")
+            else play_prefs.resolve_locale_from_settings(home)[0]
+        )
     root = params.get("localify_root", os.environ.get("HIRO_LOCALIFY_ROOT"))
     root = str(Path(root).resolve()) if root and locale == "zh-CN" else ""
-    pinned = {**params, "device": device, "dmm_backend": backend, "dmm_locale": locale, "localify_root": root}
+    pinned = {
+        **params,
+        "dmm_game_dir": directory,
+        "device": device,
+        "dmm_backend": backend,
+        "dmm_locale": locale,
+        "localify_root": root,
+    }
     scope = _device_scope(home, pinned, account, os.environ)
     if params.get("device_scope", scope) != scope:
         raise ValueError("账号、设备或组件状态已改变，请重新核实后启动")
@@ -1386,6 +1412,12 @@ class Job:
             env["HIRO_LOCALIFY_ROOT"] = root
         else:
             env.pop("HIRO_LOCALIFY_ROOT", None)
+        if self.pinned_device in DMM_DEVICES and _game_directory(self.work.parent, env) != self.params["dmm_game_dir"]:
+            raise ValueError("排队期间设备目录已改变，停止启动")
+        if directory := self.params["dmm_game_dir"]:
+            env["HIRO_DMM_GAME_DIR"] = directory
+        else:
+            env.pop("HIRO_DMM_GAME_DIR", None)
         if _device_scope(self.work.parent, self.params, self.account, env) != self.params["device_scope"]:
             raise ValueError("排队期间设备地址或组件状态已改变，停止启动")
         if not env.get("HIRO_SETTLE_MIN_S"):

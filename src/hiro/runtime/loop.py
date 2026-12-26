@@ -238,7 +238,8 @@ class Runtime:
         from hiro.devices.dmm_locale import resolve_dmm_locale
         from hiro.vision.localify_dict import start_task_dictionary
 
-        self.locale = resolve_dmm_locale(self.locale)
+        other_device = getattr(self.raw_device, "name", None) in ("adb", "scrcpy", "maatools", "mumu", "leidian")
+        self.locale = "ja" if other_device else resolve_dmm_locale(self.locale)
         epoch = start_task_dictionary(self.locale, getattr(self.raw_device, "install_dir", None))
         self.screen = Screen(self.raw_device, self.clock, locale=self.locale, resource_epoch=epoch)
         self.device = GuardedDevice(self.raw_device, self.screen, self.dialog_words, locale=self.locale)
