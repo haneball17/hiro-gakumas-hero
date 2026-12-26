@@ -26,6 +26,19 @@ const restartServiceFlag = "--restart-service"
 
 func main() {
 	fixPath()
+	if offlineRevision != "" {
+		if err := configureOffline(exeDir()); err != nil {
+			log.Fatal(err)
+		}
+		if len(os.Args) == 2 && os.Args[1] == "--rc1-check" {
+			home := HiroHome()
+			a := &Assistant{Home: home, Keys: fileKeys{Path: filepath.Join(home, "model-keys.json")}}
+			if a.Settings().Provider == "" {
+				os.Exit(2)
+			}
+			return
+		}
+	}
 	applyLaunchArgs(os.Args[1:], func() { shutdownService(5 * time.Second) })
 	home := HiroHome()
 	// 定下来的数据目录写回环境：子进程（hiro 命令、后台服务、外部插件）、应用内更新 / 提权重开都按它走（设计 2026-12-07 2.1）

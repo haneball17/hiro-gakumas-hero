@@ -26,6 +26,9 @@ type mygoUpdater struct {
 
 // Enabled 只探测一次：mygo 每次都在安装目录旁建、删临时目录试写，界面每帧都会问（#224 评审）；运行期间安装位置不会变。
 func (u *mygoUpdater) Enabled() bool {
+	if offlineRevision != "" {
+		return false
+	}
 	u.enOnce.Do(func() { u.enabled = mygo.Updater.Enabled() })
 	return u.enabled
 }
@@ -33,6 +36,9 @@ func (u *mygoUpdater) Enabled() bool {
 func (u *mygoUpdater) Version() string { return mygo.App.Version() }
 
 func (u *mygoUpdater) Check(ctx context.Context, beta bool) (*settings.AppRelease, error) {
+	if offlineRevision != "" {
+		return nil, errNoUpdate
+	}
 	mygo.Updater.SetPrereleases(beta)
 	up, err := mygo.Updater.Check(ctx)
 	if err == nil { // 查失败（断网等）时留着上次查到的版本，界面还显示着「下载并重启」（CodeRabbit #224）
@@ -47,6 +53,9 @@ func (u *mygoUpdater) Check(ctx context.Context, beta bool) (*settings.AppReleas
 }
 
 func (u *mygoUpdater) Install(ctx context.Context, progress func(done, total int64)) error {
+	if offlineRevision != "" {
+		return errNoUpdate
+	}
 	u.mu.Lock()
 	up := u.last
 	u.mu.Unlock()

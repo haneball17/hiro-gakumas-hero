@@ -102,6 +102,10 @@ def commands(
         # GakuAutoTools 模式下禁用 taskkill /f 与注册表清理，由 close_gaku_bound_game 对已绑定实例正常退出
         return []
     if kind == "dmm":
+        from hiro.devices import enhanced_distribution
+
+        if enhanced_distribution():
+            return []
         cmds = [["taskkill", "/f", "/im", DMM_GAME_EXE]]
         return cmds + ([["taskkill", "/f", "/im", DMM_PLAYER_EXE]] if what == "emulator" else [])
     if kind == "mumu":

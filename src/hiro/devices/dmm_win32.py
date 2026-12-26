@@ -288,6 +288,10 @@ class DmmWin32Device:
     def __init__(self, *, capture: str | None = None, title: str = WINDOW_TITLE, api=None,
                  sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic,
                  raise_covered: bool | None = None) -> None:  # fmt: skip
+        from . import enhanced_distribution
+
+        if enhanced_distribution():
+            raise ValueError("离线增强版禁止 Win32 输入后端")
         self.capture = (capture or os.environ.get("HIRO_DMM_CAPTURE") or "printwindow").strip().lower()
         if self.capture not in CAPTURES:
             if capture:  # 代码里直接传错：照旧报错
