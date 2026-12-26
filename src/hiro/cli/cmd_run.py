@@ -11,7 +11,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from hiro.cli import client
-from hiro.cli.jobs import KINDS, LIVE, LLM_VARS
+from hiro.cli.jobs import DEVICE_FIELDS, KINDS, LIVE, LLM_VARS
 from hiro.cli.registry import Arg, CliError, Risk, command
 from hiro.state.modes import DEFAULT_FAMILY
 from hiro.state.tops_routes import ROUTES, configured
@@ -66,7 +66,7 @@ PARAMS = (
     # 不能拿上次的回答顶替（卡和 Pt 可能变了，全自动下确认卡会被自动点掉）
     "overwrite",
     "full",
-    "dmm_locale",
+    *DEVICE_FIELDS,
 )
 
 
@@ -123,23 +123,20 @@ def _precheck(a: dict) -> None:
             "写哪个模式的编成就传哪个，例如 --scenario hajime",
             exit_code=2,
         )
-    dev_opt = str(a.get("device") or os.environ.get("HIRO_DEVICE") or "").strip().lower()
-    if jobs.sys.platform == "win32" and dev_opt not in ("mumu", "adb", "leidian", "maatools", "scrcpy"):
-        from hiro.cli import play_prefs
-        from hiro.cli.home import hiro_home
-        from hiro.devices.dmm_components import PendingVerificationBlockedError, assert_dmm_tasks_allowed
-        from hiro.devices.dmm_locale import resolve_dmm_locale
+    from hiro.cli.home import hiro_home
+    from hiro.devices.dmm_components import PendingVerificationBlockedError
 
-        try:
-            if a.get("dmm_locale"):
-                eff_locale = resolve_dmm_locale(str(a["dmm_locale"]))
-            else:
-                eff_locale, _loc_src = play_prefs.resolve_locale_from_settings(hiro_home())
-            assert_dmm_tasks_allowed(hiro_home(), locale=eff_locale)
-        except ValueError as e:
-            raise CliError("bad_locale", str(e), "HIRO_DMM_LOCALE 仅支持 ja 或 zh-CN", exit_code=2) from e
-        except PendingVerificationBlockedError as e:
-            raise CliError("dmm_pending_verify", str(e), "请先完成 DMM 组件就绪验证或回滚") from e
+    home = hiro_home()
+    try:
+        # 确认卡可能在队列中等待，不能到确认时再从服务环境选择设备。
+        resolved = jobs.task_params(home, a["kind"], a, *jobs._account_info(home))
+        jobs.check_task_device(home, resolved)
+        a.update({key: resolved[key] for key in DEVICE_FIELDS})
+    except (OSError, ValueError) as e:
+        code = "bad_locale" if "HIRO_DMM_LOCALE" in str(e) else "device_config"
+        raise CliError(code, str(e), "请核对任务配置", exit_code=2) from e
+    except PendingVerificationBlockedError as e:
+        raise CliError("dmm_pending_verify", str(e), "请先完成 DMM 组件就绪验证或回滚") from e
     if a["kind"] == "write-formation":
         from hiro.cli import paths
         from hiro.cli.home import hiro_home

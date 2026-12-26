@@ -22,7 +22,17 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from hiro.cli.home import ensure_home
-from hiro.cli.jobs import KINDS, LIVE, RESUME_CHAIN, Job, chain_main_params, game_members, game_of, jobs_dir
+from hiro.cli.jobs import (
+    KINDS,
+    LIVE,
+    RESUME_CHAIN,
+    Job,
+    chain_main_params,
+    check_task_device,
+    game_members,
+    game_of,
+    jobs_dir,
+)
 from hiro.devices.base import DeviceError
 
 logger = logging.getLogger(__name__)
@@ -163,25 +173,11 @@ class Manager:
         self._game_cache[d.name] = key
         return key
 
-    def start(self, kind: str, params: dict, llm_env: dict | None = None) -> dict:
+    def start(self, kind: str, params: dict, llm_env: dict | None = None, *, previous: Job | None = None) -> dict:
         if kind not in KINDS:
             return _err("bad_args", f"没有这种任务：{kind}", "可选：" + "、".join(KINDS))
-        dev_opt = str(params.get("device") or os.environ.get("HIRO_DEVICE") or "").strip().lower()
-        if sys.platform == "win32" and dev_opt not in ("mumu", "adb", "leidian", "maatools", "scrcpy"):
-            from hiro.cli import play_prefs
-            from hiro.devices.dmm_components import PendingVerificationBlockedError, assert_dmm_tasks_allowed
-            from hiro.devices.dmm_locale import resolve_dmm_locale
+        from hiro.devices.dmm_components import PendingVerificationBlockedError
 
-            try:
-                if params.get("dmm_locale"):
-                    eff_locale = resolve_dmm_locale(str(params["dmm_locale"]))
-                else:
-                    eff_locale, _loc_src = play_prefs.resolve_locale_from_settings(self.home)
-                assert_dmm_tasks_allowed(self.home, locale=eff_locale)
-            except ValueError as e:
-                return _err("bad_locale", str(e), "HIRO_DMM_LOCALE 仅支持 ja 或 zh-CN")
-            except PendingVerificationBlockedError as e:
-                return _err("dmm_pending_verify", str(e), "请先完成 DMM 组件验证或回滚")
         with self.lock:
             cur = self.current
             if cur and cur.state in LIVE + ("stopping",):
@@ -190,7 +186,19 @@ class Manager:
                     f"已经有任务在跑：{cur.kind.summary(cur.params)}",
                     "同一时间只能跑一个对局或扫描；等它结束，或 hiro run stop",
                 )
-            job = Job(self.home, KINDS[kind], params, on_exit=self._exited, llm_env=llm_env)
+            if previous is not None and (cur is not previous or previous.state != "done" or previous.exit_code != 0):
+                return _err("stale_chain", "选拔任务已失效", "请核对当前任务")
+            try:
+                job = Job(self.home, KINDS[kind], params, on_exit=self._exited, llm_env=llm_env)
+                if previous is not None and previous.account != job.account:
+                    return _err("account_changed", "选拔后账号已变化", "请核对当前账号")
+                check_task_device(self.home, job.params)
+            except ValueError as e:
+                return _err("bad_locale" if "HIRO_DMM_LOCALE" in str(e) else "device_config", str(e), "请核对任务配置")
+            except PendingVerificationBlockedError as e:
+                return _err("dmm_pending_verify", str(e), "请先完成 DMM 组件验证或回滚")
+            except OSError as e:
+                return _err("device_config", str(e), "请核对设备配置与组件账本")
             self.jobs[job.id] = job
             self.current = job
             try:
@@ -198,7 +206,7 @@ class Manager:
                 if job.scrcpy_session_file is not None:
                     self.preview_session_file = job.scrcpy_session_file
                     self.preview_manual = False
-            except (OSError, DeviceError) as e:
+            except (OSError, DeviceError, ValueError) as e:
                 job.state = "failed"
                 job.reason = f"任务没能启动：{e}"
                 job.emit("failed", job.reason, reason=job.reason)
@@ -235,7 +243,7 @@ class Manager:
         if job.state != "done":  # 收尾那几秒里点了停止（stopped）/ 等不到结束：不开
             job.emit("log", f"选拔任务没有正常结束（{job.state}），不接着开本战")
             return
-        res = self.start("hif", params, llm_env=job._llm_env)
+        res = self.start("hif", params, llm_env=job._llm_env, previous=job)
         if not res.get("ok"):
             why = (res.get("error") or {}).get("message") or str(res)
             logger.warning("选拔后接着开本战没开成：%s", why)

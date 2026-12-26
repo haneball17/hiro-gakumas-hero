@@ -178,11 +178,13 @@ def test_job_pins_locale_and_resume_inherits(tmp_path: Path, monkeypatch: pytest
     assert job2.dmm_locale == "zh-CN"
     assert job2.child_env()["HIRO_DMM_LOCALE"] == "zh-CN"
 
-    # Resume job 3 with explicit env ja -> explicit env overrides inherited zh-CN
+    # External environment changes must not switch languages in the middle of a run.
     monkeypatch.setenv("HIRO_DMM_LOCALE", "ja")
     job3 = Job(home, KINDS["hajime"], {"command": "resume"})
-    assert job3.dmm_locale == "ja"
-    assert job3.child_env()["HIRO_DMM_LOCALE"] == "ja"
+    assert job3.dmm_locale == "zh-CN"
+    assert job3.child_env()["HIRO_DMM_LOCALE"] == "zh-CN"
+    with pytest.raises(ValueError, match="dmm_locale"):
+        Job(home, KINDS["hajime"], {"command": "resume", "dmm_locale": "ja"})
 
     # Invalid inherited locale fails loudly
     import time
