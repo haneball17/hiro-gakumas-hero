@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from hiro.contracts.localization import (
     DictionaryState,
@@ -447,6 +448,55 @@ def active_dictionary(
     return dic
 
 
+def _signature(path: Path) -> tuple[int, int, int] | None:
+    try:
+        stat = path.stat()
+    except FileNotFoundError:
+        return None
+    return stat.st_mtime_ns, stat.st_size, stat.st_ino
+
+
+def current_dictionary(*, locale: str) -> LocalifyDictionary | None:
+    """每次读页或写入前核对一次。更新中及更新后均需新任务重新加载。"""
+    with _ACTIVE_LOCK:
+        dic = active_dictionary(locale=locale)
+        if dic is None:
+            return None
+        try:
+            if all(_signature(p) == stamp for p, stamp in dic._watch.items()):
+                return dic
+        except OSError:
+            pass
+        return set_active_dictionary(None)
+
+
+def start_task_dictionary(locale: str, install_dir: str | Path | None) -> str | None:
+    """每个任务重新核对 Hosted 根目录。空指纹指示中文任务只允许诊断。"""
+    set_active_dictionary(None)
+    if locale != "zh-CN":
+        return None
+    raw = (os.environ.get("HIRO_LOCALIFY_ROOT") or "").strip()
+    game = install_dir or (os.environ.get("HIRO_DMM_GAME_DIR") or "").strip()
+    root = Path(raw).resolve() if raw else None
+    if game and str(game) != "dmm-default":
+        game_dir = Path(game).resolve()
+        allowed = next(
+            (
+                game_dir / name
+                for name in ("GakuLoader", "gakumas-local")
+                if (game_dir / name / HOSTED_PLUGIN_DATA).is_dir()
+            ),
+            None,
+        )
+        if allowed is None or (root is not None and root not in (game_dir, allowed.resolve())):
+            return ""
+        root = allowed
+    if root is None:
+        return ""
+    dic = configure_hosted_dictionary(root, locale=locale, session_id=uuid4().hex)
+    return dic._epoch_fp if dic is not None and dic.is_ready else ""
+
+
 def configure_hosted_dictionary(
     root: str | Path | None = None,
     *,
@@ -460,10 +510,14 @@ def configure_hosted_dictionary(
     """
     if not is_zh_locale(locale):
         return None
+    set_active_dictionary(None)
     target = root if root is not None else os.environ.get("HIRO_LOCALIFY_ROOT")
     if not target:
         return None
-    dic = LocalifyDictionary.load_hosted(Path(target), session_id=session_id, jp_labels=jp_labels)
+    try:
+        dic = LocalifyDictionary.load_hosted(Path(target), session_id=session_id, jp_labels=jp_labels)
+    except OSError as exc:
+        dic = LocalifyDictionary.unavailable(DictionaryState.UNAVAILABLE, str(exc), source_root=Path(target))
     set_active_dictionary(dic)
     return dic
 
@@ -762,7 +816,7 @@ def _read_json_obj(path: Path) -> tuple[Any | None, str | None]:
         data = json.loads(path.read_text(encoding="utf-8-sig"))
     except OSError as e:
         return None, f"unreadable:{path.name}:{e}"
-    except json.JSONDecodeError as e:
+    except (json.JSONDecodeError, UnicodeDecodeError) as e:
         return None, f"corrupt_json:{path.name}:{e}"
     return data, None
 
@@ -851,6 +905,7 @@ def _load_pack_layers(
     master_tables: dict[str, list[SemanticCandidate]],
     jp_labels: Mapping[str, str] | None,
     format_errs: list[dict[str, Any]],
+    watch: dict[Path, tuple[int, int, int] | None] | None = None,
 ) -> str | None:
     if not pack_dir.is_dir():
         return f"missing_pack_dir:{pack_dir.name}"
@@ -865,6 +920,9 @@ def _load_pack_layers(
     if generic_dir.is_dir():
         kv_files.extend(sorted(p for p in generic_dir.rglob("*.json") if p.is_file()))
 
+    if watch is not None:
+        for path in (pack_dir, generic_dir, pack_dir / "masterTrans", *kv_files):
+            watch[path] = _signature(path)
     for path in kv_files:
         data, err = _read_json_obj(path)
         if err is not None:
@@ -905,6 +963,8 @@ def _load_pack_layers(
     master_dir = pack_dir / "masterTrans"
     if master_dir.is_dir():
         for path in sorted(p for p in master_dir.glob("*.json") if p.is_file()):
+            if watch is not None:
+                watch[path] = _signature(path)
             data, err = _read_json_obj(path)
             if err is not None:
                 return err
@@ -956,6 +1016,7 @@ class LocalifyDictionary:
         is_legacy_probe: bool = False,
         source_root: Path | None = None,
     ) -> None:
+        self._watch: dict[Path, tuple[int, int, int] | None] = {}
         self.state = state
         self.epoch = epoch
         self._epoch_fp: str | None = epoch.fingerprint() if epoch is not None else None
@@ -1031,6 +1092,8 @@ class LocalifyDictionary:
         if not plugin_data.is_dir():
             return cls.unavailable(DictionaryState.UNAVAILABLE, "missing_plugin_data", source_root=loader_root)
 
+        loc_cfg_path = loader_root / "Configs" / "gakumas.localify" / "localization.json"
+        watch = {p: _signature(p) for p in (index_path, loc_cfg_path, plugin_data, overrides_dir)}
         for sentinel in UPDATE_SENTINELS:
             if (plugin_data / sentinel).exists() or (overrides_dir / sentinel).exists():
                 return cls.unavailable(
@@ -1050,7 +1113,9 @@ class LocalifyDictionary:
             return cls.unavailable(DictionaryState.UPDATING, "index_status_updating", source_root=loader_root)
 
         version = index_data.get("schemaVersion", index_data.get("version"))
-        if version not in SUPPORTED_INDEX_VERSIONS:
+        if index_data.get("locale", "zh-CN") != "zh-CN":
+            return cls.unavailable(DictionaryState.CORRUPT, "locale_mismatch", source_root=loader_root)
+        if not isinstance(version, (str, int)) or version not in SUPPORTED_INDEX_VERSIONS:
             return cls.unavailable(
                 DictionaryState.UNKNOWN_VERSION,
                 f"unsupported_index_version:{version!r}",
@@ -1094,7 +1159,6 @@ class LocalifyDictionary:
                 return resolved, act_id, act_src, None
             return None, act_id, act_src, f"missing_active_dir:{act_src}/{act_id}"
 
-        loc_cfg_path = loader_root / "Configs" / "gakumas.localify" / "localization.json"
         loc_cfg: dict[str, Any] = {}
         if loc_cfg_path.is_file():
             cfg_data, cfg_err = _read_json_obj(loc_cfg_path)
@@ -1138,6 +1202,7 @@ class LocalifyDictionary:
             lerr = _load_pack_layers(
                 act_dir,
                 origin="pack",
+                watch=watch,
                 kv_entries=kv_entries,
                 master_tables=master_tables,
                 jp_labels=jp_labels,
@@ -1163,6 +1228,7 @@ class LocalifyDictionary:
             lerr = _load_pack_layers(
                 pack_dir,
                 origin="pack",
+                watch=watch,
                 kv_entries=kv_entries,
                 master_tables=master_tables,
                 jp_labels=jp_labels,
@@ -1204,6 +1270,7 @@ class LocalifyDictionary:
                 oerr = _load_pack_layers(
                     ov_dir,
                     origin="override",
+                    watch=watch,
                     kv_entries=kv_entries,
                     master_tables=master_tables,
                     jp_labels=jp_labels,
@@ -1229,13 +1296,18 @@ class LocalifyDictionary:
         for rows in master_tables.values():
             entries.extend(rows)
 
-        return cls(
+        result = cls(
             state=DictionaryState.READY,
             epoch=epoch,
             entries=entries,
             format_errors=format_errs,
             source_root=loader_root,
         )
+
+        if font_path:
+            watch[Path(font_path)] = _signature(Path(font_path))
+        result._watch = watch
+        return result
 
     @classmethod
     def load_legacy_probe(

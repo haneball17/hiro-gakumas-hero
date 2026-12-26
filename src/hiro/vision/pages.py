@@ -496,7 +496,14 @@ def classify_page(img: MatLike, *, locale: str | None = None) -> tuple[str, dict
     from hiro.devices.dmm_locale import resolve_dmm_locale
 
     eff_locale = resolve_dmm_locale(locale)
-    key = (eff_locale, cv2.resize(img, (45, 80), interpolation=cv2.INTER_AREA).tobytes())
+    cache_locale = eff_locale
+    if eff_locale == "zh-CN":
+        from hiro.vision.localify_dict import current_dictionary
+
+        dictionary = current_dictionary(locale=eff_locale)
+        if dictionary is not None and dictionary.epoch is not None:
+            cache_locale += dictionary.epoch.fingerprint()
+    key = (cache_locale, cv2.resize(img, (45, 80), interpolation=cv2.INTER_AREA).tobytes())
     if _last is not None and _last[0] == key:
         return _last[1]
     result = _classify_page(img, locale=eff_locale)
@@ -594,6 +601,20 @@ def dialog_lookalike(dialog: dict, boxes) -> str | None:
     return None
 
 
+def _hosted_ranking_title(boxes) -> bool:
+    """只补充标题区的唯一名次语义，按钮、弹窗与后续读数仍用原框。"""
+    from hiro.vision.localify_dict import match_active
+
+    if not any(re.search(r"[0-9,]{3,}Pt", t, re.I) for t, _ in boxes):
+        return False
+    for text, box in boxes:
+        if 100 <= (box[1] + box[3]) // 2 <= 300:
+            hit = match_active(text, locale="zh-CN", rect=box)
+            if hit is not None and hit.is_unique and hit.jp_label == "現在順位":
+                return True
+    return False
+
+
 def _classify_page(img: MatLike, *, locale: str | None = None) -> tuple[str, dict] | None:
     from hiro.devices.dmm_locale import resolve_dmm_locale
     from hiro.vision.tower import tower_dialog, tower_page
@@ -646,7 +667,12 @@ def _classify_page(img: MatLike, *, locale: str | None = None) -> tuple[str, dic
     ):
         return "HIF_FINALS_START", read_finals_start(boxes, img)
     if _has(boxes, "現在順位", (100, 300)) or (
-        eff_locale == "zh-CN" and (_has(norm_boxes, "当前排名", (100, 300)) or _has(norm_boxes, "当前顺位", (100, 300)))
+        eff_locale == "zh-CN"
+        and (
+            _has(norm_boxes, "当前排名", (100, 300))
+            or _has(norm_boxes, "当前顺位", (100, 300))
+            or _hosted_ranking_title(boxes)
+        )
     ):
         return "HIF_FINALS_RANKING", read_finals_ranking_page(img, boxes, locale=eff_locale)
     # Vision 会把大标题拆成两框、前半读歪（「不冬」「-性獲得」，A16 11-26 star_gain-00178）：后半「性獲得」在标题带里也算

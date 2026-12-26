@@ -36,7 +36,9 @@ class Frame:
         """弹窗 {kind, title, body, danger, y}（hiro.vision.pages.read_dialog）；没有弹窗 None。"""
         from hiro.vision.pages import read_dialog
 
-        return read_dialog(self.img) if self.has_dialog else None
+        if not self.has_dialog:
+            return None
+        return read_dialog(self.img, locale=self.locale) if self.locale == "zh-CN" else read_dialog(self.img)
 
     @cached_property
     def texts(self) -> list[Text]:

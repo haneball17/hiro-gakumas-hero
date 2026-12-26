@@ -236,18 +236,12 @@ class Runtime:
     def __post_init__(self) -> None:
         self._progress_page = ""
         from hiro.devices.dmm_locale import resolve_dmm_locale
+        from hiro.vision.localify_dict import start_task_dictionary
 
-        eff_locale = resolve_dmm_locale(self.locale) if self.locale is not None else None
-        if eff_locale == "zh-CN":
-            import os
-
-            local_root = (os.environ.get("HIRO_LOCALIFY_ROOT") or "").strip()
-            if local_root:
-                from hiro.vision.localify_dict import configure_hosted_dictionary
-
-                configure_hosted_dictionary(local_root, locale=eff_locale)
-        self.screen = Screen(self.raw_device, self.clock, locale=eff_locale)
-        self.device = GuardedDevice(self.raw_device, self.screen, self.dialog_words, locale=eff_locale)
+        self.locale = resolve_dmm_locale(self.locale)
+        epoch = start_task_dictionary(self.locale, getattr(self.raw_device, "install_dir", None))
+        self.screen = Screen(self.raw_device, self.clock, locale=self.locale, resource_epoch=epoch)
+        self.device = GuardedDevice(self.raw_device, self.screen, self.dialog_words, locale=self.locale)
         self._exec: list | None = None
         self._handbacks: dict[str, int] = {}
         self.flow.watcher.session = self.session

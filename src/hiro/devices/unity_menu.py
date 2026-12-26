@@ -938,10 +938,16 @@ def navigator_for_runtime(rt: Any) -> UnityMenuNavigator | None:
             prefixes.update(p for p in r.path_prefix if p)
         elif r.path_prefix:
             prefixes.add(r.path_prefix)
+    from hiro.vision.localify_dict import current_dictionary
+
+    locale = resolve_dmm_locale(getattr(rt, "locale", None))
     nav = UnityMenuNavigator(
         raw_dev,
         screen,
         handoff=handoff,
+        locale=locale,
+        dictionary=current_dictionary(locale=locale),
+        expected_epoch=getattr(screen, "resource_epoch", None),
         clock=getattr(rt, "clock", None),
         sleep=getattr(rt, "sleep", None),
         known_prefixes=tuple(sorted(prefixes)),

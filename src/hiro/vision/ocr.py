@@ -809,14 +809,12 @@ def screen_localized_texts(
     eff_epoch = epoch
     eff_epoch_key: str | None = None
     if zh:
-        from hiro.vision.localify_dict import _epoch_fp, active_dictionary
+        from hiro.vision.localify_dict import _epoch_fp, current_dictionary
 
-        if eff_epoch is None:
-            dic = active_dictionary(locale=eff_locale)
-            eff_epoch = dic.epoch if dic is not None else None
-            eff_epoch_key = dic._epoch_fp if dic is not None else None
-        else:
-            eff_epoch_key = _epoch_fp(eff_epoch)
+        dic = current_dictionary(locale=eff_locale)
+        eff_epoch_key = _epoch_fp(eff_epoch) if eff_epoch is not None else (dic._epoch_fp if dic is not None else None)
+        if dic is None or dic._epoch_fp != eff_epoch_key:
+            cache = None
     elif eff_epoch is not None:
         fp = getattr(eff_epoch, "fingerprint", None)
         eff_epoch_key = str(fp()) if callable(fp) else str(eff_epoch)
