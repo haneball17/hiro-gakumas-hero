@@ -49,16 +49,24 @@ def _is_our_python(pid: int) -> bool:
 
     try:
         if sys.platform == "win32":
-            out = subprocess.run(
-                ["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"], capture_output=True, text=True, timeout=10
-            ).stdout
+            res = subprocess.run(
+                ["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
+                capture_output=True,
+                text=True,
+                errors="replace",
+                timeout=10,
+            )
         else:
-            out = subprocess.run(
-                ["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True, timeout=10
-            ).stdout
+            res = subprocess.run(
+                ["ps", "-o", "command=", "-p", str(pid)],
+                capture_output=True,
+                text=True,
+                errors="replace",
+                timeout=10,
+            )
     except (OSError, subprocess.SubprocessError):
         return False
-    return "python" in out.lower()
+    return res.returncode == 0 and bool(res.stdout) and "python" in res.stdout.lower()
 
 
 def _kill_orphan(pid) -> None:

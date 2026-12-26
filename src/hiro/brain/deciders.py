@@ -1687,6 +1687,7 @@ class ProduceDeciders:
             return None  # 初 / N.I.A：饮料模拟用的是 H.I.F 选拔考试的配置，对不上，只按社区默认档位比
         deck = [(c.card_id, c.upgrade) for c in ps.deck] if ps.deck else None
         permil = None
+        permil_notes: list[str] = []
         if stage != "selection":
             from hiro.sim.interval import CONTEXT
 
@@ -1694,21 +1695,36 @@ class ProduceDeciders:
             permil = CONTEXT.get("permil")
         if not permil:
             permil = self._predict_next_permil(ps, stage, state)
+            if permil:
+                permil_notes = ["倍率按三维推算"]
         max_hp = ps.max_stamina
         if not max_hp:
             return None  # 最大体力没从画面读到：只按社区规则（不拿写死的数值去模拟）
         hp = max_hp if stage != "r2" else (ps.stamina or max_hp)
-        return {"exam": stage, "deck": deck, "hp": hp, "max_hp": max_hp, "permil": permil}
+        out = {"exam": stage, "deck": deck, "hp": hp, "max_hp": max_hp, "permil": permil}
+        if permil_notes:
+            out["permil_notes"] = permil_notes
+        return out
 
     def _predict_next_permil(self, ps, stage: str, state: GameState | None) -> dict | None:
         """下一场 H.I.F 考试的三项倍率，按三维 + スター性推算（hiro.bench_bridge.hif_permil，同考试出招；rc.3：选拔时原来固定 None，
-        饮料模拟用写死的参考倍率）。下一场是选拔第几场：最近一次考前说明页的场次（exam_session.brief_exam_no，考完不清）+ 1，
-        一场都没考过是第 1 场。三维 / 偶像卡不全、查不到试镜行、只能估算（スター性没读到）时 None：交给 resource 用参考倍率、不跨档。"""
+        饮料模拟用写死的参考倍率）。下一场是选拔第几场：取 brief_exam_no、账本里最近的 EXAM_RESULT exam 和
+        exam_session.label（qualify-N）的最大值 + 1；一场都没考过是第 1 场。三维 / 偶像卡不全、查不到试镜行、
+        只能估算（スター性没读到）时 None：交给 resource 用参考倍率、不跨档。"""
         from hiro.bench_bridge import hif_permil as hp
 
         if stage == "selection":
             es = getattr(state, "exam_session", None) if state is not None else None
-            n = int(getattr(es, "brief_exam_no", None) or 0) + 1
+            seen = int(getattr(es, "brief_exam_no", None) or 0)
+            label_s = getattr(es, "label", None) or ""
+            if label_s.startswith("qualify-") and label_s[8:].isdigit():
+                seen = max(seen, int(label_s[8:]))
+            for ev in (getattr(state, "ledger", None) or ()) if state is not None else ():
+                if getattr(ev, "kind", None) == "EXAM_RESULT":
+                    ex_no = (getattr(ev, "args", None) or {}).get("exam")
+                    if isinstance(ex_no, int):
+                        seen = max(seen, ex_no)
+            n = seen + 1
             if n > 3:
                 return None  # 三场选拔都考完了
             label = f"qualify-{n}"
@@ -3108,6 +3124,7 @@ class ProduceDeciders:
 
                 c = dict(ctx)
                 c.pop("exam")
+                c.pop("permil_notes", None)
                 base, notes = rv.setup_for("r1", drinks=hold, **c)
                 ranked = sorted(opts[1:], key=lambda o: dk.holding_key(o.drinks, "r1", capacity))[: dk.MAX_SIM_OPTIONS]
                 sims = [opts[0]] + ranked

@@ -1074,5 +1074,9 @@ def test_hif_selection_drink_sim_uses_predicted_permil(monkeypatch):
     ps = pd.produce_state(st)
     ctx = pd._drink_sim_context(ps, "selection", state=st)
     assert ctx is not None and ctx["permil"] == {"Vo": 12960, "Da": 13410, "Vi": 8690}
+    assert ctx.get("permil_notes") == ["倍率按三维推算"]
+    st.exam_session.label = "qualify-1"
+    ctx2 = pd._drink_sim_context(ps, "selection", state=st)
+    assert ctx2 is not None and ctx2["permil"] != ctx["permil"]
     st.exam_session.brief_exam_no = 3  # 三场选拔都考完了：没有下一场选拔，不推
     assert pd._drink_sim_context(ps, "selection", state=st)["permil"] is None

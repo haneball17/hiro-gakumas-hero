@@ -5,6 +5,7 @@ DMM 的游戏数据里有新角色（秦谷美鈴，后缀 -hmsz）的卡图变�
 from hiro.vision import shop
 from hiro.vision.deck import base_asset
 
+import pytest
 from test_shop_exec import frame
 
 
@@ -14,6 +15,7 @@ def test_base_asset_strips_any_character_suffix():
     assert base_asset("img_general_skillcard_ido-100_047") == "img_general_skillcard_ido-100_047"
 
 
+@pytest.mark.fixtures
 def test_main_consult_shelf_complete():
     r = shop.read_consult(frame("main_consult_hmsz"))
     assert r["complete"] is True

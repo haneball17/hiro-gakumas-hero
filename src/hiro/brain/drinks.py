@@ -184,7 +184,10 @@ def choose(
 
         ctx = dict(sim_context)
         exam = ctx.pop("exam")
+        extra_notes = list(ctx.pop("permil_notes", None) or ())
         base, notes = rv.setup_for(exam, drinks=[d for d in rule.drinks if d], **ctx)
+        if extra_notes:
+            notes = list(notes) + extra_notes
         if notes:
             # 输入是参考值（牌组没记账 / 倍率没有）时不许跨档偏离（第十八局本战 22:20），跨档候选就不必模拟（协调 2026-11-03：
             # 第二十一局选拔 16 次饮料模拟 5.2 分钟，多数是这种白算）。只模拟同档候选；没有就直接按社区默认

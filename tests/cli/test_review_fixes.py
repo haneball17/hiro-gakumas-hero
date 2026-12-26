@@ -209,3 +209,23 @@ def test_stop_kills_grandchildren(hiro_home, tmp_path):
     else:
         os.kill(gpid, 9)
         raise AssertionError("停止任务后孙进程还活着")
+
+
+def test_is_our_python_handles_missing_stdout_and_error(monkeypatch):
+    import subprocess
+    from types import SimpleNamespace
+
+    from hiro.cli import service
+
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: SimpleNamespace(returncode=0, stdout=None))
+    assert service._is_our_python(12345) is False
+
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: SimpleNamespace(returncode=1, stdout="python.exe"))
+    assert service._is_our_python(12345) is False
+
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda *a, **k: SimpleNamespace(returncode=0, stdout='"python.exe","12345","Console","1","1 K"'),
+    )
+    assert service._is_our_python(12345) is True
