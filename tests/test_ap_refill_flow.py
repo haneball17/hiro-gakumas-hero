@@ -28,7 +28,7 @@ SLIDING = [
 ]
 SETTLED = [*LIST, _box("APドリンクを消費して、APを回復しますか？", 360, 600), _box("使用数", 160, 830), _box("0", 330, 830),
            _box("1", 520, 830), _box("キャンセル", 211, 1158), _box("回復する", 522, 1158)]  # fmt: skip
-AFTER = LIST
+AFTER = [*LIST, _box("持ち物を使用しました", 360, 900)]
 
 
 def _run(frames):
@@ -58,8 +58,14 @@ def _run(frames):
 def test_waits_for_confirm_box_to_settle():
     out, clicks = _run([SHORT, LIST, SLIDING, SLIDING, SETTLED, SETTLED, AFTER])
     assert out["ok"] and out["drinks"] == 1, out
-    assert (522, 1158) in clicks[1:]  # 停稳后点确认框的「回復する」
+    assert clicks[1:].count((522, 1158)) == 1  # 停稳后点确认框的「回復する」
     assert (211, 174) not in clicks
+
+
+def test_background_list_alone_leaves_result_unknown_without_resubmission():
+    out, clicks = _run([SHORT, LIST, SLIDING, SETTLED, SETTLED, LIST])
+    assert not out["ok"] and out["drinks"] == 0 and "结果不明" in out["error"]
+    assert clicks[1:].count((522, 1158)) == 1
 
 
 def test_never_settles_fails_without_tapping_faded_box():
