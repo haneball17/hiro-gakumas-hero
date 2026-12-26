@@ -341,3 +341,29 @@ def test_runtime_integrates_unity_navigator_and_handoff() -> None:
     other_rt = Runtime(raw_device=other_dev, classify=lambda _img: PageHit(UNKNOWN, "other"))
     assert navigator_for_runtime(other_rt) is None
     assert try_click_rule(other_rt, "home.nav.produce") is False
+
+
+def test_menu_real_write_guard_and_post_accept_refresh(tmp_path, monkeypatch):
+    from hiro_local.bridge.device_bridge import create_gaku_device
+
+    from test_gaku_autotools_device import _FakeGakuServer
+
+    monkeypatch.setenv("HIRO_HOME", str(tmp_path))
+    server = _FakeGakuServer()
+    try:
+        dev = create_gaku_device(port=server.port, token=server.token, lease_check=lambda: True)
+        dev.connect()
+        home = {
+            "activeScene": "Home",
+            "topScreen": "HomeScreen",
+            "modalOpen": False,
+            "nodes": [_node("Canvas/Home/Footer/IdolBtn", "アイドル")],
+        }
+        dest = {"activeScene": "Home", "topScreen": "IdolMenuScreen", "modalOpen": False, "nodes": []}
+        monkeypatch.setattr(dev, "ui_snapshot", lambda **kw: dest if server.received_inputs else home)
+        nav = UnityMenuNavigator(dev, Screen(dev, lambda: 0.0), guard_fn=lambda *_: None)
+        assert nav.click_rule(MENU_MIGRATION_RULES["home.nav.idol"]).top_screen == "IdolMenuScreen"
+        assert [path for path, _ in server.received_inputs] == ["/input/tap"]
+        assert not dev.requires_fresh_observation
+    finally:
+        server.close()
