@@ -32,6 +32,7 @@ Copy-Tree $site $target @('nodejs_wheel','basedpyright','ruff','.git')
 $sha|Set-Content "$stage/runtime/hiro-offline"
 $master='vendor/gakumas-player/data/master'
 $commit=(Get-Content "$master/current.json" -Raw|ConvertFrom-Json).commit
+New-Item -ItemType Directory "$stage/$master/$commit" -Force|Out-Null
 Copy-Item "$master/current.json" "$stage/$master/"
 Copy-Item "$master/$commit/catalog.sqlite" "$stage/$master/$commit/"
 New-Item -ItemType Directory "$stage/cache/master","$stage/components"|Out-Null

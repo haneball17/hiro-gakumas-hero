@@ -17,6 +17,11 @@ function Test-DesktopVersion([string]$Id) {
     $python=Join-Path $dir 'runtime/python.exe'
     $env:HIRO_HOME=Join-Path $Root 'data'
     if (!(Test-Path -LiteralPath "$dir/runtime/hiro-offline")) { throw 'Missing offline marker' }
+    $revPath=Join-Path $dir 'revision.json'
+    $dllPath=Join-Path $dir 'components/GakuAutoTools.dll'
+    if (!(Test-Path -LiteralPath $revPath) -or !(Test-Path -LiteralPath $dllPath)) { throw 'Missing component manifest or DLL' }
+    $rev=Get-Content -LiteralPath $revPath -Raw|ConvertFrom-Json
+    if (!$rev.dll -or (Get-FileHash -LiteralPath $dllPath -Algorithm SHA256).Hash -ne $rev.dll) { throw 'Component DLL checksum mismatch' }
     $p=Start-Process -FilePath $exe -ArgumentList '--rc1-check' -Wait -PassThru -WindowStyle Hidden
     if ($p.ExitCode -ne 0) {throw "Desktop check failed ($($p.ExitCode))"}
     $res=& $python -I -m hiro.cli.main settings show

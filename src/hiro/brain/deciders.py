@@ -1722,7 +1722,7 @@ class ProduceDeciders:
             for ev in (getattr(state, "ledger", None) or ()) if state is not None else ():
                 if getattr(ev, "kind", None) == "EXAM_RESULT":
                     ex_no = (getattr(ev, "args", None) or {}).get("exam")
-                    if isinstance(ex_no, int):
+                    if isinstance(ex_no, int) and not isinstance(ex_no, bool):
                         seen = max(seen, ex_no)
             n = seen + 1
             if n > 3:
@@ -3124,8 +3124,10 @@ class ProduceDeciders:
 
                 c = dict(ctx)
                 c.pop("exam")
-                c.pop("permil_notes", None)
+                extra_notes = list(c.pop("permil_notes", None) or ())
                 base, notes = rv.setup_for("r1", drinks=hold, **c)
+                if extra_notes:
+                    notes = list(notes) + extra_notes
                 ranked = sorted(opts[1:], key=lambda o: dk.holding_key(o.drinks, "r1", capacity))[: dk.MAX_SIM_OPTIONS]
                 sims = [opts[0]] + ranked
                 res = rv.adaptive_eval(

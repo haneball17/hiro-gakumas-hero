@@ -425,6 +425,25 @@ def test_check_failed_result_with_retry_never_tapped():
     assert check({"action": "tap_box", "box": 1}, ok)[0]["action"] == "tap_box"
 
 
+@pytest.mark.parametrize("retry_text", ["再挑战", "再挑戰"])
+def test_check_zh_failed_result_with_retry_never_tapped(retry_text):
+    boxes = [
+        ("不合格", 1.0, (30, 120, 130, 160)),
+        ("2nd 葛城リーリヤ 17,132Pt", 1.0, (60, 600, 600, 640)),
+        (retry_text, 1.0, (60, 1110, 200, 1150)),
+        ("下一步", 1.0, (330, 1110, 450, 1150)),
+    ]
+    for reply in (
+        {"action": "tap_box", "box": 3},
+        {"action": "tap_box", "box": 2},
+        {"action": "tap_blank"},
+        {"action": "tap_close"},
+    ):
+        a, why = check(reply, boxes, locale="zh-CN")
+        assert a["action"] == "stop" and "再挑戦" in why
+    assert check({"action": "wait", "seconds": 3}, boxes, locale="zh-CN")[0]["action"] == "wait"
+
+
 def test_check_failed_result_real_frame():
     import os
     from pathlib import Path

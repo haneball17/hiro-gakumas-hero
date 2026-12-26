@@ -93,6 +93,7 @@ CHOICE_HINTS = ("選んでください", "選択してください", "選んで�
 # 不合格结果页上还有「再挑戦」：再不再挑战按用户定的规则（免费 → 券，绝不花ジュエル）由程序决定。N250（12-06 Windows 第 30 张续打）：
 # 结果页没被 N.I.A 处理器接到，兜底 LLM 以「不点再挑戦，避免额外消耗」点了次へ，替用户做了不再挑战的决定
 RETRY_PAGE = ("不合格", "再挑戦")
+ZH_RETRY_PAGES = (("不合格", "再挑战"), ("不合格", "再挑戰"))
 ZH_CHOICE_HINTS = ("请选择", "选择一项", "选出", "选一张", "進行选择", "进行选择")
 ZH_EXAM_MARKS = ("剩余回合", "好调", "好印象", "干劲", "集中", "元气", "目前名次")
 ACTIONS = ("tap_box", "tap_blank", "tap_close", "wait", "stop")
@@ -151,7 +152,11 @@ def check(reply: dict | None, boxes, *, locale: str | None = None) -> tuple[dict
         return {"action": "stop"}, "考试画面不点（出牌 / SKIP 归考试决策器；(360,250) 是排名区）"
     if act in ("tap_box", "tap_blank", "tap_close") and danger:
         return {"action": "stop"}, f"画面有危险词 {danger}，不点任何地方"
-    if act in ("tap_box", "tap_blank", "tap_close") and all(any(w in t for t in texts) for w in RETRY_PAGE):
+    retry_pages = (RETRY_PAGE,) + (ZH_RETRY_PAGES if eff == "zh-CN" else ())
+    if act in ("tap_box", "tap_blank", "tap_close") and any(
+        all(any(w in t for t in texts) or (eff == "zh-CN" and any(w in nt for nt in norm_texts)) for w in pair)
+        for pair in retry_pages
+    ):
         return {
             "action": "stop"
         }, "不合格结果页还能再挑戦：再不再挑战按规则由程序决定，兜底不点（次へ 会按失败结束这一场）"

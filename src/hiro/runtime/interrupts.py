@@ -157,12 +157,15 @@ def comm(frame, rt) -> str | None:
     在首页上靠近「プロデュース中」）。连着点 COMM_RETRY_MAX 次 / COMM_RETRY_MAX_S 秒还在：存帧、停机报警。"""
     if not frame.has_dialog:
         return None
+    from hiro.devices.dmm_locale import resolve_dmm_locale
+
     frame_locale = getattr(frame, "locale", None)
+    eff_locale = resolve_dmm_locale(frame_locale)
     e = comm_error.comm_error(frame.boxes, locale=frame_locale)
     if e is None:
         return None
     d = frame.dialog or {}
-    title_hints = comm_error.TITLE_HINTS + (comm_error.ZH_TITLE_HINTS if frame_locale == "zh-CN" else ())
+    title_hints = comm_error.TITLE_HINTS + (comm_error.ZH_TITLE_HINTS if eff_locale == "zh-CN" else ())
     if d.get("kind") != "comm_error" and not any(h in (d.get("title") or "") for h in title_hints):
         # 加载画面整片橙黄时，按钮下方的橙色底也像一条「标题条」，排在真标题条下面被当成最上层弹窗（11-20 账号 2 LOADING 页，
         # E209 没点リトライ，180 s 停机）。这时直接核对「通信エラー」字样本身在不在一条标题条上：字所在的行是橙黄、正下方是白色正文框
