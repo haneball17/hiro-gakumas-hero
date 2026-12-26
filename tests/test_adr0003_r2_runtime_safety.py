@@ -1041,6 +1041,7 @@ def test_d12_instance_ref_coalesce_and_freeze_inheritance(monkeypatch: pytest.Mo
     import json
 
     from hiro.devices import open_device
+    from hiro.devices.dmm_components import PendingVerificationBlockedError
     from hiro.devices.gaku_autotools import GakuAutoToolsDevice, InputFrozenError
 
     hiro_home = tmp_path / "hiro_home"
@@ -1112,8 +1113,18 @@ def test_d12_instance_ref_coalesce_and_freeze_inheritance(monkeypatch: pytest.Mo
     from hiro.devices.dmm_lifecycle import prepare_gaku_task_device
 
     t1 = _Transport(install_dir_in_status=None)
-    dev1 = open_device()
-    assert isinstance(dev1, GakuAutoToolsDevice)
+    from hiro.devices.gaku_autotools import SessionMismatchError
+
+    strict = open_device()
+    assert isinstance(strict, GakuAutoToolsDevice)
+    strict._http = t1
+    monkeypatch.setattr(strict, "_identity_resolver", lambda _: None)
+    with pytest.raises(SessionMismatchError):
+        prepare_gaku_task_device(strict, owner_prefix="d12-strict")
+    assert not t1.posts
+
+    # Model the older release which allowed a write with no resolved directory.
+    dev1 = GakuAutoToolsDevice()
     dev1._http = t1
     lease1 = prepare_gaku_task_device(dev1, owner_prefix="d12-1")
     dev1.screenshot()
@@ -1130,18 +1141,17 @@ def test_d12_instance_ref_coalesce_and_freeze_inheritance(monkeypatch: pytest.Mo
     dev2 = open_device()
     assert isinstance(dev2, GakuAutoToolsDevice)
     dev2._http = t2
-    lease2 = prepare_gaku_task_device(dev2, owner_prefix="d12-2")
+    with pytest.raises(PendingVerificationBlockedError, match="pending_input_active"):
+        prepare_gaku_task_device(dev2, owner_prefix="d12-2")
     with pytest.raises(InputFrozenError):
         dev2.tap(360, 640)
     assert t2.posts == []
     dev2.close()
-    lease2.release()
 
     # 3. 设上规范化差异的 HIRO_DMM_GAME_DIR 重启，准入与设备连接均应直接冻结
     # （Windows 路径大小写不敏感；POSIX 路径大小写敏感，只验证斜杠/末尾分隔符规范化，另行验证 Windows 盘符大小写归并）
     import os as _os
 
-    from hiro.devices.dmm_components import PendingVerificationBlockedError
     from hiro_local_core import compute_instance_ref
 
     variant_dir = str(real_dir).upper() + "\\" if _os.name == "nt" else str(real_dir).replace("/", "\\") + "\\"
@@ -1172,12 +1182,12 @@ def test_d12_instance_ref_coalesce_and_freeze_inheritance(monkeypatch: pytest.Mo
     dev4 = open_device()
     assert isinstance(dev4, GakuAutoToolsDevice)
     dev4._http = t4
-    lease4 = prepare_gaku_task_device(dev4, owner_prefix="d12-4")
+    with pytest.raises(PendingVerificationBlockedError, match="pending_input_active"):
+        prepare_gaku_task_device(dev4, owner_prefix="d12-4")
     with pytest.raises(InputFrozenError):
         dev4.tap(360, 640)
     assert t4.posts == []
     dev4.close()
-    lease4.release()
 
 
 def test_d12_strict_manual_recovery_and_corrupt_store_protection(
