@@ -66,7 +66,6 @@ PARAMS = (
     # 不能拿上次的回答顶替（卡和 Pt 可能变了，全自动下确认卡会被自动点掉）
     "overwrite",
     "full",
-    *DEVICE_FIELDS,
 )
 
 
@@ -131,7 +130,7 @@ def _precheck(a: dict) -> None:
         # 确认卡可能在队列中等待，不能到确认时再从服务环境选择设备。
         resolved = jobs.task_params(home, a["kind"], a, *jobs._account_info(home))
         jobs.check_task_device(home, resolved)
-        a.update({key: resolved[key] for key in DEVICE_FIELDS})
+        a["_task_device"] = {key: resolved[key] for key in DEVICE_FIELDS}
     except (OSError, ValueError) as e:
         code = "bad_locale" if "HIRO_DMM_LOCALE" in str(e) else "device_config"
         raise CliError(code, str(e), "请核对任务配置", exit_code=2) from e
@@ -1300,15 +1299,16 @@ def _start(a: dict) -> dict:
     # 对局用哪个模型：跟着发起开局的这个进程的环境（桌面程序按模型设置传；终端里就是自己 shell 的 HIRO_LLM）
     llm_env = {k: os.environ[k] for k in LLM_VARS if os.environ.get(k)}
     params = _params(a)
+    device = a.get("_task_device") or {}
     env_locale = (os.environ.get("HIRO_DMM_LOCALE") or "").strip()
-    if "dmm_locale" not in params and env_locale:
+    if not device and env_locale:
         from hiro.devices.dmm_locale import resolve_dmm_locale
 
         try:
-            params["dmm_locale"] = resolve_dmm_locale(env_locale)
+            device = {"dmm_locale": resolve_dmm_locale(env_locale)}
         except ValueError as e:
             raise CliError("bad_locale", str(e), "HIRO_DMM_LOCALE 仅支持 ja 或 zh-CN", exit_code=2) from e
-    return client.data("start", {"kind": a["kind"], "params": params, "llm_env": llm_env})
+    return client.data("start", {"kind": a["kind"], "params": params, "llm_env": llm_env, "task_device": device})
 
 
 @command(

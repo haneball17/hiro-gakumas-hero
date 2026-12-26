@@ -82,7 +82,8 @@ def test_cli_confirmation_keeps_precheck_device(home, monkeypatch):
     code, info = main.run(["run", "start", "selftest"])
     assert code == 3, info
     pending = info["data"]["pending"]
-    assert pending["args"]["device"] == "dmm"
+    assert not set(jobs.DEVICE_FIELDS).intersection(pending["args"])
+    assert "_task_device" not in pending["args"]
     monkeypatch.setenv("HIRO_DEVICE", "mumu")
     monkeypatch.setenv("HIRO_DMM_BACKEND", "legacy")
     monkeypatch.setenv("HIRO_DMM_LOCALE", "ja")
@@ -90,6 +91,7 @@ def test_cli_confirmation_keeps_precheck_device(home, monkeypatch):
     code, result = main.run(["confirm", pending["id"]])
     assert code == 0, result
     assert len(starts) == 1
+    assert not set(jobs.DEVICE_FIELDS).intersection(result["data"]["job"]["params"])
     assert starts[0]["HIRO_DEVICE"] == "dmm"
     assert starts[0]["HIRO_DMM_BACKEND"] == "gaku-autotools"
     assert starts[0]["HIRO_DMM_LOCALE"] == "zh-CN"
@@ -160,3 +162,20 @@ def test_android_address_change_stops_before_start(home, monkeypatch):
     monkeypatch.setenv("HIRO_ADB", "test-b")
     with pytest.raises(ValueError, match="设备"):
         job.child_env()
+
+
+def test_resume_uses_start_time_not_random_suffix(home):
+    import time
+
+    now = time.time()
+    for suffix, mode, state, started in (("ffff", "qualify", "done", now - 0.5), ("0000", "main", "failed", now)):
+        path = jobs.jobs_dir(home) / ("20261226-010101-" + suffix)
+        path.mkdir()
+        (path / "job.json").write_text(
+            json.dumps(
+                {"kind": "hif", "id": path.name, "state": state, "started_at": started, "params": {"mode": mode}}
+            )
+        )
+    job = jobs.Job(home, jobs.KINDS["hif"], {"command": "resume"})
+    assert job.params["mode"] == "main"
+    assert job.params["trace"] == "20261226-010101-0000-r1"
