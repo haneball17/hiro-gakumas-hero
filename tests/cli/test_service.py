@@ -270,3 +270,14 @@ def test_events_rejects_path_traversal_job_id(run_cli, service):
         code, env = run_cli("run", "events", "--job", bad)
         assert code != 0 or not env["ok"], (bad, code, env)
         assert env["error"]["code"] == "not_found", (bad, env)
+
+
+def test_shutdown_waits_for_service_file_cleanup(hiro_home, service):
+    from hiro.cli import client
+    from hiro.cli.lock import held_elsewhere
+
+    client.call("ping")
+    assert held_elsewhere(hiro_home / "service.lock")
+    client.shutdown()
+    assert not (hiro_home / "service.json").exists()
+    assert not held_elsewhere(hiro_home / "service.lock")

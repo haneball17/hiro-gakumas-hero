@@ -1218,10 +1218,11 @@ class Job:
             params = {**params, "no_llm": True}
         self._llm_env = llm  # 只进子进程的环境，不写 job.json、不进事件（OPENAI_API_KEY）
         self.kind, self.params = kind, params
-        self.dir = jobs_dir(home) / self.id
+        self.dir = home / "jobs" / self.id
         self.dir.mkdir(parents=True)
         self.work = home / "work"
-        self.work.mkdir(parents=True, exist_ok=True)
+        if not self.work.is_dir():
+            self.work.mkdir(parents=True, exist_ok=True)
         self.flag = self.dir / "pause.flag"
         self.outcome_path = self.dir / "outcome.jsonl"
         self.scrcpy_session_file: Path | None = None
