@@ -11,7 +11,7 @@ import time
 from fractions import Fraction
 from pathlib import Path
 
-from hiro.devices import Device, DeviceError, DeviceGone, DeviceUnavailable, open_device, scrcpy_session
+from hiro.devices import Device, DeviceError, DeviceGone, DeviceUnavailable, mumu, open_device, scrcpy_session
 from hiro.devices.scrcpy import (
     CODEC_H264,
     CODEC_H265,
@@ -48,18 +48,32 @@ def test_windows_scrcpy_hub_launch_does_not_disable_no_window(monkeypatch):
     assert scrcpy_session._hub_popen_kwargs()["creationflags"] == 0x08000200
 
 
-@pytest.mark.parametrize("backend", ["scrcpy", "adb", "mumu", "leidian"])
-def test_windows_android_backends_run_adb_without_a_console(monkeypatch, backend):
+@pytest.mark.parametrize(
+    ("backend", "manager"),
+    [("scrcpy", None), ("adb", None), ("mumu", None), ("mumu", "MuMuManager.exe"), ("leidian", None)],
+    ids=["scrcpy", "adb", "mumu", "mumu-installed", "leidian"],
+)
+def test_windows_android_backends_run_adb_without_a_console(monkeypatch, backend, manager):
+    monkeypatch.delenv("HIRO_ADB", raising=False)
+    monkeypatch.setenv("HIRO_ADB_PATH", "adb")
+    monkeypatch.setenv("HIRO_EMULATOR_INSTANCE", "0")
+    monkeypatch.setenv("HIRO_MUMU_IPC", "0")
+    monkeypatch.setattr(mumu, "manager", lambda *a, **kw: manager)
     monkeypatch.setattr(subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)
     argv = ["adb", "-s", "test-device", "get-state"]
 
     def run(args, *, creationflags, capture_output, timeout, check):
-        assert args == argv and creationflags == 0x08000000
-        assert capture_output and timeout == 10 and not check
+        assert creationflags == 0x08000000 and capture_output and timeout == 10 and not check
+        if manager and args == [manager, "info", "-v", "0"]:
+            return subprocess.CompletedProcess(args, 0, b'{"adb_host_ip":"127.0.0.1","adb_port":17000}', b"")
+        assert args == argv
         return subprocess.CompletedProcess(args, 0, b"device\n", b"")
 
     monkeypatch.setattr(subprocess, "run", run)
-    assert open_device(backend)._subprocess(argv, 10) == (0, b"device\n", b"")
+    dev = open_device(backend)
+    if backend == "mumu":
+        assert dev.serial == ("127.0.0.1:17000" if manager else "127.0.0.1:16384")
+    assert dev._subprocess(argv, 10) == (0, b"device\n", b"")
 
 
 def _encode_frame(width: int, height: int, bgr_color: tuple[int, int, int], codec: str) -> bytes:
