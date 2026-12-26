@@ -23,6 +23,7 @@ from pathlib import Path
 
 from hiro.cli.home import ensure_home
 from hiro.cli.jobs import (
+    DEVICE_FIELDS,
     KINDS,
     LIVE,
     RESUME_CHAIN,
@@ -115,7 +116,10 @@ class Manager:
                 recs.append(job.describe())
                 continue
             try:
-                recs.append(json.loads(p.read_text(encoding="utf-8")))
+                rec = json.loads(p.read_text(encoding="utf-8"))
+                rec.pop("task_device", None)
+                rec["params"] = {k: v for k, v in (rec.get("params") or {}).items() if k not in DEVICE_FIELDS}
+                recs.append(rec)
             except (OSError, ValueError):
                 continue
         return recs
@@ -173,7 +177,15 @@ class Manager:
         self._game_cache[d.name] = key
         return key
 
-    def start(self, kind: str, params: dict, llm_env: dict | None = None, *, previous: Job | None = None) -> dict:
+    def start(
+        self,
+        kind: str,
+        params: dict,
+        llm_env: dict | None = None,
+        *,
+        previous: Job | None = None,
+        task_device: dict | None = None,
+    ) -> dict:
         if kind not in KINDS:
             return _err("bad_args", f"没有这种任务：{kind}", "可选：" + "、".join(KINDS))
         from hiro.devices.dmm_components import PendingVerificationBlockedError
@@ -189,6 +201,8 @@ class Manager:
             if previous is not None and (cur is not previous or previous.state != "done" or previous.exit_code != 0):
                 return _err("stale_chain", "选拔任务已失效", "请核对当前任务")
             try:
+                if task_device:
+                    params = {**params, **{k: v for k, v in task_device.items() if k in DEVICE_FIELDS}}
                 job = Job(self.home, KINDS[kind], params, on_exit=self._exited, llm_env=llm_env)
                 if previous is not None and previous.account != job.account:
                     return _err("account_changed", "选拔后账号已变化", "请核对当前账号")
@@ -440,7 +454,12 @@ def make_server(home: Path) -> tuple[ThreadingHTTPServer, str]:
                 except (ValueError, DeviceError, OSError) as exc:
                     res = _err("device", str(exc))
             elif path == "start":
-                res = mgr.start(body.get("kind", ""), body.get("params") or {}, body.get("llm_env") or {})
+                res = mgr.start(
+                    body.get("kind", ""),
+                    body.get("params") or {},
+                    body.get("llm_env") or {},
+                    task_device=body.get("task_device"),
+                )
             elif path == "run/prepare-start":
                 args = body.get("args")
                 if not isinstance(args, list) or not all(isinstance(arg, str) for arg in args):

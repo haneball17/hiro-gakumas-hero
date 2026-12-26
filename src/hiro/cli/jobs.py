@@ -943,7 +943,10 @@ def resume_chain(
     N205（12-03 Mac）：续打拿了上一个账号的 trace。account：现在的账号，跳过记了别的账号的任务；
     switched_at：最近一次切换账号的时刻，在那之前就停了的任务不接（老任务没记账号）。"""
     prev = None
+    newest_second = ""
     for d in sorted(jobs.glob("*"), reverse=True):
+        if prev is not None and d.name[:15] != newest_second:
+            break
         try:
             j = json.loads((d / "job.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -955,8 +958,10 @@ def resume_chain(
         if account and j.get("account") and j["account"] != account:
             logger.info("续打：任务 %s 是账号 %s 的（现在是 %s），不接", j.get("id"), j["account"], account)
             continue
-        prev = j
-        break
+        # 编号只精确到秒，后四位是随机数。同秒内选拔和本战按真实启动时间排序。
+        if prev is None or float(j.get("started_at") or 0) > float(prev.get("started_at") or 0):
+            prev = j
+            newest_second = d.name[:15]
     if prev is not None and switched_at is not None and not prev.get("account"):
         # 切换时间只用来挡没记账号的老任务：记了账号的上面已按账号比过（A→B→A 切回来，A 自己那局照样接，#370 审查）
         ended = float(prev.get("ended_at") or prev.get("started_at") or 0)
@@ -965,7 +970,7 @@ def resume_chain(
             return {}
     if prev is None or prev.get("state") in ("done", "running"):
         return {}  # 上一局打完了：这次续的是别处开的新局
-    pp = prev.get("params") or {}
+    pp = {**(prev.get("params") or {}), **(prev.get("task_device") or {})}
     want, had = (str(x or "").replace("i_card-skin-", "i_card-") for x in (params.get("idol"), pp.get("idol")))
     if want and had and want != had:
         # 12-10 审查：游戏里手动开了别的偶像（上一段是广、这次选千奈），接到广那局的 trace 上，
@@ -1313,7 +1318,7 @@ class Job:
         return {
             "id": self.id,
             "kind": self.kind.name,
-            "params": self.params,
+            "params": {k: v for k, v in self.params.items() if k not in DEVICE_FIELDS},
             "state": self.state,
             "summary": self.kind.summary(self.params),
             "started_at": self.started_at,
@@ -1330,7 +1335,9 @@ class Job:
         }
 
     def _save(self) -> None:
-        (self.dir / "job.json").write_text(json.dumps(self.describe(), ensure_ascii=False), encoding="utf-8")
+        rec = self.describe()
+        rec["task_device"] = {k: self.params[k] for k in DEVICE_FIELDS}
+        (self.dir / "job.json").write_text(json.dumps(rec, ensure_ascii=False), encoding="utf-8")
 
     # ----------------------------------------------------------------- 进程
     def _strategy_file(self) -> Path | None:
