@@ -584,7 +584,9 @@ def test_formation_rename_propagates_input_frozen_without_cancel_click() -> None
     assert len(clicks) == 1
 
 
-def test_open_device_factory_gate_and_fit_dmm_window(monkeypatch: pytest.MonkeyPatch, server: _FakeGakuServer) -> None:
+def test_open_device_factory_gate_and_fit_dmm_window(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, server: _FakeGakuServer
+) -> None:
     from hiro.devices import dmm_backend_name, open_device
     from hiro.runtime import play
 
@@ -611,9 +613,16 @@ def test_open_device_factory_gate_and_fit_dmm_window(monkeypatch: pytest.MonkeyP
 
     monkeypatch.setenv("HIRO_DEVICE", "dmm")
     monkeypatch.delenv("HIRO_DMM_FIT", raising=False)
-    dev_gaku.connect()
-    dev_gaku.screenshot()
-    err = play.fit_dmm_window(dev_gaku, _Session())
+    from hiro.devices.dmm_lifecycle import prepare_gaku_task_device
+
+    server.install_dir = str(tmp_path)
+    lease = prepare_gaku_task_device(dev_gaku)
+    assert lease is not None
+    try:
+        dev_gaku.screenshot()
+        err = play.fit_dmm_window(dev_gaku, _Session())
+    finally:
+        lease.release()
     assert err is None
     assert any("540x960" in n and "720x1280" in n for n in notes)
 
