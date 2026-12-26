@@ -200,6 +200,7 @@ def test_r4c_frozen_device_emits_zero_writes_at_transport_boundary(tmp_path: Pat
         token=str(synth_id["token"]),
         install_dir=install_dir,
         expected_identity=ident,
+        identity_resolver=lambda _port, identity=ident: identity,
         require_identity=True,
         pending_dir=tmp_path / "pending",
         require_lease=True,
