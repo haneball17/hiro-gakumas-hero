@@ -44,3 +44,21 @@ func TestOfflineRejectsInactiveVersion(t *testing.T) {
 	}
 	f.Close()
 }
+
+func TestOfflineLaunchCannotRedirectService(t *testing.T) {
+	old := offlineRevision
+	offlineRevision = "rc1"
+	defer func() { offlineRevision = old }()
+	home := t.TempDir()
+	t.Setenv("HIRO_HOME", home)
+	called := false
+	applyLaunchArgs([]string{restartServiceFlag, hiroHomeFlag + t.TempDir()}, func() {
+		called = true
+		if os.Getenv("HIRO_HOME") != home {
+			t.Fatal("external service selected")
+		}
+	})
+	if !called {
+		t.Fatal("restart ignored")
+	}
+}

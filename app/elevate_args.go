@@ -52,7 +52,7 @@ func windowsQuote(s string) string {
 // 所以这里不看参数先后，参数过两遍：先设 HIRO_HOME，再按需 shutdown（旧窗口留下的普通权限服务，之后按需拉起本进程权限的）。
 func applyLaunchArgs(args []string, shutdown func()) {
 	for _, a := range args {
-		if v, ok := strings.CutPrefix(a, hiroHomeFlag); ok && v != "" {
+		if v, ok := strings.CutPrefix(a, hiroHomeFlag); ok && v != "" && offlineRevision == "" {
 			_ = os.Setenv("HIRO_HOME", v) // 应用内更新重启时带过来的（appupdate.go relaunchArgs）
 		}
 	}
