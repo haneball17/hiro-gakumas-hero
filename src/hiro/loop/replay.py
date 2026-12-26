@@ -16,7 +16,9 @@ from hiro.contracts import GameState, Observation, Step
 from hiro.loop.reduce import DEBOUNCE, reduce  # noqa: F401
 
 
-def load_observations_with_events(path: Path) -> tuple[list[list[Observation]], list[GameState | None], list[list]]:
+def load_observations_with_events(
+    path: Path, *, seeds: dict[int, GameState] | None = None
+) -> tuple[list[list[Observation]], list[GameState | None], list[list]]:
     """observations.jsonl 或 steps.jsonl → (观测组, 每组结束时记录的状态或 None, 每组事件)。"""
     groups, recorded, events = [], [], []
     with path.open(encoding="utf-8") as f:
@@ -26,6 +28,8 @@ def load_observations_with_events(path: Path) -> tuple[list[list[Observation]], 
             d = json.loads(line)
             if "observation" in d:
                 step = Step.from_dict(d)
+                if seeds is not None and step.initial_state is not None:
+                    seeds[len(groups)] = step.initial_state
                 groups.append([*step.observations_before, step.observation, *step.observations_after])
                 recorded.append(step.state_after or step.state)  # 组末状态；1.1 起 state 是决策输入
                 events.append(list(step.events))
@@ -48,6 +52,7 @@ def run(
     groups: list[list[Observation]] | list[Observation],
     initial: GameState | None = None,
     events: list[list] | None = None,
+    seeds: dict[int, GameState] | None = None,
 ) -> list[GameState]:
     """逐组走主循环同一条路径（互验 → reduce → 事件），返回每组结束时的状态。也接受扁平的 Observation 列表。"""
     from hiro.loop.events import apply_event, reduce_checked, settle
@@ -56,6 +61,8 @@ def run(
     preds: list = []
     out = []
     for i, g in enumerate(groups):
+        if seeds and i in seeds:
+            s, preds = seeds[i], []
         for o in g if isinstance(g, list) else [g]:
             s, checks = reduce_checked(s, o, preds)
             preds = settle(preds, checks)
@@ -82,9 +89,10 @@ def flaps(states: list[GameState]) -> list[tuple[int, str, str]]:
 
 
 def report(path: Path, out: Path | None = None) -> dict:
-    observations, recorded, evs = load_observations_with_events(path)
-    a = run(observations, events=evs)
-    b = run(observations, events=evs)
+    seeds: dict[int, GameState] = {}
+    observations, recorded, evs = load_observations_with_events(path, seeds=seeds)
+    a = run(observations, events=evs, seeds=seeds)
+    b = run(observations, events=evs, seeds=seeds)
     identical = all(x.to_dict() == y.to_dict() for x, y in zip(a, b)) and len(a) == len(b)
     changes = sum(1 for i in range(1, len(a)) if a[i].page.name != a[i - 1].page.name)
     mismatch = [st.seq for st, rec in zip(a, recorded) if rec is not None and st.to_dict() != rec.to_dict()]

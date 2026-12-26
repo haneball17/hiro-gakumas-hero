@@ -65,6 +65,7 @@ class Session:
         self.img = None  # 最近一次 observe 的截图
         self.last_decision = None  # (页面名, Decision)：最近一次记录的决策（中断层看「刚才是不是选了休息」）
         self.steps = 0
+        self._initial_state: GameState | None = None
         self._last_exec_t: float | None = None  # 上一个有执行结果的步落盘时刻（time.time），算过场耗时
         from hiro.loop.pause_flag import active_clock
         from hiro.loop.repeat_guard import Guard
@@ -145,6 +146,11 @@ class Session:
             obs.field_meta.update(field_meta_overrides)
         if fields is not False and source == "screen":
             self._decision_state = None  # 新的决策帧：上一次执行校验没有 record 时不能沿用旧快照
+        if self.steps == 0 and not self._buffer and self.state.produce:
+            # 固有道具和续跑账本在第一帧前写入，不能从决策后的状态反推。
+            from copy import deepcopy
+
+            self._initial_state = deepcopy(self.state)
         self.state = self._reduce_checked(obs)
         self.last = obs
         self._buffer.append(obs)
@@ -384,6 +390,7 @@ class Session:
                     state_after=None if state_in is self.state else self.state, decision=decision, previews=list(previews or []),
                     execution=execution, observations_before=before, observations_after=after, notes=list(self.notes),
                     timings_ms=timings_ms)  # fmt: skip
+        step.initial_state, self._initial_state = self._initial_state, None
         if execution is not None:
             self._last_exec_t = step.t
         self.notes = []

@@ -206,3 +206,21 @@ def test_observe_locked_r2_fields_reject_partial_save_and_screen_overwrite(tmp_p
     finally:
         plugins.reset()
         sources.reset()
+
+
+def test_replay_starts_from_seeded_items_and_still_detects_corruption(tmp_path):
+    from hiro.contracts import Source
+    from hiro.loop import replay
+
+    s, writer = _session(tmp_path, Fake([("LOADING", "produce")]))
+    s.state.produce = {"items": ["pitem_02-3-076-0"]}
+    s.state.sources["produce.items"] = Source("infer", 0)
+    s.observe(fields={})
+    s.flush()
+    writer.close()
+    path = writer.dir / "steps.jsonl"
+    assert replay.report(path)["state_mismatch_vs_trace"] == []
+    step = json.loads(path.read_text(encoding="utf-8"))
+    (step.get("state_after") or step["state"])["produce"]["items"] = []
+    path.write_text(json.dumps(step), encoding="utf-8")
+    assert replay.report(path)["state_mismatch_vs_trace"] == [1]

@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from hiro import imgio
-from hiro.contracts.base import VERSION, Contract
+from hiro.contracts.base import OPTIONAL, VERSION, Contract
 from hiro.contracts.decision import Decision
 from hiro.contracts.events import Check, Event, Prediction
 from hiro.contracts.execution import ExecutionResult
@@ -50,6 +50,7 @@ class Step(Contract):
     predictions: list[Prediction] = field(default_factory=list)  # 1.2：事件之后的预测
     checks: list[Check] = field(default_factory=list)  # 1.2：互验结果（正常模式只写不一致的，调试模式全写）
     version: str = VERSION
+    initial_state: GameState | None = field(default=None, metadata=OPTIONAL)
 
 
 def _account_meta() -> dict[str, Any]:
