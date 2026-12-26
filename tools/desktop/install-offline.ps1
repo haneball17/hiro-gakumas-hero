@@ -49,7 +49,17 @@ try {
     if ($Action -eq 'Repair') {$next.previous=$active.previous}
     $next|ConvertTo-Json|Set-Content -LiteralPath "$state.new"
     if ($InterruptBeforeSwitch) {throw 'Interrupted before activation'}
-    [IO.File]::Move("$state.new",$state,$true)
+    $service=$null
+    try {
+        if(Test-Path "$Root/data"){
+            $service=[IO.File]::Open("$Root/data/service.lock",'OpenOrCreate','ReadWrite','None')
+        }
+        foreach($file in Get-ChildItem "$Root/data/jobs/*/job.json" -ErrorAction SilentlyContinue) {
+            $job=Get-Content -LiteralPath $file.FullName -Raw | ConvertFrom-Json
+            if($job.state -in 'starting','running','paused','stopping','takeover'){throw 'Unfinished job'}
+        }
+        [IO.File]::Move("$state.new",$state,$true)
+    } finally {if ($service) {$service.Dispose()}}
     Write-Output "$Action $id"
 } finally {
     $lock.Dispose()

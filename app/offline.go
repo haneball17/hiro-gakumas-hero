@@ -32,3 +32,16 @@ func configureOffline(dir string) error {
 	}
 	return nil
 }
+
+func holdActiveVersion(dir string) (*os.File, error) {
+	f, err := os.Open(filepath.Join(dir, "..", "..", "active.json"))
+	if err != nil {
+		return nil, err
+	}
+	var active struct{ Current string }
+	if json.NewDecoder(f).Decode(&active) != nil || active.Current != filepath.Base(dir) {
+		f.Close()
+		return nil, fmt.Errorf("请从离线安装器启动当前版本")
+	}
+	return f, nil
+}

@@ -38,6 +38,11 @@ func main() {
 			}
 			return
 		}
+		handle, err := holdActiveVersion(exeDir())
+		if err != nil {
+			log.Fatal(err)
+		}
+		defer handle.Close()
 	}
 	applyLaunchArgs(os.Args[1:], func() { shutdownService(5 * time.Second) })
 	home := HiroHome()
