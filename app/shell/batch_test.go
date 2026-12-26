@@ -2,6 +2,8 @@ package shell
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -15,6 +17,24 @@ import (
 
 func pend(id, kind, summary string) hiroapi.Pending {
 	return hiroapi.Pending{ID: id, Command: "run start", Summary: summary, ExpiresAt: 4102444800, Args: map[string]any{"kind": kind, "dry_run": false, "idol": nil}}
+}
+
+func seedQueue(t *testing.T, a *App) map[string]any {
+	t.Helper()
+	a.d.Home = t.TempDir()
+	dir := filepath.Join(a.d.Home, "pending")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	scope := strings.Repeat("a", 64)
+	for _, id := range []string{"p2", "p9"} {
+		if err := os.WriteFile(filepath.Join(dir, id+".json"), []byte(`{"args":{"_task_device":{"device_scope":"`+scope+`"}}}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	item := pend("p2", "write-formation", "写编成").Map()
+	item["device_scope"] = scope
+	return item
 }
 
 func batchApp(t *testing.T) (*App, *SyncRunner, *fakeCall, *ui.Tester) {
@@ -35,6 +55,7 @@ func batchApp(t *testing.T) (*App, *SyncRunner, *fakeCall, *ui.Tester) {
 		}}, nil
 	}
 	a, run := newTestApp(newMem(), call, ask, viewReg())
+	seedQueue(t, a)
 	tt := ui.NewTester(a.View, 1280, 900)
 	a.Send("扫描回忆再写编成")
 	run.Drain()
@@ -228,5 +249,27 @@ func TestTidyKeepsLastSupportUpgradeAsk(t *testing.T) {
 	}
 	if n != 1 || len(out) != 2 {
 		t.Errorf("收拢后 %+v", out)
+	}
+}
+
+func TestBatchRefusesChangedOrUnknownDevice(t *testing.T) {
+	for _, scope := range []string{strings.Repeat("b", 64), ""} {
+		a, run, call, tt := batchApp(t)
+		if err := tt.Click("全部执行"); err != nil {
+			t.Fatal(err)
+		}
+		run.Drain()
+		if err := os.WriteFile(filepath.Join(a.d.Home, "pending", "p9.json"), []byte(`{"args":{"_task_device":{"device_scope":"`+scope+`"}}}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		a.PollJobs()
+		run.Drain()
+		call.resp["run status"] = ok(`{"current":null,"recent":[{"id":"j1","kind":"scan-memories","state":"done","summary":"扫描回忆","started_at":1}]}`)
+		call.resp["run events"] = ok(`{"state":"done","events":[]}`)
+		a.PollJobs()
+		run.Drain()
+		if call.called("confirm p9") || !call.called("cancel p9") {
+			t.Fatalf("设备漂移或无法核对时只应取消新卡：%v", call.calls)
+		}
 	}
 }

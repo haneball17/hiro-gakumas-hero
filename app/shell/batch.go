@@ -1,7 +1,11 @@
 package shell
 
 import (
+	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
 
 	"github.com/egoist/mygo/ui"
 
@@ -107,6 +111,31 @@ func setBatch(card plugin.Card, items []map[string]any) {
 	}
 }
 
+var pendingID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
+var deviceScope = regexp.MustCompile(`^[a-f0-9]{64}$`)
+
+// 取消排队的确认卡前，保留 CLI 预检时的设备摘要。它只用于核对，不是启动参数。
+func pendingDeviceScope(home, id string) string {
+	if home == "" || !pendingID.MatchString(id) {
+		return ""
+	}
+	raw, err := os.ReadFile(filepath.Join(home, "pending", id+".json"))
+	if err != nil {
+		return ""
+	}
+	var record struct {
+		Args struct {
+			Device struct {
+				Scope string `json:"device_scope"`
+			} `json:"_task_device"`
+		} `json:"args"`
+	}
+	if json.Unmarshal(raw, &record) != nil || !deviceScope.MatchString(record.Args.Device.Scope) {
+		return ""
+	}
+	return record.Args.Device.Scope
+}
+
 // afterBatchResolved：「全部开始」确认了第 1 项之后，退掉其余待确认、把它们记成排队（等第 1 项做完）；「先不」时一起退掉。
 func (a *App) afterBatchResolved(card plugin.Card, action, jobID string) {
 	items := batchOf(card)
@@ -119,6 +148,9 @@ func (a *App) afterBatchResolved(card plugin.Card, action, jobID string) {
 	for _, it := range rest {
 		if id, _ := it["id"].(string); id != "" {
 			ids = append(ids, id)
+			if action == "confirm" && jobID != "" && it["command"] == "run start" {
+				it["device_scope"] = pendingDeviceScope(a.d.Home, id)
+			}
 		}
 	}
 	a.d.Run.Go(func() func() {
@@ -227,6 +259,8 @@ func queueNames(queue []any) string {
 func (a *App) startQueued(t *Thread, m *Message, card plugin.Card, item map[string]any) {
 	p, _ := hiroapi.PendingFromMap(item)
 	argv := hiroapi.ArgvOf(p.Command, p.Args)
+	scope, _ := item["device_scope"].(string)
+	home := a.d.Home
 	call := a.d.Call
 	auto := ""
 	if lv, _ := card["auto"].(string); lv != "" {
@@ -239,6 +273,9 @@ func (a *App) startQueued(t *Thread, m *Message, card plugin.Card, item map[stri
 		var why string
 		var ask *hiroapi.Pending // 按权限自动开始的一串：重新发起后档位不允许了，留给用户确认
 		switch {
+		case r.Pending != nil && p.Command == "run start" && (scope == "" || pendingDeviceScope(home, r.Pending.ID) != scope):
+			call(a.ctx, []string{"cancel", r.Pending.ID})
+			why = "排队期间账号、设备、语言或组件已变化或无法核对，请重新发起"
 		case r.Pending != nil && auto != "" && !Allows(auto, r.Pending.Access):
 			ask = r.Pending
 		case r.Pending != nil:

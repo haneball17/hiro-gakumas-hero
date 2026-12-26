@@ -169,6 +169,7 @@ func TestQueuedItemRecheckedWhenAutoStarted(t *testing.T) {
 		return Reply{Text: "好", Cards: []plugin.Card{ConfirmCard(accessPending("p1", "scan-formations", "read")), ConfirmCard(accessPending("p2", "write-formation", "blank"))}}, nil
 	}
 	a, run := newTestApp(newMem(), call, ask, viewReg())
+	seedQueue(t, a)
 	a.Send("读编成位再写")
 	run.Drain()
 	if !call.called("confirm p1") {
