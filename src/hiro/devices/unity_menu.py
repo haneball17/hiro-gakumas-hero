@@ -742,9 +742,7 @@ class UnityMenuNavigator:
     ) -> UiSnapshot:
         """定位 -> 发送前同一会话重核树+几何+新截图守卫 -> 点击 -> 核验界面转移。"""
         self.handoff.assert_auto_input_allowed()
-        if getattr(self.device, "requires_fresh_observation", False) or getattr(
-            self.device, "input_outcome_unknown", False
-        ):
+        if getattr(self.device, "is_input_frozen", False) or getattr(self.device, "input_outcome_unknown", False):
             raise MenuObservationError(
                 "input_outcome_unknown",
                 "上一笔输入结果不明，拒绝盲发或视觉补点，须先只读核验",
@@ -753,7 +751,7 @@ class UnityMenuNavigator:
         eff_locale = self.locale
 
         # 交回人工接管后，先从当前画面重新抓帧定位
-        if self.handoff.needs_relocate:
+        if self.handoff.needs_relocate or getattr(self.device, "requires_fresh_observation", False):
             self.screen.shot()
             self.handoff.mark_relocated()
 
@@ -801,14 +799,15 @@ class UnityMenuNavigator:
                 self.device.tap(lx, ly)
         else:
             self.device.tap(lx, ly)
-        if getattr(self.device, "requires_fresh_observation", False) or getattr(
-            self.device, "input_outcome_unknown", False
-        ):
+        if getattr(self.device, "is_input_frozen", False) or getattr(self.device, "input_outcome_unknown", False):
             raise MenuObservationError(
                 "input_outcome_unknown",
                 f"点击 {rule.rule_id} 后输入结果不明，禁止改走视觉补点，须只读核验",
                 diagnostic=recheck_snap.diagnostic_summary(),
             )
+
+        if getattr(self.device, "requires_fresh_observation", False):
+            self.screen.shot()
 
         # 点击后核验界面转移
         if not rule.expected_next_screens and not rule.expected_text_gone:
