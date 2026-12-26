@@ -446,7 +446,7 @@ func TestQueuedAutoFixJobsAreRecorded(t *testing.T) {
 	th := a.NewThread()
 	card := plugin.Card{"type": "confirm", "status": "confirmed", "analysisFix": true, "auto": PermAll}
 	m := a.addTo(th, "agent", "修复", []plugin.Card{card})
-	a.startQueued(th, m, card, pend("p2", "write-formation", "写编成").Map())
+	a.startQueued(th, m, card, seedQueue(t, a))
 	run.Drain()
 	if !call.called("confirm p9") || !a.autoFixJobs["j9"] {
 		t.Fatalf("排队开始的修复任务应记下来：%v %v", call.calls, a.autoFixJobs)
@@ -503,7 +503,7 @@ func TestQueuedFallbackCardKeepsAnalysisFix(t *testing.T) {
 	th := a.NewThread()
 	card := plugin.Card{"type": "confirm", "status": "confirmed", "analysisFix": true, "auto": PermRead}
 	m := a.addTo(th, "agent", "修复", []plugin.Card{card})
-	a.startQueued(th, m, card, pend("p2", "write-formation", "写编成").Map())
+	a.startQueued(th, m, card, seedQueue(t, a))
 	run.Drain()
 	c := findConfirm(a, "p9")
 	if c == nil || c["status"] != "waiting" || c["analysisFix"] != true {
