@@ -34,7 +34,7 @@ from hiro_local.store.component_store import sha256_file
 import pytest
 
 VERIFIED_G1_DLL = Path(r"D:\code\hiro-migration\GakuAutoTools\build\native\GakuAutoTools.dll")
-EXPECTED_G1_SHA256 = "3d9a96259feb0bc18ef267c3243d812916b00601de2930c63a2f2c80ec207094"
+EXPECTED_G1_SHA256 = "f8a2d12ab190d89a402fa2a83cd7d9ed117b749631abe1e9ef440d98c733e504"
 EXPECTED_G1_SIZE = 799232
 
 
