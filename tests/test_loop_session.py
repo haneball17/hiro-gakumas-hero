@@ -122,12 +122,14 @@ def test_observe_sample_dedup_listeners_and_cache_clear(tmp_path):
     o1 = s.observe(
         scene="HIF_EXAM",
         fields={"remaining_turns": 10, "hp": 30, "score": 100},
+        ready=True,
         sample_id="frame:1:dp:1",
         save_frame=False,
     )
     o2 = s.observe(
         scene="HIF_EXAM",
         fields={"remaining_turns": 10, "hp": 30, "score": 999},
+        ready=True,
         sample_id="frame:1:dp:1",
         save_frame=False,
     )
@@ -139,6 +141,7 @@ def test_observe_sample_dedup_listeners_and_cache_clear(tmp_path):
         scene="HIF_EXAM",
         area="tower",
         fields={"remaining_turns": 12, "hp": 35, "score": 250},
+        ready=True,
         sample_id="frame:1:dp:1",
         save_frame=False,
     )
@@ -195,6 +198,7 @@ def test_observe_locked_r2_fields_reject_partial_save_and_screen_overwrite(tmp_p
             scene="HIF_EXAM",
             img=np.zeros((16, 16, 3), np.uint8),
             fields={"remaining_turns": 9, "hp": 30, "score": 1000},
+            ready=True,
             lock_fields=frozenset({"remaining_turns", "hp", "score"}),
             sample_id="r2:1",
             save_frame=False,

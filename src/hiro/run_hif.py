@@ -160,6 +160,8 @@ def resolve_r2_fault_run_id(
     """为正常 new/resume 入口解析同一局共享的 R2 故障注入身份；未开启注入时返回 None。"""
     import re
 
+    if not (os.environ if env is None else env).get("HIRO_DMM_R2_FAULT_INJECT_DP"):
+        return None
     from hiro.devices.exam_direct import parse_r2_fault_inject, r2_fault_run_id
 
     if parse_r2_fault_inject(env) is None:
@@ -274,7 +276,9 @@ def main():
     name = args.trace or datetime.now().strftime("%Y%m%d-%H%M%S")
     prev_meta = find_prev_run_meta(args.mode, args.trace) if args.command == "resume" else None
     prev_fault_env = os.environ.get("HIRO_DMM_R2_FAULT_RUN_ID")
-    fault_run_id = resolve_r2_fault_run_id(args.command, args.mode, name, prev_meta=prev_meta)
+    fault_run_id = None
+    if args.mode == "main" and os.environ.get("HIRO_DEVICE", "").strip().lower() == "dmm":
+        fault_run_id = resolve_r2_fault_run_id(args.command, args.mode, name, prev_meta=prev_meta)
     if fault_run_id:
         os.environ["HIRO_DMM_R2_FAULT_RUN_ID"] = fault_run_id
     meta = {

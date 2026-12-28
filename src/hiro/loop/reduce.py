@@ -237,7 +237,10 @@ def _reduce_fields(s: GameState, obs: Observation) -> None:
         if old is not None and old != value and old_src is not None and old_src.origin != origin:
             _note(s, f"seq {obs.seq}: {full} {old_src.origin}={old!r} vs {origin}={value!r}，采用 {origin}")
         target[key] = copy.deepcopy(value)
-        s.sources[full] = Source(origin, obs.seq, by)
+        if obs.r2 and obs.r2.get("source") == "save" and key in ("remaining_turns", "hp", "score"):
+            s.sources[full] = Source("save", obs.seq, obs.r2.get("by"))
+        else:
+            s.sources[full] = Source(origin, obs.seq, by)
     if obs.page.name == "ACTION_SELECT":
         _hajime_nia_step(s, obs, origin)
         if (prod := s.produce) is not None and prod.get("schedule"):
@@ -282,7 +285,7 @@ def _hold_remaining(s: GameState, obs: Observation, origin: str) -> bool:
     R2 原子三项（method 为 r2_direct / r2_vision）已完成整组选源，必须与 hp/score 一起原子写入，不被单字段挂起拆分混源。"""
     es, new = s.exam_session, obs.fields.get("remaining_turns")
     meta = obs.field_meta.get("remaining_turns")
-    if meta is not None and meta.method in ("r2_direct", "r2_vision"):
+    if meta is not None and meta.method in ("r2_direct", "r2_vision", "r2_save"):
         if isinstance(new, int) and not isinstance(new, bool):
             es.pending_remaining = None
             es.unread_remaining = 0

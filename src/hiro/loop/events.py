@@ -334,6 +334,9 @@ def check(state: GameState, obs: Observation, predictions: list[Prediction]) -> 
         inv = list(check_invariants(state, obs))
     except ImportError:
         inv = builtin_invariants(state, obs)
+    if obs.r2 and obs.r2.get("atomic_locked"):
+        # OCR 单字段异常不能拆分已核验的同源组，其他字段仍照常互验。
+        inv = [c for c in inv if c.field not in {"exam.remaining_turns", "exam.hp", "exam.score"}]
     bad = {c.field for c in inv if c.verdict == "read_error"}
     out = list(inv)
     flat = _flat(obs)

@@ -49,6 +49,10 @@ class ObservationExamStateSource:
         return fn(frame) if callable(fn) else None
 
     @property
+    def r2_active(self):
+        return getattr(self.inner, "r2_active", False)
+
+    @property
     def last_r2_resolution(self):
         return getattr(self.inner, "last_r2_resolution", None)
 
@@ -74,6 +78,11 @@ class ObservationExamStateSource:
         inner_flag = getattr(self.inner, "hand_from_plugin", None)
         self.hand_from_plugin = inner_flag if isinstance(inner_flag, bool) else self.inner.confidence() == "save"
         cfg = strategy.current()
+        if self.r2_active and self.context.get("session") is not None:
+            # Screen source staged the plugins before progress, memory and simulation.
+            if getattr(self.last_r2_resolution, "source", None) == "save":
+                self.used_trust = "save"
+            return state, why
         if not cfg.sources:
             return state, why
         frame_t = float(getattr(frame, "wall_t", None) or time.time())

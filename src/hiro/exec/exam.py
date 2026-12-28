@@ -1998,24 +1998,6 @@ def run_exam(
         from hiro.defaults.exam_bridge import ObservationExamStateSource
 
         source = ObservationExamStateSource(source)
-    # Windows DMM H.I.F 本战 R2 首批考试数值直读主来源包装（已内建 R2 直读的 ScreenExamStateSource 不重复包装）
-    from hiro.defaults.exam_state import ScreenExamStateSource
-    from hiro.devices.exam_direct import DmmR2ExamStateSource, HifR2DirectObserver, is_hif_r2
-
-    if source is not None and not isinstance(source, (DmmR2ExamStateSource, ScreenExamStateSource)) and is_hif_r2(exam):
-        r2_fetcher = getattr(device, "read_r2_exam_snapshot", None)
-        if callable(r2_fetcher):
-            from hiro.devices.exam_direct import DirectExamSnapshot
-
-            sess_key = getattr(device, "session_key", "") or "dmm-session"
-            exam_uid = f"{exam}:{id(session) if session is not None else id(rec)}"
-            obs_r2 = HifR2DirectObserver(session_key=sess_key, exam_id=exam_uid, exam_label=exam)
-
-            def _fetch_r2(dp: int) -> DirectExamSnapshot | None:
-                got = r2_fetcher(exam_uid, dp)
-                return got if isinstance(got, DirectExamSnapshot) else None
-
-            source = DmmR2ExamStateSource(source, observer=obs_r2, fetch_snapshot=_fetch_r2)
     if source is None or advisor is None:
         raise RuntimeError("考试需要 ExamStateSource 与 ExamAdvisor 插件（hiro.plugins），一个都没拿到")
     memory = brain.new_memory(exam)
@@ -2051,13 +2033,8 @@ def run_exam(
         "brain": brain,
         "rec": rec,
     }
-    if callable(getattr(device, "ui_snapshot", None)) or callable(getattr(device, "read_r2_exam_snapshot", None)):
-        begin_ctx["direct_provider"] = device
     source.begin(begin_ctx)
-    _DIRECT_R2_STATE["active"] = bool(
-        is_hif_r2(exam)
-        and (getattr(source, "_r2_observer", None) is not None or isinstance(source, DmmR2ExamStateSource))
-    )
+    _DIRECT_R2_STATE["active"] = bool(getattr(source, "r2_active", False))
     advisor.on_round_start(round_no if round_no is not None else (2 if exam == "r2" else 1),
                            {"exam": exam, "idol": brain.profile.idol_id if brain.profile else None, "brain": brain, "max_hp": getattr(memory, "max_hp", None),
                             "deck": _round_deck(session), "session": session})  # fmt: skip
@@ -2146,28 +2123,26 @@ def run_exam(
                 continue
             unusable_since = None
             left.reset()
-            if callable(getattr(source, "prepare_frame", None)):
-                source.prepare_frame(frame)
-            if frame.remaining is not None and frame.remaining != progress_remaining:
+            candidate = source.prepare_frame(frame) if callable(getattr(source, "prepare_frame", None)) else None
+            remaining = (
+                candidate.get("remaining_turns", frame.remaining) if isinstance(candidate, dict) else frame.remaining
+            )
+            if remaining is not None and remaining != progress_remaining:
                 if progress_remaining is not None:
                     stall[1] = 0  # 这一趟里剩余回合真的变了（重进后第一次读到不算）
-                progress_t, progress_remaining = active_clock(), frame.remaining
+                progress_t, progress_remaining = active_clock(), remaining
             if UNPLAYABLE.pop("hit", False) and last_action is not None:
                 memory.block(last_action)
                 why = UNPLAYABLE.pop("why", None) or "使用条件不满足（一直停在选中态）"
                 logger.warning("[%s] %s %s，本回合禁用", exam, last_action, why)
                 if session is not None:
                     session.recover("tap_no_effect", f"{last_action} {why}，本回合禁用")
-            if restored is not None:
-                if (
-                    frame.remaining is not None
-                    and memory.last_remaining is not None
-                    and frame.remaining > memory.last_remaining
-                ):
+            if restored is not None and (candidate is None or remaining is not None):
+                if remaining is not None and memory.last_remaining is not None and remaining > memory.last_remaining:
                     rec.log(
                         "exam_memory_discarded",
                         exam=exam,
-                        screen_remaining=frame.remaining,
+                        screen_remaining=remaining,
                         memory_remaining=memory.last_remaining,
                     )
                     memory = brain.new_memory(exam)  # 画面剩余回合比记忆多：不是同一场（再挑戦 / 新开）
@@ -2178,7 +2153,7 @@ def run_exam(
                 session.note(f"画面 {stable_wait.waited:.0f}s 不稳定，用单帧出决策")
             stable_wait.reset()
             if (schedule_probe.enabled() and schedule_probe.should_probe(exam) and exam not in SCHEDULE_PROBED and memory.turn <= 1
-                    and restored is None and frame.remaining is not None):  # fmt: skip
+                    and restored is None and remaining is not None):  # fmt: skip
                 # 审查日程探测（默认关）：每场考试第 1 回合出牌前点开一次，存帧、关掉、记耗时，回到考试画面后重新截图再决策
                 SCHEDULE_PROBED.add(exam)
                 from hiro.vision.schedule import read_schedule_panel
@@ -2188,7 +2163,7 @@ def run_exam(
                     got = schedule_probe.probe(frame.img, exam=exam, shoot=device.screenshot, click=lambda x, y: device.click(x, y),
                                                ocr_boxes=ops.ocr_boxes, is_exam=schedule_probe.back_in_exam, log=rec.log,
                                                note=session.note if session is not None else None, read_panel=read_schedule_panel,
-                                               swipe=lambda *a: device.swipe(*a), total_turns=frame.remaining)  # fmt: skip
+                                               swipe=lambda *a: device.swipe(*a), total_turns=remaining)  # fmt: skip
                 if (fixed := schedule_probe.exam_from_panel(exam, got.get("panel"))) is not None:
                     # 面板写着这是第几场选拔，和标签不符：以面板为准，局面来源 / 出招重新开这一场（第 1 回合，还没出牌）
                     logger.warning(

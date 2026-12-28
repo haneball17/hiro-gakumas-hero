@@ -132,7 +132,7 @@ def battle_observation(exam: dict) -> dict:
         "remaining_turns": exam.get("remaining_turns"),
         "hp": exam.get("hp"),
         "genki": exam.get("genki"),
-        "score": exam["my_score"] if "my_score" in exam else exam.get("score"),
+        "score": exam.get("my_score"),
         "hand": hand,
         "drinks": drinks,
         "buffs": {e.get("name") or e.get("key"): e.get("value") for e in exam.get("statuses") or []

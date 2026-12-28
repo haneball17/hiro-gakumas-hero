@@ -370,7 +370,7 @@ def test_prepare_frame_runs_before_progress_and_sim_executed_notifies_r2(monkeyp
 
     def fake_read_screen(_img, *, skip_fields: frozenset[str] = frozenset()) -> dict:
         return {
-            "remaining_turns": None if "remaining_turns" in skip_fields else 99,
+            "remaining_turns": None if "remaining_turns" in skip_fields else 18,
             "hp": None if "hp" in skip_fields else 1,
             "my_score": None if "score" in skip_fields else 100,
             "score": None if "score" in skip_fields else 100,
@@ -431,11 +431,11 @@ def test_prepare_frame_runs_before_progress_and_sim_executed_notifies_r2(monkeyp
         }
     )
 
-    # 视觉 remaining 缺失 (None) 时，prepare_frame 先选出直读 8 并覆盖 frame.remaining
+    # 视觉 remaining 缺失 (None) 时，prepare_frame 先选出直读 8 ，不提前改写画面
     frame1 = SimpleNamespace(img=None, cards=[], drinks=[], remaining=None, hp=None, genki=10, raw=None)
-    src.prepare_frame(frame1)
-    assert frame1.remaining == 8
-    assert frame1.hp == 35
+    candidate = src.prepare_frame(frame1)
+    assert (frame1.remaining, frame1.hp) == (None, None)
+    assert candidate["remaining_turns"] == 8
 
     memory = ExamMemory(exam="r2")
     st1, _ = src.read(frame1, memory)
@@ -500,7 +500,7 @@ def test_r2_fault_injection_triggers_once_and_recovers(monkeypatch) -> None:
 
     def fake_read_screen(img, *, skip_fields=frozenset()):
         return {
-            "remaining_turns": None if "remaining_turns" in skip_fields else 99,
+            "remaining_turns": None if "remaining_turns" in skip_fields else 18,
             "hp": None if "hp" in skip_fields else 77,
             "my_score": None if "score" in skip_fields else 1555,
             "score": None if "score" in skip_fields else 1555,
@@ -540,14 +540,14 @@ def test_r2_fault_injection_triggers_once_and_recovers(monkeypatch) -> None:
     assert src.last_r2_resolution.source == "direct"
     assert (st1.remaining_turns, st1.hp, st1.score) == (9, 30, 1000)
 
-    # 决策点 2 仅单次移除 score -> 整组回退到视觉（99, 77, 1555）
+    # 决策点 2 仅单次移除 score -> 整组回退到视觉（18, 77, 1555）
     f2 = SimpleNamespace(img=None, cards=[], drinks=[], remaining=99, hp=77, genki=10, raw=None)
     src.prepare_frame(f2)
     assert f2.remaining == 99
     st2, _ = src.read(f2, mem)
     assert src.last_r2_resolution.source == "vision"
     assert src.last_r2_resolution.fallback_reason == "missing_or_invalid_field:score"
-    assert (st2.remaining_turns, st2.hp, st2.score) == (99, 77, 1555)
+    assert (st2.remaining_turns, st2.hp, st2.score) == (18, 77, 1555)
 
     # 决策点 3 自动切回直读，不再重复注入
     f3 = SimpleNamespace(img=None, cards=[], drinks=[], remaining=None, hp=None, genki=10, raw=None)
@@ -1498,6 +1498,7 @@ def test_run_hif_main_same_trace_new_gets_fresh_r2_fault_run_id_and_resumes(monk
 
     traces_root = tmp_path / "traces"
     state_file = tmp_path / "r2-fault-state.json"
+    monkeypatch.setenv("HIRO_DEVICE", "dmm")
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(trace_mod, "TRACES", traces_root)
     monkeypatch.setattr(guides, "refresh_if_stale", lambda: None)
@@ -1510,7 +1511,7 @@ def test_run_hif_main_same_trace_new_gets_fresh_r2_fault_run_id_and_resumes(monk
 
     def fake_read_screen(_img, *, skip_fields: frozenset[str] = frozenset()) -> dict:
         return {
-            "remaining_turns": None if "remaining_turns" in skip_fields else 99,
+            "remaining_turns": None if "remaining_turns" in skip_fields else 18,
             "hp": None if "hp" in skip_fields else 77,
             "my_score": None if "score" in skip_fields else 1555,
             "score": None if "score" in skip_fields else 1555,
@@ -1627,8 +1628,8 @@ def test_run_hif_main_same_trace_new_gets_fresh_r2_fault_run_id_and_resumes(monk
     rid1 = run_records[-1]["env_rid"]
     assert rid1 is not None and rid1.startswith("trace-same-demo-")
     assert run_records[-1]["steps"] == [
-        ("vision", "snapshot_unstable", (99, 77, 1555)),  # dp=1 不稳定整组回退，不消耗注入
-        ("vision", "missing_or_invalid_field:score", (99, 77, 1555)),  # dp=2 健康命中唯一注入，整组回退
+        ("vision", "snapshot_unstable", (18, 77, 1555)),  # dp=1 不稳定整组回退，不消耗注入
+        ("vision", "missing_or_invalid_field:score", (18, 77, 1555)),  # dp=2 健康命中唯一注入，整组回退
         ("direct", None, (10, 30, 3000)),  # dp=3 自动切回直读
     ]
     assert is_r2_fault_consumed(run_id=rid1)
@@ -1638,7 +1639,7 @@ def test_run_hif_main_same_trace_new_gets_fresh_r2_fault_run_id_and_resumes(monk
     assert _call_main(["resume", "--mode", "main", "--idol", "i_card-1", "--trace", "same-demo"]) == 0
     assert run_records[-1]["env_rid"] == rid1
     assert run_records[-1]["steps"] == [
-        ("vision", "snapshot_unstable", (99, 77, 1555)),
+        ("vision", "snapshot_unstable", (18, 77, 1555)),
         ("direct", None, (11, 32, 2000)),
         ("direct", None, (10, 30, 3000)),
     ]
@@ -1648,8 +1649,8 @@ def test_run_hif_main_same_trace_new_gets_fresh_r2_fault_run_id_and_resumes(monk
     rid2 = run_records[-1]["env_rid"]
     assert rid2 is not None and rid2.startswith("trace-same-demo-") and rid2 != rid1
     assert run_records[-1]["steps"] == [
-        ("vision", "snapshot_unstable", (99, 77, 1555)),
-        ("vision", "missing_or_invalid_field:score", (99, 77, 1555)),
+        ("vision", "snapshot_unstable", (18, 77, 1555)),
+        ("vision", "missing_or_invalid_field:score", (18, 77, 1555)),
         ("direct", None, (10, 30, 3000)),
     ]
     assert is_r2_fault_consumed(run_id=rid2)
@@ -1657,7 +1658,7 @@ def test_run_hif_main_same_trace_new_gets_fresh_r2_fault_run_id_and_resumes(monk
     # 4. 插入一个不相关模式 qualify 的更新 trace，确认不会污染 main 的续跑定位
     assert _call_main(["new", "--mode", "qualify", "--idol", "i_card-2", "--trace", "qual-other"]) == 0
     rid_qual = run_records[-1]["env_rid"]
-    assert rid_qual is not None and rid_qual != rid2
+    assert rid_qual is None  # 选拔不产生本战 R2 元数据
 
     # 5. 不带 --trace 续跑第二局（解析 same-demo/run.json 的 segments）：必须接回 rid2 而非 rid1，且不重复注入
     assert _call_main(["resume", "--mode", "main", "--idol", "i_card-1"]) == 0

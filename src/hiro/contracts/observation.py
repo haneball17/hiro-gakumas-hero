@@ -101,6 +101,8 @@ class Observation(Contract):
     )  # 1.3：画面上看不到的字段（并进 GameState.hidden）；空时不写
     version: str = VERSION
 
+    r2: dict[str, Any] | None = field(default=None, metadata=OPTIONAL)
+
     def known(self) -> dict[str, Any]:
         return {k: v for k, v in self.fields.items() if v is not None}
 

@@ -1573,3 +1573,143 @@ def test_formal_counterexample_regressions(
     finally:
         dev.close()
         lease.release()
+
+
+@pytest.mark.parametrize("source_cls", [ScreenExamStateSource, SimScreenExamStateSource])
+def test_spec34_r2_atomic_trace_and_replay(tmp_path, source_cls):
+    from hiro.contracts.trace import read_steps
+    from hiro.loop import replay
+
+    session = _make_session(tmp_path)
+    snapshots = [
+        _r2_payload(turns=10, hp=30, score=100, state_seq=1),
+        _r2_payload(turns=8, hp=27, score=300, state_seq=2),
+    ]
+    src = source_cls()
+    src.begin({"exam": "r2", "session": session, "direct_provider": lambda dp: snapshots[dp - 1]})
+    memory = ExamMemory("r2")
+    for dp, expected in enumerate([(10, 30, 100), (8, 27, 300)], 1):
+        frame = _make_frame(raw={"genki": 7})
+        frame.sample_id = f"shot-{dp}"
+        state, _ = src.read(frame, memory)
+        step = session.record()
+        assert (state.remaining_turns, state.hp, state.score) == expected
+        assert memory.last_remaining == expected[0]
+        assert (
+            step.r2
+            == step.observation.r2
+            == {
+                "source": "r2_direct",
+                "decision_point": dp,
+                "sample_id": frame.sample_id,
+                "state_seq": dp,
+                "atomic_locked": True,
+                "fallback_reason": None,
+            }
+        )
+        src.executed("play_card", None)
+    session.trace.close()
+    for _ in range(2):
+        steps = list(read_steps(session.trace.dir))
+        states = replay.run([s.observation for s in steps])
+        assert [s.exam for s in states] == [s.state.exam for s in steps]
+        assert states[-1].exam_session.last_remaining == 8
+        assert steps[-1].r2 == steps[-1].observation.r2
+
+
+def test_spec34_plain_exam_does_not_treat_result_score_as_my_score():
+    src = ScreenExamStateSource()
+    for exam in ("r2", "r1", "qualify-1"):
+        src.begin({"exam": exam})
+        state, _ = src.read(_make_frame(raw={"score": 42}), ExamMemory(exam))
+        assert state.score is None
+        assert src.last_r2_resolution is None
+
+
+@pytest.mark.parametrize("invalid", [{"turns": 29}, {"hp": True}, {"score": "42"}, {"score": 2**40}])
+def test_spec34_malformed_direct_cannot_replace_visible_zero(invalid):
+    src = ScreenExamStateSource()
+    src.begin({"exam": "r2", "direct_provider": lambda dp: _r2_payload(**invalid)})
+    state, _ = src.read(_make_frame(raw={"remaining_turns": 7, "hp": 26, "my_score": 0}), ExamMemory("r2"))
+    assert (state.remaining_turns, state.hp, state.score) == (7, 26, 0)
+    assert src.last_r2_resolution.source == "vision"
+
+
+def test_spec34_save_override_selected_once_before_progress(monkeypatch, tmp_path):
+    from hiro.defaults.exam_bridge import ObservationExamStateSource
+
+    calls = []
+
+    class Save:
+        id = "spec34_save"
+        version = "1.0"
+        contracts = "1"
+        trust = "save"
+        pages = frozenset({"HIF_EXAM"})
+
+        def start(self, context):
+            pass
+
+        def stop(self):
+            pass
+
+        def read(self, page, frame_t, state):
+            calls.append(page)
+            return SourceRead(t=frame_t, fields={"remaining_turns": 6, "hp": 25, "score": 500})
+
+    plugins.register("observation_source", Save, id="spec34_save")
+    monkeypatch.setattr(strategy, "current", lambda: strategy.Strategy(sources=["spec34_save"]))
+    session = _make_session(tmp_path)
+    src = ObservationExamStateSource(ScreenExamStateSource())
+    src.begin({"exam": "r2", "session": session, "direct_provider": lambda dp: _r2_payload()})
+    memory = ExamMemory("r2")
+    frame = _make_frame(raw={"genki": 7})
+    candidate = src.prepare_frame(frame)
+    state, _ = src.read(frame, memory)
+    assert candidate["remaining_turns"] == memory.last_remaining == state.remaining_turns == 6
+    assert (state.hp, state.score) == (25, 500)
+    assert calls == ["HIF_EXAM"]
+    step = session.record()
+    assert step.r2["source"] == "save"
+    assert step.r2["by"]
+    assert step.state.sources["exam.score"].origin == "save"
+    assert step.observation.fields["score"] == step.state.exam["score"] == 500
+    session.trace.close()
+
+
+def test_spec34_bad_vision_never_commits_and_same_frame_refetched_after_action(tmp_path):
+    session = _make_session(tmp_path)
+    src = ScreenExamStateSource()
+    samples = iter([None, _r2_payload(state_seq=1), _r2_payload(turns=7, state_seq=2)])
+    src.begin({"exam": "r2", "session": session, "direct_provider": lambda dp: next(samples)})
+    frame = _make_frame(raw={"remaining_turns": 99, "hp": 24, "my_score": None, "score": 42})
+    memory = ExamMemory("r2")
+    assert src.read(frame, memory)[0] is None
+    assert session.last is None
+    assert src.r2_stats.vision == 0
+    frame = _make_frame(raw={"genki": 7})
+    src.prepare_frame(frame)
+    assert src.read(frame, memory)[0].remaining_turns == 8
+    assert session.last.r2["decision_point"] == 1
+    src.executed("play_card", None)
+    assert src.read(frame, memory)[0].remaining_turns == 7
+    assert session.last.r2["state_seq"] == 2
+    session.trace.close()
+
+
+def test_spec34_verified_score_digit_jump_remains_atomic(tmp_path):
+    session = _make_session(tmp_path)
+    src = ScreenExamStateSource()
+    src.begin(
+        {
+            "exam": "r2",
+            "session": session,
+            "direct_provider": lambda dp: _r2_payload(score=100 if dp == 1 else 1000, state_seq=dp),
+        }
+    )
+    memory = ExamMemory("r2")
+    for score in (100, 1000):
+        state, _ = src.read(_make_frame(raw={"genki": 7}), memory)
+        assert state.score == session.state.exam["score"] == score
+        src.executed("play_card", None)
+    session.trace.close()

@@ -149,6 +149,10 @@ def read_sources(
                 skip_locked_for_partial = True
             else:
                 present_locked = locked_fields & set(raw_fields)
+                if present_locked and page == "HIF_EXAM":
+                    from hiro_local_core.r2 import valid_r2_field
+
+                    skip_locked_for_partial = any(not valid_r2_field(k, raw_fields[k]) for k in present_locked)
                 if present_locked and present_locked != locked_fields:
                     skip_locked_for_partial = True
                     notes.append(f"数据来源 {lab} 仅提供部分锁定字段 {sorted(present_locked)}，拒绝混源覆盖")

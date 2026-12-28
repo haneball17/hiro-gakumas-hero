@@ -22,8 +22,10 @@ def is_hif_r2(exam_label: str | None) -> bool:
     return str(exam_label).split("#", 1)[0].strip().lower() == "r2"
 
 
-def _is_valid_nonneg_int(val: Any) -> bool:
-    return not isinstance(val, bool) and isinstance(val, int) and val >= 0
+def valid_r2_field(name: str, value: Any) -> bool:
+    # Mirrors hiro.brain.state.REMAINING_MAX. Runtime integer fields use signed Int32.
+    limit = 28 if name == "remaining_turns" else 2**31 - 1
+    return type(value) is int and 0 <= value <= limit
 
 
 def validate_r2_sample(
@@ -80,7 +82,7 @@ def validate_r2_sample(
 
     vals = sample.raw_values()
     for field_name in R2_FIELDS:
-        if not _is_valid_nonneg_int(vals[field_name]):
+        if not valid_r2_field(field_name, vals[field_name]):
             return f"missing_or_invalid_field:{field_name}"
     return None
 
@@ -91,7 +93,7 @@ def _extract_vision_triple(raw: Mapping[str, Any]) -> tuple[dict[str, int | None
     missing: list[str] = []
     for k in R2_FIELDS:
         v = raw.get(k)
-        if not isinstance(v, bool) and isinstance(v, int) and v >= 0:
+        if valid_r2_field(k, v):
             triple[k] = v
             parsed[k] = v
         else:
@@ -182,6 +184,8 @@ class R2Selector:
 
     def mark_action_sent(self) -> None:
         """Require state_seq to advance on the next direct snapshot after an action."""
+        self._decided.clear()
+        self._decided_samples.clear()
         if self.last_committed_state_seq is not None:
             self.requires_seq_advance = True
 
