@@ -88,6 +88,13 @@ def open_device(name: str | None = None) -> Device:
     if impl in ("dmm", "dmm-win32", "gaku-autotools"):
         dmm_backend_name({"HIRO_DEVICE": key})
         dmm_backend_name()
+        from hiro.cli import play_prefs
+        from hiro.cli.home import hiro_home
+
+        settings, err = play_prefs._read_settings_checked(hiro_home())
+        if err:
+            raise ValueError(err)
+        dmm_backend_name({"HIRO_DMM_BACKEND": settings.get("dmm_backend"), "HIRO_DEVICE": settings.get("device")})
         from hiro_local.bridge.device_bridge import create_gaku_device
 
         return create_gaku_device()
