@@ -1861,7 +1861,15 @@ def check_go_desktop_contract(repo_root: Path) -> CheckResult:
     p1_skips = re.findall(r"^--- SKIP:\s*(\S+)", go_out1, re.MULTILINE)
     p2_skips = re.findall(r"^--- SKIP:\s*(\S+)", go_out2, re.MULTILINE)
     # Only explicit HIRO_PREVIEW_OUT screenshot-generation tests may skip in headless verification.
-    allowed_preview_skips = frozenset({"TestPreviewDataBlock", "TestPreviewAIModes", "TestPreviewErrorShots"})
+    allowed_preview_skips = frozenset(
+        {
+            "TestPreviewDataBlock",
+            "TestPreviewAIModes",
+            "TestPreviewErrorShots",
+            "TestPreviewDataDir",
+            "TestPreviewScanSection",
+        }
+    )
     unexpected_p1_skips = list(p1_skips)
     unexpected_p2_skips = [name for name in p2_skips if name not in allowed_preview_skips]
     no_tests = "[no tests to run]" in go_out1 or "[no tests to run]" in go_out2
