@@ -750,8 +750,13 @@ def test_runtime_admission_enforces_locale_evidence_config_and_updates(
         prepare_gaku_task_device(_FakeDev(), owner_prefix="test", locale="ja", screen_shows_zh=True)
     assert exc_prep.value.admission_code == "ja_mode_screen_shows_zh"
 
-    # Clean JP dir passes untouched
-    lease = prepare_gaku_task_device(_FakeDev(), owner_prefix="test", locale="ja")
+    # Clean JP dir passes with a bound ready session
+    from test_dmm_lifecycle import SessionIdentity, _ready_report
+
+    dev = _FakeDev()
+    dev.session_identity = SessionIdentity(pid=1, start_time="1", install_dir=dev.install_dir)
+    dev.diagnose_readiness = _ready_report
+    lease = prepare_gaku_task_device(dev, owner_prefix="test", locale="ja")
     assert lease is not None
     lease.release()
 

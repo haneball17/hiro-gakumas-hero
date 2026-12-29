@@ -293,7 +293,8 @@ def test_focus_package():
 def test_open_device_by_name(monkeypatch):
     assert open_device("maatools").name == "maatools"
     assert open_device("dmm").name == "dmm-gakuautotools"
-    assert open_device("dmm-win32").name == "dmm-win32"
+    with pytest.raises(ValueError, match="迁移"):
+        open_device("dmm-win32")
     for n in ("adb", "mumu", "leidian"):
         assert open_device(n).name == "adb"
     with pytest.raises(ValueError):
@@ -440,3 +441,10 @@ def test_maatools_empty_first_frame_says_window_is_fullscreen(monkeypatch):
     dev._sleep = lambda s: now.__setitem__(0, now[0] + s)
     with pytest.raises(DeviceUnavailable, match=r"全屏.*退出全屏幕"):
         dev.screenshot()
+
+@pytest.mark.parametrize("backend", ["win32", "dmm-win32", "dmm_win32", "legacy", "unknown"])
+def test_dmm_factory_refuses_backend_before_connect(monkeypatch, backend):
+    monkeypatch.setenv("HIRO_DMM_BACKEND", backend)
+    for device in ("dmm", "dmm-gaku", "dmm-win32"):
+        with pytest.raises(ValueError, match="迁移"):
+            open_device(device)

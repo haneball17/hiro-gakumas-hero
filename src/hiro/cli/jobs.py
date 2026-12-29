@@ -1006,8 +1006,21 @@ def resume_chain(
     return out
 
 
-DEVICE_FIELDS = ("device", "dmm_backend", "dmm_locale", "localify_root", "dmm_game_dir", "device_scope")
+DEVICE_FIELDS = ("device", "dmm_backend", "dmm_locale", "localify_root", "dmm_game_dir", "device_scope", "dmm_instance_ref")
 DMM_DEVICES = ("dmm", "dmm-gaku", "dmm-win32")
+
+
+def _instance_ref(env, directory: str) -> str:
+    from hiro.devices.gaku_autotools import DEFAULT_PORT, normalize_install_dir, resolve_local_port_identity, session_ref
+
+    identity = resolve_local_port_identity(int(env.get("HIRO_GAKU_PORT") or DEFAULT_PORT))
+    if identity is None:
+        return ""
+    if not identity.is_bound() or not identity.start_time or not identity.install_dir:
+        raise ValueError("无法核对 DMM 实例归属")
+    if directory and normalize_install_dir(directory) != normalize_install_dir(identity.install_dir):
+        raise ValueError("DMM 实例目录与任务不符")
+    return session_ref(identity)
 
 
 def _game_directory(home: Path, env) -> str:
@@ -1016,6 +1029,11 @@ def _game_directory(home: Path, env) -> str:
     settings, err = play_prefs._read_settings_checked(home)
     if err:
         raise ValueError(err)
+    from hiro.devices import dmm_backend_name, device_name
+
+    dmm_backend_name({"HIRO_DMM_BACKEND": settings.get("dmm_backend"), "HIRO_DEVICE": settings.get("device")})
+    if device_name(env=env) in DMM_DEVICES:
+        dmm_backend_name(env)
     configured = settings.get("dmm_game_dir") or ""
     if not isinstance(configured, str):
         raise ValueError("dmm_game_dir 必须是路径")
@@ -1085,12 +1103,11 @@ def task_params(home: Path, kind: str, params: dict, account: str | None, switch
     device = device_name(params.get("device"), env=os.environ) or "auto"
     if device not in NAMES and device != "auto":
         raise ValueError(f"不支持的设备 {device}")
-    backend = dmm_backend_name({"HIRO_DMM_BACKEND": params.get("dmm_backend") or os.environ.get("HIRO_DMM_BACKEND")})
-    if device in ("dmm-gaku", "dmm-win32"):
-        backend = NAMES[device]
+    backend = "gaku-autotools"
     locale = "ja"
     directory = ""
     if device in DMM_DEVICES:
+        backend = dmm_backend_name({"HIRO_DEVICE": device, "HIRO_DMM_BACKEND": params.get("dmm_backend")})
         directory = _game_directory(home, os.environ)
         locale = (
             resolve_dmm_locale(str(params["dmm_locale"]))
@@ -1099,8 +1116,12 @@ def task_params(home: Path, kind: str, params: dict, account: str | None, switch
         )
     root = params.get("localify_root", os.environ.get("HIRO_LOCALIFY_ROOT"))
     root = str(Path(root).resolve()) if root and locale == "zh-CN" else ""
+    instance = _instance_ref(os.environ, directory) if device in DMM_DEVICES else ""
+    if params.get("dmm_instance_ref") and params["dmm_instance_ref"] != instance:
+        raise ValueError("排队期间 DMM 实例已改变，停止启动")
     pinned = {
         **params,
+        "dmm_instance_ref": instance,
         "dmm_game_dir": directory,
         "device": device,
         "dmm_backend": backend,
@@ -1404,16 +1425,23 @@ class Job:
 
         paths.apply_defaults(env, self.work.parent)  # self.work = HIRO_HOME/work
         env.update(self.kind.env)
+        if self.pinned_device in DMM_DEVICES and _game_directory(self.work.parent, env) != self.params["dmm_game_dir"]:
+            raise ValueError("排队期间设备目录已改变，停止启动")
         env.update(
             HIRO_DEVICE=self.pinned_device, HIRO_DMM_BACKEND=self.pinned_dmm_backend, HIRO_DMM_LOCALE=self.dmm_locale
         )
         env.pop("HIRO_DMM_OWNER_TOKEN", None)
+        env.pop("HIRO_DMM_INSTANCE_REF", None)
+        if self.pinned_device in DMM_DEVICES:
+            current = _instance_ref(env, self.params["dmm_game_dir"])
+            if self.params["dmm_instance_ref"] and current != self.params["dmm_instance_ref"]:
+                raise ValueError("排队期间 DMM 实例已改变，停止启动")
+            if current:
+                env["HIRO_DMM_INSTANCE_REF"] = current
         if root := self.params["localify_root"]:
             env["HIRO_LOCALIFY_ROOT"] = root
         else:
             env.pop("HIRO_LOCALIFY_ROOT", None)
-        if self.pinned_device in DMM_DEVICES and _game_directory(self.work.parent, env) != self.params["dmm_game_dir"]:
-            raise ValueError("排队期间设备目录已改变，停止启动")
         if directory := self.params["dmm_game_dir"]:
             env["HIRO_DMM_GAME_DIR"] = directory
         else:

@@ -30,6 +30,7 @@ from hiro.devices.gaku_autotools import (
     SessionIdentity,
     SessionMismatchError,
     normalize_install_dir,
+    session_ref,
 )
 from hiro.loop.errors import ResumeBlocked
 from hiro_local.store.file_lease import FileOperationLease, lease_lock_path  # noqa: F401
@@ -729,7 +730,7 @@ def prepare_gaku_task_device(
     gakuloader_log_path: Path | None = None,
 ) -> DmmOperationLease | _CompositeOperationLease | None:
     """统一为任务连接设备：对 GakuAutoTools 设备先校验任务准入、语言模式与跨进程操作权租约，按需走官方 DMM 拉起再 connect。"""
-    from hiro.devices import is_gaku_autotools_device
+    from hiro.devices import dmm_backend_name, is_gaku_autotools_device
     from hiro.devices.dmm_components import assert_dmm_tasks_allowed
     from hiro.devices.gaku_autotools import GameNotRunningError
 
@@ -737,6 +738,7 @@ def prepare_gaku_task_device(
         device.connect()
         return None
 
+    dmm_backend_name()
     try:
         locale = resolve_dmm_locale(locale)
     except ValueError as exc:
@@ -754,7 +756,7 @@ def prepare_gaku_task_device(
         check_resources=check_resources,
         gakuloader_log_path=gakuloader_log_path,
     )
-    owner_token = os.environ.get("HIRO_DMM_OWNER_TOKEN") or f"{owner_prefix}-{os.getpid()}"
+    owner_token = f"{owner_prefix}-{os.getpid()}-{os.urandom(16).hex()}"
     lease = DmmOperationLease(install_dir, owner_token=owner_token)
     lease.__enter__()
     auto_launch = (os.environ.get("HIRO_DMM_AUTO_LAUNCH", "0") == "1") if allow_launch is None else bool(allow_launch)
@@ -762,7 +764,7 @@ def prepare_gaku_task_device(
         try:
             device.connect()
         except GameNotRunningError:
-            if not auto_launch:
+            if not auto_launch or os.environ.get("HIRO_DMM_INSTANCE_REF"):
                 raise
             mgr = DmmLifecycleManager(install_dir)
             launched = [False]
@@ -775,7 +777,7 @@ def prepare_gaku_task_device(
                 if not launched[0]:
                     return None, None
                 resolver = getattr(device, "identity_resolver", None)
-                ident = resolver() if callable(resolver) else None
+                ident = getattr(device, "session_identity", None) or (resolver() if callable(resolver) else None)
                 diag = getattr(device, "diagnose_readiness", None)
                 rep = diag() if callable(diag) else None
                 return ident, rep
@@ -825,10 +827,21 @@ def prepare_gaku_task_device(
                 check_resources=check_resources,
                 gakuloader_log_path=gakuloader_log_path,
             )
-        if actual_dir and not lease.covers_dir(actual_dir):
+        if not actual_dir or (resolved_game_dir and not lease.covers_dir(actual_dir)):
+            raise SessionMismatchError("实际游戏目录与任务不符")
+        if not lease.covers_dir(actual_dir):
             real_lease = DmmOperationLease(actual_dir, owner_token=owner_token)
             real_lease.__enter__()
             lease = _CompositeOperationLease(lease, real_lease)
+        report = device.diagnose_readiness()
+        ident = device.session_identity
+        if not ident or not ident.is_bound() or not ident.start_time or not lease.covers_dir(ident.install_dir):
+            raise SessionMismatchError("游戏实例未绑定或操作权不覆盖实际目录")
+        expected = os.environ.get("HIRO_DMM_INSTANCE_REF")
+        if expected and session_ref(ident) != expected:
+            raise SessionMismatchError("排队时绑定的 DMM 实例已经更换")
+        if not report.ready:
+            raise DmmAdmissionError("not_ready", "请核对插件版本和能力、运行状态、虚拟输入、菜单和首帧坐标")
         if not allow_verify and hasattr(device, "attach_lease"):
             device.attach_lease(lease)
         if not allow_verify and hasattr(device, "apply_window_preferences"):

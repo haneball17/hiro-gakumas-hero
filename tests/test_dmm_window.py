@@ -18,13 +18,11 @@ def test_open_check_fits_and_notes(monkeypatch):
     notes = []
     monkeypatch.setenv("HIRO_DEVICE", "dmm")
     monkeypatch.delenv("HIRO_DMM_FIT", raising=False)
-    monkeypatch.setattr(win_window, "ensure", lambda: ((600, 1067), (559, 993)))
-    dev = NS(screenshot=lambda: None, screen=NS(native=(559, 993)))
+    monkeypatch.setattr(win_window, "ensure", lambda: (_ for _ in ()).throw(AssertionError("Win32 fallback")))
+    dev = NS(fit_window=lambda: ((600, 1067), (559, 993)))
     assert play.fit_dmm_window(dev, NS(note=notes.append)) is None and "600x1067 → 559x993" in notes[0]
-    dev.screen.native = (600, 1067)  # 调完截图尺寸没变：停
-    assert "停下" in play.fit_dmm_window(dev, NS(note=notes.append))
-    monkeypatch.setattr(win_window, "ensure", lambda: (_ for _ in ()).throw(RuntimeError("找不到游戏窗口")))
-    assert "找不到游戏窗口" in play.fit_dmm_window(dev, NS(note=notes.append))
+    del dev.fit_window
+    assert "停止" in play.fit_dmm_window(dev, NS(note=notes.append))
     monkeypatch.setenv("HIRO_DMM_FIT", "0")
     assert play.fit_dmm_window(dev, NS(note=notes.append)) is None
     monkeypatch.setenv("HIRO_DEVICE", "maatools")

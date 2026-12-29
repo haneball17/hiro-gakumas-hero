@@ -162,30 +162,6 @@ def test_survey_records_names(monkeypatch, tmp_path):
     assert [(r["set"], r["name"], r["filled"]) for r in out["sets"]] == [(1, "Set 1", 0), (2, "Set 2", 0)]
 
 
-def test_dmm_type_text_and_backspace():
-    from hiro.devices import dmm_win32 as dw
-
-    sent = []
-
-    class Api:
-        def find(self, title):
-            return 7
-
-        def is_window(self, h):
-            return True
-
-        def post(self, h, msg, wp, lp):
-            sent.append((msg, wp))
-
-    d = dw.DmmWin32Device(api=Api(), sleep=lambda s: None)
-    d.type_text("Hi 1")
-    d.backspace(2)
-    assert sent[:4] == [(dw.WM_CHAR, ord(c)) for c in "Hi 1"]
-    assert sent[4:] == [(dw.WM_KEYDOWN, dw.VK_BACK), (dw.WM_KEYUP, dw.VK_BACK)] * 2
-    with pytest.raises(ValueError):
-        d.type_text("広")
-
-
 def test_adb_type_text():
     from hiro.devices.adb import AdbDevice
 

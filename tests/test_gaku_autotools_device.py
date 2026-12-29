@@ -42,6 +42,9 @@ class _FakeGakuServer:
         self.start_time = "2026-12-01T10:00:00Z"
         self.install_dir = r"E:\game\gakumas"
         self.runtime_ready = True
+        self.version = "0.2.0-candidate"
+        self.virtual_ready = True
+        self.swipe = True
         self.window_found = True
         self.client_w = 540
         self.client_h = 960
@@ -104,8 +107,11 @@ class _FakeGakuServer:
                             "pid": parent.pid,
                             "processStartTime": parent.start_time,
                             "gameRoot": parent.install_dir,
-                            "version": "0.1.0-candidate",
-                            "virtualInputReady": True,
+                            "version": parent.version,
+                            "capabilities": [
+                                "present_capture", "unity_ui_snapshot", "virtual_input", "virtual_input_ready_signal"
+                            ],
+                            "virtualInputReady": parent.virtual_ready,
                             "textInputReady": parent.support_text_input,
                             "windowMinimized": parent.window_minimized,
                             "windowGuard": {
@@ -117,6 +123,8 @@ class _FakeGakuServer:
                     return
                 if self.path.startswith("/tools"):
                     tools = [{"name": "base.tap"}]
+                    if parent.swipe:
+                        tools.append({"name": "base.swipe"})
                     if parent.support_text_input:
                         tools.extend([{"name": "input.text"}, {"name": "input.backspace"}])
                     self._send_json(200, {"tools": tools})
@@ -590,7 +598,6 @@ def test_open_device_factory_gate_and_fit_dmm_window(
     from hiro.devices import dmm_backend_name, open_device
     from hiro.runtime import play
 
-    # 正式切换后默认后端为 gaku-autotools；显式设 HIRO_DMM_BACKEND=dmm-win32 可切回旧版
     monkeypatch.delenv("HIRO_DMM_BACKEND", raising=False)
     monkeypatch.setenv("HIRO_GAKU_PORT", str(server.port))
     monkeypatch.setenv("HIRO_GAKU_TOKEN", server.token)
@@ -599,9 +606,8 @@ def test_open_device_factory_gate_and_fit_dmm_window(
     assert isinstance(dev_gaku, GakuAutoToolsDevice)
 
     monkeypatch.setenv("HIRO_DMM_BACKEND", "dmm-win32")
-    assert dmm_backend_name() == "dmm-win32"
-    dev_legacy = open_device("dmm")
-    assert not isinstance(dev_legacy, GakuAutoToolsDevice)
+    with pytest.raises(ValueError, match="迁移"):
+        open_device("dmm")
     monkeypatch.delenv("HIRO_DMM_BACKEND", raising=False)
 
     # fit_dmm_window 在 GakuAutoToolsDevice 上自动调用 device.fit_window()
@@ -1005,4 +1011,21 @@ def test_prepare_hosted_first_post_requires_live_bundle(server, tmp_path, monkey
     for fn in (lambda: dev.set_keep_bottom(False), lambda: dev.set_input_guard(True), dev.fit_window):
         with pytest.raises(GakuDeviceError):
             fn()
+    assert not [r for r in server.request_log if r[0] == "POST"]
+
+@pytest.mark.parametrize(("field", "value"), [
+    ("version", ""), ("version", "unsupported"), ("virtual_ready", "false"),
+    ("swipe", False), ("active_scene", ""), ("client_w", 123), ("frame_format", "bad"),
+])
+def test_task_requires_readiness_before_first_write(server, tmp_path, monkeypatch, field, value):
+    from hiro.devices.dmm_lifecycle import DmmAdmissionError, prepare_gaku_task_device
+    from hiro_local.bridge.device_bridge import create_gaku_device
+
+    monkeypatch.setenv("HIRO_HOME", str(tmp_path))
+    server.install_dir = str(tmp_path)
+    setattr(server, field, value)
+    dev = create_gaku_device(port=server.port, token=server.token, install_dir=tmp_path, keep_bottom=True)
+    with pytest.raises(DmmAdmissionError):
+        prepare_gaku_task_device(dev)
+    assert dev.lease is None
     assert not [r for r in server.request_log if r[0] == "POST"]

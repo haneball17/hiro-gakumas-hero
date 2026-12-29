@@ -115,7 +115,7 @@ def normalize_install_dir(path: str | Path | None) -> str:
         (len(raw) >= 3 and raw[0].isalpha() and raw[1] == ":" and raw[2] in "\\/") or raw.startswith("\\\\")
     ):
         return normalize_scope_key(raw)
-    norm = os.path.normpath(os.path.abspath(raw))
+    norm = os.path.normpath(os.path.realpath(raw))
     return normalize_scope_key(norm)
 
 
@@ -262,6 +262,10 @@ def _identity_from_status(payload: dict[str, Any], fallback_dir: str = "") -> Se
 
 def _parse_session_key_identity(key: str) -> SessionIdentity | None:
     return parse_session_key_identity(key)
+
+
+def session_ref(identity: SessionIdentity) -> str:
+    return hashlib.sha256(identity.session_key.encode()).hexdigest()
 
 
 def resolve_local_port_identity(port: int) -> SessionIdentity | None:
@@ -823,6 +827,8 @@ class GakuAutoToolsDevice:
             if isinstance(tools, list):
                 for item in tools:
                     name = str(item.get("name") or "") if isinstance(item, dict) else ""
+                    if name in ("base.tap", "base.swipe"):
+                        caps.add(name)
                     if name in ("input.text", "base.input_text", "formation.rename_text"):
                         caps.add("input_text")
                     if name in ("input.backspace", "base.input_backspace", "formation.rename_backspace"):
@@ -874,9 +880,13 @@ class GakuAutoToolsDevice:
             health = self.fetch_health()
             status = self.fetch_status()
             report.plugin_healthy = (
-                health.get("ok", True) is not False and status.get("runtimeReady", True) is not False
+                health.get("ok") is True and status.get("runtimeReady") is True
+                and status.get("ok", True) is True
+                and status.get("version") == "0.2.0-candidate"
+                and health.get("version", status.get("version")) == status.get("version")
+                and status.get("plugin", "gaku.autotools") == "gaku.autotools"
             )
-            report.window_found = status.get("windowFound", True) is not False
+            report.window_found = status.get("windowFound") is True
             report.session_bound = self._bound_identity is not None and (
                 self._bound_identity.is_bound() or not self._require_identity
             )
@@ -886,13 +896,16 @@ class GakuAutoToolsDevice:
             if cw and ch:
                 report.client_size = (cw, ch)
             caps = self.probe_capabilities()
-            # 虚拟输入就绪信号：显式 inputReady/virtualInputReady，或未声明时需单独安全实测确认
-            if "virtualInputReady" in status or "inputReady" in status or "virtualInputHooks" in status:
-                report.virtual_input_ready = bool(
-                    status.get("virtualInputReady", status.get("inputReady", status.get("virtualInputHooks")))
+            declared = status.get("capabilities")
+            report.virtual_input_ready = (
+                status.get("virtualInputReady") is True
+                and status.get("virtualInputHooks", True) is True
+                and isinstance(declared, list)
+                and {"present_capture", "unity_ui_snapshot", "virtual_input", "virtual_input_ready_signal"}.issubset(
+                    str(c) for c in declared
                 )
-            else:
-                report.virtual_input_ready = "virtual_input" in caps
+                and {"base.tap", "base.swipe"} <= caps
+            )
             report.text_input_ready = {"input_text", "input_backspace"}.issubset(caps)
         except (GakuDeviceError, GakuConnectionLost) as exc:
             report.errors.append(f"status:{exc.code.value}:{exc}")
@@ -900,16 +913,19 @@ class GakuAutoToolsDevice:
 
         try:
             snap = self.ui_snapshot(include_buttons=True, timeout_ms=2000)
-            report.ui_readable = isinstance(snap, dict)
+            report.ui_readable = snap.get("ok", True) is True and any(
+                isinstance(snap.get(key), str) and snap[key].strip() for key in ("topScreen", "activeScene")
+            )
         except (GakuDeviceError, GakuConnectionLost) as exc:
             report.errors.append(f"ui:{exc.code.value}:{exc}")
 
         try:
             _img, meta = self._grab_raw_bgr(update_screen=False)
-            report.first_frame_valid = True
+            LogicalScreen().frame(_img)
+            report.first_frame_valid = meta.native_size == meta.client_size == report.client_size
             report.frame_source = meta.frame_source
-        except (GakuDeviceError, GakuConnectionLost) as exc:
-            report.errors.append(f"frame:{exc.code.value}:{exc}")
+        except (DeviceUnavailable, GakuConnectionLost) as exc:
+            report.errors.append(f"frame:{exc}")
 
         return report
 
