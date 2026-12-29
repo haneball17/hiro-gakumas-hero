@@ -97,7 +97,11 @@ func TestDmmLocaleInvalidSettingShowsErrorNotJa(t *testing.T) {
 	f := &fake{secrets: map[string]string{}, ready: true}
 	f.s = Settings{WizardDone: true, DmmGameDir: `E:\game\gakumas`, DmmLocale: "zh-TW"}
 	h := plugintest.New(map[string]string{"doctor": `{"items":[]}`})
-	s := New(f.deps())
+	d := f.deps()
+	d.DmmComponent = func(_ context.Context, _, _ string, _ bool) (DmmComponentStatus, error) {
+		return DmmComponentStatus{OK: true}, nil
+	}
+	s := New(d)
 	p := s.Plugin()
 	tt := ui.NewTester(plugintest.PanelView(func(c *ui.Context) { p.Panel(c, h, "game") }), 620, 1200)
 	if !tt.HasText("DMM 语言配置无效") || !tt.HasText("需要人工接管") {
