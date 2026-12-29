@@ -1708,23 +1708,13 @@ class ProduceDeciders:
 
     def _predict_next_permil(self, ps, stage: str, state: GameState | None) -> dict | None:
         """下一场 H.I.F 考试的三项倍率，按三维 + スター性推算（hiro.bench_bridge.hif_permil，同考试出招；rc.3：选拔时原来固定 None，
-        饮料模拟用写死的参考倍率）。下一场是选拔第几场：取 brief_exam_no、账本里最近的 EXAM_RESULT exam 和
-        exam_session.label（qualify-N）的最大值 + 1；一场都没考过是第 1 场。三维 / 偶像卡不全、查不到试镜行、
-        只能估算（スター性没读到）时 None：交给 resource 用参考倍率、不跨档。"""
+        饮料模拟用写死的参考倍率）。下一场是选拔第几场：最近一次考前说明页的场次（exam_session.brief_exam_no，考完不清）+ 1，
+        一场都没考过是第 1 场。三维 / 偶像卡不全、查不到试镜行、只能估算（スター性没读到）时 None：交给 resource 用参考倍率、不跨档。"""
         from hiro.bench_bridge import hif_permil as hp
 
         if stage == "selection":
             es = getattr(state, "exam_session", None) if state is not None else None
-            seen = int(getattr(es, "brief_exam_no", None) or 0)
-            label_s = getattr(es, "label", None) or ""
-            if label_s.startswith("qualify-") and label_s[8:].isdigit():
-                seen = max(seen, int(label_s[8:]))
-            for ev in (getattr(state, "ledger", None) or ()) if state is not None else ():
-                if getattr(ev, "kind", None) == "EXAM_RESULT":
-                    ex_no = (getattr(ev, "args", None) or {}).get("exam")
-                    if isinstance(ex_no, int) and not isinstance(ex_no, bool):
-                        seen = max(seen, ex_no)
-            n = seen + 1
+            n = int(getattr(es, "brief_exam_no", None) or 0) + 1
             if n > 3:
                 return None  # 三场选拔都考完了
             label = f"qualify-{n}"
@@ -3860,7 +3850,7 @@ class ProduceDeciders:
         ]  # 执行侧离开前的体力检查用同一个目标（第十二局：决策 24、收尾 17 不一致）
         if hp < res["target_hp"] and recover.get("available", True) and p >= per2:
             return done(
-                Action(ActionKind.INTERVAL_BUY, {"service": "recover", "target_hp": int(res["target_hp"])}),
+                Action(ActionKind.INTERVAL_BUY, {"service": "recover"}),
                 f"回体力 {hp} → 目标 {res['target_hp']}/{max_hp}",
             )
         shelf = {it["index"]: it for k in ("cards", "drinks") for it in items.get(k) or []}
@@ -4308,8 +4298,7 @@ class ProduceDeciders:
             (it["price"] for it in shelf if not it.get("purchased") and it.get("price") is not None), default=None
         )
         if recover_ok and (cheapest is None or budget < cheapest):
-            self.interval_target_hp = int(target)
-            return done(Action(ActionKind.INTERVAL_BUY, {"service": "recover", "target_hp": int(target)}),
+            return done(Action(ActionKind.INTERVAL_BUY, {"service": "recover"}),
                         f"体力 {hp}/{max_hp}，回到目标 {target} 要 {need}P、现有 {p}P：P 点不够兼顾时先回体力（R1 消耗只能在轮间回复）")  # fmt: skip
         from hiro.brain import drinks as dk
 
@@ -4368,10 +4357,8 @@ class ProduceDeciders:
                     f"强化核心卡 {up[1]}（{upgrade['price']}P）",
                 )
         if recover_ok:
-            self.interval_target_hp = int(target)
             return done(
-                Action(ActionKind.INTERVAL_BUY, {"service": "recover", "target_hp": int(target)}),
-                f"回体力到目标 {target}（{hp}/{max_hp}）",
+                Action(ActionKind.INTERVAL_BUY, {"service": "recover"}), f"回体力到目标 {target}（{hp}/{max_hp}）"
             )
         return done(Action(ActionKind.INTERVAL_END), f"没有要买的（剩 {p}P，体力 {hp}/{max_hp}，目标 {target}）")
 
@@ -4464,7 +4451,7 @@ class ProduceDeciders:
             self.interval_target_hp = (
                 goal  # 执行侧同一目标，不然执行按刚过半血判「已到目标」→ 重复无效动作（12-02 千奈本战同类）
             )
-            return Decision(Action(ActionKind.INTERVAL_BUY, {"service": "recover", "target_hp": int(goal)}),
+            return Decision(Action(ActionKind.INTERVAL_BUY, {"service": "recover"}),
                             f"货架未识别，先回体力：{hp}/{max_hp}，回到 {goal} 要 {need}P、现有 {p}P（R1 消耗的体力只能在轮间回复，R2 开局不会自动回）",
                             "rule", 0.7, warnings=[skipped], decider="interval")  # fmt: skip
         why = "体力已满" if hp >= max_hp else f"P 点 {p} 不够回复（每 2 体力 10P）"

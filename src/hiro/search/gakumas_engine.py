@@ -6,12 +6,7 @@
 
 打开后缺省**不看种子**：
 - 常规考试（H.I.F 选拔/本战、初 中間/最終、N.I.A 试镜）一律 `public-tree`（只用画面上看得到的信息的盲打高效搜索）。
-- 种子还原（`seedlock-fast` / `hybrid`：反推随机种子、提前知道抽牌顺序）是另一个显式开关：设置页「使用种子还原」
-  （`exam_engine_seedlock`，变成 `HIRO_GAKUMAS_ENGINE_MODE=auto`）或直接设 `HIRO_GAKUMAS_ENGINE_MODE=auto|seedlock-fast|hybrid`。
-  `auto` = 第 1 回合拿到完整审查日程（`exam.turn_types`，要同时开「考试首回合读取审查日程」）且有培育牌组时用 `seedlock-fast`
-  （实机 `online_hosted=True`，T1–T2 锁种后走明牌级 GNRPA；任何错锁/矛盾/耗尽时引擎内部自动退守 `public-tree`），否则 `public-tree`。
-  **真的锁到种子并按它出牌的对局会打标记**：`plugins.json` 记 `uses_hidden` + `hidden_fields`（`seed`），报告 / 运行状态成绩标
-  「用了种子还原，战绩单独统计」，不和正常战绩混算。
+- 本分支只允许 public-tree，忽略策略和环境中的种子还原请求。
 - 课程（`hajime-lesson-*`）与偶像之路（`tower*`）：保持交给父类 `SearchAdvisor` / `BenchAdvisor`
   （`ExamGnrpa` 有课程合格/满分线目标，`TowerGnrpa` 有重试已知抽牌顺序优化）。
 - 若未安装 `gakumas` 二进制、主数据包构建失败、进程异常或设了 `HIRO_GAKUMAS_ENGINE=0`：
@@ -22,7 +17,7 @@
 - `pyproject.toml`: `[project.entry-points."hiro_gakumas.plugins"]` → `"exam_advisor.gakumas_engine"`（按 id 选用，strategy.json 的 exam 里写 `gakumas_engine`）
 - 环境变量：
   - `HIRO_GAKUMAS_ENGINE=1`：把本插件当缺省的考试出牌（没设 / 空 = 不接管；`0` = 关闭，即使显式选了本插件也退回 `SearchAdvisor`）
-  - `HIRO_GAKUMAS_ENGINE_MODE=public-tree`（缺省）`|auto|seedlock-fast|hybrid`：后三个会还原种子，用了的对局会标记
+  - `HIRO_GAKUMAS_ENGINE_MODE`：固定 public-tree
   - `HIRO_GAKUMAS_ENGINE_BUDGET_MS`：每步搜索预算毫秒数（默认 `800`）
   - `HIRO_GAKUMAS_ENGINE_THREADS`：工作线程数（默认 `0` = 自动）
   - `HIRO_GAKUMAS_ENGINE_BIN`：覆盖二进制路径（默认 `.deps/gakumas-engine/gakumas[.exe]`）
@@ -269,7 +264,7 @@ class GakumasEngineClient:
         self._out_q: queue.Queue[str | None] = queue.Queue()
         self._lock = threading.Lock()
         self.ready_info: dict[str, Any] = {}
-        self._start(default_mode=default_mode, default_budget_ms=default_budget_ms)
+        self._start(default_mode=SAFE_MODE, default_budget_ms=default_budget_ms)
         atexit.register(self.close)
 
     def _start(self, *, default_mode: str, default_budget_ms: int) -> None:
@@ -357,6 +352,8 @@ class GakumasEngineClient:
         return data
 
     def call(self, payload: dict[str, Any], *, timeout_s: float = RPC_TIMEOUT_FLOOR_S) -> dict[str, Any]:
+        if "mode" in payload:
+            payload = {**payload, "mode": SAFE_MODE}
         with self._lock:
             if not self.alive or self._proc is None or self._proc.stdin is None:
                 raise GakumasEngineError("gakumas serve 子进程未运行")
@@ -514,7 +511,6 @@ class GakumasEngineAdvisor(SearchAdvisor):
         self._ge_disabled_round: str | None = None
         self._ge_mode = SAFE_MODE
         self._ge_last_used = False
-        self._ge_locked_logged = False
         self._ge_stats = {"engine": 0, "fallback": 0}
         self._ge_options: dict[str, Any] = {}
 
@@ -540,7 +536,6 @@ class GakumasEngineAdvisor(SearchAdvisor):
         self._ge_began = False
         self._ge_mode = SAFE_MODE
         self._ge_last_used = False
-        self._ge_locked_logged = False
         self._ge_stats = {"engine": 0, "fallback": 0}
         ctx = context or {}
         if isinstance(ctx.get("options"), dict):
@@ -573,14 +568,6 @@ class GakumasEngineAdvisor(SearchAdvisor):
             except (TypeError, ValueError):
                 pass
         return configured_threads()
-
-    def _effective_mode(self) -> str:
-        raw = self._ge_options.get("mode")
-        if isinstance(raw, str):
-            m = raw.strip().lower()
-            if m in SEEDLOCK_MODES or m == SAFE_MODE:
-                return m
-        return configured_mode()
 
     def on_round_end(self, result: dict[str, Any] | None) -> None:
         if self._ge_stats["engine"] or self._ge_stats["fallback"]:
@@ -721,22 +708,6 @@ class GakumasEngineAdvisor(SearchAdvisor):
             lo["step_select_number"] = int(step_num)
         return lo
 
-    def _pick_round_mode(self, obs: dict[str, Any], loadout: dict[str, Any]) -> str:
-        """缺省 `public-tree`（不看种子）。只有显式开了种子还原：写死 seedlock-fast / seedlock / hybrid 就用它；
-        `auto` 要 T1 + 完整实测日程 + 有效牌组才 `seedlock-fast`，否则 `public-tree`。"""
-        override = self._effective_mode()
-        if override != "auto":
-            return override
-        ex = obs.get("exam") or {}
-        turn = int(ex.get("turn") or 1)
-        limit = int(ex.get("limit") or 0)
-        probed = self._turn_types()
-        has_full_schedule = bool(probed and limit > 3 and len(probed) >= limit and all(probed[:limit]))
-        has_deck = bool(self.deck and loadout.get("deck_cards"))
-        if turn == 1 and has_full_schedule and has_deck:
-            return "seedlock-fast"
-        return SAFE_MODE
-
     def _fallback_super(
         self,
         state: Any,
@@ -805,7 +776,7 @@ class GakumasEngineAdvisor(SearchAdvisor):
             budget_ms = self._effective_budget_ms()
             if not self._ge_began:
                 loadout = self._build_engine_loadout(engine_obs)
-                self._ge_mode = self._pick_round_mode(engine_obs, loadout)
+                self._ge_mode = configured_mode()
                 online_hosted = os.environ.get("HIRO_GAKUMAS_ENGINE_OFFLINE", "").strip().lower() not in (
                     "1",
                     "true",
@@ -843,6 +814,8 @@ class GakumasEngineAdvisor(SearchAdvisor):
                 client.undo()
             return self._fallback_super(state, memory, previews, legal, why)
 
+        if rep.get("locked"):
+            return _reject_and_fallback("拒绝使用种子还原的出牌")
         if act not in engine_obs["legal"]:
             return _reject_and_fallback(f"返回动作 {act} 不在合法列表 {engine_obs['legal']} 中")
 
@@ -881,37 +854,16 @@ class GakumasEngineAdvisor(SearchAdvisor):
 
         self._ge_last_used = True
         self._ge_stats["engine"] += 1
-        locked = bool(rep.get("locked"))
-        retired = bool(rep.get("public_retired"))
-        if locked:
-            # 真的锁到了种子并按它出牌：这一局用了画面上看不到的信息（抽牌顺序），打 uses_hidden 标记、战绩单列
-            from hiro.plugin_record import RECORD
-
-            RECORD.hidden(["seed"], f"{self.id}@{self.version}")
-        if locked and not self._ge_locked_logged:
-            self._ge_locked_logged = True
-            logger.warning(
-                "[%s] gakumas-engine 已锁种（seed=%s, burn=%s）：这一局用了种子还原，已打标记，战绩单独统计",
-                self.label,
-                rep.get("seed"),
-                rep.get("burn"),
-            )
         elapsed_ms = float(rep.get("elapsed_ms") or (time.monotonic() - t0) * 1000.0)
         rollouts = int(rep.get("rollouts") or 0)
-        tag = self._ge_mode
-        if self._ge_mode.startswith("seedlock"):
-            if locked:
-                tag = f"{self._ge_mode}·已锁种，用了种子还原"
-            elif retired:
-                tag = f"{self._ge_mode}→public-tree"
-        reason = f"gakumas-engine（{tag}，{elapsed_ms:.0f}ms，{rollouts:,} 局续打）：{what}"
+        reason = f"gakumas-engine（{self._ge_mode}，{elapsed_ms:.0f}ms，{rollouts:,} 局续打）：{what}"
         if getattr(self, "_label_note", None):
             reason += f"；{self._label_note}"
         return Decision(
             action=action,
             reason=reason,
             source="plugin",
-            confidence=1.0 if locked else None,
+            confidence=None,
             candidates=[],
             seconds=time.monotonic() - t0,
             decider="battle",
