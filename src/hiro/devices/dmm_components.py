@@ -214,6 +214,10 @@ HOSTED_GAKULOADER_INI_UPDATES: dict[str, dict[str, str]] = {
 
 APPROVED_HOSTED_LOADER_SHA256S: frozenset[str] = frozenset({GAKULOADER_V1_2_2_LOADER_SHA256})
 APPROVED_HOSTED_LOCALIFY_SHA256S: frozenset[str] = frozenset({HOSTED_GAKULOCALIFY_V3_6_2_GAKU2_DLL_SHA256})
+_APPROVED_HOSTED_ZH_FILE_SHA256S: dict[str, str] = {
+    **HOSTED_GAKULOADER_V1_2_2_FILES,
+    "GakuLoader/plugins/GakuAutoTools.dll": GAKU_AUTOTOOLS_ZH_DLL_SHA256,
+}
 
 HOSTED_GAKULOADER_V1_2_2_ASSET = AssetSpec(
     name="GakuLoader",
@@ -428,6 +432,7 @@ class PreflightResult:
     non_jp_conflicts: list[str] = field(default_factory=list)
     conflict_details: list[ConflictFinding] = field(default_factory=list)
     existing_managed: list[str] = field(default_factory=list)
+    unmanaged_matching: list[str] = field(default_factory=list)
     approved_hosted_plugins: list[str] = field(default_factory=list)
     locale: str = "ja"
     migration_state: str = "fresh_install"
@@ -963,6 +968,18 @@ class DmmComponentManager:
                 cache_dirty = cache_dirty or (not hit)
                 if rel in res.approved_hosted_plugins or (rel in managed_hashes and managed_hashes[rel] == cur_sha):
                     res.existing_managed.append(rel)
+                elif hosted_allowed and _x64_ok and cur_sha == _APPROVED_HOSTED_ZH_FILE_SHA256S.get(rel):
+                    res.unmanaged_matching.append(rel)
+                    res.conflict_details.append(
+                        ConflictFinding(
+                            path=rel,
+                            classification="approved_hosted_unmanaged",
+                            reason="磁盘文件 SHA256 与已核定 Hosted zh-CN 目标清单精确匹配，但尚未记入当前账本",
+                            action="require_takeover_on_install",
+                            needs_manual=False,
+                            blocking=False,
+                        )
+                    )
                 else:
                     res.conflicts.append(rel)
 
@@ -1072,10 +1089,11 @@ class DmmComponentManager:
                 conflicts=pre.non_jp_conflicts,
                 non_jp_conflict=True,
             )
-        if pre.conflicts and not takeover_conflicts:
+        takeover_needed = list(pre.conflicts) + [p for p in pre.unmanaged_matching if p not in pre.conflicts]
+        if takeover_needed and not takeover_conflicts:
             raise ThirdPartyConflictError(
-                "检测到第三方文件冲突，请确认是否接管：" + "、".join(pre.conflicts),
-                conflicts=pre.conflicts,
+                "检测到第三方文件冲突，请确认是否接管：" + "、".join(takeover_needed),
+                conflicts=takeover_needed,
                 non_jp_conflict=False,
             )
 
@@ -1764,6 +1782,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             payload = res.to_dict()
             payload["migration_state"] = pre.migration_state
+            payload["unmanaged_matching"] = list(pre.unmanaged_matching)
             payload = _attach_stage(
                 payload,
                 locale=eff_locale,
