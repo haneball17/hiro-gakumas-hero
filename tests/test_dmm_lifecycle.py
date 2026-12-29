@@ -251,7 +251,8 @@ def test_send_windows_graceful_close_prefers_lifecycle_exit_and_rejects_mismatch
             if connect_calls[0] == 1:
                 raise GameNotRunningError("not running")
 
-        def identity_resolver(self):
+        @property
+        def session_identity(self):
             return SessionIdentity(pid=1, start_time="1", install_dir=str(tmp_path))
 
         def diagnose_readiness(self):

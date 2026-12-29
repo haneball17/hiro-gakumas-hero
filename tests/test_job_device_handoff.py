@@ -206,3 +206,44 @@ def test_non_dmm_isolated_from_hosted(home, device):
     env = job.child_env()
     assert env["HIRO_DMM_LOCALE"] == "ja"
     assert "HIRO_LOCALIFY_ROOT" not in env
+
+
+@pytest.mark.parametrize("source", ["settings", "params", "environment", "dequeue"])
+def test_dmm_job_rejects_conflicting_backend(home, monkeypatch, source):
+    settings = home / "settings.json"
+    params = dict(QUAL)
+    if source == "settings":
+        settings.write_text(json.dumps({"dmm_backend": "windows_native"}))
+    if source == "params":
+        params["dmm_backend"] = "legacy"
+    if source == "environment":
+        params["dmm_backend"] = "gaku-autotools"
+        monkeypatch.setenv("HIRO_DMM_BACKEND", "unknown")
+    if source == "dequeue":
+        queued = jobs.Job(home, jobs.KINDS["hif"], params)
+        settings.write_text(json.dumps({"dmm_backend": "legacy"}))
+    with pytest.raises(ValueError, match="迁移"):
+        if source == "dequeue":
+            queued.child_env()
+        else:
+            jobs.Job(home, jobs.KINDS["hif"], params)
+
+
+def test_queued_job_rejects_reused_pid_before_child_start(home, monkeypatch):
+    from hiro.devices import gaku_autotools as gaku
+
+    started = "123"
+    monkeypatch.setattr(gaku, "resolve_local_port_identity",
+                        lambda port: gaku.SessionIdentity(pid=42, start_time=started, install_dir=str(home)))
+    job = jobs.Job(home, jobs.KINDS["hif"], QUAL)
+    started = "124"
+    with pytest.raises(ValueError, match="实例"):
+        job.child_env()
+
+
+def test_direct_dmm_refuses_legacy_settings(home):
+    from hiro.devices import open_device
+
+    (home / "settings.json").write_text(json.dumps({"dmm_backend": "legacy"}))
+    with pytest.raises(ValueError, match="迁移"):
+        open_device("dmm")

@@ -36,12 +36,15 @@ def enhanced_distribution() -> bool:
 
 
 def dmm_backend_name(env=None) -> str:
-    """返回当前生效的 DMM 后端标识：'gaku-autotools'（正式默认）或 'dmm-win32'（紧急回退）。
-    设置 HIRO_DMM_BACKEND=win32|dmm-win32|legacy 可切回旧版 dmm-win32。"""
+    """正式 DMM 入口只接受插件，不能把拼错的配置当成默认值。"""
     env = env if env is not None else os.environ
-    raw = (env.get("HIRO_DMM_BACKEND") or "").strip().lower()
-    if raw in ("win32", "dmm-win32", "dmm_win32", "legacy"):
-        return "dmm-win32"
+    raw = env.get("HIRO_DMM_BACKEND")
+    if raw is not None and (not isinstance(raw, str) or raw.strip().lower() not in (
+        "", "gaku-autotools", "gaku_autotools", "gakuautotools"
+    )):
+        raise ValueError("DMM 不支持 Win32 或未知后端，请迁移到 gaku-autotools")
+    if str(env.get("HIRO_DEVICE", "")).strip().lower() in ("dmm-win32", "win32", "legacy", "dmm_win32"):
+        raise ValueError("Win32 设备已停用，请迁移到 dmm")
     return "gaku-autotools"
 
 
@@ -82,38 +85,12 @@ def open_device(name: str | None = None) -> Device:
         from .maatools import MaaToolsDevice
 
         return MaaToolsDevice()
-    if impl == "gaku-autotools" or (impl == "dmm" and dmm_backend_name() == "gaku-autotools"):
+    if impl in ("dmm", "dmm-win32", "gaku-autotools"):
+        dmm_backend_name({"HIRO_DEVICE": key})
+        dmm_backend_name()
         from hiro_local.bridge.device_bridge import create_gaku_device
 
         return create_gaku_device()
-    if impl in ("dmm-win32", "dmm"):
-        from hiro_local.store.component_store import has_active_pending_input
-        from hiro_local.store.pending_store import default_pending_dir
-
-        from .dmm_components import PendingVerificationBlockedError, assert_dmm_tasks_allowed
-        from .gaku_autotools import InputFrozenError
-
-        pending_dir = default_pending_dir()
-        game_dir = os.environ.get("HIRO_DMM_GAME_DIR")
-        try:
-            blocked = has_active_pending_input(pending_dir, game_dir)[0] if game_dir else False
-            if not blocked and pending_dir.exists():
-                blocked = any(p.is_file() for p in pending_dir.glob("pending-*.json"))
-        except OSError as exc:
-            raise InputFrozenError(f"无法检查 DMM 输入冻结目录，拒绝切换到 dmm-win32：{exc}") from exc
-        if blocked:
-            raise InputFrozenError("检测到活跃或损坏的 DMM 输入冻结记录，严禁切换到 dmm-win32 后端绕过冻结")
-        from pathlib import Path
-
-        try:
-            raw_home = (os.environ.get("HIRO_HOME") or "").strip()
-            assert_dmm_tasks_allowed(Path(raw_home) if raw_home else None)
-        except PendingVerificationBlockedError as exc:
-            raise InputFrozenError(f"DMM 组件处于未收口/待恢复状态，拒绝切换到 dmm-win32：{exc}") from exc
-
-        from .dmm_win32 import DmmWin32Device
-
-        return DmmWin32Device()
     if impl == "scrcpy":
         from .scrcpy import ScrcpyDevice
 

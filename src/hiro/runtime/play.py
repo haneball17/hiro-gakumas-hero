@@ -272,7 +272,15 @@ def fit_dmm_window(device, session) -> str | None:
 
     from hiro.devices import device_name
 
-    if device_name() not in ("dmm", "dmm-gaku", "dmm-win32") or os.environ.get("HIRO_DMM_FIT") == "0":
+    if device_name() not in ("dmm", "dmm-gaku", "dmm-win32"):
+        return None
+    from hiro.devices import dmm_backend_name
+
+    try:
+        dmm_backend_name()
+    except ValueError as exc:
+        return str(exc)
+    if os.environ.get("HIRO_DMM_FIT") == "0":
         return None
     if hasattr(device, "fit_window"):
         try:
@@ -284,24 +292,7 @@ def fit_dmm_window(device, session) -> str | None:
         logger.info("%s", note)
         session.note(note)
         return None
-    from hiro.devices import win_window
-
-    try:
-        before, after = win_window.ensure()
-    except Exception as e:  # noqa: BLE001  找不到窗口 / 显示器放不下 540x960 / 不是 Windows
-        return f"DMM 窗口尺寸检查没过：{e}"
-    device.screenshot()  # 改完重截一张，LogicalScreen 记下新的原生尺寸
-    native = getattr(getattr(device, "screen", None), "native", None)
-    note = (
-        f"DMM 游戏客户区 {before[0]}x{before[1]}"
-        + (f" → {after[0]}x{after[1]}" if after != before else "")
-        + f"（截图原生 {native}）"
-    )
-    logger.info("%s", note)
-    session.note(note)
-    if native is not None and tuple(native) != tuple(after):
-        return f"DMM 窗口调成 {after[0]}x{after[1]}，截图原生尺寸却是 {native}：停下报告"
-    return None
+    return "DMM 插件不支持窗口调整，停止任务"
 
 
 def build(args, session, device):

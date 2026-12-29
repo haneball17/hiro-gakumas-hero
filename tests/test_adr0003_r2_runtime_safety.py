@@ -807,11 +807,13 @@ class _ProdLoopbackTransport:
                         "clientHeight": 1280,
                         "virtualInputReady": True,
                         "textInputReady": True,
+                        "version": "0.2.0-candidate",
+                        "capabilities": ["present_capture", "unity_ui_snapshot", "virtual_input", "virtual_input_ready_signal"],
                     }
                 ).encode("utf-8"),
             )
         if method == "GET" and path == "/tools":
-            return 200, {}, b'{"tools": [{"name": "base.tap"}, {"name": "input.text"}, {"name": "input.backspace"}]}'
+            return 200, {}, b'{"tools": [{"name": "base.tap"}, {"name": "base.swipe"}, {"name": "input.text"}, {"name": "input.backspace"}]}'
         if method == "GET" and path.startswith("/ui/snapshot"):
             return 200, {}, b'{"activeScene": "Home", "nodes": []}'
         if method == "GET" and path == "/frame.raw":
@@ -1073,20 +1075,23 @@ def test_d12_instance_ref_coalesce_and_freeze_inheritance(monkeypatch: pytest.Mo
             if method == "GET" and path == "/status":
                 payload: dict[str, Any] = {
                     "protocol": {"major": 1, "minMinor": 0, "maxMinor": 1},
-                    "version": "1.2.0",
+                    "runtimeReady": True, "windowFound": True, "virtualInputReady": True,
+                    "clientWidth": 720, "clientHeight": 1280, "version": "0.2.0-candidate",
                     "ready": True,
                     "pid": 6101,
                     "processStartTime": "2026-12-18T02:00:00Z",
-                    "capabilities": ["input", "capture"],
+                    "capabilities": ["present_capture", "unity_ui_snapshot", "virtual_input", "virtual_input_ready_signal"],
                 }
                 if self.install_dir_in_status is not None:
                     payload["installDir"] = self.install_dir_in_status
                 return 200, {}, json.dumps(payload).encode("utf-8")
+            if method == "GET" and path.startswith("/ui/snapshot"):
+                return 200, {}, b'{"activeScene": "Home", "nodes": []}'
             if method == "GET" and path == "/tools":
                 return (
                     200,
                     {},
-                    b'{"tools": [{"name": "base.tap"}, {"name": "input.text"}, {"name": "input.backspace"}]}',
+                    b'{"tools": [{"name": "base.tap"}, {"name": "base.swipe"}, {"name": "input.text"}, {"name": "input.backspace"}]}',
                 )
             if method == "GET" and path == "/frame.raw":
                 raw = b"\x20" * (720 * 1280 * 3)
@@ -1124,15 +1129,14 @@ def test_d12_instance_ref_coalesce_and_freeze_inheritance(monkeypatch: pytest.Mo
     assert not t1.posts
 
     # Model the older release which allowed a write with no resolved directory.
-    dev1 = GakuAutoToolsDevice()
+    dev1 = GakuAutoToolsDevice(require_lease=False)
     dev1._http = t1
-    lease1 = prepare_gaku_task_device(dev1, owner_prefix="d12-1")
+    dev1.connect()
     dev1.screenshot()
     with dev1.begin_guarded_intent("tap"), pytest.raises(InputFrozenError):
         dev1.tap(360, 640)
     assert len(t1.posts) == 1
     dev1.close()
-    lease1.release()
 
     # 2. 再次打开（先仍无 HIRO_DMM_GAME_DIR，连上后 /status 返回真实 install_dir）
     # 应归并 scope 并继承冻结，禁止任何新 POST
@@ -1232,17 +1236,20 @@ def test_d12_strict_manual_recovery_and_corrupt_store_protection(
                     json.dumps(
                         {
                             "protocol": {"major": 1, "minMinor": 0, "maxMinor": 1},
-                            "version": "1.2.0",
+                            "runtimeReady": True, "windowFound": True, "virtualInputReady": True,
+                    "clientWidth": 720, "clientHeight": 1280, "version": "0.2.0-candidate",
                             "ready": True,
                             "pid": self.pid,
                             "processStartTime": self.start,
                             "installDir": str(game_dir),
-                            "capabilities": ["input", "capture"],
+                            "capabilities": ["present_capture", "unity_ui_snapshot", "virtual_input", "virtual_input_ready_signal"],
                         }
                     ).encode("utf-8"),
                 )
+            if method == "GET" and path.startswith("/ui/snapshot"):
+                return 200, {}, b'{"activeScene": "Home", "nodes": []}'
             if method == "GET" and path == "/tools":
-                return 200, {}, b'{"tools": [{"name": "base.tap"}]}'
+                return 200, {}, b'{"tools": [{"name": "base.tap"}, {"name": "base.swipe"}]}'
             if method == "GET" and path == "/frame.raw":
                 raw = b"\x20" * (720 * 1280 * 3)
                 return (
@@ -1361,20 +1368,23 @@ def test_d13_zero_post_while_frozen_and_forbid_backend_switch(monkeypatch: pytes
                     json.dumps(
                         {
                             "protocol": {"major": 1, "minMinor": 0, "maxMinor": 1},
-                            "version": "1.2.0",
+                            "runtimeReady": True, "windowFound": True, "virtualInputReady": True,
+                    "clientWidth": 720, "clientHeight": 1280, "version": "0.2.0-candidate",
                             "ready": True,
                             "pid": 8101,
                             "processStartTime": "2026-12-18T04:00:00Z",
                             "installDir": str(game_dir),
-                            "capabilities": ["input", "capture"],
+                            "capabilities": ["present_capture", "unity_ui_snapshot", "virtual_input", "virtual_input_ready_signal"],
                         }
                     ).encode("utf-8"),
                 )
+            if method == "GET" and path.startswith("/ui/snapshot"):
+                return 200, {}, b'{"activeScene": "Home", "nodes": []}'
             if method == "GET" and path == "/tools":
                 return (
                     200,
                     {},
-                    b'{"tools": [{"name": "base.tap"}, {"name": "input.text"}, {"name": "input.backspace"}]}',
+                    b'{"tools": [{"name": "base.tap"}, {"name": "base.swipe"}, {"name": "input.text"}, {"name": "input.backspace"}]}',
                 )
             if method == "GET" and path == "/frame.raw":
                 raw = b"\x20" * (720 * 1280 * 3)
@@ -1427,12 +1437,10 @@ def test_d13_zero_post_while_frozen_and_forbid_backend_switch(monkeypatch: pytes
     dev.close()
     lease.release()
 
-    # 冻结期间严禁切换到 dmm-win32 后端绕过冻结
-    with pytest.raises(InputFrozenError):
-        open_device("dmm-win32")
-    monkeypatch.setenv("HIRO_DEVICE", "dmm-win32")
-    with pytest.raises(InputFrozenError):
-        open_device()
+    for name in ("dmm-win32", None):
+        monkeypatch.setenv("HIRO_DEVICE", "dmm-win32")
+        with pytest.raises(ValueError, match="迁移"):
+            open_device(name)
 
 
 @pytest.mark.parametrize(
@@ -1483,17 +1491,20 @@ def test_formal_counterexample_regressions(
                     json.dumps(
                         {
                             "protocol": {"major": 1, "minMinor": 0, "maxMinor": 1},
-                            "version": "1.2.0",
+                            "runtimeReady": True, "windowFound": True, "virtualInputReady": True,
+                    "clientWidth": 720, "clientHeight": 1280, "version": "0.2.0-candidate",
                             "ready": True,
                             "pid": 9101,
                             "processStartTime": "2026-12-18T06:00:00Z",
                             "installDir": str(game_dir),
-                            "capabilities": ["input", "capture"],
+                            "capabilities": ["present_capture", "unity_ui_snapshot", "virtual_input", "virtual_input_ready_signal"],
                         }
                     ).encode("utf-8"),
                 )
+            if method == "GET" and path.startswith("/ui/snapshot"):
+                return 200, {}, b'{"activeScene": "Home", "nodes": []}'
             if method == "GET" and path == "/tools":
-                return 200, {}, b'{"tools": [{"name": "base.tap"}, {"name": "input.text"}]}'
+                return 200, {}, b'{"tools": [{"name": "base.tap"}, {"name": "base.swipe"}, {"name": "input.text"}]}'
             if method == "GET" and path == "/frame.raw":
                 raw = b"\x20" * (720 * 1280 * 3)
                 return (
