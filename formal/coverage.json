@@ -2,7 +2,7 @@
   "schema_version": 1,
   "tla2tools_version": "1.7.4",
   "tla2tools_sha256": "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88",
-  "source_commit": "99ae8f62f6b1a5eba5177383005b8b19a87214c6",
+  "source_commit": "9a5120eb1e1502bfc2c89306ab0e9d0c920ed3e6",
   "watched_files": {
     "packages/hiro_local_core/src/hiro_local_core/input_safety.py": "2618b65853b42bff040c235f0db9f526c45f6b44c5135b71d793d6227f74ef1c",
     "packages/hiro_local_core/src/hiro_local_core/session.py": "0c428f669fa20b221eb8c1644d67e1bcc9a7a63fd22c09fcea82633cb581e7b2",
@@ -11,8 +11,8 @@
     "src/hiro_local/store/pending_store.py": "da72e27efd90d643fef09ae62a2496b3b290ec7bea81c9a8eac2142399a5c401",
     "src/hiro_local/store/file_lease.py": "1dae1c3319113a01b2c2e5b4675d0e6d00c04fd4b25fb04438848ae2b0bc78a4",
     "src/hiro_local/store/component_store.py": "54aeba91bdb9d525a8d27bdc4bd5cf79394a7166224e4e9f7f8db89d04b5d08a",
-    "src/hiro/devices/gaku_autotools.py": "cf83b98e092ad696c8ba6e900e44234388765722eb360502a0515ace7928d9e4",
-    "src/hiro/devices/dmm_lifecycle.py": "4a84c2d144274ac807228679dd200e9d85f393cb7faf97a44701854f28f72110",
+    "src/hiro/devices/gaku_autotools.py": "d56a6b2a69760bc0321dcdecbcb2a2446e4b53a59b2e0720d5db102e116169ca",
+    "src/hiro/devices/dmm_lifecycle.py": "045625406ec1e8b38915d0148f66b00cfd3a5d29a7e4f47c4102c833ac2b678b",
     "src/hiro/devices/dmm_components.py": "f94aecde99089b0ce3b892635a7aa40db6dfac82c2d2edd69439167760441c16",
     "src/hiro_local/bridge/device_bridge.py": "c66292bf8c70e03db3f80f8ae5e58e3e9017303cd7c7514b9db78b53fc60e427",
     "src/hiro_local/gaku_client/transport.py": "826141d1762c701d1c6ccd0bf5b8c114356810f9ec43cea75dfa71f589c01012"

@@ -1011,7 +1011,12 @@ DMM_DEVICES = ("dmm", "dmm-gaku", "dmm-win32")
 
 
 def _instance_ref(env, directory: str) -> str:
-    from hiro.devices.gaku_autotools import DEFAULT_PORT, normalize_install_dir, resolve_local_port_identity, session_ref
+    from hiro.devices.gaku_autotools import (
+        DEFAULT_PORT,
+        normalize_install_dir,
+        resolve_local_port_identity,
+        session_ref,
+    )
 
     identity = resolve_local_port_identity(int(env.get("HIRO_GAKU_PORT") or DEFAULT_PORT))
     if identity is None:
@@ -1029,7 +1034,7 @@ def _game_directory(home: Path, env) -> str:
     settings, err = play_prefs._read_settings_checked(home)
     if err:
         raise ValueError(err)
-    from hiro.devices import dmm_backend_name, device_name
+    from hiro.devices import device_name, dmm_backend_name
 
     dmm_backend_name({"HIRO_DMM_BACKEND": settings.get("dmm_backend"), "HIRO_DEVICE": settings.get("device")})
     if device_name(env=env) in DMM_DEVICES:

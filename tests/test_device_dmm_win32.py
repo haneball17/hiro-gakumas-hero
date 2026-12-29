@@ -180,8 +180,6 @@ def test_hung_window_waits_then_continues(caplog):
 
 def test_hung_window_too_long_raises_clear_error_without_touching_it():
     """一直无响应：到时限报「游戏窗口 N 秒无响应」，不去截图 / 挪窗口（这两个调用会跟着卡死），也不重试第二轮。"""
-    from hiro.devices import dmm_win32
-
     api = HungWin32(hung=0)
     dev = device(api)
     dev.connect()
