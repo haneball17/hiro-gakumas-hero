@@ -1,0 +1,38 @@
+# 推 v* 标签：核对版本号 → 打包 plugin.zip → 上传到 gakumas.wiki 插件市场（新版本进待审队列，审核过了才进目录）。
+# 放到插件仓库的 .github/workflows/release.yml。插件目录假设在仓库的 plugin/ 下。
+#
+# 先在 gakumas.wiki 上准备好：
+#   1. 用 GitHub 登录，在「我的插件」（/me/plugins）新建插件，id 和 plugin.json 的 id 一样；
+#   2. 在「我的」页（/me）新建一个令牌，存成仓库的 Actions 密钥 GAKUMAS_WIKI_TOKEN。
+name: 上传插件到插件市场
+on:
+  push:
+    tags: ["v*"]
+jobs:
+  upload:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 核对版本号和标签
+        run: |
+          want="${GITHUB_REF_NAME#v}"
+          got="$(jq -r .version plugin/plugin.json)"
+          if [ "$want" != "$got" ]; then
+            echo "plugin.json 的 version 是 $got，标签是 $GITHUB_REF_NAME"
+            exit 1
+          fi
+      - name: 打包
+        run: |
+          mkdir -p dist
+          (cd plugin && zip -r -X ../dist/plugin.zip .)
+      - name: 上传
+        env:
+          TOKEN: ${{ secrets.GAKUMAS_WIKI_TOKEN }}
+        run: |
+          id="$(jq -r .id plugin/plugin.json)"
+          notes="$(git tag -l --format='%(contents)' "$GITHUB_REF_NAME")"
+          readme_args=()
+          [ -f plugin/README.md ] && readme_args=(-F "readme=<plugin/README.md")
+          curl --fail-with-body -sS -X POST "https://gakumas.wiki/api/plugins/$id/versions" \
+            -H "Authorization: Bearer $TOKEN" \
+            -F "package=@dist/plugin.zip" --form-string "notes=$notes" "${readme_args[@]}"

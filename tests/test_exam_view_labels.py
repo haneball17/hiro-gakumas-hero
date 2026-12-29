@@ -77,3 +77,26 @@ def test_build_writes_exam_name(tmp_path):
     assert len(data["exams"]) == 1
     assert data["exams"][0]["label"] == "hajime-lesson-da-hard"
     assert data["exams"][0]["name"] == "冲刺 Da 课程"
+
+
+def test_tower_result_score_is_final_score(tmp_path):
+    """偶像之路（N306）：名次页记的 TOWER_EXAM_RESULT 挂到上一场考试，最终分用它，不退回最后一步的画面分；
+    同层再挑戦（剩余回合跳回去）另算一场，各自挂各自的结算分。"""
+
+    def step(seq, rem, score, before=None):
+        return {"seq": seq, "t": float(seq), "observations_before": before or [],
+                "state": {"page": {"name": "HIF_EXAM"}, "exam_session": {"label": "tower-26"},
+                          "exam": {"remaining_turns": rem, "score": score}},
+                "decision": {"action": {"kind": "Skip"}, "source": "uinet"}}  # fmt: skip
+
+    def result(seq, score):
+        return {"seq": seq, "page": {"name": "TOWER_EXAM_RESULT"},
+                "fields": {"score": score, "rank": 1, "passed": True, "entries": []}}  # fmt: skip
+
+    seg = tmp_path / "job1"
+    seg.mkdir()
+    rows = [step(1, 16, 100000), step(2, 1, 141314), step(4, 16, 90000, [result(3, 146792)]), step(5, 1, 142170),
+            {"seq": 7, "observations_before": [result(6, 147648)], "state": {"page": {"name": "TOWER_LAYERS"}}}]  # fmt: skip
+    (seg / "steps.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+    exams = build_exam_view.build("job1", tmp_path)["exams"]
+    assert [(e["attempt"], e["final_score"]) for e in exams] == [(1, 146792), (2, 147648)]

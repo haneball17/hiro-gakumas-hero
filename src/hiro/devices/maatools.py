@@ -20,9 +20,29 @@ from .base import DeviceGone, DeviceUnavailable, LogicalScreen, settled_frame
 CLICK_HOLD_SECONDS = 0.06
 SWIPE_FPS = 60
 MAATOOLS_PORT = 1717
-# 游戏以 Catalyst「按 iPad 缩放」运行，UIKit 1pt = 0.77 Mac pt；MaaTools 只把触摸坐标除以 nativeScale(2)，
-# 所以截图物理像素（Mac pt × 2）要再除以 0.77 才是 UIKit 坐标 × 2。不除时点击整体偏向左上。
+# 游戏以 Catalyst「按 iPad 缩放」运行，2x Retina 下 UIKit 1pt = 0.77 Mac pt；MaaTools 只把触摸坐标除以 nativeScale(2)，
+# 1x 外接 / 虚拟显示器下 backingScaleFactor=1.0，实际触摸缩放随 backingScaleFactor / 2.0 变化（12-19 MBP 1x 屏实测）。
 CATALYST_IDIOM_SCALE = 0.77
+
+
+def _catalyst_touch_scale(raw_size: tuple[int, int] | None = None) -> float:
+    if raw_size is not None and min(raw_size) >= 750:
+        return 0.77  # 2x Retina 物理帧（如 1170x2080）恒用 0.77，不受 1x 屏 scalefix 影响
+    if abs(CATALYST_IDIOM_SCALE - 0.77) > 1e-6:
+        return CATALYST_IDIOM_SCALE  # 外部 sitecustomize（scalefix）已改过缩放时不再重复折半
+    try:
+        import AppKit  # pyright: ignore[reportMissingImports]
+
+        screen = AppKit.NSScreen.mainScreen()
+        if screen is not None:
+            backing = float(screen.backingScaleFactor())
+            if backing > 0:
+                return CATALYST_IDIOM_SCALE * backing / 2.0
+    except Exception:  # noqa: BLE001
+        pass
+    return CATALYST_IDIOM_SCALE
+
+
 # 断线（游戏重启、PlayTools 服务重开）后按间隔重连，直到超时；游戏冷启动到 MaaTools 开端口约需十几秒
 RECONNECT_TIMEOUT = 60.0
 RECONNECT_INTERVAL = 1.0
@@ -160,7 +180,8 @@ class MaaToolsImpl:
         return image
 
     def _touch(self, phase: int, x: int, y: int) -> None:
-        tx, ty = round(x / CATALYST_IDIOM_SCALE), round(y / CATALYST_IDIOM_SCALE)
+        scale = _catalyst_touch_scale(self._size)
+        tx, ty = round(x / scale), round(y / scale)
         self._call(b"TUCH", struct.pack(">BHHB", phase, tx, ty, 0))
         self._down = None if phase == self.TOUCH_ENDED else (tx, ty)
 
@@ -197,6 +218,43 @@ EMPTY_RETRY_S, EMPTY_RETRY_GAP_S = 3.0, 0.3
 EMPTY_MAX_S = (
     90.0  # 要比 LandscapeGuard 退全屏晚（进全屏 30s 后 + 黑屏 8s）：11-25 空帧 30s 先报 DeviceGone，guard 没机会退全屏
 )
+
+
+GAME_BUNDLE = "jp.co.bandainamcoent.BNEI0421"
+FULLSCREEN_HINT = (
+    "学マス 的窗口在全屏里（另一个桌面空间，不在当前画面上），初星助手截不到画面："
+    "在游戏菜单「显示 → 退出全屏幕」退回竖屏窗口后再试"
+)
+
+
+def _game_windows() -> list[dict]:
+    """学マス 主窗口的 {w, h, onscreen}（Quartz 窗口列表；拿不到返回 []）。"""
+    try:
+        import Quartz  # pyright: ignore[reportMissingImports]  pyobjc 只在 macOS 上有、没有类型存根（CI 是 Linux）
+        from AppKit import NSRunningApplication  # pyright: ignore[reportMissingImports, reportAttributeAccessIssue]  同上
+
+        apps = NSRunningApplication.runningApplicationsWithBundleIdentifier_(GAME_BUNDLE)
+        if not apps:
+            return []
+        pid = int(apps[0].processIdentifier())
+        out = []
+        for w in Quartz.CGWindowListCopyWindowInfo(Quartz.kCGWindowListOptionAll, Quartz.kCGNullWindowID) or []:  # pyright: ignore[reportAttributeAccessIssue]
+            if w.get("kCGWindowOwnerPID") != pid or w.get("kCGWindowLayer", 0) != 0:
+                continue
+            b = w.get("kCGWindowBounds") or {}
+            out.append({"w": float(b.get("Width", 0)), "h": float(b.get("Height", 0)),
+                        "onscreen": bool(w.get("kCGWindowIsOnscreen", False))})  # fmt: skip
+        return out
+    except Exception:  # noqa: BLE001  只是为了把原因写清楚，查不到就当不知道
+        return []
+
+
+def fullscreen_hidden(windows: list[dict]) -> bool:
+    """游戏的大窗口是横向（全屏后宽 > 高）且不在当前画面上：PlayCover 把游戏恢复成全屏、放在另一个桌面空间
+    （12-08 Mac 重启后 1470x923 onscreen=False，MaaTools 一直空帧）。竖屏窗口或在画面上的都不算。"""
+    # 只看面积最大的那个：同一进程还有 1470x33 的标题条 / 菜单条（横向、不在画面上），不能拿它们算（12-08 真机核对）
+    main = max(windows, key=lambda w: w["w"] * w["h"], default=None)
+    return bool(main and main["h"] >= 200 and main["w"] > main["h"] and not main["onscreen"])
 
 
 class MaaToolsDevice:
@@ -262,6 +320,8 @@ class MaaToolsDevice:
                 break
             self._sleep(EMPTY_RETRY_GAP_S)
         if self._last_shape is None:
+            if fullscreen_hidden(_game_windows()):  # 12-08：原来只写「空帧」，看不出是游戏窗口在全屏空间里
+                raise DeviceUnavailable(FULLSCREEN_HINT)
             raise DeviceUnavailable("MaaTools 返回空帧（还没截到过画面）")
         return np.zeros(self._last_shape, np.uint8)  # 这一拍当没截到：黑帧
 

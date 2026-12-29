@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
-  "master_commit": "928da0de728506cac1e90deeffd4e0f9aa56fa27",
+  "master_commit": "146d0c031b582da049c3b1ef6d7bf48aadcffaa0",
   "master_tables": {
-    "Produce": "08a4785481029962f83d5b25ba868c67cf9cdc471a46effab05fa85616ecb53f",
+    "Produce": "23e5050529838686eccec25e272ac6b571a021e0e0a2f0f7803f105a0566debd",
     "ProduceSetting": "ff8c65c36a36d456734411b832360f0125d0afe399c1fafaa6a35c619dd82dc2",
     "ProduceStepOpenLesson": "54a4b7f8254cd84e5d2aed3927ac3add1d2c10ad0aa48ac59eb2f21d3ca9339a"
   },
@@ -36,9 +36,11 @@
         "produceNavigationLoseId": "p_navi-produce_group-003-lose",
         "gradientColor1": "5050F2",
         "gradientColor2": "7EADF7",
-        "easyProduceItemIds": [],
-        "easyConditionSetId": "",
-        "easyProduceConditionSetId": "",
+        "easyProduceItemIds": [
+          "pitem_00-3-430-0"
+        ],
+        "easyConditionSetId": "cd-easy_mode-hif",
+        "easyProduceConditionSetId": "p-cd-easy_mode-hif-ng",
         "produceSplitType": "ProduceSplitType_Selection",
         "splitPairProduceId": "produce-008",
         "selectionMemoryEmbedProduceCardId": "exam_contest_embed_produce_card-produce_008",
@@ -395,9 +397,11 @@
         "produceNavigationLoseId": "p_navi-produce_group-003-lose",
         "gradientColor1": "5050F2",
         "gradientColor2": "7EADF7",
-        "easyProduceItemIds": [],
-        "easyConditionSetId": "",
-        "easyProduceConditionSetId": "",
+        "easyProduceItemIds": [
+          "pitem_00-3-430-0"
+        ],
+        "easyConditionSetId": "cd-easy_mode-hif",
+        "easyProduceConditionSetId": "p-cd-easy_mode-hif-ng",
         "produceSplitType": "ProduceSplitType_Final",
         "splitPairProduceId": "produce-007",
         "selectionMemoryEmbedProduceCardId": "exam_contest_embed_produce_card-produce_008",

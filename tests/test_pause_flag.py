@@ -68,12 +68,14 @@ def test_wait_until_recording_before_start(tmp_path):
     t = [0.0]
 
     def sleep(s):
+        assert flag.with_suffix(".flag.ready").exists()
         t[0] += s
         if t[0] >= 5:
             flag.unlink(missing_ok=True)
 
     waited = rp.wait_until_recording(flag=flag, sleep=sleep, clock=lambda: t[0])
     assert waited == 5 and not flag.exists()
+    assert not flag.with_suffix(".flag.ready").exists()
     assert rp.wait_until_recording(flag=flag, sleep=sleep, clock=lambda: t[0]) == 0
 
 

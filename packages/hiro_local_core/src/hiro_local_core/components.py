@@ -12,6 +12,45 @@ from .contracts import SUPPORTED_PROTOCOLS, ApprovedCombination, ProtocolRange, 
 COMPONENT_RESULT_SCHEMA_VERSION = 1
 LEDGER_SCHEMA_VERSION = 2
 
+VALID_DMM_LOCALES: tuple[str, ...] = ("ja", "zh-CN")
+DmmLocale = Literal["ja", "zh-CN"]
+
+
+def resolve_dmm_locale(raw: str | None = None, *, env: Mapping[str, str] | None = None) -> DmmLocale:
+    """Resolve HIRO_DMM_LOCALE ('ja' default, 'zh-CN'); raise ValueError on invalid values."""
+    if raw is None:
+        val = str(env.get("HIRO_DMM_LOCALE") or "").strip() if env is not None else ""
+    else:
+        val = str(raw).strip()
+    if not val or val == "ja":
+        return "ja"
+    if val == "zh-CN":
+        return "zh-CN"
+    raise ValueError(f"不支持的 HIRO_DMM_LOCALE 值：{val!r}（仅支持 'ja' 或 'zh-CN'）")
+
+
+@dataclass(frozen=True)
+class ConflictFinding:
+    """Structured preflight finding distinguishing approved Hosted plugins from blocking conflicts."""
+
+    path: str
+    classification: str
+    reason: str
+    action: str
+    needs_manual: bool
+    blocking: bool = True
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "path": self.path,
+            "classification": self.classification,
+            "reason": self.reason,
+            "action": self.action,
+            "needs_manual": self.needs_manual,
+            "blocking": self.blocking,
+        }
+
+
 REQUIRED_SWITCH_CAPABILITIES: frozenset[str] = frozenset(
     {
         "present_capture",
@@ -567,6 +606,8 @@ class ComponentCommandResult:
     recovery_action: str = "none"
     conflicts: tuple[str, ...] = ()
     non_jp_conflicts: tuple[str, ...] = ()
+    conflict_details: tuple[ConflictFinding, ...] = ()
+    locale: str = ""
     modified_paths: tuple[str, ...] = ()
     missing_capabilities: tuple[str, ...] = ()
     existing_managed: tuple[str, ...] = ()
@@ -591,10 +632,14 @@ class ComponentCommandResult:
             "recovery_required": self.recovery_required,
             "recovery_action": self.recovery_action,
         }
+        if self.locale:
+            out["locale"] = self.locale
         if self.conflicts:
             out["conflicts"] = list(self.conflicts)
         if self.non_jp_conflicts:
             out["non_jp_conflicts"] = list(self.non_jp_conflicts)
+        if self.conflict_details:
+            out["conflict_details"] = [c.to_dict() for c in self.conflict_details]
         if self.modified_paths:
             out["modified_paths"] = list(self.modified_paths)
         if self.missing_capabilities:

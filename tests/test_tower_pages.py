@@ -121,3 +121,82 @@ def test_list_card_found_when_stage_sparkles():
     assert name == "TOWER_LIST"
     tm = next(i for i in f["idols"] if i["name"] == "月村手毬")
     assert tm["stage"] is None and tm["progress"] == "41/81" and 800 < tm["center"][1] < 950
+
+
+def test_empty_formation_page_flagged():
+    """N228（12-05 Mac 第一次进这条路线）：编成为空（Main / Sub 只有「+」、回合数是「?」）认成 TOWER_FORMATION + empty，
+    处理器据此停下说明；「STAGE」「1」分成两个框时层号也要读出来。"""
+    name, f = _hit("formation_empty_20261205.jpg")
+    assert name == "TOWER_FORMATION" and f["empty"] is True and f["layer"] == 1 and f["challenge"]
+
+
+def test_empty_formation_not_dialog_when_bar_reads_as_title(monkeypatch):
+    """N228：实机帧上「審査基準」橙条被当成弹窗标题条（白字占比在门槛边上）→ 原来判 DIALOG、60 s 停机。偶像之路认得出就按偶像之路的页。"""
+    import hiro.vision.pages as pages
+
+    monkeypatch.setattr(pages, "_last", None)  # 同一帧的判页结果有缓存
+    monkeypatch.setattr(
+        pages, "read_dialog", lambda img: {"kind": "other", "title": "審査基準", "body": "", "danger": False, "y": 314}
+    )
+    name, f = _hit("formation_empty_20261205.jpg")
+    assert name == "TOWER_FORMATION" and f["empty"] is True
+
+
+def test_other_dialog_titles_still_dialog(monkeypatch):
+    """只有标题是「審査基準」才让偶像之路判页接手；别的弹窗照旧是 DIALOG。"""
+    import hiro.vision.pages as pages
+
+    monkeypatch.setattr(pages, "_last", None)  # 同一帧的判页结果有缓存
+    monkeypatch.setattr(
+        pages, "read_dialog", lambda img: {"kind": "other", "title": "確認", "body": "", "danger": False, "y": 600}
+    )
+    assert _hit("formation_empty_20261205.jpg")[0] == "DIALOG"
+
+
+def test_dialog_fallback_only_for_empty_formation(monkeypatch):
+    """N228 兜底只接出战编成页：标题「審査基準」但偶像之路判页给的是别的页（结果页 / 名次页会写进度）时照旧是 DIALOG（CodeRabbit #399）。
+    （12-08 起填好的编成页也接，见 test_filled_formation_not_dialog_real_frame）"""
+    import hiro.vision.pages as pages
+    import hiro.vision.tower as tower
+
+    monkeypatch.setattr(pages, "_last", None)
+    monkeypatch.setattr(
+        pages, "read_dialog", lambda img: {"kind": "other", "title": "審査基準", "body": "", "danger": False, "y": 314}
+    )
+    monkeypatch.setattr(tower, "tower_page", lambda img, boxes: ("TOWER_RESULT", {"cleared": True}))
+    assert _hit("formation_empty_20261205.jpg")[0] == "DIALOG"
+
+
+def test_filled_formation_not_dialog_real_frame(monkeypatch):
+    """12-08 Mac 偶像之路 66a1：编成已填好（Main / Sub 有回忆、10 ターン、倍率都在）的出战编成页，「審査基準」橙条同样被当成
+    弹窗标题 → DIALOG；N228 只放过空编成页，这页没处理器、LLM 兜底判成「开始确认」stop，60 s 停机（早上 8fad 那次 LLM 点了挑戦する、
+    loadout 读不到）。标题是「審査基準」、偶像之路判页给的是出战编成页（空的或填好的）都按编成页走。真跑 OCR / 弹窗判定。"""
+    import hiro.vision.pages as pages
+
+    monkeypatch.setattr(pages, "_last", None)
+    name, f = _hit("formation-filled-dialog-mac-20261208.png")
+    assert name == "TOWER_FORMATION" and not f.get("empty") and f.get("challenge") and f.get("turns") == 10
+
+
+def test_formation_new_season_ocr_variants():
+    """N270（12-07 Windows 偶像之路换赛季）：编成页顶部「応援/トラブル」Windows SIMD 读成「応援/トラプル」、rapidocr 读成「応援Iトラブル」，
+    原来逐字比对认不出编成页，点完挑戦する后判 unknown 182 s 停机。「STAGE 26」中间带空格也要读出层号；大小写读歪（StAGe 28）不认，免得层号读错。"""
+    from hiro.vision.tower import tower_page
+
+    def boxes(support, stage):
+        return [(support, (377, 11, 513, 39)), (stage, (16, 35, 148, 81)), ("16", (257, 25, 337, 83)),
+                ("ターン", (257, 75, 333, 109)), ("審査基準", (217, 300, 303, 325)), ("挑戦する", (320, 1069, 439, 1108))]  # fmt: skip
+
+    for support, stage, layer in (("応援/トラプル", "STAGE 26", 26), ("応援Iトラブル", "StAGe 28", None),
+                                  ("応援/トラブル", "STAGE26", 26)):  # fmt: skip
+        hit = tower_page(None, boxes(support, stage))
+        assert hit is not None and hit[0] == "TOWER_FORMATION", support
+        assert hit[1].get("layer") == layer and hit[1]["turns"] == 16 and hit[1]["challenge"]
+    assert tower_page(None, boxes("応援団", "STAGE 26")) is None  # 只有「応援」不够
+
+
+@pytest.mark.parametrize("name", ["27_formation_new_season_win.jpg", "28_formation_new_season_win_trace.jpg"])
+def test_formation_new_season_real_frames(name):
+    """N270 实机帧：新赛季（今シーズン / ランキング）出战编成页，倉本千奈第 26 层。"""
+    got, f = _hit(name)
+    assert got == "TOWER_FORMATION" and f.get("challenge") and f.get("turns") == 16

@@ -105,3 +105,24 @@ def test_write_after_scan_makes_slots_stale(hiro_home):
         encoding="utf-8",
     )
     assert run_access({"kind": "write-formation", "scenario": "hajime"}) == "blank"
+
+
+def test_write_job_still_running_when_slots_were_read_counts_as_written(hiro_home):
+    """N345 审查：开局任务（prepare）先在任务里读编成位、再写进挑中的空位。它开始得比那次读早，但写在读之后：
+    读到的「空」已经不准。任务在读的时候还没结束（或还在跑）就算写过。"""
+    import time
+
+    from hiro.cli.cmd_run import _wrote_formation_since
+    from hiro.cli.jobs import jobs_dir
+
+    d = jobs_dir(hiro_home) / "20261212-100000-abcd"
+    d.mkdir(parents=True)
+    t = lambda s: time.mktime(time.strptime(s, "%Y-%m-%d %H:%M:%S"))  # noqa: E731
+    job = {"kind": "hajime", "params": {"prepare": True}, "started_at": t("2026-12-12 10:00:00"),
+           "ended_at": t("2026-12-12 11:00:00")}  # fmt: skip
+    (d / "job.json").write_text(json.dumps(job), encoding="utf-8")
+    assert _wrote_formation_since("2026-12-12 10:05:00", "hajime") is True
+    assert _wrote_formation_since("2026-12-12 11:30:00", "hajime") is False
+    job["ended_at"] = None  # 还在跑
+    (d / "job.json").write_text(json.dumps(job), encoding="utf-8")
+    assert _wrote_formation_since("2026-12-12 11:30:00", "hajime") is True

@@ -103,9 +103,17 @@ device = _Device()
 
 def fallback_click():
     """控件点了没反应时的兜底点击（produce.ops.Run.real_click）：当前设备的 real_tap（MaaToolsDevice：PlayCover 用真实鼠标，
-    MaaTools 偶尔点不进饮料详情等弹窗）；其他设备、或没接上 Runtime 返回 None（adb / DMM 的点击没有这个问题）。"""
-    fn = getattr(getattr(_RT, "raw_device", None), "real_tap", None)
+    MaaTools 偶尔点不进饮料详情等弹窗）；其他设备、或没接上 Runtime 返回 None（adb / DMM 的点击没有这个问题）。
+    通过 _RT.device（GuardedDevice）转发，禁止绕过守卫直调 raw_device.real_tap。"""
+    fn = getattr(getattr(_RT, "device", None), "real_tap", None)
     return None if fn is None else (lambda x, y: fn(int(x), int(y)))
+
+
+def page_name(img) -> str | None:
+    """主循环的判页（Runtime.classify）认这张图是哪一页；没接上 Runtime 时 None。执行层（考试循环）用它看画面是不是已经离开自己管的页面。"""
+    if _RT is None:
+        return None
+    return _RT.classify(img).name
 
 
 def clock() -> float:
@@ -139,4 +147,15 @@ def Loop(*, interval: float = 0.3) -> Iterator[None]:  # noqa: N802  名字沿�
             _RT.sleep(interval)
 
 
-__all__ = ["Loop", "NoActiveDevice", "active", "device", "fallback_click", "show", "sleep", "tick_hooks", "use"]
+__all__ = [
+    "Loop",
+    "NoActiveDevice",
+    "active",
+    "device",
+    "fallback_click",
+    "page_name",
+    "show",
+    "sleep",
+    "tick_hooks",
+    "use",
+]

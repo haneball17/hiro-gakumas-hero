@@ -142,7 +142,12 @@ def _run_with(monkeypatch, new_effects, run_effects, command="new", mode="qualif
         "hiro.devices.open_device", lambda: NS(connect=lambda: None, close=lambda: calls.append("close"))
     )
     rt = NS(run=effect(list(run_effects), "run"), screen=NS(shot=lambda: None))
-    monkeypatch.setattr(opening, "on_start_confirm", lambda f: False)
+    monkeypatch.setattr(
+        play, "fit_dmm_window", lambda device, session: None
+    )  # 本机没开游戏时真去找 DMM 窗口会停下（Windows），和这里测的无关
+    monkeypatch.setattr(
+        opening, "on_finals_page", lambda f: False
+    )  # play.run 本战分支判「已经在本战开局页」（开始确认页 / 第 1 步）
     monkeypatch.setattr(play, "build", lambda args, session, device: (None, rt))
     monkeypatch.setattr(active, "use", lambda r: None)
     monkeypatch.setattr(opening, "new_produce", effect(list(new_effects), "new"))
@@ -169,7 +174,7 @@ def test_too_many_date_changes_stop(monkeypatch):
 
 
 def test_main_new_without_formation_sets_starts(monkeypatch):
-    """只开 H.I.F 本战（PUBじ 12-03 群反馈）：本战不走编成步骤、用选拔得到的回忆，没有支援卡 / 回忆编成号也照常开局；
+    """只开 H.I.F 本战（12-03 群反馈）：本战不走编成步骤、用选拔得到的回忆，没有支援卡 / 回忆编成号也照常开局；
     原来一律要编成号，没有开局编成方案时任务一启动就退出码 2（界面上看就是点了开始没反应）。"""
     code, calls = _run_with(monkeypatch, ["ok"], ["ok"], mode="main", sets=(None, None))
     assert code == 0 and calls == ["new", "run", "close"]
@@ -254,23 +259,23 @@ def _segment(monkeypatch, new_effects, run_effects, *, resume_only=False):
 
     monkeypatch.setattr(play, "recover_date_change", lambda rt, session: calls.append("recover"))
     play.segment_with_date_changes(
-        NS(), NS(), new=None if resume_only else effect(list(new_effects), "new"),
+        NS(), NS(flush=lambda: calls.append("flush")), new=None if resume_only else effect(list(new_effects), "new"),
         resume=lambda: calls.append("resume"), play_until=effect(list(run_effects), "run"),
     )  # fmt: skip
     return calls
 
 
 def test_segment_date_change_before_opening_reopens(monkeypatch):
-    """11-25 账号 3：开「初」时正赶上日本时间 5 点日切换，开局前的结算收尾就抛 DateChanged，hajime.run 没接、整个 traceback 退出。"""
-    assert _segment(monkeypatch, ["date", "ok"], ["ok"]) == ["new", "recover", "new", "run"]
+    """11-25：开「初」时正赶上日本时间 5 点日切换，开局前的结算收尾就抛 DateChanged，hajime.run 没接、整个 traceback 退出。"""
+    assert _segment(monkeypatch, ["date", "ok"], ["ok"]) == ["new", "recover", "new", "run", "flush"]
 
 
 def test_segment_date_change_during_play_resumes(monkeypatch):
-    assert _segment(monkeypatch, ["ok"], ["date", "ok"]) == ["new", "run", "recover", "resume", "run"]
+    assert _segment(monkeypatch, ["ok"], ["date", "ok"]) == ["new", "run", "recover", "resume", "run", "flush"]
 
 
 def test_segment_resume_command(monkeypatch):
-    assert _segment(monkeypatch, [], ["ok"], resume_only=True) == ["resume", "run"]
+    assert _segment(monkeypatch, [], ["ok"], resume_only=True) == ["resume", "run", "flush"]
 
 
 def test_segment_too_many_date_changes_stops(monkeypatch):
@@ -278,6 +283,52 @@ def test_segment_too_many_date_changes_stops(monkeypatch):
 
     with pytest.raises(ResumeBlocked, match="日切换"):
         _segment(monkeypatch, ["date"] * 5, ["ok"])
+
+
+def _result_session(tmp_path):
+    from hiro.contracts import TraceWriter
+    from hiro.loop.session import Session
+
+    import numpy as np
+
+    s = Session(TraceWriter(root=tmp_path, name="t"), shoot=lambda: np.zeros((1280, 720, 3), np.uint8))
+    return s
+
+
+def _pages_in_trace(s):
+    from hiro.contracts import read_steps
+
+    s.trace.close()
+    steps = list(read_steps(s.trace.dir))
+    return [st.observation.page.name for st in steps] + [o.page.name for st in steps for o in st.observations_before]
+
+
+def test_segment_flushes_final_result_page(tmp_path):
+    """12-14 Windows 第 91 张（N.I.A PRO，job 17c8）：最終結算页 194,050 Pt，报告写成 155,214（考试最后一帧、打最后一张牌之前的分）。
+    结算名次页的观察按惯例记进下一步，最終之后没有下一步；N266 只在 run_hif 的 finally 里 flush，初 / N.I.A 的外壳没有，
+    这条观察留在缓冲里丢掉。外壳结束时补写进 trace。"""
+    s = _result_session(tmp_path)
+
+    def play_until():
+        s.observe(scene="HIF_EXAM_RESULT", fields={"my_score": 194050, "rank": 1, "passed": True}, save_frame=False)
+
+    play.segment_with_date_changes(NS(), s, new=None, resume=lambda: None, play_until=play_until)
+    assert "HIF_EXAM_RESULT" in _pages_in_trace(s)
+
+
+def test_segment_flushes_when_play_stops(tmp_path):
+    """打到一半停机（ResumeBlocked）也补写：缓冲里的结算页等观察照样进 trace。"""
+    from hiro.loop.errors import ResumeBlocked
+
+    s = _result_session(tmp_path)
+
+    def play_until():
+        s.observe(scene="HIF_EXAM_RESULT", fields={"my_score": 16499, "rank": 1, "passed": True}, save_frame=False)
+        raise ResumeBlocked("停机")
+
+    with pytest.raises(ResumeBlocked):
+        play.segment_with_date_changes(NS(), s, new=None, resume=lambda: None, play_until=play_until)
+    assert "HIF_EXAM_RESULT" in _pages_in_trace(s)
 
 
 def test_leave_title_falls_back_cleanly_when_unity_rule_missing(monkeypatch):
@@ -297,24 +348,26 @@ def test_leave_title_falls_back_cleanly_when_unity_rule_missing(monkeypatch):
 
 
 def test_play_ps1_and_fit_dmm_window_backend_selection(monkeypatch):
-    """T1：scripts/play.ps1 仅旧版 dmm-win32 才走 UAC 提权和 win_window；fit_dmm_window 与 doctor 覆盖 dmm/dmm-gaku/dmm-win32。"""
+    """脚本拒绝旧后端，窗口检查只能走插件。"""
     import sys
     from pathlib import Path
 
     from hiro.cli import cmd_doctor
 
     ps1 = (Path(__file__).resolve().parents[1] / "scripts" / "play.ps1").read_text(encoding="utf-8")
-    assert "$useLegacyDmmWin32" in ps1
-    assert 'if ($Device -eq "dmm" -and $useLegacyDmmWin32 -and' in ps1
-    assert 'if ($Device -eq "dmm" -and $useLegacyDmmWin32)' in ps1
+    assert "-Verb RunAs" not in ps1
+    assert "hiro.devices.win_window" not in ps1
+    assert "HIRO_DMM_BACKEND" in ps1
 
     notes = []
     fake_session = NS(note=lambda m: notes.append(m))
     fake_dev = NS(fit_window=lambda: ((720, 1280), (1080, 1920)))
-    for name in ("dmm", "dmm-gaku", "dmm-win32"):
+    for name in ("dmm", "dmm-gaku"):
         monkeypatch.setenv("HIRO_DEVICE", name)
         assert play.fit_dmm_window(fake_dev, fake_session) is None
-    assert len(notes) == 3
+    monkeypatch.setenv("HIRO_DEVICE", "dmm-win32")
+    assert "迁移" in play.fit_dmm_window(fake_dev, fake_session)
+    assert len(notes) == 2
 
     monkeypatch.setattr(sys, "platform", "win32")
     for dev_env in ("auto", "dmm", "dmm-gaku", "dmm-win32"):

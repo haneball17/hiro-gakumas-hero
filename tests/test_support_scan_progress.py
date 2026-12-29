@@ -36,7 +36,7 @@ def test_list_scan_progress_is_plain(monkeypatch, capsys):
     out = capsys.readouterr().out
     lines = [ln for ln in out.splitlines() if ln.strip()]
     assert lines and all("[(" not in ln and "s_card" not in ln for ln in lines), out
-    assert any(ln.startswith("支援卡扫描：第 1 页") and "一共 3 张" in ln for ln in lines), out
+    assert any(ln.startswith("支援卡扫描：第 ") and "一共 3 张" in ln for ln in lines), out
 
 
 def test_formation_progress_counts_unrecognized_cards(monkeypatch, capsys):

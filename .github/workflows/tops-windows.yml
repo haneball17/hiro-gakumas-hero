@@ -1,0 +1,44 @@
+name: TOPS Windows
+on:
+  pull_request:
+    paths:
+      - "src/hiro/**/tops*.py"
+      - "app/plugins/start/**"
+      - "tests/cli/test_tops_start.py"
+      - "tests/test_tops_hooks.py"
+      - "app/extplugin/tops_test.go"
+      - "examples/tops-advisor/**"
+      - ".github/workflows/tops-windows.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          go-version-file: app/go.mod
+          cache-dependency-path: app/go.sum
+      - name: 在 Windows 上渲染和点击 TOPS 入口
+        working-directory: app
+        run: go test ./plugins/start ./extplugin -run '^TestTops(Start|Plugin)' -v
+      - name: 下载与桌面安装包相同的 uv
+        working-directory: app
+        run: go run ./scripts/fetchuv windows-amd64
+      - name: 安装玩家端依赖并检查原生模块
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $uv = '.\app\resources\windows-amd64\bin\uv.exe'
+          & $uv venv --python 3.10 .venv
+          & $uv pip install --python .venv\Scripts\python.exe -e '.[play]' pytest
+          & $uv pip check --python .venv\Scripts\python.exe
+          .\.venv\Scripts\python.exe -c "import cv2, faiss, onnxruntime, ddddocr, hiro.runtime.tops_play"
+      - name: 模拟开局、续打、接管与结算
+        run: .\.venv\Scripts\python.exe -m pytest -q tests/cli/test_tops_start.py tests/test_tops_hooks.py -m "not play" -rs

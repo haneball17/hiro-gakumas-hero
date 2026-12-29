@@ -129,7 +129,7 @@ def test_all_full_stops_without_writing(home, calls, monkeypatch, capsys):
     rc = ps.main(["--mode", "hajime", "--", "x"])
     assert rc != 0 and not any(c[0] in ("write", "exec") for c in calls)
     assert ("home", "") in calls  # N48：停下前退回首页，不把游戏留在编成页
-    err = capsys.readouterr().err
+    err = capsys.readouterr().out
     # N34（G1 第 3 轮）：说清有哪几号、在对话里怎么说
     assert (
         "停下：「初」的支援卡编成 1–20 号都有卡" in err
@@ -176,7 +176,7 @@ def test_all_full_one_kind_ours_other_still_stops(home, calls, monkeypatch, caps
     monkeypatch.setattr(ps, "_survey", _all_full)
     assert ps.main(["--mode", "hajime", "--", "x"]) == 4
     assert not any(c[0] in ("write", "exec") for c in calls)
-    assert "回忆编成 1–20 号都有卡" in capsys.readouterr().err
+    assert "回忆编成 1–20 号都有卡" in capsys.readouterr().out
 
 
 def test_recorded_slots_survive_plan_replaced(home, calls, monkeypatch):
@@ -220,30 +220,26 @@ def test_stale_memory_inventory_stops_before_writing(home, calls, monkeypatch, c
     _plan(home, sets=(4, 5))
     assert ps.main(["--mode", "hajime", "--", "x"]) != 0
     assert not any(c[0] in ("write", "exec") for c in calls)
-    assert "回忆库存扫描之后又打过培育" in capsys.readouterr().err
+    assert "回忆库存扫描之后又打过培育" in capsys.readouterr().out
 
 
 def test_write_failure_reason_is_the_specific_one(home, calls, monkeypatch, capsys):
     """G3（11-26）：写编成失败时对话卡只显示「写编成没成功，没有开局（原因见上面的日志）」，界面里看不到日志。
-    外层不再打「停下：」，任务失败原因就是写编成那一步给的具体原因。"""
-    from hiro.cli.jobs import failure_reason
+    外层不再写原因，任务失败原因就是写编成那一步（tools/write_formation，同一个结果文件）给的具体原因。"""
+    from hiro import outcome
 
+    monkeypatch.setenv(outcome.ENV, str(home / "outcome.jsonl"))
     _plan(home, sets=(4, 5))
 
     def write(mode, what=(), blank_only=()):
-        import sys
-
-        print(
-            "停下：回忆选择列表往下翻到第 6 行时行号对不上，没翻到要写的第 110 行，没写成（截图在 C:\\x）",
-            file=sys.stderr,
-        )
+        outcome.stop("回忆选择列表往下翻到第 6 行时行号对不上，没翻到要写的第 110 行，没写成")
         return 3
 
     monkeypatch.setattr(ps, "_write", write)
-    assert ps.main(["--mode", "hajime", "--", "x"]) == 3
-    err = capsys.readouterr().err
-    why = failure_reason(err.splitlines())
-    assert why is not None and why.startswith("回忆选择列表往下翻到第 6 行") and "原因见上面的日志" not in err
+    assert outcome.main(ps.main, ["--mode", "hajime", "--", "x"]) == 3
+    o = outcome.read(home / "outcome.jsonl")
+    assert len(o.stops) == 1 and o.stop["message"].startswith("回忆选择列表往下翻到第 6 行")
+    assert "原因见上面的日志" not in capsys.readouterr().out
 
 
 def test_exec_on_windows_waits_for_child_and_returns_its_code(monkeypatch):
@@ -364,7 +360,7 @@ def test_ensure_home_stop_signal_stops_before_survey_and_write(home, calls, monk
         rc = ps.main(["--mode", "hajime", "--", "echo", "start"])
         assert rc != 0
         assert not any(c[0] in ("survey", "write", "exec") for c in calls)
-        assert "停下：" in capsys.readouterr().err
+        assert "停下：" in capsys.readouterr().out
 
 
 def test_ensure_home_close_error_does_not_mask_danger_and_releases_lease(monkeypatch):
@@ -429,7 +425,7 @@ def test_goto_home_closes_paid_pack_popup_on_real_frame():
 
 
 def test_plan_memory_error_stops_before_writing(home, calls, capsys):
-    """N216（12-04 Mac 账号 3 第 49 张）：方案的回忆段带 error（回忆库存没扫全），原来照样花 6 分钟写支援卡，开局时才报
+    """N216（12-04 Mac 第 49 张）：方案的回忆段带 error（回忆库存没扫全），原来照样花 6 分钟写支援卡，开局时才报
     「开局没有定用哪一套编成」（原因说错）。现在写编成之前就停，原因写回忆库存。"""
     from hiro.brain import formation_plan as fp
 
@@ -438,7 +434,7 @@ def test_plan_memory_error_stops_before_writing(home, calls, capsys):
     fp.save_plan(home, plan, "hajime")
     assert ps.main(["--mode", "hajime", "--", "x"]) != 0
     assert not [c for c in calls if c[0] in ("write", "exec", "survey")]
-    err = capsys.readouterr().err
+    err = capsys.readouterr().out
     assert "回忆" in err and "扫" in err
 
 

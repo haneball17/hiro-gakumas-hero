@@ -24,6 +24,8 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
 
 import hiro  # noqa: E402, F401  兼容层
+from hiro import outcome  # noqa: E402
+from hiro.progress import report as report_progress  # noqa: E402
 
 TASKS = ("activity_funds", "presents", "assignment", "contest", "shop", "coin_gacha", "mission_reward", "club_reward")
 DEFAULT_TIMEOUT = 300.0  # 单项超时缺省
@@ -81,13 +83,10 @@ def main() -> int:
         return text if text.startswith(label) else f"{label}：{text}"
 
     parts = [part(r) for r in summary]
-    print("结果：" + "；".join(parts), flush=True)
+    outcome.result("；".join(parts))
     bad = [r for r in summary if not r["ok"]]
     if bad:
-        print(
-            "停下：" + "；".join(f"{LABEL.get(r['task'], r['task'])}出错（{r.get('error') or '?'}）" for r in bad),
-            flush=True,
-        )
+        outcome.stop("；".join(f"{LABEL.get(r['task'], r['task'])}出错（{r.get('error') or '?'}）" for r in bad))
     return 0 if not bad else 1
 
 
@@ -147,6 +146,7 @@ def run_own(names: list[str], timeout: float | None, out: Path) -> list[dict]:
     try:
         for n in names:
             current["task"] = n
+            report_progress(f"日常：正在处理{LABEL[n]}")
             popups.clear()
             rec = {"task": n, "impl": "own", "before": shot(f"{n}-before")}
             t0 = time.monotonic()
@@ -188,4 +188,4 @@ def run_own(names: list[str], timeout: float | None, out: Path) -> list[dict]:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(outcome.main(main))

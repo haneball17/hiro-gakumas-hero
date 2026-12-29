@@ -315,7 +315,7 @@ def test_scan_entries_keep_inventory_position():
 
 
 def test_support_step2_title_ocr_bo_variant():
-    """第 2 步标题「2.サポート選択」被 OCR 读成「2.サボート選択」（11-16 Mac 账号 2）：也要认成 step2 页。"""
+    """第 2 步标题「2.サポート選択」被 OCR 读成「2.サボート選択」（11-16 Mac）：也要认成 step2 页。"""
     from hiro.vision.support_screens import read_support_formation
 
     import numpy as np
@@ -336,3 +336,50 @@ def test_missing_inventory_errors_speak_user_language():
     for part, button in (("support", "扫描支援卡"), ("memory", "扫描回忆")):
         msg = plan[part]["error"]
         assert "tools." not in msg and "--" not in msg and button in msg and "资料库" in msg
+
+
+def _rate_plan(monkeypatch, **kw):
+    """推荐率选法出方案：库存里多一张满突破但 Lv1 的 SSR（不用重复卡能升到 60），推荐率最高。"""
+    from hiro.brain import support_rank as sr
+
+    cards = _pool("Da", 5) + _pool("Vo", 3) + _pool("Vi", 3)
+    have = {c["support_card_id"] for c in cards}
+    low = next(c for c in _pool("Da", 20) if c["support_card_id"] not in have)["support_card_id"]
+    cards.append({"support_card_id": low, "level": 1, "breaks": 4})
+    shares = {c["support_card_id"]: 0.5 for c in cards} | {low: 0.99}
+    monkeypatch.setattr(sr, "ranking_shares", lambda *a: (shares, "测试排行榜"))
+    plan = fp.build(HIRO, support_inventory={"cards": cards}, memory_inventory=None, mode="produce-002", **kw)
+    return plan, low
+
+
+def test_build_support_levels_default_unchanged(monkeypatch):
+    """N278 PR 2：缺省（reach）出的方案和显式 support_levels="reach" 一样，不多 levels 字段；Lv1 / 能升到 60 的卡排第一。"""
+    plan, low = _rate_plan(monkeypatch)
+    explicit, _ = _rate_plan(monkeypatch, support_levels="reach")
+    plan.pop("created"), explicit.pop("created")
+    assert json.dumps(plan, ensure_ascii=False, sort_keys=True) == json.dumps(
+        explicit, ensure_ascii=False, sort_keys=True
+    )
+    assert plan["support"]["method"] == "rate" and "levels" not in plan["support"]
+    assert plan["support"]["own"][0]["support_card_id"] == low
+
+
+def test_build_support_levels_now(monkeypatch):
+    """support_levels="now"（玩家选了不升级）：按现在等级重排，Lv1 的卡不进方案；方案记 support.levels，报告不再写「先升级」。"""
+    plan, low = _rate_plan(monkeypatch, support_levels="now")
+    sup = plan["support"]
+    assert sup["levels"] == "now" and low not in {o["support_card_id"] for o in sup["own"]}
+    assert any("现在的等级" in n for n in plan["notes"])
+    assert "先升级" not in fp.format_report(plan)
+
+
+def test_build_support_levels_now_with_value_method_says_so(monkeypatch):
+    """--support-levels now 但走了估值选法（没排行榜统计 / HIRO_PLAN_METHOD=value）：方案不记 levels（估值本来就按现在等级），
+    说明里写一句，玩家知道 now 没走推荐率那套（review）。"""
+    monkeypatch.setenv("HIRO_PLAN_METHOD", "value")
+    plan, _low = _rate_plan(monkeypatch, support_levels="now")
+    sup = plan["support"]
+    assert sup.get("method") != "rate" and "levels" not in sup
+    assert any("估值" in n and "现在的等级" in n for n in plan["notes"])
+    default, _ = _rate_plan(monkeypatch)
+    assert not any("估值" in n and "现在的等级" in n for n in default["notes"])

@@ -1,5 +1,5 @@
 """LandscapeGuard：上一段进程留下的全屏（DeviceGone 停机后 resume）。新进程 fullscreen=False，画面黑且横向 →
-当成「横屏 LIVE 黑屏」去点「进入全屏幕」，菜单里只有「退出全屏幕」，每 2 秒失败一次、永远不退（11-25 账号 3）。"""
+当成「横屏 LIVE 黑屏」去点「进入全屏幕」，菜单里只有「退出全屏幕」，每 2 秒失败一次、永远不退（11-25）。"""
 
 from hiro.loop import landscape
 
@@ -45,7 +45,7 @@ def test_black_landscape_window_still_enters(monkeypatch):
 @pytest.mark.synthetic
 def test_empty_frame_budget_outlasts_fullscreen_exit():
     """进全屏后 MaaTools 一直空帧（设备层补黑帧）：LandscapeGuard 要「进全屏 30 秒后 + 黑屏 EXIT_BLACK_S」才退全屏，
-    空帧上限原来也是 30 秒，DeviceGone 先到、整局停机（11-25 账号 3 ENDLESS DANCE 结束 LIVE）。空帧上限要比退全屏晚。"""
+    空帧上限原来也是 30 秒，DeviceGone 先到、整局停机（11-25 ENDLESS DANCE 结束 LIVE）。空帧上限要比退全屏晚。"""
     from hiro.devices import maatools
 
     assert maatools.EMPTY_MAX_S > 30 + landscape.LandscapeGuard.EXIT_BLACK_S + 10

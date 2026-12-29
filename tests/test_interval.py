@@ -452,3 +452,60 @@ def test_ouenbou_fill_by_pool():
         iv.R2Setup(deck=[], drinks=[], hp=1, max_hp=1, permil={}, ouenbou_pool=pool).key()
         != iv.R2Setup(deck=[], drinks=[], hp=1, max_hp=1, permil={}).key()
     )
+
+
+@pytest.mark.parametrize("cap,p,expected", [(33, 100, [3]), (None, 100, [1, 1, 1]), (33, 20, [2]), (None, 20, [1, 1])])
+def test_upstream_recovery_spend(monkeypatch, cap, p, expected):
+    """#35 补参时上限可能缺失。执行前能读到 18/33，跟踪每笔确认、下一步余额及收尾。"""
+    from hiro.brain.deciders import ProduceDeciders
+    from hiro.brain.state import CAMPUS_HIRO
+    from hiro.contracts import ExecutionResult, GameState
+    from hiro.produce.hif import interval_hp_goal
+
+    import numpy as np
+
+    monkeypatch.setattr(shop, "consult_idle", lambda im: True)
+    dec = ProduceDeciders(CAMPUS_HIRO, None)
+    dec.interval_target_hp = 24
+    pf = {"stamina": 18, "max_stamina": 33, "produce_point": p}
+    payments = []
+
+    def execute(action, fields):
+        if action.kind is ActionKind.INTERVAL_END:
+            return ExecutionResult(action=action, ok=True)
+        hp, balance = pf["stamina"], pf["produce_point"]
+        frames = {s: np.zeros((1280, 720, 3), np.uint8) for s in ("idle", "dialog", "after")}
+        confirm = (513, 1160)
+        fake = Fake(
+            frames,
+            {("idle", interval.RECOVER_TAP): "dialog", ("dialog", confirm): "after"},
+            "idle",
+            texts={
+                "idle": [(f"{hp}/33", (378, 72)), (str(balance), (412, 114))],
+                "dialog": [("体力回復確認", (350, 300)), ("回復する", confirm)],
+            },
+        )
+
+        def click(x, y):
+            fake.click(x, y)
+            if (x, y) == confirm:
+                count = 1 + fake.clicks.count(interval.RECOVER_PLUS)
+                payments.append(count)
+                pf.update(stamina=hp + 2 * count, produce_point=balance - 10 * count)
+                fake.texts["after"] = [(f"{pf['stamina']}/33", (378, 72)), (str(pf["produce_point"]), (412, 114))]
+
+        result = interval.execute_interval(
+            action, fields, shoot=fake.shoot, click=click, clock=fake.clock, sleep=fake.sleep, ocr=fake.ocr, calib=False
+        )
+        assert result.ok, result.error
+        return result
+
+    assert interval.interval_loop(
+        lambda: pf,
+        lambda fields: dec.decide("HIF_ROUND_INTERVAL", GameState(page_fields=fields)),
+        execute=execute,
+        status=lambda: (pf["stamina"], cap, pf["produce_point"]),
+        hp_target=lambda m: interval_hp_goal(dec, m),
+    )
+    assert payments == expected
+    assert (pf["stamina"], pf["produce_point"]) == ((24, 70) if p == 100 else (22, 0))

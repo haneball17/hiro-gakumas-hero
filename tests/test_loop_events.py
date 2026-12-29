@@ -81,7 +81,7 @@ def test_deck_review_replaces_deck():
     s2, _ = apply_event(st, Event(seq=1, kind="DECK_REVIEW", origin="review", args={"deck": [{"card_id": "b", "upgrade": 1}]}),
                         predictor=lambda s, e: [])  # fmt: skip
     assert (
-        s2.produce["deck"] == [{"card_id": "b", "upgrade": 1}]
+        s2.produce["deck"] == [{"card_id": "b", "upgrade": 1, "customized": False}]
         and s2.pending_review == []
         and s2.field_status["produce.deck"] == "verified"
     )

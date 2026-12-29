@@ -69,7 +69,8 @@ func TestPreviewRunStatus(t *testing.T) {
 				for i, s := range steps {
 					out = append(out, ev(i, time.Duration(len(steps)-i)*90*time.Second, "step", s[2], map[string]any{"step": i + 1, "page": s[0], "source": s[1], "frame": frame}))
 				}
-				return append(out, ev(len(steps), 3*time.Second, "frame", "", map[string]any{"frame": frame}))
+				return append(out, ev(len(steps), 7*time.Second, "progress", "读取审查日程", map[string]any{"page": "HIF_EXAM"}),
+					ev(len(steps)+1, 3*time.Second, "frame", "", map[string]any{"frame": frame}))
 			}(), w: 1280, h: 800},
 		{name: "run-status-3-failed", status: fmt.Sprintf(`{"current":null,"recent":[{"id":"j6","kind":"daily","state":"failed","summary":%q,"started_at":%v,"ended_at":%v,"reason":"礼物出错（ResumeBlocked: 回首页：60s 没完成）"}]}`, daily, ts(40*time.Minute), ts(39*time.Minute)),
 			events: []map[string]any{
@@ -82,10 +83,21 @@ func TestPreviewRunStatus(t *testing.T) {
 		{name: "run-status-4-idle", status: fmt.Sprintf(`{"current":null,"recent":[{"id":"j5","kind":"collect-all","state":"done","summary":%q,"started_at":%v,"ended_at":%v}]}`, collect, ts(70*time.Minute), ts(41*time.Minute)),
 			events: []map[string]any{ev(0, 70*time.Minute, "start", collect, nil), ev(1, 41*time.Minute, "done", "首页数值 1 条；偶像卡 42 条；支援卡 88 条；编成 10 条；回忆 156 条", nil)},
 			screen: frame, w: 1280, h: 800},
+		// #454：回忆按片扫描写「第 N / 共 M 片（流派 · 模式）」和这片读了多少
+		{name: "run-status-6-slices", status: fmt.Sprintf(`{"current":{"id":"j9","kind":"collect-all","state":"running","summary":%q,"started_at":%v},"recent":[]}`, collect, ts(41*time.Minute)),
+			events: []map[string]any{
+				ev(0, 41*time.Minute, "start", collect, nil),
+				ev(1, 14*time.Minute, "log", "一键全收集：第 5/5 步 回忆", nil),
+				ev(2, 12*time.Minute, "log", "回忆扫描 第 1 / 12 片（センス · 初）：读了 96 份", nil),
+				ev(3, 9*time.Minute, "log", "回忆扫描 第 2 / 12 片（センス · N.I.A）：读了 71 份", nil),
+				ev(4, 8*time.Minute, "log", "回忆扫描 第 3 / 12 片（センス · H.I.F）：开始从头读", nil),
+				ev(5, 4*time.Second, "log", "[2026-12-08 10:20:00,000] [INFO] [hiro.produce.memory_picker] 回忆扫描 第 3 / 12 片（センス · H.I.F）：第 22 页，这片已读 134 张，已用 7 分钟", nil),
+				ev(6, 2*time.Second, "frame", "", map[string]any{"frame": frame}),
+			}, w: 1280, h: 800},
 		{name: "run-status-5-panel", status: fmt.Sprintf(`{"current":{"id":"j8","kind":"collect-all","state":"running","summary":%q,"started_at":%v},"recent":[]}`, collect, ts(27*time.Minute)),
 			chat: true, w: 1280, h: 900},
 	}
-	scenes[4].events = scenes[0].events
+	scenes[5].events = scenes[4].events // 对话右侧面板：同样是按片扫描（#454）
 	for _, sc := range scenes {
 		resp := func(args []string) hiroapi.Result {
 			key := args[0]

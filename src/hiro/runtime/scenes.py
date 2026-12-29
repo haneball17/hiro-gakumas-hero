@@ -127,7 +127,7 @@ def live_start(rt, frame) -> bool:
     done = live_mode.driver().step(
         img.shape[1], img.shape[0], items(frame), lambda x, y: rt.device.tap(x, max(0, y - dy)), shoot, img=img
     )
-    return done is not None and done != "watched"
+    return done is not None and done not in ("watched", "noted")
 
 
 def commu_skip(rt, frame) -> bool:
@@ -152,13 +152,35 @@ def unread_confirm(rt) -> bool:
     """剧情点 SKIP 后弹的「スキップ確認：未読のコミュです」（HIRO_UNREAD_STORY=stop）：交给 unread_story.handle——
     点キャンセル、停下等人（看完自动继续 / 删等人文件 = 跳过 / 剧情框文字 60 秒没变就关游戏，抛 UnreadStoryTimeout 停机）。
     SKIP 按钮本身照常点（scenes.commu_skip）：读过的剧情不弹这个框，直接跳。"""
+    from hiro.devices.dmm_locale import resolve_dmm_locale
     from hiro.loop.skip_settings import is_ok_text
     from hiro.runtime import unread_story
 
+    eff_locale = resolve_dmm_locale(getattr(rt.screen, "locale", None))
+
+    def _match_btn(text: str, word: str) -> bool:
+        s = text.strip()
+        if s == word or (word == "決定" and is_ok_text(s)):
+            return True
+        if eff_locale == "zh-CN":
+            from hiro.vision.localify_dict import normalize_display_text
+
+            norm = normalize_display_text(s, field_scope="dialog")[0].replace(" ", "")
+            if word == "キャンセル" and norm in ("取消", "キャンセル"):
+                return True
+            if word == "決定" and norm in ("确定", "决定", "決定"):
+                return True
+        return False
+
     def tap(word: str):
         def go():
-            boxes = screen_texts(rt.screen.shot().img)
-            btn = next((b for b in boxes if b.text.strip() == word or (word == "決定" and is_ok_text(b.text))), None)
+            img = rt.screen.shot().img
+            boxes = (
+                screen_texts(img)
+                if getattr(rt.screen, "locale", None) is None
+                else screen_texts(img, locale=eff_locale)
+            )
+            btn = next((b for b in boxes if _match_btn(b.text, word)), None)
             if btn is None:
                 raise RuntimeError(f"未读剧情确认框上没找到「{word}」")
             rt.device.tap(*btn.rect.center)
@@ -166,9 +188,21 @@ def unread_confirm(rt) -> bool:
 
         return go
 
-    got = unread_story.handle(cancel=tap("キャンセル"), confirm=tap("決定"), texts=lambda: unread_story.read_screen(rt.screen.shot().img, getattr(rt, "classify", None)),
-                              snap=lambda: rt.screen.shot().img, sleep=rt.sleep)  # fmt: skip
+    from hiro.vision.pages import EVENT_TAP
+
+    got = unread_story.handle(
+        cancel=tap("キャンセル"),
+        confirm=tap("決定"),
+        texts=lambda: unread_story.read_screen(rt.screen.shot().img, getattr(rt, "classify", None), locale=eff_locale),
+        snap=lambda: rt.screen.shot().img,
+        sleep=rt.sleep,
+        intro=lambda: unread_story.is_lesson_intro(screen_texts(rt.screen.shot().img)),
+        advance=lambda: rt.device.tap(*EVENT_TAP),
+        locale=eff_locale,
+    )
     logger.warning("未读剧情确认框：%s", got)
+    # 离开剧情后强制重新抓帧识别，绝不复用暂停前坐标
+    rt.screen.shot()
     if rt.session is not None:
         rt.session.recover("dialog", f"未读剧情：{got}")
     return True

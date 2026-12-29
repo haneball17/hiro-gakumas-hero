@@ -44,8 +44,19 @@ def _vec(bgr: MatLike) -> np.ndarray:
     return g / (np.linalg.norm(g) + 1e-6)
 
 
+def blank_corner(art: MatLike, frac: tuple[float, float] | None) -> MatLike:
+    """插画上半右上角（宽占比 frac[0] 起到右缘、高 0 到 frac[1]）涂成中灰：列表页「編成中」标记盖住的地方两边都不比（N258）。"""
+    if frac is None:
+        return art
+    out = art.copy()
+    h, w = out.shape[:2]
+    out[: int(h * frac[1]), int(w * frac[0]) :] = 128
+    return out
+
+
 @cache
-def _library() -> tuple[list[str], np.ndarray, dict]:
+def _library(blank: tuple[float, float] | None = None) -> tuple[list[str], np.ndarray, dict]:
+    """素材库：(资源名, 插画上半向量矩阵, index)。blank 给了时每张图先 blank_corner 再取向量（带「編成中」标记的格用）。"""
     folder = assets.support_dir()
     if folder is None:
         return [], np.zeros((0, 1), np.float32), {}  # 没有支援卡图：support_card_id 给 None
@@ -56,7 +67,7 @@ def _library() -> tuple[list[str], np.ndarray, dict]:
         if im is None:
             continue
         keys.append(png.stem)
-        rows.append(_vec(im[: int(im.shape[0] * ART_TOP), :, :3]))
+        rows.append(_vec(blank_corner(im[: int(im.shape[0] * ART_TOP), :, :3], blank)))
     return keys, np.stack(rows), index
 
 

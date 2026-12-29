@@ -74,23 +74,28 @@ else
 fi
 
 step "5/6 考试引擎 Rust 后端与考试出牌算法（都可选）"
-# 考试引擎的 Rust 后端（可选，快约 8 倍）：有 Rust 工具链就编译装进 .venv；没有就下预编译包（GitHub Release，按源码哈希对版本、校验 sha256）；
-# 都不行就用 Python 版（同一套规则，结果相同）
-if command -v cargo >/dev/null 2>&1; then
-  echo "  编译考试引擎 Rust 后端（vendor/gakumas-player/gakumas_exam_rs，首次约 1 分钟）…"
-  # 本地编译不成（N45：工具链不全，比如 Windows gnu 工具链没 gcc）就改下预编译包，都不行才用 Python 版
-  uv pip install --python "$PY" -q maturin && VIRTUAL_ENV="$PWD/.venv" "$PY" -m maturin develop --release -q -m vendor/gakumas-player/gakumas_exam_rs/Cargo.toml \
-    || { echo "  Rust 后端没编译成，改下载预编译包…"; "$PY" scripts/engine_rs.py install --python "$PY"; } \
-    || echo "  ⚠ Rust 后端没装上：考试引擎用 Python 版（结果相同，慢一些）"
+# 考试引擎的 Rust 后端（可选，快约 8 倍）：先下预编译包（GitHub Release，按源码哈希对版本、校验 sha256）；
+# 下不到（改过 Rust 源码还没出包、离线）且有 Rust 工具链才本地编译；都不行就用 Python 版（同一套规则，结果相同）。
+# N98（G3r3 Windows）：原来有 cargo 就先编译，编不过（gnu 工具链没 gcc 等）刷一大段红色 cargo 报错才退预编译包。
+# 编译输出写进日志，失败只说一句
+RS_LOG="$PWD/.venv/engine-rs-build.log"
+if "$PY" scripts/engine_rs.py install --python "$PY"; then
+  :
+elif command -v cargo >/dev/null 2>&1; then
+  echo "  没有对应的预编译包：本地编译 Rust 后端（首次约 1 分钟，输出记在 ${RS_LOG}）…"
+  if uv pip install --python "$PY" -q maturin >"${RS_LOG}" 2>&1 \
+    && VIRTUAL_ENV="$PWD/.venv" "$PY" -m maturin develop --release -q -m vendor/gakumas-player/gakumas_exam_rs/Cargo.toml >>"${RS_LOG}" 2>&1; then
+    echo "  Rust 后端编译好了"
+  else
+    echo "  ⚠ Rust 后端没编译成（原因见 ${RS_LOG}）：考试引擎用 Python 版（结果相同，慢一些）"
+  fi
 else
-  echo "  没有 Rust 工具链（cargo）：下载预编译的 Rust 后端…"
-  "$PY" scripts/engine_rs.py install --python "$PY" \
-    || echo "  考试引擎用 Python 版（结果相同，慢一些）；装了 Rust（https://rustup.rs）后重跑本脚本可本地编译"
+  echo "  考试引擎用 Python 版（结果相同，慢一些）；装了 Rust（https://rustup.rs）后重跑本脚本可本地编译"
 fi
 
-# 独立考试出牌插件：huochai67/gakumas-engine（约 4 MB）。可选的实验功能、默认关：只有设置里打开了「使用独立考试引擎」/
-# HIRO_GAKUMAS_ENGINE=1 / HIRO_SETUP_GAKUMAS_ENGINE=1 才下载；没打开就跳过。装不上不影响开局：退回内置 SearchAdvisor / UINet
-"$PY" tools/assets/gakumas_engine.py install --if-enabled || echo "  ⚠ gakumas-engine 没装上：考试出牌将退回内置搜索 / UINet；网络好了重跑本脚本即可"
+# 独立考试出牌插件：huochai67/gakumas-engine（约 4 MB）。设置里的开关默认关，但资源跟运行环境一起装好（12-13 用户定：
+# 设置里有的能力，资源默认全部下载好），打开开关就能用，不用再重装。装不上不影响开局：退回内置 SearchAdvisor / UINet
+"$PY" tools/assets/gakumas_engine.py install || echo "  ⚠ gakumas-engine 没装上：考试出牌将退回内置搜索 / UINet；网络好了重跑本脚本即可"
 
 # 考试出牌：gakumas-bench 的开源算法（缺省 UINet，默认开；HIRO_BENCH_ADVISOR=0 关）。装不上不影响开局：考试出牌退回社区规则
 echo "  考试出牌算法（gakumas-bench + UINet 模型 + 主数据导出）…"
@@ -128,9 +133,18 @@ if not (Path("data") / "value_tables" / "drink_scale.json").exists():
 print("自检通过：入口能导入")
 PY
 
-cat <<'MSG'
+# 收尾提示：开发者命令只在装了 dev 组时打印（N99：桌面版给玩家装时传 HIRO_SETUP_EXTRAS=play，设置页运行环境日志里不该出现）
+case ",$EXTRAS," in
+  *,dev,*)
+    cat <<'MSG'
 
 装好了。开一局（先在游戏里编好支援卡 / 回忆编成）：
   HIRO_SUPPORT_SET=<支援卡编成号> HIRO_MEMORY_SET=<回忆编成号> .venv/bin/python tools/play_game.py --idol <偶像卡 skin id> --main-attr <Vo|Da|Vi>
 MSG
-case ",$EXTRAS," in *,dev,*) echo "离线测试：.venv/bin/python -m pytest -q" ;; esac
+    echo "离线测试：.venv/bin/python -m pytest -q"
+    ;;
+  *)
+    echo ""
+    echo "装好了。"
+    ;;
+esac

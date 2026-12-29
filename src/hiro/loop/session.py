@@ -65,6 +65,7 @@ class Session:
         self.img = None  # 最近一次 observe 的截图
         self.last_decision = None  # (页面名, Decision)：最近一次记录的决策（中断层看「刚才是不是选了休息」）
         self.steps = 0
+        self._initial_state: GameState | None = None
         self._last_exec_t: float | None = None  # 上一个有执行结果的步落盘时刻（time.time），算过场耗时
         from hiro.loop.pause_flag import active_clock
         from hiro.loop.repeat_guard import Guard
@@ -90,15 +91,26 @@ class Session:
         from hiro.plugin_record import RECORD
 
         RECORD.bind(trace.dir)  # 2026-11-25 插件架构：插件使用记录写到这一段 trace 的 plugins.json
+        # 每次 observe 并入状态后调一次 f(state)（N324：续跑核对局面是否接得上上一段）；回调出错只记说明，不拖垮主循环
+        self.listeners: list[Callable] = []
+        # 续打核对判定「接上的不是同一局」（HifCore._drop_resume_restore）：同一进程崩溃重启重建 Core 时沿用，不再读回旧 trace 段
+        self.resume_broken = False
+
+    def clear_sample_cache(self) -> None:
+        """清除上一帧 sample_id 去重缓存（换场 / 开考 / 结束考试时避免复用旧观测）。"""
+        self._last_sample_key = None
+        self._last_sample_obs = None
 
     # ---------------------------------------------------------------- 观测
     def observe(self, *, scene: str | None = None, area: str = "produce", img=None, fields: bool | dict = True,
                 ready: bool = False, source: str = "screen", save_frame: bool = True, seq: int | None = None,
                 page_source: str | None = None, lock_fields: frozenset[str] = frozenset(),
-                sample_id: str | None = None) -> Observation:  # fmt: skip
+                prepared_sources=None, r2: dict[str, Any] | None = None, sample_id: str | None = None, field_meta_overrides: dict[str, Any] | None = None) -> Observation:  # fmt: skip
         """截图（或用给定的 img）→ 分类（或用给定的 scene）→ 提取字段（fields=True 走 extract，dict 为原始字段，ready=True 表示已是契约字段）→ reduce。"""
         from hiro.vision.observe import observation
 
+        if self._last_sample_key is not None and scene is not None and self._last_sample_key[0] != scene:
+            self.clear_sample_cache()
         if (
             sample_id is not None
             and scene is not None
@@ -130,8 +142,16 @@ class Session:
         stable = self.state.page.frames + 1 if self.state.page.name == scene else 1
         obs = observation(seq, time.time(), scene, raw, area=area, screenshot=shot, source=source, stable_frames=stable,
                           timings_ms=timings, ready=ready, page_source=page_source)  # fmt: skip
+        obs.r2 = r2
+        if field_meta_overrides:
+            obs.field_meta.update(field_meta_overrides)
         if fields is not False and source == "screen":
             self._decision_state = None  # 新的决策帧：上一次执行校验没有 record 时不能沿用旧快照
+        if self.steps == 0 and not self._buffer and self.state.produce:
+            # 固有道具和续跑账本在第一帧前写入，不能从决策后的状态反推。
+            from copy import deepcopy
+
+            self._initial_state = deepcopy(self.state)
         self.state = self._reduce_checked(obs)
         self.last = obs
         self._buffer.append(obs)
@@ -140,13 +160,12 @@ class Session:
 
             RECORD.note_page(obs.page.name, obs.fields)  # 结算页读数攒下来，育成插件 end 时当结果给
         if fields is not False and source == "screen" and img is not None:
-            self._plugin_sources(obs, wall0, lock_fields=lock_fields)
+            self._plugin_sources(obs, wall0, lock_fields=lock_fields, prepared_sources=prepared_sources)
         if sample_id is not None and scene is not None:
             self._last_sample_key = (scene, sample_id)
             self._last_sample_obs = obs
         elif fields is not False and source == "screen":
-            self._last_sample_key = None
-            self._last_sample_obs = None
+            self.clear_sample_cache()
         from hiro.loop.repeat_guard import state_sig
 
         self.guard.seen(
@@ -155,10 +174,20 @@ class Session:
         )
         if img is not None:
             self.img = img
+        for f in list(self.listeners):
+            try:
+                f(self.state)
+            except Exception as e:  # noqa: BLE001  回调不能拖垮主循环
+                self.notes.append(f"状态回调出错：{type(e).__name__}: {e}")
         return obs
 
     def _plugin_sources(
-        self, screen_obs: Observation, frame_t: float, *, lock_fields: frozenset[str] = frozenset()
+        self,
+        screen_obs: Observation,
+        frame_t: float,
+        *,
+        prepared_sources=None,
+        lock_fields: frozenset[str] = frozenset(),
     ) -> None:
         """2026-11-25 插件架构：真截图之后问数据来源插件（hiro.loop.sources），它们的观测同样走互验和 reduce。"""
         from hiro.loop.sources import read_sources
@@ -167,7 +196,7 @@ class Session:
         if is_transient(screen_obs.page.name):
             return
         try:
-            extra, notes = read_sources(
+            extra, notes = prepared_sources or read_sources(
                 screen_obs.page.name,
                 frame_t,
                 self.state,
@@ -182,6 +211,9 @@ class Session:
         from hiro.plugin_record import RECORD, RESULT_PAGES
 
         for o in extra:
+            o.seq = screen_obs.seq
+            if not o.fields and not o.hidden:
+                continue
             # 不跑事件识别：获得弹窗等事件只由画面那份观测发一次（插件观测再发会把同一张卡多算）
             self.state = self._reduce_checked(o, events=False)
             self._buffer.append(o)
@@ -297,6 +329,14 @@ class Session:
             self.check_counts[c.verdict] += 1
         self._checks.extend(checks)
 
+    def flush(self) -> None:
+        """会话结束前：缓冲里还有没写进 trace 的观察，就补写一步（不带决策）。N266（12-07 初 3 局）：最終試験的结算名次页
+        按惯例记进下一步的 observations_before，最終之后培育结束、没有下一步，这条观察随会话丢掉，报告的最終分退回
+        考试最后一步的画面分（24,619 Pt 报成 21,019）。"""
+        if self._buffer:
+            self.record(self._buffer[-1])
+        self.clear_sample_cache()
+
     def record(self, obs: Observation | None = None, *, decision: Decision | None = None, previews: list[Preview] | None = None,
                execution: ExecutionResult | None = None, timings_ms: dict[str, float] | None = None) -> Step:  # fmt: skip
         obs = obs or self.last
@@ -355,10 +395,11 @@ class Session:
         )
         events, preds = self._events, self._new_predictions
         self._checks, self._events, self._new_predictions = [], [], []
-        step = Step(seq=obs.seq, t=time.time(), observation=obs, state=state_in, events=events, predictions=preds, checks=checks,
+        step = Step(seq=obs.seq, t=time.time(), observation=obs, r2=obs.r2, state=state_in, events=events, predictions=preds, checks=checks,
                     state_after=None if state_in is self.state else self.state, decision=decision, previews=list(previews or []),
                     execution=execution, observations_before=before, observations_after=after, notes=list(self.notes),
                     timings_ms=timings_ms)  # fmt: skip
+        step.initial_state, self._initial_state = self._initial_state, None
         if execution is not None:
             self._last_exec_t = step.t
         self.notes = []

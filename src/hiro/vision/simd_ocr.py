@@ -128,7 +128,7 @@ class SimdOcr:
                     self.proc.kill()
                     self.proc.wait(timeout=3)
 
-    def read(self, img, *, scale: float = 1, only_rec: bool = False):
+    def read(self, img, *, scale: float = 1, only_rec: bool = False, translate_simplified: bool = True):
         if img is None or img.size == 0:
             return []
         from hiro.vision.ocr import _SIMPLIFIED
@@ -147,7 +147,8 @@ class SimdOcr:
         lines = self._infer(np.ascontiguousarray(cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)), only_rec)
         out = []
         for row in lines:
-            text = row["Text"].translate(_SIMPLIFIED).strip()
+            raw_text = row["Text"]
+            text = (raw_text.translate(_SIMPLIFIED) if translate_simplified else raw_text).strip()
             if not text:
                 continue
             x1, x2 = (min(original_w, max(0, round(float(row[k]) * original_w / w))) for k in ("X1", "X2"))

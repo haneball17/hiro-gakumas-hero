@@ -298,12 +298,16 @@ def _bright_behind(img: MatLike, k: int, above: bool = False) -> bool:
     return box.size > 0 and cv2.inRange(cv2.cvtColor(box, cv2.COLOR_BGR2HSV), *WHITE).mean() / 255 >= BRIGHT_BG_MIN
 
 
-def _value(img: MatLike, k: int, kind: str, card_id: str | None = None) -> tuple[int | None, str | None]:
+def _value(
+    img: MatLike, k: int, kind: str, card_id: str | None = None, *, status_key: str | None = None
+) -> tuple[int | None, str | None]:
     """数值用游戏字体比对，「%」由紧跟数字的小圈认出；卡牌效果槽的「ターン / 回」按卡缓存，首次用 Apple Vision 读。
     字体比对没把握时（数字被特效遮住、状态槽数字后跟着认不出的字）退回 ddddocr + Apple Vision。"""
     cy = _slot_y(k)
+    # TOPS 的集中可超过 999，原框右侧裁掉个位。带单位的其他状态保持原宽度。
+    right = SLOT_X + (78 if status_key == "examlessonbuff" else 60)
     region, x0, y0 = _masked_region(img, k)
-    value, suffix = read_leading_int(region, (SLOT_X + 12 - x0, cy + 2 - y0, SLOT_X + 60 - x0, cy + 32 - y0))
+    value, suffix = read_leading_int(region, (SLOT_X + 12 - x0, cy + 2 - y0, right - x0, cy + 32 - y0))
     if value is None and suffix == "empty" and not _bright_behind(img, k):
         return None, None  # 常驻效果（エウレカ！等）不显示数值
     if value is not None and suffix in (None, "%"):
@@ -321,7 +325,7 @@ def _value(img: MatLike, k: int, kind: str, card_id: str | None = None) -> tuple
     # 好調「12ターン」读成 125、「10ターン」读成 105（偶像之路 Mac 15 层 11-14）
     if m := VALUE_UNIT.match(_label_text(img, k)):
         return int(m.group(1)), m.group(2)
-    value = read_dddd(img, (SLOT_X + 12, cy + 2, SLOT_X + 60, cy + 32))
+    value = read_dddd(img, (SLOT_X + 12, cy + 2, right, cy + 32))
     if value is None:
         return None, None
     return value, _unit_label(img, k)
@@ -410,7 +414,7 @@ def _read_slot(img: MatLike, k: int, *, faint: bool = False) -> dict:
                     "score": round(gscore, 3), "margin": round(gscore - grey[1][0], 3), "inactive": True, "value": 0, "unit": None}  # fmt: skip
         entry = {"slot": k, "kind": "enchant", "card_id": card._id if card else None,
                  "name": card.name if card else None, "asset": asset, "score": round(score, 3)}  # fmt: skip
-    entry["value"], entry["unit"] = _value(img, k, entry["kind"], entry.get("card_id"))
+    entry["value"], entry["unit"] = _value(img, k, entry["kind"], entry.get("card_id"), status_key=entry.get("key"))
     if entry["unit"] == "%" and (turns := _turns_above(img, k)) is not None:
         entry["turns"] = turns  # 同一格两行：上回合、下百分比（识别测试集进阶集 33 格以前只有百分比）
     if faint:

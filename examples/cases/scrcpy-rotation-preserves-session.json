@@ -1,0 +1,14 @@
+{
+  "id": "scrcpy-rotation-is-not-device-loss",
+  "source": "横竖屏切换时预览与自动操作共享会话的回归案例，不含实机数据",
+  "before": {
+    "width": 720,
+    "height": 1280
+  },
+  "after": {
+    "width": 1280,
+    "height": 720
+  },
+  "expected_error": "ValueError",
+  "expected": "拒绝旧帧坐标，保留会话，重新截图后继续；预览刷新不改变自动操作的定位帧"
+}

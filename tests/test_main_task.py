@@ -1,4 +1,4 @@
-"""初星課題页（hiro.daily.main_task）：解析 OCR 框。数据是 11-25 账号 3 实机课题页（第 37 步）的 RapidOCR 结果原样抄下。"""
+"""初星課題页（hiro.daily.main_task）：解析 OCR 框。数据是 11-25 实机课题页（第 37 步）的 RapidOCR 结果原样抄下。"""
 
 from hiro.daily import main_task
 

@@ -2,18 +2,20 @@
   "schema_version": 1,
   "tla2tools_version": "1.7.4",
   "tla2tools_sha256": "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88",
-  "source_commit": "bd94080a45e79bcfc296a454fa8c5ea20460aeaa",
+  "source_commit": "8752d98b49532f195172a2ac6dfe5cca40e734ad",
   "watched_files": {
     "packages/hiro_local_core/src/hiro_local_core/input_safety.py": "2618b65853b42bff040c235f0db9f526c45f6b44c5135b71d793d6227f74ef1c",
     "packages/hiro_local_core/src/hiro_local_core/session.py": "0c428f669fa20b221eb8c1644d67e1bcc9a7a63fd22c09fcea82633cb581e7b2",
     "packages/hiro_local_core/src/hiro_local_core/lease.py": "dbe44716119e92533cf8eeeaa6b074c4521c952898316c906c8e20841f6853b8",
-    "packages/hiro_local_core/src/hiro_local_core/components.py": "86452151cc6669b0ca64e7291f74d8e37c8b0172e432ad8a645866b59ad64e50",
+    "packages/hiro_local_core/src/hiro_local_core/components.py": "c2dc1e35504c098524c31eb6ef57eb483a321bed9d23dfe12f1ab56a07320f93",
     "src/hiro_local/store/pending_store.py": "da72e27efd90d643fef09ae62a2496b3b290ec7bea81c9a8eac2142399a5c401",
     "src/hiro_local/store/file_lease.py": "1dae1c3319113a01b2c2e5b4675d0e6d00c04fd4b25fb04438848ae2b0bc78a4",
-    "src/hiro_local/store/component_store.py": "87f7b708fc8ce0dea3da0cf81b466e6ff2bbb826a620c0a3018d06828f238757",
-    "src/hiro/devices/gaku_autotools.py": "d81279aa5fc0de3ab28aa6362473587cac1341c7eeae3f7ad6558a9a0da70fe1",
-    "src/hiro/devices/dmm_lifecycle.py": "a9504046f5a3b3abd27b17fdfc07c9402ad5f2eeb44b4b99dbd88b2bf9300521",
-    "src/hiro/devices/dmm_components.py": "a5d1a65f2fb46ece23947ccf9fb504fa4692c1faa5a1ed74757a20684b984787"
+    "src/hiro_local/store/component_store.py": "54aeba91bdb9d525a8d27bdc4bd5cf79394a7166224e4e9f7f8db89d04b5d08a",
+    "src/hiro/devices/gaku_autotools.py": "d56a6b2a69760bc0321dcdecbcb2a2446e4b53a59b2e0720d5db102e116169ca",
+    "src/hiro/devices/dmm_lifecycle.py": "045625406ec1e8b38915d0148f66b00cfd3a5d29a7e4f47c4102c833ac2b678b",
+    "src/hiro/devices/dmm_components.py": "367123ff3b7cd6ebdb17675141e0a5b0a5cb890c50876af4a724a26b11273144",
+    "src/hiro_local/bridge/device_bridge.py": "c66292bf8c70e03db3f80f8ae5e58e3e9017303cd7c7514b9db78b53fc60e427",
+    "src/hiro_local/gaku_client/transport.py": "826141d1762c701d1c6ccd0bf5b8c114356810f9ec43cea75dfa71f589c01012"
   },
   "models": [
     {
@@ -25,7 +27,9 @@
         "packages/hiro_local_core/src/hiro_local_core/input_safety.py",
         "packages/hiro_local_core/src/hiro_local_core/session.py",
         "src/hiro_local/store/pending_store.py",
-        "src/hiro/devices/gaku_autotools.py"
+        "src/hiro/devices/gaku_autotools.py",
+        "src/hiro_local/bridge/device_bridge.py",
+        "src/hiro_local/gaku_client/transport.py"
       ],
       "properties": [
         {
@@ -34,7 +38,12 @@
             "packages/hiro_local_core/src/hiro_local_core/input_safety.py:InputSafetyController.dispatch",
             "src/hiro/devices/gaku_autotools.py:GakuAutoToolsDevice._post_input"
           ],
-          "model_actions": ["TapSubmit", "TapUnknown", "TypeTextSubmit", "TypeTextUnknown"],
+          "model_actions": [
+            "TapSubmit",
+            "TapUnknown",
+            "TypeTextSubmit",
+            "TypeTextUnknown"
+          ],
           "positive_config": "formal/dmm_input_freeze/GakuInputFreeze.cfg",
           "negative_configs": [],
           "implementation_tests": [
@@ -47,7 +56,10 @@
           "production_functions": [
             "src/hiro/devices/gaku_autotools.py:GakuAutoToolsDevice.verify_frozen_outcome"
           ],
-          "model_actions": ["VerifyFrozenRefused", "VerifyFrozenUnfreeze"],
+          "model_actions": [
+            "VerifyFrozenRefused",
+            "VerifyFrozenUnfreeze"
+          ],
           "positive_config": "formal/dmm_input_freeze/GakuInputFreeze.cfg",
           "negative_configs": [
             {
@@ -70,7 +82,13 @@
             "packages/hiro_local_core/src/hiro_local_core/input_safety.py:InputSafetyController.dispatch",
             "src/hiro_local/store/pending_store.py:FilePendingRecordStore.save_atomic"
           ],
-          "model_actions": ["TapUnknown", "TypeTextUnknown", "WriteAheadCrash", "RestartAfterCrash", "ConfirmManualRecovery"],
+          "model_actions": [
+            "TapUnknown",
+            "TypeTextUnknown",
+            "WriteAheadCrash",
+            "RestartAfterCrash",
+            "ConfirmManualRecovery"
+          ],
           "positive_config": "formal/dmm_input_freeze/GakuInputFreeze.cfg",
           "negative_configs": [
             {
@@ -89,7 +107,11 @@
             "packages/hiro_local_core/src/hiro_local_core/input_safety.py:InputSafetyController.invalidate_observation",
             "packages/hiro_local_core/src/hiro_local_core/input_safety.py:InputSafetyController.dispatch"
           ],
-          "model_actions": ["GeometryInvalidated", "TapSubmit", "TapUnknown"],
+          "model_actions": [
+            "GeometryInvalidated",
+            "TapSubmit",
+            "TapUnknown"
+          ],
           "positive_config": "formal/dmm_input_freeze/GakuInputFreeze.cfg",
           "negative_configs": [],
           "implementation_tests": [
@@ -104,7 +126,12 @@
             "src/hiro_local/store/pending_store.py:InMemoryPendingRecordStore.migrate_identity",
             "src/hiro/devices/gaku_autotools.py:GakuAutoToolsDevice._verify_and_bind_identity"
           ],
-          "model_actions": ["CloseConn", "ReconnectSame", "ReconnectUpgradeFull", "StatusUpgradeIdentity"],
+          "model_actions": [
+            "CloseConn",
+            "ReconnectSame",
+            "ReconnectUpgradeFull",
+            "StatusUpgradeIdentity"
+          ],
           "positive_config": "formal/dmm_input_freeze/GakuInputFreeze.cfg",
           "negative_configs": [],
           "implementation_tests": [
@@ -118,7 +145,14 @@
             "packages/hiro_local_core/src/hiro_local_core/input_safety.py:InputSafetyController.dispatch",
             "src/hiro_local/store/pending_store.py:FilePendingRecordStore.load"
           ],
-          "model_actions": ["WriteAheadCrash", "RestartAfterCrash", "TapSubmit", "TapUnknown", "TypeTextSubmit", "TypeTextUnknown"],
+          "model_actions": [
+            "WriteAheadCrash",
+            "RestartAfterCrash",
+            "TapSubmit",
+            "TapUnknown",
+            "TypeTextSubmit",
+            "TypeTextUnknown"
+          ],
           "positive_config": "formal/dmm_input_freeze/GakuInputFreeze.cfg",
           "negative_configs": [],
           "implementation_tests": [
@@ -132,7 +166,10 @@
             "packages/hiro_local_core/src/hiro_local_core/input_safety.py:InputSafetyController.bind",
             "src/hiro_local/store/pending_store.py:FilePendingRecordStore.load"
           ],
-          "model_actions": ["WriteAheadCrash", "RestartAfterCrash"],
+          "model_actions": [
+            "WriteAheadCrash",
+            "RestartAfterCrash"
+          ],
           "positive_config": "formal/dmm_input_freeze/GakuInputFreeze.cfg",
           "negative_configs": [],
           "implementation_tests": [
@@ -146,7 +183,13 @@
             "packages/hiro_local_core/src/hiro_local_core/input_safety.py:InputSafetyController.dispatch",
             "packages/hiro_local_core/src/hiro_local_core/input_safety.py:InputSafetyController.record_observation"
           ],
-          "model_actions": ["GrabFrame", "TapSubmit", "TapUnknown", "TypeTextSubmit", "TypeTextUnknown"],
+          "model_actions": [
+            "GrabFrame",
+            "TapSubmit",
+            "TapUnknown",
+            "TypeTextSubmit",
+            "TypeTextUnknown"
+          ],
           "positive_config": "formal/dmm_input_freeze/GakuInputFreeze.cfg",
           "negative_configs": [
             {
@@ -165,7 +208,9 @@
             "packages/hiro_local_core/src/hiro_local_core/input_safety.py:InputSafetyController.dispatch",
             "src/hiro/devices/gaku_autotools.py:GakuAutoToolsDevice._post_input"
           ],
-          "model_actions": ["AuxWindowPost"],
+          "model_actions": [
+            "AuxWindowPost"
+          ],
           "positive_config": "formal/dmm_input_freeze/GakuInputFreeze.cfg",
           "negative_configs": [
             {
@@ -184,7 +229,10 @@
             "packages/hiro_local_core/src/hiro_local_core/input_safety.py:InputSafetyController.confirm_recovery",
             "src/hiro/devices/gaku_autotools.py:GakuAutoToolsDevice.confirm_manual_recovery"
           ],
-          "model_actions": ["ConfirmManualRecovery", "BlindManualRecovery"],
+          "model_actions": [
+            "ConfirmManualRecovery",
+            "BlindManualRecovery"
+          ],
           "positive_config": "formal/dmm_input_freeze/GakuInputFreeze.cfg",
           "negative_configs": [
             {
@@ -195,6 +243,30 @@
           "implementation_tests": [
             "tests/test_adr0003_r2_runtime_safety.py::test_d12_strict_manual_recovery_and_corrupt_store_protection",
             "tests/test_adr0003_r2_runtime_safety.py::test_formal_counterexample_regressions"
+          ]
+        },
+        {
+          "invariant": "ConnectedRequiresFullIdentity",
+          "production_functions": [
+            "src/hiro_local/bridge/device_bridge.py:create_gaku_device",
+            "src/hiro_local/gaku_client/transport.py:parse_identity_from_status",
+            "src/hiro/devices/gaku_autotools.py:GakuAutoToolsDevice._verify_and_bind_identity"
+          ],
+          "model_actions": [
+            "ConnectPartial",
+            "ConnectFull",
+            "ReconnectSame",
+            "RestartAfterCrash"
+          ],
+          "positive_config": "formal/dmm_input_freeze/GakuInputFreeze.cfg",
+          "negative_configs": [
+            {
+              "config": "formal/dmm_input_freeze/LegacyPartial.cfg",
+              "expected_invariant": "ConnectedRequiresFullIdentity"
+            }
+          ],
+          "implementation_tests": [
+            "tests/test_gaku_autotools_device.py::test_factory_rejects_uncertain_identity_before_write"
           ]
         }
       ]
@@ -218,7 +290,11 @@
             "src/hiro_local/store/file_lease.py:lease_lock_path",
             "src/hiro/devices/dmm_lifecycle.py:DmmOperationLease"
           ],
-          "model_actions": ["AcquireH1a", "AcquireH1b", "AcquireH2"],
+          "model_actions": [
+            "AcquireH1a",
+            "AcquireH1b",
+            "AcquireH2"
+          ],
           "positive_config": "formal/dmm_lifecycle/DmmLifecycle.cfg",
           "negative_configs": [
             {
@@ -238,7 +314,11 @@
             "packages/hiro_local_core/src/hiro_local_core/lease.py:LeaseRegistry.release",
             "src/hiro_local/store/file_lease.py:FileOperationLease.release"
           ],
-          "model_actions": ["ReleaseH1a", "ReleaseH1b", "ReleaseH2"],
+          "model_actions": [
+            "ReleaseH1a",
+            "ReleaseH1b",
+            "ReleaseH2"
+          ],
           "positive_config": "formal/dmm_lifecycle/DmmLifecycle.cfg",
           "negative_configs": [],
           "implementation_tests": [
@@ -251,7 +331,10 @@
             "src/hiro/devices/dmm_lifecycle.py:DmmLifecycleManager.graceful_exit",
             "src/hiro/devices/dmm_lifecycle.py:verify_windows_process"
           ],
-          "model_actions": ["IdentityDrifts", "SendGracefulClose"],
+          "model_actions": [
+            "IdentityDrifts",
+            "SendGracefulClose"
+          ],
           "positive_config": "formal/dmm_lifecycle/DmmLifecycle.cfg",
           "negative_configs": [],
           "implementation_tests": [
@@ -263,7 +346,10 @@
           "production_functions": [
             "src/hiro/devices/dmm_lifecycle.py:DmmLifecycleManager.graceful_exit"
           ],
-          "model_actions": ["PidExits", "ReturnExitSuccess"],
+          "model_actions": [
+            "PidExits",
+            "ReturnExitSuccess"
+          ],
           "positive_config": "formal/dmm_lifecycle/DmmLifecycle.cfg",
           "negative_configs": [],
           "implementation_tests": [
@@ -289,7 +375,10 @@
             "packages/hiro_local_core/src/hiro_local_core/components.py:inspect_ledger_summary",
             "src/hiro/devices/dmm_components.py:assert_dmm_tasks_allowed"
           ],
-          "model_actions": ["RunNormalTask", "CorruptLedger"],
+          "model_actions": [
+            "RunNormalTask",
+            "CorruptLedger"
+          ],
           "positive_config": "formal/dmm_components/DmmComponents.cfg",
           "negative_configs": [
             {
@@ -309,7 +398,11 @@
             "packages/hiro_local_core/src/hiro_local_core/components.py:evaluate_mutation_preconditions",
             "src/hiro/devices/dmm_components.py:DmmComponentManager.stage_and_install"
           ],
-          "model_actions": ["StageInstallSuccess", "StageInstallCrashAtStaged", "StageInstallCrashAtApplying"],
+          "model_actions": [
+            "StageInstallSuccess",
+            "StageInstallCrashAtStaged",
+            "StageInstallCrashAtApplying"
+          ],
           "positive_config": "formal/dmm_components/DmmComponents.cfg",
           "negative_configs": [],
           "implementation_tests": [
@@ -323,7 +416,13 @@
             "src/hiro_local/store/component_store.py:compute_disk_and_backup_state",
             "src/hiro/devices/dmm_components.py:DmmComponentManager._rollback_to_previous_locked"
           ],
-          "model_actions": ["VerifyFailRollback", "RollbackSuccess", "RollbackBlockedOnUnverifiable", "UserModifiesDisk", "BackupCorrupts"],
+          "model_actions": [
+            "VerifyFailRollback",
+            "RollbackSuccess",
+            "RollbackBlockedOnUnverifiable",
+            "UserModifiesDisk",
+            "BackupCorrupts"
+          ],
           "positive_config": "formal/dmm_components/DmmComponents.cfg",
           "negative_configs": [
             {
@@ -346,7 +445,9 @@
             "packages/hiro_local_core/src/hiro_local_core/components.py:verify_rollback_preconditions",
             "src/hiro/devices/dmm_components.py:DmmComponentManager.rollback_to_previous"
           ],
-          "model_actions": ["RollbackIdempotentNoop"],
+          "model_actions": [
+            "RollbackIdempotentNoop"
+          ],
           "positive_config": "formal/dmm_components/DmmComponents.cfg",
           "negative_configs": [],
           "implementation_tests": [
@@ -360,7 +461,12 @@
             "src/hiro_local/store/component_store.py:has_active_pending_input",
             "src/hiro/devices/dmm_components.py:DmmComponentManager._assert_mutation_allowed"
           ],
-          "model_actions": ["TogglePendingInput", "VerifyFailRollback", "RecoverStaged", "RollbackSuccess"],
+          "model_actions": [
+            "TogglePendingInput",
+            "VerifyFailRollback",
+            "RecoverStaged",
+            "RollbackSuccess"
+          ],
           "positive_config": "formal/dmm_components/DmmComponents.cfg",
           "negative_configs": [
             {
@@ -378,7 +484,11 @@
             "src/hiro/devices/dmm_components.py:DmmComponentManager._apply_rollback_metadata",
             "src/hiro/devices/dmm_components.py:DmmComponentManager.recover_unfinished_transaction"
           ],
-          "model_actions": ["VerifyFailRollback", "RecoverStaged", "RollbackSuccess"],
+          "model_actions": [
+            "VerifyFailRollback",
+            "RecoverStaged",
+            "RollbackSuccess"
+          ],
           "positive_config": "formal/dmm_components/DmmComponents.cfg",
           "negative_configs": [
             {

@@ -92,6 +92,19 @@ def test_exam_entry_resets_and_counts_turns():
     assert s.page.name == "HIF_EXAM" and s.exam_session.turn == 1 and "hp" not in s.exam
 
 
+def test_tower_result_goes_straight_back_to_exam():
+    """偶像之路（N306）：名次页的结算分记成 TOWER_EXAM_RESULT，下一层 / 再挑戦开考第一帧就切回 HIF_EXAM、清掉上一场的考试数据；
+    培育的 HIF_EXAM_RESULT → HIF_EXAM 照旧防抖（上一条测试）。"""
+    s = reduce(GameState(), obs(1, "HIF_EXAM", {"remaining_turns": 1, "hp": 5, "hand": [{"slot": 0}]}, area="tower"))
+    s = reduce(s, obs(2, "TOWER_EXAM_RESULT", {"score": 146792, "rank": 1, "passed": True}, area="tower"))
+    assert s.page.name == "TOWER_EXAM_RESULT" and s.page_fields["score"] == 146792
+    s = reduce(s, obs(3, "HIF_EXAM", {"remaining_turns": 16, "hp": 30}, area="tower"))
+    assert s.page.name == "HIF_EXAM" and s.pending_page is None
+    assert s.exam_session.turn == 1 and s.exam["hp"] == 30 and "hand" not in s.exam  # 上一场的手牌不带过来
+    assert allowed("HIF_EXAM", "TOWER_EXAM_RESULT") and not allowed("TOWER_EXAM_RESULT", "ACTION_SELECT")
+    assert not allowed("HIF_EXAM_RESULT", "HIF_EXAM")
+
+
 def test_weak_idle_does_not_flap_dialog():
     s = reduce(GameState(), obs(1, "ACTION_SELECT", {"stamina": 20}))
     s = reduce(s, obs(2, "SELECT_CARD", {"candidates": [{"slot": 0}]}))

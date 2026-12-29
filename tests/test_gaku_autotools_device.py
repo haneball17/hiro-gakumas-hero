@@ -42,6 +42,9 @@ class _FakeGakuServer:
         self.start_time = "2026-12-01T10:00:00Z"
         self.install_dir = r"E:\game\gakumas"
         self.runtime_ready = True
+        self.version = "0.2.0-candidate"
+        self.virtual_ready = True
+        self.swipe = True
         self.window_found = True
         self.client_w = 540
         self.client_h = 960
@@ -104,8 +107,11 @@ class _FakeGakuServer:
                             "pid": parent.pid,
                             "processStartTime": parent.start_time,
                             "gameRoot": parent.install_dir,
-                            "version": "0.1.0-candidate",
-                            "virtualInputReady": True,
+                            "version": parent.version,
+                            "capabilities": [
+                                "present_capture", "unity_ui_snapshot", "virtual_input", "virtual_input_ready_signal"
+                            ],
+                            "virtualInputReady": parent.virtual_ready,
                             "textInputReady": parent.support_text_input,
                             "windowMinimized": parent.window_minimized,
                             "windowGuard": {
@@ -117,6 +123,8 @@ class _FakeGakuServer:
                     return
                 if self.path.startswith("/tools"):
                     tools = [{"name": "base.tap"}]
+                    if parent.swipe:
+                        tools.append({"name": "base.swipe"})
                     if parent.support_text_input:
                         tools.extend([{"name": "input.text"}, {"name": "input.backspace"}])
                     self._send_json(200, {"tools": tools})
@@ -584,11 +592,12 @@ def test_formation_rename_propagates_input_frozen_without_cancel_click() -> None
     assert len(clicks) == 1
 
 
-def test_open_device_factory_gate_and_fit_dmm_window(monkeypatch: pytest.MonkeyPatch, server: _FakeGakuServer) -> None:
+def test_open_device_factory_gate_and_fit_dmm_window(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, server: _FakeGakuServer
+) -> None:
     from hiro.devices import dmm_backend_name, open_device
     from hiro.runtime import play
 
-    # 正式切换后默认后端为 gaku-autotools；显式设 HIRO_DMM_BACKEND=dmm-win32 可切回旧版
     monkeypatch.delenv("HIRO_DMM_BACKEND", raising=False)
     monkeypatch.setenv("HIRO_GAKU_PORT", str(server.port))
     monkeypatch.setenv("HIRO_GAKU_TOKEN", server.token)
@@ -597,9 +606,8 @@ def test_open_device_factory_gate_and_fit_dmm_window(monkeypatch: pytest.MonkeyP
     assert isinstance(dev_gaku, GakuAutoToolsDevice)
 
     monkeypatch.setenv("HIRO_DMM_BACKEND", "dmm-win32")
-    assert dmm_backend_name() == "dmm-win32"
-    dev_legacy = open_device("dmm")
-    assert not isinstance(dev_legacy, GakuAutoToolsDevice)
+    with pytest.raises(ValueError, match="迁移"):
+        open_device("dmm")
     monkeypatch.delenv("HIRO_DMM_BACKEND", raising=False)
 
     # fit_dmm_window 在 GakuAutoToolsDevice 上自动调用 device.fit_window()
@@ -611,9 +619,16 @@ def test_open_device_factory_gate_and_fit_dmm_window(monkeypatch: pytest.MonkeyP
 
     monkeypatch.setenv("HIRO_DEVICE", "dmm")
     monkeypatch.delenv("HIRO_DMM_FIT", raising=False)
-    dev_gaku.connect()
-    dev_gaku.screenshot()
-    err = play.fit_dmm_window(dev_gaku, _Session())
+    from hiro.devices.dmm_lifecycle import prepare_gaku_task_device
+
+    server.install_dir = str(tmp_path)
+    lease = prepare_gaku_task_device(dev_gaku)
+    assert lease is not None
+    try:
+        dev_gaku.screenshot()
+        err = play.fit_dmm_window(dev_gaku, _Session())
+    finally:
+        lease.release()
     assert err is None
     assert any("540x960" in n and "720x1280" in n for n in notes)
 
@@ -928,3 +943,89 @@ def test_text_without_baseline_requires_manual_recovery(server: _FakeGakuServer)
     assert dev.pending_action_record is not None
     dev.confirm_manual_recovery(dev.pending_action_record.action_id)
     assert dev.is_input_frozen is False
+
+
+@pytest.mark.parametrize("fault", ["directory", "start", "pid", "missing_directory"])
+def test_factory_rejects_uncertain_identity_before_write(server, fault):
+    from hiro_local.bridge.device_bridge import create_gaku_device
+
+    dev = create_gaku_device(
+        port=server.port, token=server.token, install_dir=server.install_dir, identity_resolver=lambda _: None
+    )
+    if fault == "directory":
+        server.install_dir = r"E:\different"
+    elif fault == "start":
+        server.start_time = ""
+    elif fault == "pid":
+        server.pid = 0
+    else:
+        server.install_dir = ""
+    with pytest.raises(SessionMismatchError):
+        dev.connect()
+    assert server.received_inputs == []
+
+
+@pytest.mark.parametrize("failure", ["missing_loader", "wrong_gaku", "missing_gaku", "stale_log", "conflict", "ok"])
+def test_prepare_hosted_first_post_requires_live_bundle(server, tmp_path, monkeypatch, failure):
+    import shutil
+    import time
+
+    from hiro.devices.dmm_lifecycle import DmmAdmissionError, prepare_gaku_task_device
+    from hiro_local.bridge.device_bridge import create_gaku_device
+
+    from test_localify_migration import _setup_approved_hosted_game_dir
+    from test_zh_h5_config import VERIFIED_G1_DLL
+
+    game = tmp_path / "game"
+    _setup_approved_hosted_game_dir(game)
+    dll = game / "GakuLoader/plugins/GakuAutoTools.dll"
+    shutil.copyfile(VERIFIED_G1_DLL, dll)
+    log = game / "GakuLoader/Logs/gakuloader.log"
+    server.install_dir = str(game)
+    server.start_time = str((int(time.time()) + 11644473600 - 2) * 10_000_000)
+    if failure == "missing_loader":
+        (game / "version.dll").unlink()
+    if failure == "wrong_gaku":
+        dll.write_bytes(b"bad")
+    if failure == "missing_gaku":
+        log.write_text("Session started\n[ActivateSummary] order=[gakumas.localify]")
+    if failure == "stale_log":
+        server.start_time = str((int(time.time()) + 11644473600 + 15) * 10_000_000)
+    if failure == "conflict":
+        (game / "gakumas-local").mkdir()
+        (game / "gakumas-local" / "config.json").write_text("{}")
+    dev = create_gaku_device(port=server.port, token=server.token, install_dir=game, keep_bottom=True)
+
+    def prepare():
+        return prepare_gaku_task_device(dev, locale="zh-CN")
+
+    if failure != "ok":
+        with pytest.raises(DmmAdmissionError):
+            prepare()
+        assert not [r for r in server.request_log if r[0] == "POST"]
+        return
+    lease = prepare()
+    assert server.keep_bottom
+    lease.release()
+    server.request_log.clear()
+    for fn in (lambda: dev.set_keep_bottom(False), lambda: dev.set_input_guard(True), dev.fit_window):
+        with pytest.raises(GakuDeviceError):
+            fn()
+    assert not [r for r in server.request_log if r[0] == "POST"]
+
+@pytest.mark.parametrize(("field", "value"), [
+    ("version", ""), ("version", "unsupported"), ("virtual_ready", "false"),
+    ("swipe", False), ("active_scene", ""), ("client_w", 123), ("frame_format", "bad"),
+])
+def test_task_requires_readiness_before_first_write(server, tmp_path, monkeypatch, field, value):
+    from hiro.devices.dmm_lifecycle import DmmAdmissionError, prepare_gaku_task_device
+    from hiro_local.bridge.device_bridge import create_gaku_device
+
+    monkeypatch.setenv("HIRO_HOME", str(tmp_path))
+    server.install_dir = str(tmp_path)
+    setattr(server, field, value)
+    dev = create_gaku_device(port=server.port, token=server.token, install_dir=tmp_path, keep_bottom=True)
+    with pytest.raises(DmmAdmissionError):
+        prepare_gaku_task_device(dev)
+    assert dev.lease is None
+    assert not [r for r in server.request_log if r[0] == "POST"]

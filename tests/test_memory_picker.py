@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+from typing import Any
 
 import hiro  # noqa: F401
 from hiro.produce import memory_picker as mp
@@ -54,6 +55,13 @@ def test_grid_three_full_rows_nine_cells(name):
     cells = mp.grid_cells(img)
     assert len(cells) == 3 * len(rows) and len({c["hash"] for c in cells}) == len(cells)
     assert [c["center"][0] for c in cells[:3]] == list(mp.COL_X)
+
+
+@pytest.fixture(autouse=True)
+def _sync_scan(monkeypatch):
+    """这个文件测同步逐格读（夹具只替了 select_checked / read_selected，不给截图）。截图和识别并行（HIRO_SCAN_PIPELINE，
+    12-08 起缺省开）那条路的行 / 页逻辑和这里相同，逐格读在 tests/test_scan_pipeline.py 里测（含同一夹具开关对照）。"""
+    monkeypatch.setenv("HIRO_SCAN_PIPELINE", "0")
 
 
 class FakeDevice:
@@ -161,7 +169,9 @@ class ScrollList:
                         (i * 53 + c * 40) % 255,
                     )
         self.slop, self.stuck = slop, set(stuck)
-        self.dead_after_row = dead_after_row  # 滚到这一行之后，从原起点 (360, SWIPE_FROM) 起滑列表不动（起点落在锁格上，11-16 账号 2 假到底）
+        self.dead_after_row = (
+            dead_after_row  # 滚到这一行之后，从原起点 (360, SWIPE_FROM) 起滑列表不动（起点落在锁格上，11-16 假到底）
+        )
         gap = self.base[575:580, 40:680].reshape(-1, 3).mean(0)
         self.base[mp.GRID_Y[0] : mp.GRID_Y[1] + 60, :] = gap.astype(np.uint8)
         self.offset, self.fling, self.swipes, self.read = 0.0, dict(fling or {}), 0, []
@@ -289,7 +299,7 @@ def test_occluded_row_is_not_counted():
 
 @pytest.mark.fixtures
 def test_scan_stops_at_gap_instead_of_rereading_old_rows(tmp_path, monkeypatch):
-    """账号 2 11-15：对不上后往回滑了几行接着记，旧行被当成新行记了一遍又一遍（仕切り直し 记了 7 份），后面行号全偏。
+    """11-15：对不上后往回滑了几行接着记，旧行被当成新行记了一遍又一遍（仕切り直し 记了 7 份），后面行号全偏。
     现在：找不到上一页最后一行就停，complete=False，记 aborted；已记的行号不重复。"""
     lst = ScrollList(fling={4: 5}, copies=3)  # 第 4 次滑动（前两次是回顶部的下滑）多滚 5 行：往回滑能找回来，照常扫完
     inv = run_scan(tmp_path, lst, monkeypatch)
@@ -350,7 +360,7 @@ def test_detail_not_refreshed_only_when_content_also_repeats():
 
 @pytest.mark.fixtures
 def test_dead_swipe_start_is_not_the_end(tmp_path, monkeypatch):
-    """账号 2 11-16：第 15 行之后原起点滑不动，扫描判成到底（48 份、complete=True，实际 100 多份）。换起点再滑，扫完整个列表。"""
+    """11-16：第 15 行之后原起点滑不动，扫描判成到底（48 份、complete=True，实际 100 多份）。换起点再滑，扫完整个列表。"""
     lst = ScrollList(copies=3, dead_after_row=5)
     inv = run_scan(tmp_path, lst, monkeypatch)
     assert sorted(set(lst.read)) == all_cells(lst) and inv["complete"] and not inv.get("aborted")
@@ -383,7 +393,7 @@ def test_content_key_ignores_stats():
 
 
 def test_purple_locked_rows_are_detected():
-    """紫色锁格（只有卡种徽记、「SS 開」、锁图标，没有偶像照片，账号 2 第 16 行起）：照样是完整行、每格一个指纹。"""
+    """紫色锁格（只有卡种徽记、「SS 開」、锁图标，没有偶像照片，实机第 16 行起）：照样是完整行、每格一个指纹。"""
     import os
 
     path = (
@@ -420,7 +430,7 @@ class ClosingPicker(ListPicker):
 
 @pytest.mark.fixtures
 def test_picker_closed_mid_scan_stops_and_flags_formation(tmp_path, monkeypatch):
-    """11-16 账号 2：扫描中选择页关了、编成第 1 格被换掉，扫描还接着点了下一格、最后又点了キャンセル。
+    """11-16：扫描中选择页关了、编成第 1 格被换掉，扫描还接着点了下一格、最后又点了キャンセル。
     现在：立即停，记 aborted + formation_may_have_changed，不再点格子、不点キャンセル。"""
     monkeypatch.setattr(mp, "picker_open", lambda boxes: True)
     lst = ScrollList()
@@ -468,7 +478,7 @@ def test_cell_selected_reads_outer_corner_brackets():
 
 
 def test_select_checked_does_not_tap_preselected_cell():
-    """11-19 账号 2：从空格子打开选择页，第一格默认选中；扫描先点它，被当成「決定」关了选择页。已选中的格子只读不点。"""
+    """11-19：从空格子打开选择页，第一格默认选中；扫描先点它，被当成「決定」关了选择页。已选中的格子只读不点。"""
     rect = [35, 585, 210, 120]
     img = _bracketed(rect)
     taps = []
@@ -482,7 +492,7 @@ def test_select_checked_does_not_tap_preselected_cell():
 
 @pytest.mark.master
 def test_fuzzy_card_recovers_dropped_or_wrong_kanji():
-    """11-19 账号 2：「アイドル言」（漏「宣」）写编成时认不出；「嬌しい誤算＋」（嬉→嬌）扫描时认不出。分不开的不猜。"""
+    """11-19：「アイドル言」（漏「宣」）写编成时认不出；「嬌しい誤算＋」（嬉→嬌）扫描时认不出。分不开的不猜。"""
     assert mp.fuzzy_card("アイドル言")["card_id"].endswith("men-2_012")
     got = mp.fuzzy_card("嬌しい誤算＋")
     assert got["name"] == "嬉しい誤算" and got["upgrade"] == 1
@@ -524,6 +534,95 @@ def test_cancel_finds_button_by_ocr():
 
     p = mp.Picker(lambda: None, click, lambda *a: None, ocr=boxes, sleep=lambda s: None)
     assert p.cancel() is True and taps == [(220, 1160)]
+
+
+PICKER_BOXES = [
+    ("キャンセル", 1.0, (180, 1145, 260, 1175)),
+    ("決定", 1.0, (440, 1145, 510, 1175)),
+    ("編成詳細", 1.0, (80, 1040, 200, 1060)),
+]
+DETAIL_BOXES = [("プロデュース振り返り", 1.0, (20, 470, 200, 490)), ("プロデュース履歴", 1.0, (500, 520, 640, 540))]
+
+
+class DetailScreen:
+    """回忆选择页 / 回忆详情页 / 关掉三种画面。点「《」(DETAIL_BACK) 回选择页（back_works=False 时点了没反应），
+    选择页上点 キャンセル 关掉；详情页上点别处（如 CANCEL_TAP，正落在「H.I.F 専用アビリティ」卡片上）记成误点。"""
+
+    def __init__(self, screen="detail", back_works=True):
+        self.screen, self.back_works, self.taps, self.stray = screen, back_works, [], []
+
+    def ocr(self, img):
+        return {"picker": PICKER_BOXES, "detail": DETAIL_BOXES, "closed": []}[self.screen]
+
+    def click(self, x, y):
+        self.taps.append((x, y))
+        if self.screen == "detail":
+            if (x, y) == mp.DETAIL_BACK:
+                self.screen = "picker" if self.back_works else "detail"
+            else:
+                self.stray.append((x, y))
+        elif self.screen == "picker" and (x, y) == (220, 1160):
+            self.screen = "closed"
+
+
+def test_cancel_on_detail_page_goes_back_first():
+    """N300（12-09 Windows 第 62 张）：停在回忆详情页时 OCR 找不到 キャンセル，原来点缺省坐标 (211,1162)，正落在详情页的
+    「H.I.F 専用アビリティ」卡片上、弹出 アビリティ詳細。现在先点「《」退回选择页再按 OCR 点 キャンセル。"""
+    s = DetailScreen()
+    p = mp.Picker(lambda: s.screen, s.click, lambda *a: None, ocr=s.ocr, sleep=lambda t: None)
+    assert p.cancel() is True
+    assert s.taps == [mp.DETAIL_BACK, (220, 1160)] and not s.stray
+
+
+def test_cancel_on_detail_page_that_will_not_go_back_taps_nothing_else():
+    """「《」点了退不回：不再盲点 キャンセル 的缺省坐标，返回没关。formation_writer._cancel 也不把详情页当成「关了」。"""
+    from hiro.produce import formation_writer as fw
+
+    s = DetailScreen(back_works=False)
+    p = mp.Picker(lambda: s.screen, s.click, lambda *a: None, ocr=s.ocr, sleep=lambda t: None)
+    assert p.cancel() is False
+    assert not s.stray and set(s.taps) == {mp.DETAIL_BACK}
+    assert fw._cancel(p) is False and not s.stray
+
+
+def _drift_picker(s, monkeypatch) -> Any:
+    frames = iter(range(1000))
+
+    class P:
+        ocr = staticmethod(s.ocr)
+        click = staticmethod(s.click)
+
+        def shoot(self):
+            return next(frames)
+
+        def scroll(self, rows=None, **kw):
+            return next(frames)
+
+        def sleep(self, t):
+            pass
+
+    monkeypatch.setattr(mp, "to_top", lambda p: next(frames))
+    monkeypatch.setattr(mp, "page_rows", lambda img: [[{"rect": (0, 600 + 140 * i, 10, 10)}] for i in range(3)])
+    monkeypatch.setattr(mp, "scroll_moved", lambda p, before, px: (True, next(frames)))
+    monkeypatch.setattr(mp, "align", lambda prev, cur: None)
+    return P()
+
+
+def test_iter_rows_drift_on_detail_page_goes_back_to_picker(monkeypatch):
+    """N300：行号对不上时停在回忆详情页（滑动被当成长按）：结束前先点「《」退回选择页，调用方接着点的都在选择页上。"""
+    s = DetailScreen()
+    p = _drift_picker(s, monkeypatch)
+    list(mp.iter_rows(p, max_pages=3))
+    assert p.iter_end == "drift" and s.screen == "picker" and s.taps == [mp.DETAIL_BACK]
+
+
+def test_iter_rows_drift_on_detail_page_that_will_not_go_back_stops(monkeypatch):
+    """退不回选择页：按「离开选择页」停（打 left_picker 标记，收尾什么都不点）。"""
+    s = DetailScreen(back_works=False)
+    p = _drift_picker(s, monkeypatch)
+    with pytest.raises(mp.LeftPicker):
+        list(mp.iter_rows(p, max_pages=3))
+    assert p.left_picker is True and not s.stray
 
 
 @pytest.mark.fixtures
@@ -569,7 +668,7 @@ def test_detail_page_when_slash_is_dropped():
 
 @pytest.mark.fixtures
 def test_scan_logs_progress_every_few_pages(tmp_path, monkeypatch, caplog):
-    """初星助手的驾驶舱靠日志看进度：扫描过程中每 PROGRESS_EVERY 页打一行（11-23 账号 2 扫了半小时只看到「开始」）。"""
+    """初星助手的驾驶舱靠日志看进度：扫描过程中每 PROGRESS_EVERY 页打一行（11-23 扫了半小时只看到「开始」）。"""
     monkeypatch.setattr(mp, "PROGRESS_EVERY", 1)
     caplog.set_level("INFO", logger=mp.logger.name)
     run_scan(tmp_path, ScrollList(), monkeypatch)
@@ -594,7 +693,7 @@ def test_scan_progress_says_elapsed_and_first_scan_note(tmp_path, monkeypatch, c
 
 def _pale_row_grid(dip_rows: tuple[int, ...]) -> "np.ndarray":
     """合成回忆格区：3 行（y 586–704 / 723–842 / 861–979，行距同实机），行内饱和度 55；dip_rows 里的 y 行饱和度压到 30
-    （浅色卡面：白衣服 / 浅色照片的一条横线，账号 3 11-25 实机里一行被切成好几段）。"""
+    （浅色卡面：白衣服 / 浅色照片的一条横线，11-25 实机里一行被切成好几段）。"""
     import numpy as np
 
     hsv = np.zeros((1280, 720, 3), np.uint8)
@@ -610,7 +709,7 @@ def _pale_row_grid(dip_rows: tuple[int, ...]) -> "np.ndarray":
 
 
 def test_pale_rows_with_thin_low_saturation_lines_are_whole_rows():
-    """浅色卡面行里有 1–5 像素的低饱和横线：不能当成行间空隙把一行切碎（真空隙约 19 像素）。11-25 账号 3 回忆扫描只认出 1 行、
+    """浅色卡面行里有 1–5 像素的低饱和横线：不能当成行间空隙把一行切碎（真空隙约 19 像素）。11-25 回忆扫描只认出 1 行、
     翻 20 页后「对不上」中止。"""
     img = _pale_row_grid((587, 588, 615, 616, 617, 618, 619, 767))
     assert mp.grid_rows(img) == [(586, 704), (723, 842), (861, 979)]
@@ -633,7 +732,7 @@ def test_pale_cells_are_not_taken_as_empty():
 
 
 def test_pale_rows_real_frame():
-    """11-25 账号 3 实机第一页：B+ / B 两行卡面偏淡，以前只认出最下面的 D 行。"""
+    """11-25 实机第一页：B+ / B 两行卡面偏淡，以前只认出最下面的 D 行。"""
     import os
 
     path = (
@@ -998,3 +1097,261 @@ def test_read_selected_catches_picker_closed_even_when_reusing_frame():
     with pytest.raises(mp.PickerClosed):
         p.read_selected()
     assert clicks == [(360, 700)]  # 没点翻页箭头
+
+
+# ---- #454：大库存扫描（进度带片名、滑回顶部的上限、从断点接着读）----
+
+
+@pytest.mark.fixtures
+def test_to_top_reaches_top_of_a_long_list(monkeypatch):
+    """#454：约一千份回忆就要三百多行。原来滑回顶部最多 80 次 × 3 行 = 240 行，从列表底部往回滑到不了顶，
+    扫描却从中间开始读、照样记 complete。现在滑到顶（画面不动）为止。"""
+    monkeypatch.setenv("HIRO_SCAN_PIPELINE", "0")  # 测同步读：流水线缺省开以后也走同步路径
+    lst = ScrollList(copies=30)  # 360 行 ≈ 1080 份
+    lst.offset = lst.max_offset
+    mp.to_top(ListPicker(lst))
+    assert lst.offset == 0
+
+
+@pytest.mark.fixtures
+def test_scan_not_complete_when_top_not_reached(tmp_path, monkeypatch):
+    """滑满上限还没到顶（列表一直在动）：不能当成从头读完，complete=False、写明原因。"""
+    monkeypatch.setenv("HIRO_SCAN_PIPELINE", "0")  # 测同步读：流水线缺省开以后也走同步路径
+    monkeypatch.setattr(mp, "TOP_MAX_SWIPES", 3)
+    lst = ScrollList(copies=3)
+    lst.offset = lst.max_offset
+    inv = run_scan(tmp_path, lst, monkeypatch)
+    assert not inv["complete"] and "顶" in (inv.get("aborted") or "")
+
+
+@pytest.mark.fixtures
+def test_page_progress_names_the_slice(tmp_path, monkeypatch, caplog):
+    """#454：按片扫描时，每页的进度行（驾驶舱显示的就是最新一行）写第几片、这片已读几张，片与片之间不像出错重来。"""
+    monkeypatch.setenv("HIRO_SCAN_PIPELINE", "0")  # 测同步读：流水线缺省开以后也走同步路径
+    monkeypatch.setattr(mp, "picker_open", lambda boxes: True)
+    caplog.set_level("INFO", logger=mp.logger.name)
+    mp.scan(ListPicker(ScrollList()), tmp_path / "inv.json", label="第 3 / 12 片（ロジック · 初）")
+    msgs = [r.getMessage() for r in caplog.records]
+    assert any(m.startswith("回忆扫描 第 3 / 12 片（ロジック · 初）：第 1 页，这片已读 ") for m in msgs), msgs
+    assert not any(m.startswith("回忆扫描：第 1 页") for m in msgs)
+
+
+def _budget_scan(tmp_path, lst, n, name="a.json"):
+    p = ListPicker(lst)
+    p.clock = lambda: len(lst.read)  # 每读一格过 1 秒
+    return mp.scan(p, tmp_path / name, deadline=n)
+
+
+def _resume_scan(tmp_path, lst, resume, name="b.json", **kw):
+    p = ListPicker(lst)
+    return mp.scan(p, tmp_path / name, resume=resume, **kw)
+
+
+@pytest.mark.fixtures
+def test_resume_skips_rows_read_last_time(tmp_path, monkeypatch):
+    """#454：上次读到第 13 行被预算打断，这次先读第 1 行核对列表没变，再滑过已读的行，从第 13 行（重读当重叠核对）接着读到底。"""
+    monkeypatch.setattr(mp, "picker_open", lambda boxes: True)
+    first = ScrollList(copies=3)  # 36 行
+    inv1 = _budget_scan(tmp_path, first, 40)
+    assert inv1["stopped"] == "budget"
+    row = max(e["cell"][0] for e in inv1["entries"])
+    lst = ScrollList(copies=3)
+    inv = _resume_scan(tmp_path, lst, {"row": row, "entries": inv1["entries"]})
+    rows = sorted({r for r, _ in lst.read})
+    assert rows == [0, *range(row, len(lst.rows))], rows
+    assert inv["complete"] and inv["resumed_from"] == row
+    assert sorted({e["cell"][0] for e in inv["entries"]}) == rows
+
+
+@pytest.mark.fixtures
+def test_resume_stops_when_top_row_changed(tmp_path, monkeypatch):
+    """第 1 行和上次读到的不一样（期间入手了新回忆、列表整体往下挪）：不跳行，交回调用方从头全读。"""
+    monkeypatch.setattr(mp, "picker_open", lambda boxes: True)
+    inv1 = _budget_scan(tmp_path, ScrollList(copies=3), 40)
+    prior = [dict(e, card={"card_id": "new"}) if e["cell"][0] == 0 else e for e in inv1["entries"]]
+    lst = ScrollList(copies=3)
+    inv = _resume_scan(tmp_path, lst, {"row": 13, "entries": prior})
+    assert inv["stopped"] == "resume_mismatch" and not inv["complete"]
+    assert {r for r, _ in lst.read} == {0}
+
+
+@pytest.mark.fixtures
+def test_resume_stops_when_overlap_row_changed(tmp_path, monkeypatch):
+    """接着读的那一行（上次最后读的一行）对不上（中间卖掉了回忆、后面的往上挪）：停下，交回调用方从头全读。"""
+    monkeypatch.setattr(mp, "picker_open", lambda boxes: True)
+    inv1 = _budget_scan(tmp_path, ScrollList(copies=3), 40)
+    row = max(e["cell"][0] for e in inv1["entries"])
+    prior = [dict(e, card={"card_id": "x"}) if e["cell"][0] == row else e for e in inv1["entries"]]
+    lst = ScrollList(copies=3)
+    inv = _resume_scan(tmp_path, lst, {"row": row, "entries": prior})
+    assert inv["stopped"] == "resume_mismatch" and not inv["complete"]
+    assert {r for r, _ in lst.read} == {0, row}
+
+
+class StatPicker(ListPicker):
+    """每格带属性，属性 = 本身 + 这次扫描的偏移（N315）。"""
+
+    def __init__(self, lst, off=0, off_rows=None):
+        super().__init__(lst)
+        self.off, self.off_rows = off, off_rows or {}
+
+    def read_selected(self):
+        r, c = self.lst.read[-1]
+        d = self.off_rows.get(r, self.off)
+        return {"card": {"card_id": f"m{r}-{c}"}, "stats": {"Vo": 100 + r + d, "Da": 50 + c, "Vi": 0, "hp": 0}}
+
+
+@pytest.mark.fixtures
+def test_resume_accepts_rows_read_with_another_offset(tmp_path, monkeypatch):
+    """N315 审查：隔天续读，这次属性整体多 7。第 1 行、重叠行都只差这个常数：照样接着读，交出偏移（拼片时把上次的行换算过来）。"""
+    monkeypatch.setattr(mp, "picker_open", lambda boxes: True)
+    first = ScrollList(copies=3)
+    p1 = StatPicker(first)
+    p1.clock = lambda: len(first.read)
+    inv1 = mp.scan(p1, tmp_path / "a.json", deadline=40)
+    row = max(e["cell"][0] for e in inv1["entries"])
+    inv = mp.scan(
+        StatPicker(ScrollList(copies=3), off=7), tmp_path / "b.json", resume={"row": row, "entries": inv1["entries"]}
+    )
+    assert inv["complete"] and inv["resumed_from"] == row
+    assert inv["resume_offset"] == {"Vo": 7, "Da": 0, "Vi": 0, "hp": 0}
+
+
+@pytest.mark.fixtures
+def test_resume_stops_when_top_and_overlap_rows_disagree_on_the_offset(tmp_path, monkeypatch):
+    """第 1 行差 7、重叠行差 3：不是同一个偏移（中间有增减），从头读。"""
+    monkeypatch.setattr(mp, "picker_open", lambda boxes: True)
+    first = ScrollList(copies=3)
+    p1 = StatPicker(first)
+    p1.clock = lambda: len(first.read)
+    inv1 = mp.scan(p1, tmp_path / "a.json", deadline=40)
+    row = max(e["cell"][0] for e in inv1["entries"])
+    lst = ScrollList(copies=3)
+    inv = mp.scan(StatPicker(lst, off=7, off_rows={row: 3}), tmp_path / "b.json",
+                  resume={"row": row, "entries": inv1["entries"]})  # fmt: skip
+    assert inv["stopped"] == "resume_mismatch" and not inv["complete"]
+
+
+@pytest.mark.fixtures
+def test_scan_reports_each_page(tmp_path, monkeypatch):
+    """on_page：每页存盘后交出目前读到的（任务被停时，正在读的这一片也能入库、下次接着读）。"""
+    monkeypatch.setenv("HIRO_SCAN_PIPELINE", "0")  # 测同步读：流水线缺省开以后也走同步路径
+    monkeypatch.setattr(mp, "picker_open", lambda boxes: True)
+    pages = []
+    lst = ScrollList()
+    inv = mp.scan(ListPicker(lst), tmp_path / "inv.json", on_page=lambda i: pages.append(len(i["entries"])))
+    assert len(pages) >= 3 and pages == sorted(pages) and pages[-1] == len(inv["entries"])
+
+
+@pytest.mark.fixtures
+def test_scan_says_why_when_page_limit_hit(tmp_path, monkeypatch):
+    """翻满 max_pages 还没到底：原来不写原因、悄悄 complete=False（看着像扫一半自己退出），现在写明。"""
+    monkeypatch.setenv("HIRO_SCAN_PIPELINE", "0")  # 测同步读：流水线缺省开以后也走同步路径
+    monkeypatch.setattr(mp, "picker_open", lambda boxes: True)
+    inv = mp.scan(ListPicker(ScrollList(copies=3)), tmp_path / "inv.json", max_pages=2)
+    assert not inv["complete"] and "2 页" in (inv.get("aborted") or "")
+
+
+# ---------------------------------------------------------------- 片尾：最后一行下面是空白就是到底（12-08 一键全收集提速）
+
+
+@pytest.mark.fixtures
+def test_list_ended_when_blank_below_last_row():
+    """实机：列表到底时最后一行下面留着约 2 行高的空白底（18 次实机扫描 876 页帧核对过，只有真到底的页满足）。
+    列表中间：最后一个完整行下面紧接着露出下一行的上半截，不算到底。"""
+    lst = ScrollList()
+    lst.offset = lst.max_offset  # 滑到底：最后两行 + 下面空白
+    assert mp.list_ended(lst.shoot())
+    lst.offset = 0.6 * mp.ROW_PITCH  # 列表中间：最后一个完整行下面露出下一行的上半截
+    assert not mp.list_ended(lst.shoot())
+    for img in PAGES:  # 实机中间页
+        assert not mp.list_ended(img)
+
+
+@pytest.mark.fixtures
+def test_scan_ends_on_blank_bottom_without_more_swipes(tmp_path, monkeypatch):
+    """B5（12-08 Mac）：每片读完最后一页后，原起点 + 3 个备用起点各滑一次、都滑不动才判到底，每片白等约 10.6 s；
+    实机还常在到底后回弹多翻 1–2 页。最后一页下面已经是空白：读完直接判到底，不再滑。"""
+    lst = ScrollList(copies=2)
+    at_last_read = {}
+    picker = ListPicker(lst)
+    real = picker.select_checked
+
+    def select_checked(cell):
+        out = real(cell)
+        at_last_read["swipes"] = lst.swipes
+        return out
+
+    picker.select_checked = select_checked
+    monkeypatch.setattr(mp, "picker_open", lambda boxes: True)
+    inv = mp.scan(picker, tmp_path / "inv.json")
+    assert sorted(set(lst.read)) == all_cells(lst) and len(lst.read) == len(all_cells(lst))
+    assert inv["complete"] and inv["gaps"] == [] and not inv.get("aborted")
+    assert lst.swipes == at_last_read["swipes"]  # 读完最后一格后一次都没再滑
+
+
+class _NoQueue:
+    def start(self):
+        pass
+
+    def close(self, cancel_pending=False):
+        pass
+
+
+class _StubReads:
+    """流水线（缺省开）的逐格读替身：只点格子、记一条，不起识别线程（逐格识别在 test_scan_pipeline.py 测）。"""
+
+    def __init__(self, picker):
+        self.picker, self.queue, self.meta = picker, _NoQueue(), []
+
+    def capture(self, cell, meta):
+        self.picker.select_checked(cell)
+        self.meta.append({**meta, "card": {"card_id": f"x{meta['slot']}"}})
+
+    def records(self, drain=False):
+        return list(self.meta)
+
+    def recall(self, entries):
+        pass
+
+
+def _pipeline_scan(tmp_path, monkeypatch, *, bad_bar_after_last_read=False):
+    import hiro.produce.memory_scan_pipeline as msp
+
+    monkeypatch.setenv("HIRO_SCAN_PIPELINE", "1")
+    monkeypatch.setattr(msp, "MemoryReads", _StubReads)
+    monkeypatch.setattr(mp, "picker_open", lambda boxes: boxes == "OK")
+    monkeypatch.setattr(mp, "detail_open", lambda boxes: False)
+    lst = ScrollList(copies=2)
+    total, state = len(all_cells(lst)), {"bad": False, "swipes_at_last_read": None}
+    raw = lst.shoot
+
+    def shoot():
+        img = raw()
+        if len(lst.read) == total and state["swipes_at_last_read"] is None:
+            state["swipes_at_last_read"] = lst.swipes
+        if bad_bar_after_last_read and not state["bad"] and len(lst.read) == total:
+            state["bad"] = True
+            img[1279, 0:5] = (1, 2, 3)  # 这一帧底栏读不出（DMM 偶发帧），格区正常
+        return img
+
+    lst.shoot = shoot
+    p = ListPicker(lst)
+    p.ocr = lambda im: "BAD" if tuple(im[-1, 0]) == (1, 2, 3) else "OK"
+    return mp.scan(p, tmp_path / "inv.json"), lst, state
+
+
+@pytest.mark.fixtures
+def test_pipeline_scan_ends_on_blank_bottom_without_more_swipes(tmp_path, monkeypatch):
+    inv, lst, state = _pipeline_scan(tmp_path, monkeypatch)
+    assert inv["complete"] and not inv.get("aborted") and len(inv["entries"]) == len(all_cells(lst))
+    assert lst.swipes == state["swipes_at_last_read"]
+
+
+@pytest.mark.fixtures
+def test_blank_bottom_end_does_not_trust_a_bad_reread_frame(tmp_path, monkeypatch):
+    """复核（12-08）：流水线开时读完重截的那帧底栏读不出、ensure_open 重截才确认还在选择页；判到底后 _at_end 若还用那张坏帧
+    核对，会记成「选择页不在了」（picker_closed、complete=False），memory_scan 按 N218 停下等人。旧代码 _at_end 用滑动后的新帧。"""
+    inv, _, state = _pipeline_scan(tmp_path, monkeypatch, bad_bar_after_last_read=True)
+    assert state["bad"]
+    assert inv["complete"] and not inv.get("aborted") and not inv.get("picker_closed")

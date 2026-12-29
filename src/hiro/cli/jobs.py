@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import functools
+import hashlib
 import json
 import logging
 import os
@@ -25,9 +26,15 @@ from pathlib import Path
 from typing import ClassVar
 
 import hiro
+from hiro import account_guard, outcome
 from hiro.cli import reason_text
 from hiro.cli.catalog import idol_name
+from hiro.progress import parse as parse_progress
 from hiro.state.modes import DEFAULT_FAMILY
+
+# 读编成位缺省读所有已开放的模式（N246，12-10：同一句「扫描一下游戏里的编成」AI 有时只传初、有时初 + N.I.A，
+# 第 29 / 43 / 69 张只读了初）。玩家点名某个模式时才传 scenario；写编成仍缺省初（DEFAULT_FAMILY）
+SCAN_FORMATIONS_DEFAULT = "open"
 
 logger = logging.getLogger(__name__)
 
@@ -47,11 +54,12 @@ _SHOT_SUFFIX = re.compile(r"（截图在 [^）]*）\s*$")
 # 没接住的异常：traceback 最后一行「模块.异常名: 说明」（G1 §8 错误文案：游戏没开时任务直接抛 DeviceUnavailable，
 # 日志里没有「停下：」也没有 ERROR，原因是空的）
 _EXC_LINE = re.compile(
-    r"^(?:[A-Za-z_][\w]*\.)*((?:[A-Za-z_]\w*)?(?:Error|Exception|Gone|Unavailable|Blocked|Page)): (.+)$"
+    r"^(?:[A-Za-z_][\w]*\.)*((?:[A-Za-z_]\w*)?(?:Error|Exception|Gone|Unavailable|Blocked|Page|Timeout)): (.+)$"
 )
 
 _TB_END = re.compile(r"^(?:[A-Za-z_]\w*\.)*([A-Za-z_]\w*)(?:: (.*))?$")
-_EXC_SUFFIX = re.compile(r"(?:Error|Exception|Gone|Unavailable|Blocked|Page)$")
+# Timeout：N297（12-09 MuMu 开飞行模式 adb 断开）AdbTimeout 截断后只剩最后一行，原来认不出、原因为空（界面「无详细原因」）
+_EXC_SUFFIX = re.compile(r"(?:Error|Exception|Gone|Unavailable|Blocked|Page|Timeout)$")
 
 
 # 已经自己恢复了的 ERROR（N40，G2 11-26：「Apple Vision 连续 3 次失败…这个进程改用 RapidOCR」之后程序因别的原因崩了，
@@ -110,12 +118,45 @@ def restore_dmm_window(start: tuple[int, int, int, int] | None) -> None:
         pass
 
 
-def failure_reason(lines: list[str]) -> str | None:
-    """任务出错时给人看的一句原因：最后一条「停下：…」，没有就最后一条 ERROR 日志（去掉时间 / 级别 / 模块前缀和本机截图路径）。
-    11-25 review：failed 事件只写「看上面的日志」，对话和对局卡里看不到原因。"""
+def _plain_reason(why: str) -> str:
+    """原因给人看：卡号换卡名、程序原话换白话，太长截断（先换再截：名字比编号短）。"""
+    why = reason_text.plain(_SHOT_SUFFIX.sub("", why).strip())
+    return why if len(why) <= REASON_MAX else why[: REASON_MAX - 1] + "…"
+
+
+def _stop_reason(rec: dict) -> str:
+    """结果文件里的停止记录 → 给人看的原因。没接住的异常（kind=crash）先拿「异常名: 说明」过白话规则：认得出的（磁盘满、
+    设备断开…）用白话；认不出的照旧写异常名 + 出错位置（复审：磁盘满 N147 改走结果文件后成了英文异常 + 代码位置）。"""
+    detail = rec.get("detail")
+    if rec.get("kind") == "crash" and detail:
+        plain = reason_text.plain(detail)
+        # 只在规则真的改写了时用（复审 2 #1：认不出的异常原样是英文，不能当白话）
+        if plain != detail and not plain.startswith("程序出错停下了"):
+            return _plain_reason(detail)
+    return _plain_reason(rec["message"])
+
+
+def _unlink_flag(p: Path, *, tries: int = 40, wait: float = 0.05) -> None:
+    """删暂停旗标。Windows 上子进程正读着它（pause_flag.reason 每 0.1s 读一次）的那一瞬删不掉（WinError 32），
+    原来「继续」偶尔没生效、任务一直停着：隔一会儿再删，最多约 2 秒，还删不掉才报错。"""
+    for i in range(tries):
+        try:
+            p.unlink(missing_ok=True)
+            return
+        except PermissionError:
+            if i == tries - 1:
+                raise
+            time.sleep(wait)
+
+
+def failure_reason(lines: list[str], *, stop_lines: bool = True, latest: bool = False) -> str | None:
+    """从日志里找一句原因：最后一条「停下：…」，没有就最后一条 ERROR 日志、traceback 尾行（去掉时间 / 级别 / 模块前缀和本机截图路径）。
+    12-09 起只是后备：任务原因以结果文件（hiro.outcome）为准，这里只管进程没留下记录的情况（被杀掉、不是 Python 的命令）。
+    latest=True：ERROR 和 traceback 取日志里靠后的那条（早先已退回兜底的旧 ERROR 不压过最后崩掉的 traceback，复审 #2）。"""
     stop = err = exc = None
+    err_at = exc_at = -1
     in_tb = False
-    for line in lines:
+    for i, line in enumerate(lines):
         t = line.strip()
         if t == "Traceback (most recent call last):":
             in_tb = True
@@ -127,22 +168,24 @@ def failure_reason(lines: list[str]) -> str | None:
                 exc = f"{name}: {msg}"
             else:
                 exc = f"程序出错停下了（{name}）" + (f"：{msg}" if msg else "")
+            exc_at = i
         elif (m := _EXC_LINE.match(t)) and not _LOG_PREFIX.match(t):  # traceback 开头被截掉时（日志只留最后 20 行）
-            exc = f"{m.group(1)}: {m.group(2)}"
+            exc, exc_at = f"{m.group(1)}: {m.group(2)}", i
         if t.startswith("停下："):
-            stop = t[len("停下：") :]
+            if stop_lines:  # stop_lines=False：这些「停下：」已在结果文件里（已处理的子步骤等），不算原因
+                stop = t[len("停下：") :]
         elif t.endswith("停下") and not _LOG_PREFIX.match(t) and len(t) > 2:
-            stop = t[: -len("停下")].rstrip(
-                "，, "
-            )  # 工具把「停下」写在句尾（G1-F2：扫偶像卡「没进到偶像详情页（…），停下」）
+            # 没接 outcome 的旧工具 / 外部插件把「停下」写在句尾（G1-F2：「没进到偶像详情页（…），停下」）。
+            # outcome 只写「停下：」开头的行，句尾这种不会在结果文件里，不受 stop_lines 限制（#537 复审）
+            stop = t[: -len("停下")].rstrip("，, ")
         elif (m := _LOG_PREFIX.match(t)) and m.group(1) in ("ERROR", "CRITICAL") and not _RECOVERED.search(t):
-            err = t[m.end() :]
+            err, err_at = t[m.end() :], i
+    if latest and exc_at > err_at:
+        err = None
     why = stop or err or exc
     if not why:
         return None
-    why = _SHOT_SUFFIX.sub("", why).strip()
-    why = reason_text.plain(why)  # 卡号换卡名、程序原话换白话（先换再截：名字比编号短）
-    return why if len(why) <= REASON_MAX else why[: REASON_MAX - 1] + "…"
+    return _plain_reason(why)
 
 
 def _turns(produce_id: object) -> int | None:
@@ -182,6 +225,7 @@ def step_event(rec: dict, trace: Path) -> dict:
     turn = turn if isinstance(turn, int) and turn > 0 else None
     turns = _turns(produce.get("mode")) if turn is not None else None
     return {
+        "at": rec.get("t"),
         "turn": turn,
         "turns": turns if turns is not None and turns >= (turn or 0) else None,
         "step": seq,
@@ -193,6 +237,7 @@ def step_event(rec: dict, trace: Path) -> dict:
         "warnings": dec.get("warnings") or [],
         "notes": rec.get("notes") or [],
         "frame": str(frame) if frame is not None and frame.is_file() else None,
+        "frame_t": obs.get("t"),
         "text": dec.get("reason") or "",
     }
 
@@ -231,7 +276,7 @@ ACCOUNT_SCAN = "hiro.daily.account_scan"  # 首页顶栏读数 + プロフィー
 
 _SELFTEST = r"""
 import json, os, sys, time
-flag = os.environ.get("HIRO_PAUSE_FLAG")
+from hiro.loop import pause_flag
 print("llm=%s base=%s key=%s" % (os.environ.get("HIRO_LLM", ""), os.environ.get("OPENAI_BASE_URL", ""),
                                  "set" if os.environ.get("OPENAI_API_KEY") else "unset"), flush=True)
 trace = os.path.join("traces", sys.argv[2])
@@ -245,8 +290,7 @@ open(os.path.join(trace, "steps.jsonl"), "a", encoding="utf-8").write(json.dumps
 n = max(1, int(float(sys.argv[1]) * 5))
 i = 0
 while i < n:
-    if flag and os.path.exists(flag):
-        time.sleep(0.1); continue
+    pause_flag.wait_until_recording(sleep=lambda _: time.sleep(0.1))
     i += 1
     print(f"selftest {i}", flush=True)
     time.sleep(0.2)
@@ -273,6 +317,12 @@ def _hif_argv(p: dict, d: Path) -> list[str]:
         argv += ["--idol", p["idol"]]
     if p.get("main_attr"):
         argv += ["--main-attr", p["main_attr"]]
+    if p.get("boost"):
+        argv += ["--boost", p["boost"]]
+    if p.get("event") and (p.get("command") or "new") == "new":
+        argv += ["--event", p["event"]]  # H.I.F 页「イベントモード」开关（初 / N.I.A 在剧本页，见 _produce_argv）
+    if p.get("chained") and p.get("mode") == "main" and (p.get("command") or "new") == "new":
+        argv.append("--chained")  # 选拔任务带 then_main 打完后服务接着开的本战（service.Service._chain_main）
     if p.get("no_llm"):
         argv.append("--no-llm")
     return argv
@@ -401,11 +451,14 @@ def _produce_argv(module: str, default_level: str):
             ("main_attr", "--main-attr"),
             ("support_set", "--support-set"),
             ("memory_set", "--memory-set"),
+            ("boost", "--boost"),
         ):
             if p.get(key):
                 argv += [flag, str(p[key])]
         if p.get("no_llm"):
             argv.append("--no-llm")
+        if p.get("event") and (p.get("command") or "new") == "new":
+            argv += ["--event", p["event"]]  # 剧本页「イベントモード」开关（新开才有；接着打跟着游戏里那一局）
         if p.get("final_rank") and module.endswith(".hajime"):
             argv += ["--final-rank", str(p["final_rank"])]  # 只有初支持：期末没到这个名次就用再挑戦
         return argv
@@ -423,6 +476,8 @@ def _with_prepare(mode: str, build):
         what = ["--what", p["prepare_what"]] if p.get("prepare_what") else []
         if p.get("overwrite"):  # N65：玩家同意覆盖的那几样，写编成时不加「只写空位」的检查
             what += ["--overwrite", str(p["overwrite"])]
+        if p.get("prepare_upgrade"):  # N278：玩家选了开局前先升级支援卡（卡:目标等级，逗号分隔）
+            what += ["--upgrade", str(p["prepare_upgrade"])]
         return [
             _PY,
             "-m",
@@ -460,9 +515,10 @@ def _produce_summary(name: str, default_level: str):
         level = (p.get("difficulty") or default_level).upper()
         farm = "（刷回忆 · BAD）" if p.get("farm") == "bad" else ""
         if (p.get("command") or "new") == "resume":
-            return f"继续 {name}{farm}" + _search_suffix(p)
+            return f"继续 {name}" + (f" · {idol_name(p['idol'])}" if p.get("idol") else "") + farm + _search_suffix(p)
         return (
             f"{name} {level}"
+            + (" · 活动模式" if p.get("event") == "on" else "")
             + (f" · {idol_name(p['idol'])}" if p.get("idol") else "")
             + farm
             + _search_suffix(p)
@@ -494,11 +550,17 @@ def _write_formation_summary(p: dict) -> str:
 
 def _hif_summary(p: dict) -> str:
     if (p.get("command") or "new") == "resume":
-        return "继续 H.I.F 培育" + _search_suffix(p)
+        return "继续 H.I.F 培育" + (f" · {idol_name(p['idol'])}" if p.get("idol") else "") + _search_suffix(p)
+    event = " · 活动模式" if p.get("event") == "on" else ""
     if (p.get("mode") or "qualify") == "main":
-        return "H.I.F 本战" + _search_suffix(p)
+        return "H.I.F 本战" + ("（接选拔）" if p.get("chained") else "") + event + _search_suffix(p)
     return (
-        "H.I.F 选拔" + (f" · {idol_name(p['idol'])}" if p.get("idol") else "") + _search_suffix(p) + _prepare_suffix(p)
+        "H.I.F 选拔"
+        + (" → 本战" if p.get("then_main") else "")
+        + event
+        + (f" · {idol_name(p['idol'])}" if p.get("idol") else "")
+        + _search_suffix(p)
+        + _prepare_suffix(p)
     )
 
 
@@ -514,6 +576,8 @@ def _memory_scan_argv(p: dict, d: Path) -> list[str]:
     if not _slices_on():
         return [*base, "--out", str(d / "out.json")]
     return [*base, "--slices", p.get("slices") or "all", *([] if p.get("full") else ["--incremental"]),
+            *(["--full-after-days", str(p["full_after_days"])] if p.get("full_after_days") and not p.get("full") else []),
+            *(["--skip-fresh"] if p.get("skip_fresh") and p.get("full") else []),
             *(["--budget-s", str(p["budget_s"])] if p.get("budget_s") else []), "--out", str(d / "out.json")]  # fmt: skip
 
 
@@ -529,6 +593,39 @@ KINDS: dict[str, Kind] = {
         "H.I.F 培育：选拔 / 本战 / 续跑",
         _with_prepare("hif", _hif_argv),
         _hif_summary,
+        env={"HIRO_RUNTIME": "own"},
+    ),
+    "tops": Kind(
+        "tops",
+        "TOPS 等级考试（实验）",
+        lambda p, d: [
+            _PY,
+            "-m",
+            "hiro.runtime.tops_play",
+            "--desktop",
+            "--scratch-dir",
+            str(d / "tops"),
+            "--trace",
+            d.name,
+            "--max-runs",
+            str(p.get("max_runs", 1)),
+            *(["--tops-route", p["tops_route"]] if p.get("tops_route") else []),
+            *(["--resume-job", p.get("tops_job") or "missing"] if p.get("command") == "resume" else []),
+            *(["--tops-takeover"] if p.get("tops_takeover") else []),
+            *(["--tops-retry"] if p.get("tops_retry") else []),
+        ],
+        lambda p: (
+            f"TOPS 等级考试（实验） · 最多 {p.get('max_runs', 1)} 局，达到 1 级提前结束"
+            + (f" · {p['tops_route']}" if p.get("tops_route") else "")
+            + (
+                " · 继续本账号上次中断的对局 · "
+                if p.get("command") == "resume"
+                else " · 接管当前局，核对游戏账号，按可见手牌出牌 · "
+                if p.get("tops_takeover")
+                else " · 沿用游戏中选好的偶像和回忆编成 · "
+            )
+            + ("允许免费重试和使用再挑战券" if p.get("tops_retry") else "不再挑战")
+        ),
         env={"HIRO_RUNTIME": "own"},
     ),
     "tower": Kind(
@@ -634,7 +731,8 @@ KINDS: dict[str, Kind] = {
     ),
     "collect-all": Kind(
         "collect-all",
-        "一键全收集（只读）：首页数值 → 偶像卡 → 支援卡 → 编成 → 回忆（12 组全读），每步跑完即入库；--only 只做其中几步",
+        "一键全收集（只读）：首页数值 → 偶像卡 → 支援卡 → 编成 → 回忆（增量补扫，距上次完整全读超过 7 天的组全读），"
+        "每步跑完即入库；--only 只做其中几步；--full 回忆 12 组全读",
         lambda p, d: [
             _PY,
             "-m",
@@ -642,8 +740,9 @@ KINDS: dict[str, Kind] = {
             "--dir",
             str(d),
             *(["--only", p["only"]] if p.get("only") else []),
+            *(["--full-memories"] if p.get("full") else []),
         ],
-        lambda p: _collect_all_summary(p.get("only")),
+        lambda p: _collect_all_summary(p.get("only"), full=bool(p.get("full"))),
         pausable=False,
     ),
     "scan-idols": Kind(
@@ -685,12 +784,13 @@ KINDS: dict[str, Kind] = {
             "-m",
             "hiro.produce.formation_survey",
             "--mode",
-            p.get("scenario") or DEFAULT_FAMILY,
+            p.get("scenario") or SCAN_FORMATIONS_DEFAULT,
+            *(["--refresh-days", str(p["refresh_days"])] if p.get("refresh_days") else []),
             "--out",
             str(d / "out.json"),
         ],
         lambda p: (
-            f"读取{({'hif': ' H.I.F ', 'hajime': ' 初 ', 'nia': ' N.I.A ', 'open': '所有已开放模式的'}).get(p.get('scenario') or DEFAULT_FAMILY)}编成位"
+            f"读取{({'hif': ' H.I.F ', 'hajime': ' 初 ', 'nia': ' N.I.A ', 'open': '所有已开放模式的'}).get(p.get('scenario') or SCAN_FORMATIONS_DEFAULT)}编成位"
         ),
         output="formations",
         pausable=False,
@@ -706,6 +806,10 @@ def _refresh_before_start(kind: Kind) -> Kind:
     def on(p: dict) -> bool:
         from hiro.memory_refresh import enabled
 
+        if kind.name == "hif" and p.get("mode") == "main":
+            return (
+                False  # 本战不走编成（只核对选拔回忆）：补扫回忆没用，还会把停着的本战第 1 步 / 开始确认页带走（12-17）
+            )
         return enabled() and (p.get("command") or "new") == "new" and bool(p.get("idol"))
 
     def argv(p: dict, d: Path) -> list[str]:
@@ -724,8 +828,40 @@ for _k in ("hif", "hajime", "nia"):
     KINDS[_k] = _refresh_before_start(KINDS[_k])
 
 
+def _account_guard(kind: Kind) -> Kind:
+    """开局前核一次游戏账号（N218，用户 12-04 定账号隔离要自动）：对局命令最外面包 hiro.account_guard——读プロデューサーID，
+    换了账号就把信息库切过去、本任务停下写明。开关 HIRO_ACCOUNT_CHECK（缺省开），在调用时读。"""
+    from dataclasses import replace
+
+    keep_going = kind.name.startswith("scan-")  # 扫描：换了账号就切过去接着扫，结果记在新账号名下
+
+    def argv(p: dict, d: Path) -> list[str]:
+        from hiro.account_guard import enabled
+
+        orig = kind.argv(p, d)
+        # 续跑：游戏可能停在培育里，不能为读账号去首页（换号由 resume_chain 账号过滤兜底）；
+        # 选拔后接着开的本战（chained）：选拔任务几分钟前刚核过、同一局，读账号会把「H.I.F本戦へ」开始页带走（12-17）
+        if (
+            not enabled()
+            or p.get("command") == "resume"
+            or p.get("chained")
+            or (kind.name == "tops" and p.get("tops_takeover"))
+        ):
+            return orig
+        return [_PY, "-m", "hiro.account_guard", *(["--continue"] if keep_going else []), "--", *orig]
+
+    return replace(kind, argv=argv)
+
+
+for _k in ("hif", "hajime", "nia", "tower", "tops", "scan-idols", "scan-supports", "scan-memories", "scan-formations"):
+    KINDS[_k] = _account_guard(KINDS[_k])
+
+
 RESUME_CHAIN = ("hif", "hajime", "nia")  # 续打时接上同一局上一段 trace 的任务种类
 RESUME_CHAIN_MAX_AGE_S = 2 * 86400  # 上一段停下超过两天就不接（中间多半在别处打完 / 放弃了）
+# 调用方明确给了偶像卡、和上一段是同一张时放宽到这么久（N323，12-13 Windows：用户借走设备约 70 小时后续打，超过两天没接上，
+# 牌组账本空、最大体力没读到，续打那节课 GNRPA 拼不出编成）。游戏里没打完的培育一直留着，偶像对得上多半就是那一局
+RESUME_CHAIN_SAME_IDOL_MAX_AGE_S = 14 * 86400
 
 
 def _account_info(home: Path) -> tuple[str | None, float | None]:
@@ -745,6 +881,55 @@ def _account_info(home: Path) -> tuple[str | None, float | None]:
         return None, None
 
 
+def tops_device_key(home: Path) -> str:
+    """区分本机选中的游戏设备，不把 ADB 地址写入对局记录。"""
+    from hiro.devices import device_name
+    from hiro.devices.selection import ANDROID, current
+
+    selected = current(home=home)
+    backend = device_name(selected["backend"], env=os.environ)
+    if backend in ANDROID:
+        serial = hashlib.sha256(selected["serial"].encode()).hexdigest()
+        return f"{backend}/{serial}"
+    return backend or "auto"
+
+
+def tops_checkpoint(home: Path, *, skip: str = "") -> Path | None:
+    """只接当前账号最近的 TOPS 任务。结算或没有账本时不可回退到更早的对局。"""
+    from hiro.state.tops_routes import can_resume
+
+    account, _ = _account_info(home)
+    if not account:
+        return None
+    for d in sorted(jobs_dir(home).glob("*"), reverse=True):
+        if d.name == skip or not (d / "job.json").is_file():
+            continue
+        try:
+            rec = json.loads((d / "job.json").read_text(encoding="utf-8"))
+            if rec.get("kind") != "tops":
+                continue
+            # 首次开局时 job.json 早于账号核对写入，run.json 才有刚识别出的账号。
+            run = home / "work" / "traces" / d.name / "run.json"
+            meta = json.loads(run.read_text(encoding="utf-8")) if run.is_file() else {}
+            if (meta.get("account") or rec.get("account")) != account:
+                continue
+            if meta.get("tops_device") and meta["tops_device"] != tops_device_key(home):
+                return None
+            if rec.get("state") in (*LIVE, "stopping", "done") or rec.get("exit_code") == account_guard.EXIT_SWITCHED:
+                return None
+            path = d / "tops" / "tops_live_state.json"
+            if not path.exists() and (path.parent / "takeover_rejected").is_file():
+                # 接管校验失败时未操作游戏，仍可继续之前的任务。
+                continue
+            state = json.loads(path.read_text(encoding="utf-8"))
+            if can_resume(state):
+                return path
+            return None
+        except (OSError, ValueError, TypeError, AttributeError):
+            return None
+    return None
+
+
 def resume_chain(
     jobs: Path, traces: Path, kind: str, params: dict, *, account: str | None = None, switched_at: float | None = None
 ) -> dict:
@@ -755,21 +940,28 @@ def resume_chain(
     提示词的「偶像」一节当成篠澤広写（藤田ことね的局 LLM 理由里出现「和篠澤広的打法契合」）。
     返回要并进参数的 {"trace": "<基名>-rN", "idol": ..., "difficulty": ...}；接不上返回 {}。调用方已给的 idol / difficulty 不覆盖。
 
-    N205（12-03 Mac 账号 3）：续打拿了上一个账号的 trace。account：现在的账号，跳过记了别的账号的任务；
+    N205（12-03 Mac）：续打拿了上一个账号的 trace。account：现在的账号，跳过记了别的账号的任务；
     switched_at：最近一次切换账号的时刻，在那之前就停了的任务不接（老任务没记账号）。"""
     prev = None
+    newest_second = ""
     for d in sorted(jobs.glob("*"), reverse=True):
+        if prev is not None and d.name[:15] != newest_second:
+            break
         try:
             j = json.loads((d / "job.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
         if j.get("kind") != kind:
             continue
+        if j.get("exit_code") == account_guard.EXIT_SWITCHED:  # 换号停下的任务，不是要续的局
+            continue
         if account and j.get("account") and j["account"] != account:
             logger.info("续打：任务 %s 是账号 %s 的（现在是 %s），不接", j.get("id"), j["account"], account)
             continue
-        prev = j
-        break
+        # 编号只精确到秒，后四位是随机数。同秒内选拔和本战按真实启动时间排序。
+        if prev is None or float(j.get("started_at") or 0) > float(prev.get("started_at") or 0):
+            prev = j
+            newest_second = d.name[:15]
     if prev is not None and switched_at is not None and not prev.get("account"):
         # 切换时间只用来挡没记账号的老任务：记了账号的上面已按账号比过（A→B→A 切回来，A 自己那局照样接，#370 审查）
         ended = float(prev.get("ended_at") or prev.get("started_at") or 0)
@@ -778,9 +970,19 @@ def resume_chain(
             return {}
     if prev is None or prev.get("state") in ("done", "running"):
         return {}  # 上一局打完了：这次续的是别处开的新局
-    if time.time() - float(prev.get("ended_at") or prev.get("started_at") or 0) > RESUME_CHAIN_MAX_AGE_S:
+    pp = {**(prev.get("params") or {}), **(prev.get("task_device") or {})}
+    want, had = (str(x or "").replace("i_card-skin-", "i_card-") for x in (params.get("idol"), pp.get("idol")))
+    if want and had and want != had:
+        # 12-10 审查：游戏里手动开了别的偶像（上一段是广、这次选千奈），接到广那局的 trace 上，
+        # hif.Core 会读回广那局考完的场数、本战上下文——偶像对了局面却是别人的
+        logger.info(
+            "续打：上一个任务 %s 打的是 %s，这次是 %s：不是同一局，不接", prev.get("id"), pp["idol"], params["idol"]
+        )
         return {}
-    pp = prev.get("params") or {}
+    age = time.time() - float(prev.get("ended_at") or prev.get("started_at") or 0)
+    if age > (RESUME_CHAIN_SAME_IDOL_MAX_AGE_S if want and want == had else RESUME_CHAIN_MAX_AGE_S):
+        logger.info("续打：上一个任务 %s 停下已 %.1f 天，不接", prev.get("id"), age / 86400)
+        return {}
     base = re.sub(r"-r\d+$", "", pp.get("trace") or prev.get("id") or "")
     if not base:
         return {}
@@ -788,10 +990,223 @@ def resume_chain(
         int(m.group(1)) for t in traces.glob(base + "-r*") if (m := re.fullmatch(re.escape(base) + r"-r(\d+)", t.name))
     ]
     out = {"trace": f"{base}-r{max(used, default=0) + 1}"}
-    for key in ("idol", "difficulty"):  # 调用方已给的不覆盖；难度不接上，初 LEGEND 续打会按 REGULAR 算（11-28）
+    for key in ("idol", "difficulty"):
         if not params.get(key) and pp.get(key):
             out[key] = pp[key]
+    if kind == "hif" and pp.get("mode"):
+        if params.get("mode") and params["mode"] != pp["mode"]:
+            raise ValueError("续跑的 H.I.F 阶段与上一段不一致")
+        if pp["mode"] == "main":
+            out["mode"] = "main"
+    for key in DEVICE_FIELDS:
+        if key in pp:
+            if params.get(key) not in (None, "", pp[key]):
+                raise ValueError(f"续跑的 {key} 与上一段不一致，请核对设备与语言")
+            out[key] = pp[key]
     return out
+
+
+DEVICE_FIELDS = ("device", "dmm_backend", "dmm_locale", "localify_root", "dmm_game_dir", "device_scope", "dmm_instance_ref")
+DMM_DEVICES = ("dmm", "dmm-gaku", "dmm-win32")
+
+
+def _instance_ref(env, directory: str) -> str:
+    from hiro.devices.gaku_autotools import (
+        DEFAULT_PORT,
+        normalize_install_dir,
+        resolve_local_port_identity,
+        session_ref,
+    )
+
+    identity = resolve_local_port_identity(int(env.get("HIRO_GAKU_PORT") or DEFAULT_PORT))
+    if identity is None:
+        return ""
+    if not identity.is_bound() or not identity.start_time or not identity.install_dir:
+        raise ValueError("无法核对 DMM 实例归属")
+    if directory and normalize_install_dir(directory) != normalize_install_dir(identity.install_dir):
+        raise ValueError("DMM 实例目录与任务不符")
+    return session_ref(identity)
+
+
+def _game_directory(home: Path, env) -> str:
+    from hiro.cli import play_prefs
+
+    settings, err = play_prefs._read_settings_checked(home)
+    if err:
+        raise ValueError(err)
+    from hiro.devices import device_name, dmm_backend_name
+
+    dmm_backend_name({"HIRO_DMM_BACKEND": settings.get("dmm_backend"), "HIRO_DEVICE": settings.get("device")})
+    if device_name(env=env) in DMM_DEVICES:
+        dmm_backend_name(env)
+    configured = settings.get("dmm_game_dir") or ""
+    if not isinstance(configured, str):
+        raise ValueError("dmm_game_dir 必须是路径")
+    raw = configured.strip() or (env.get("HIRO_DMM_GAME_DIR") or "").strip()
+    return str(Path(raw).resolve()) if raw else ""
+
+
+def _device_scope(home: Path, params: dict, account: str | None, env) -> str:
+    """只持久化设备地址与组件状态的摘要。发生变化时拒绝重用旧任务。"""
+    device = params["device"]
+    if device in DMM_DEVICES:
+        keys = (
+            "HIRO_DMM_PENDING_DIR",
+            "HIRO_GAKU_HOST",
+            "HIRO_GAKU_PORT",
+            "HIRO_DMM_GAKU_HOST",
+            "HIRO_DMM_GAKU_PORT",
+            "HIRO_DMM_MANIFEST",
+        )
+    elif device == "maatools":
+        keys = ()
+    else:
+        keys = ("HIRO_ADB", "HIRO_EMULATOR_INSTANCE", "HIRO_SCRCPY_DISPLAY")
+    identity = [account, device, params["dmm_backend"], params["dmm_locale"], params["localify_root"]]
+    if device in DMM_DEVICES:
+        identity.append(params["dmm_game_dir"] or None)
+    digest = hashlib.sha256(json.dumps([*identity, *(env.get(k) for k in keys)]).encode())
+    if device in DMM_DEVICES:
+        from hiro.devices.dmm_components import default_ledger_dir
+        from hiro_local.store.component_store import LEDGER_FILENAME
+
+        try:
+            digest.update((default_ledger_dir(home) / LEDGER_FILENAME).read_bytes())
+        except FileNotFoundError:
+            digest.update(b"absent")
+    return digest.hexdigest()
+
+
+def check_task_device(home: Path, params: dict) -> None:
+    if params["device"] not in DMM_DEVICES:
+        return
+    from hiro.devices.dmm_components import PendingVerificationBlockedError, assert_dmm_tasks_allowed
+
+    directory = params["dmm_game_dir"]
+    assert_dmm_tasks_allowed(home, game_dir=Path(directory) if directory else None, locale=params["dmm_locale"])
+    # 游戏目录在连接时才能确定，不能把未知目录当成没有未决输入。
+    if not directory:
+        pending = Path(os.environ.get("HIRO_DMM_PENDING_DIR") or home / "dmm" / "pending")
+        try:
+            if any(p.name.startswith("pending-") and p.suffix == ".json" for p in pending.iterdir()):
+                raise PendingVerificationBlockedError("仍有 DMM 未决输入，请核对设备身份")
+        except FileNotFoundError:
+            pass
+
+
+def task_params(home: Path, kind: str, params: dict, account: str | None, switched_at: float | None) -> dict:
+    """在确认、任务创建和续跑时解析同一份配置，白名单内不含许可、口令或租约。"""
+    from hiro.cli import play_prefs
+    from hiro.devices import NAMES, device_name, dmm_backend_name
+    from hiro.devices.dmm_locale import resolve_dmm_locale
+
+    if params.get("command") == "resume" and kind in RESUME_CHAIN:
+        previous = resume_chain(
+            jobs_dir(home), home / "work" / "traces", kind, params, account=account, switched_at=switched_at
+        )
+        params = {**params, **previous}
+    device = device_name(params.get("device"), env=os.environ) or "auto"
+    if device not in NAMES and device != "auto":
+        raise ValueError(f"不支持的设备 {device}")
+    backend = "gaku-autotools"
+    locale = "ja"
+    directory = ""
+    if device in DMM_DEVICES:
+        backend = dmm_backend_name({"HIRO_DEVICE": device, "HIRO_DMM_BACKEND": params.get("dmm_backend")})
+        directory = _game_directory(home, os.environ)
+        locale = (
+            resolve_dmm_locale(str(params["dmm_locale"]))
+            if params.get("dmm_locale")
+            else play_prefs.resolve_locale_from_settings(home)[0]
+        )
+    root = params.get("localify_root", os.environ.get("HIRO_LOCALIFY_ROOT"))
+    root = str(Path(root).resolve()) if root and locale == "zh-CN" else ""
+    instance = _instance_ref(os.environ, directory) if device in DMM_DEVICES else ""
+    if params.get("dmm_instance_ref") and params["dmm_instance_ref"] != instance:
+        raise ValueError("排队期间 DMM 实例已改变，停止启动")
+    pinned = {
+        **params,
+        "dmm_instance_ref": instance,
+        "dmm_game_dir": directory,
+        "device": device,
+        "dmm_backend": backend,
+        "dmm_locale": locale,
+        "localify_root": root,
+    }
+    scope = _device_scope(home, pinned, account, os.environ)
+    if params.get("device_scope", scope) != scope:
+        raise ValueError("账号、设备或组件状态已改变，请重新核实后启动")
+    pinned["device_scope"] = scope
+    return pinned
+
+
+CHAIN_MAIN_KEEP = (
+    "idol",
+    "no_llm",
+    "main_attr",
+    "exam_search",
+    "plugins",
+    "sources",
+    "boost",  # 双倍券：12-18 实机选拔勾了、接着的本战没带上（本战开始页的勾要用户自己点）
+    *DEVICE_FIELDS,
+)  # 接着开的本战沿用选拔任务的这几项
+
+
+def chain_main_params(kind: str, params: dict, exit_code: int | None, state: str) -> dict | None:
+    """H.I.F 选拔任务带 then_main、正常打完（退出码 0、不是用户停的）时，接着开的本战任务的参数；不接时 None（12-16 用户）。
+    本战是单独的任务：自己的编号、trace、续打链、成绩和「接着打」的模式都按本战算（不在选拔任务里换段，审查 12-17）。"""
+    if kind != "hif" or not params.get("then_main") or (params.get("mode") or "qualify") != "qualify":
+        return None
+    if exit_code != 0 or state not in (*LIVE, "done"):
+        return None
+    out = {
+        k: params[k]
+        for k in CHAIN_MAIN_KEEP
+        if params.get(k) not in (None, "") or (k == "localify_root" and k in params)
+    }
+    return {**out, "command": "new", "mode": "main", "chained": True}
+
+
+def game_of(rec: dict) -> tuple[str, int] | None:
+    """任务记录属于哪一局、是第几次续打：(trace 基名, N)，第一段 N = 0（N126）。续打任务的 trace 是 <基名>-rN（resume_chain），
+    第一段的 trace 就是它自己的任务编号。不是能续打的培育（RESUME_CHAIN 以外）返回 None。"""
+    if rec.get("kind") not in RESUME_CHAIN or not rec.get("id"):
+        return None
+    trace = str((rec.get("params") or {}).get("trace") or rec["id"])
+    m = re.fullmatch(r"(.+)-r(\d+)", trace)
+    return (m.group(1), int(m.group(2))) if m else (trace, 0)
+
+
+JOB_STAMP = re.compile(r"\d{8}-\d{6}-[0-9a-f]{4}")  # Job.__init__ 起的任务编号（按开局时刻，字符串顺序就是时间顺序）
+
+
+def read_game_key(d: Path) -> tuple[str, int] | None:
+    """任务目录 d 的 game_of；job.json 读不了为 None。"""
+    try:
+        rec = json.loads((d / "job.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return game_of(rec) if isinstance(rec, dict) else None
+
+
+def game_members(
+    jobs: Path, keys: dict[str, tuple[str, int]], key_of: Callable[[Path], tuple[str, int] | None] = read_game_key
+) -> dict[str, list[str]]:
+    """keys（任务编号 → game_of）里这几局各自按续打顺序的全部任务编号（N126）。第一段可能很早，从最早那一局的第一段往后翻
+    任务目录；任务编号按开局时刻起名，比它早的目录不用读。基名不是任务编号（开局时手动给了 --trace）的局，只从 keys 里
+    最早那段往后找。keys 里的任务自己的 job.json 没读到也算上。"""
+    games = {g for g, _ in keys.values()}
+    found: dict[str, set[tuple[int, str]]] = {g: set() for g in games}
+    for jid, (g, n) in keys.items():
+        found[g].add((n, jid))
+    if keys:
+        lower = min(g if JOB_STAMP.fullmatch(g) else jid for jid, (g, _) in keys.items())
+        for d in sorted(jobs.iterdir()) if jobs.is_dir() else ():
+            if d.name < lower or not d.is_dir():
+                continue
+            if (k := key_of(d)) and k[0] in games:
+                found[k[0]].add((k[1], d.name))
+    return {g: [jid for _, jid in sorted(v)] for g, v in found.items()}
 
 
 def jobs_dir(home: Path) -> Path:
@@ -855,29 +1270,25 @@ class Job:
             params = {**params, "no_llm": True}
         self._llm_env = llm  # 只进子进程的环境，不写 job.json、不进事件（OPENAI_API_KEY）
         self.kind, self.params = kind, params
-        self.dir = jobs_dir(home) / self.id
+        self.dir = home / "jobs" / self.id
         self.dir.mkdir(parents=True)
         self.work = home / "work"
-        self.work.mkdir(parents=True, exist_ok=True)
+        if not self.work.is_dir():
+            self.work.mkdir(parents=True, exist_ok=True)
         self.flag = self.dir / "pause.flag"
+        self.outcome_path = self.dir / "outcome.jsonl"
+        self.scrcpy_session_file: Path | None = None
         self.account, switched_at = _account_info(home)  # N205：开局时的账号，续打按它挑上一局
-        if params.get("command") == "resume" and kind.name in RESUME_CHAIN:
-            self.params = params = {
-                **params,
-                **resume_chain(
-                    jobs_dir(home),
-                    self.work / "traces",
-                    kind.name,
-                    params,
-                    account=self.account,
-                    switched_at=switched_at,
-                ),
-            }
+        self.params = params = task_params(home, kind.name, params, self.account, switched_at)
+        self.dmm_locale = params["dmm_locale"]
+        self.pinned_device = params["device"]
+        self.pinned_dmm_backend = params["dmm_backend"]
         # hif / tower / selftest 用 --trace <任务编号>；续打接上一段时是 <上一段基名>-rN（resume_chain）
         self.trace = self.work / "traces" / (params.get("trace") or self.id)
         self.state = "running"
         self.started_at, self.ended_at, self.exit_code = time.time(), None, None
         self.reason: str | None = None  # 出错原因（failed 时）
+        self.degraded: list[dict] = []  # 结束时从结果文件读到的降级（hiro.outcome，按功能合并计数）
         self._lock = threading.Lock()
         # 结束收尾（_pump 写最终状态）和停止 / 暂停 / 继续改状态互斥：任务已经结束后，状态不能再被改回 stopping / paused
         # （原来 control("stop") 先起线程再写 stopping，进程退得快时 _pump 已写 stopped，又被盖回 stopping，一直停在「停止中」）
@@ -944,18 +1355,32 @@ class Job:
                 out.append(ev)
         return out
 
+    def pause_ready(self) -> bool:
+        return (
+            self.state in ("paused", "takeover")
+            and self.flag.exists()
+            and self.flag.with_suffix(".flag.ready").exists()
+        )
+
+    def _note_external_takeover(self) -> None:
+        # DMM / PlayCover 的手动输入不经过预览 RPC；实际交出控制权后，恢复必须弃用旧画面。
+        if self.state == "takeover" and self.scrcpy_session_file is None and self.pause_ready():
+            self.flag.with_suffix(".flag.manual").touch()
+
     def describe(self) -> dict:
         return {
             "id": self.id,
             "kind": self.kind.name,
-            "params": self.params,
+            "params": {k: v for k, v in self.params.items() if k not in DEVICE_FIELDS},
             "state": self.state,
             "summary": self.kind.summary(self.params),
             "started_at": self.started_at,
             "ended_at": self.ended_at,
             "exit_code": self.exit_code,
             "reason": self.reason,
+            "degraded": self.degraded,
             "pause_flag": str(self.flag),
+            "pause_ready": self.pause_ready(),
             "dir": str(self.dir),
             "pid": self.proc.pid if self.proc else None,
             "pausable": self.kind.pausable,
@@ -963,7 +1388,9 @@ class Job:
         }
 
     def _save(self) -> None:
-        (self.dir / "job.json").write_text(json.dumps(self.describe(), ensure_ascii=False), encoding="utf-8")
+        rec = self.describe()
+        rec["task_device"] = {k: self.params[k] for k in DEVICE_FIELDS}
+        (self.dir / "job.json").write_text(json.dumps(rec, ensure_ascii=False), encoding="utf-8")
 
     # ----------------------------------------------------------------- 进程
     def _strategy_file(self) -> Path | None:
@@ -987,10 +1414,13 @@ class Job:
         cfg = strategy.from_dict(strategy.merge(base, over))
         texts = list(cfg.warnings)
         want = cfg.referenced_plugins()
-        for kind, pid in want:
-            if plugins.get_by_id(kind, pid) is None:
-                why = next((x.error for x in plugins.available(kind) if x.id == pid), None) or "没装"
-                texts.append(f"插件 {pid!r} 用不了（{why}），相关决策点用内置逻辑")
+        from hiro.plugins_external import use_home
+
+        with use_home(self.work.parent):  # 服务进程可能没设 HIRO_HOME：外部插件（advisors.json）按任务的数据目录找
+            for kind, pid in want:
+                if plugins.get_by_id(kind, pid) is None:
+                    why = next((x.error for x in plugins.available(kind) if x.id == pid), None) or "没装"
+                    texts.append(f"插件 {pid!r} 用不了（{why}），相关决策点用内置逻辑")
         for t in texts:
             self.emit("log", f"插件配置：{t}")
 
@@ -1000,6 +1430,29 @@ class Job:
 
         paths.apply_defaults(env, self.work.parent)  # self.work = HIRO_HOME/work
         env.update(self.kind.env)
+        if self.pinned_device in DMM_DEVICES and _game_directory(self.work.parent, env) != self.params["dmm_game_dir"]:
+            raise ValueError("排队期间设备目录已改变，停止启动")
+        env.update(
+            HIRO_DEVICE=self.pinned_device, HIRO_DMM_BACKEND=self.pinned_dmm_backend, HIRO_DMM_LOCALE=self.dmm_locale
+        )
+        env.pop("HIRO_DMM_OWNER_TOKEN", None)
+        env.pop("HIRO_DMM_INSTANCE_REF", None)
+        if self.pinned_device in DMM_DEVICES:
+            current = _instance_ref(env, self.params["dmm_game_dir"])
+            if self.params["dmm_instance_ref"] and current != self.params["dmm_instance_ref"]:
+                raise ValueError("排队期间 DMM 实例已改变，停止启动")
+            if current:
+                env["HIRO_DMM_INSTANCE_REF"] = current
+        if root := self.params["localify_root"]:
+            env["HIRO_LOCALIFY_ROOT"] = root
+        else:
+            env.pop("HIRO_LOCALIFY_ROOT", None)
+        if directory := self.params["dmm_game_dir"]:
+            env["HIRO_DMM_GAME_DIR"] = directory
+        else:
+            env.pop("HIRO_DMM_GAME_DIR", None)
+        if _device_scope(self.work.parent, self.params, self.account, env) != self.params["device_scope"]:
+            raise ValueError("排队期间设备地址或组件状态已改变，停止启动")
         if not env.get("HIRO_SETTLE_MIN_S"):
             # DMM 截图约 0.19 秒一张，考试里判「画面稳了」要一致读数持续 1.5 秒（同 scripts/play.ps1 -Device dmm；
             # 原来只有脚本开局才设，初星助手开的局没有，回合没切完就决策）
@@ -1010,7 +1463,7 @@ class Job:
         from hiro.cli import play_prefs
 
         # 设置页「培育」那一节（LIVE / 照片 / 未读剧情 / 没过线重打 / H.I.F 攻略包和审查日程）：盖过启动环境（11-27）
-        for var, val in play_prefs.env_from_settings(self.work.parent).items():
+        for var, val in play_prefs.env_from_settings(self.work.parent, environ=env).items():
             if val:
                 env[var] = val
             else:
@@ -1043,6 +1496,7 @@ class Job:
         env.setdefault("HIRO_CALIB_DIR", str(self.dir / "calib"))  # 排查截图跟着任务走（hiro.imgio.calib_root）
         # 实时画面（hiro.devices.base.live_tap）：所有任务都有，不只初 / N.I.A
         env["HIRO_LIVE_DIR"] = str(self.dir / "live")
+        env[outcome.ENV] = str(self.outcome_path)  # 结束原因 / 降级 / 结果（hiro.outcome），包装进程和里面的任务共用
         if (sf := self._strategy_file()) is not None:
             env["HIRO_STRATEGY_FILE"] = str(sf)
         src = str(REPO / "src")
@@ -1077,39 +1531,49 @@ class Job:
 
     def start(self) -> None:
         env = self.child_env()
-        argv = self.kind.argv(self.params, self.dir)
-        kw = {}
-        if (
-            sys.platform == "win32"
-        ):  # 服务没有控制台；不加 CREATE_NO_WINDOW 会给每个任务弹一个黑窗口，用户一关这局就没了
-            kw["creationflags"] = 0x00000200 | 0x08000000  # CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
-        else:
-            kw["start_new_session"] = True  # 自成一个进程组：停止时连下一层子进程一起结束（终审 I1）
-        self.emit("start", self.kind.summary(self.params), kind=self.kind.name)
-        self._dmm_start = dmm_window_rect()  # 开局前游戏窗口在哪：结束时挪回这里（N211）
-        try:
-            self.strategy_warnings()
-        except Exception as e:  # noqa: BLE001  配置检查出错不影响开局
-            self.emit("log", f"插件配置检查出错：{e}")
-        self.proc = subprocess.Popen(
-            argv,
-            cwd=self.work,
-            env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            stdin=subprocess.DEVNULL,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            **kw,
-        )
-        from hiro.cli import keep_awake
+        self._awake = None
+        from hiro.devices.scrcpy_session import SESSION_ENV, acquire_session, is_scrcpy_device, set_session_manual
 
-        self._awake = keep_awake.shared()  # 跑着时不让系统自动睡眠；结束后再撑 2 分钟（跑完关游戏要几秒）
-        if self._awake is not None:
-            self._awake.acquire()
+        self.flag.with_suffix(".flag.manual").unlink(missing_ok=True)
+        if self.kind.name != "selftest" and is_scrcpy_device(env):
+            # 育成现场独立持有；任务或后台服务异常退出均不得关闭游戏与画面，只由明确的关闭游戏操作释放。
+            sf, info, _ = acquire_session(env=env, pin=True, persistent=True)
+            set_session_manual(info, False)
+            self.scrcpy_session_file = sf
+            env[SESSION_ENV] = str(sf)
         pumping = False  # _pump 起来以后由它的 finally 释放防睡眠
         try:
+            argv = self.kind.argv(self.params, self.dir)
+            kw = {}
+            if (
+                sys.platform == "win32"
+            ):  # 服务没有控制台；不加 CREATE_NO_WINDOW 会给每个任务弹一个黑窗口，用户一关这局就没了
+                kw["creationflags"] = 0x00000200 | 0x08000000  # CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
+            else:
+                kw["start_new_session"] = True  # 自成一个进程组：停止时连下一层子进程一起结束（终审 I1）
+            self.emit("start", self.kind.summary(self.params), kind=self.kind.name)
+            self._dmm_start = dmm_window_rect()  # 开局前游戏窗口在哪：结束时挪回这里（N211）
+            try:
+                self.strategy_warnings()
+            except Exception as e:  # noqa: BLE001  配置检查出错不影响开局
+                self.emit("log", f"插件配置检查出错：{e}")
+            self.proc = subprocess.Popen(
+                argv,
+                cwd=self.work,
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                stdin=subprocess.DEVNULL,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                **kw,
+            )
+            from hiro.cli import keep_awake
+
+            self._awake = keep_awake.shared()  # 跑着时不让系统自动睡眠；结束后再撑 2 分钟（跑完关游戏要几秒）
+            if self._awake is not None:
+                self._awake.acquire()
             self._save()
             self._tail_pos = 0
             self._frame_pos: dict[str, int] = {}  # frames/ 和 live/ 两个索引各读到哪
@@ -1119,15 +1583,16 @@ class Job:
             pumping = True
             threading.Thread(target=self._tail_trace, daemon=True).start()
         except BaseException:
-            # 存盘 / 起线程出错（磁盘满等）：_pump 没跑起来就没人收尾——子进程（连同下一层）先结束、等它退出，
-            # 再释放防睡眠，不然子进程成孤儿接着点游戏、机器一直不睡（#216 review / CodeRabbit）
+            # Popen / 存盘 / 起线程出错（磁盘满等）：_pump 没跑起来就没人收尾——子进程（连同下一层）先结束、等它退出，
+            # 再释放防睡眠，不留自动点击的孤儿进程（#216 review / CodeRabbit）。scrcpy 归服务所有，保留现场。
             if not pumping:
-                try:
-                    _signal_tree(self.proc, kill=True)
-                    self.proc.wait(STOP_GRACE)
-                except Exception:  # noqa: BLE001, S110  结束不了也要放开防睡眠
-                    pass
-                if (awake := self._awake) is not None:
+                if self.proc is not None:
+                    try:
+                        _signal_tree(self.proc, kill=True)
+                        self.proc.wait(STOP_GRACE)
+                    except Exception:  # noqa: BLE001, S110  结束不了也要放开防睡眠
+                        pass
+                if (awake := getattr(self, "_awake", None)) is not None:
                     self._awake = None
                     awake.release()
             raise
@@ -1150,6 +1615,8 @@ class Job:
                     rec = json.loads(raw)
                 except ValueError:
                     continue
+                if isinstance(stamp := rec.get("t"), (int, float)) and stamp < self.started_at:
+                    continue  # 续跑时跳过旧步骤
                 ev = step_event(rec, self.trace)
                 self.emit("step", ev.pop("text"), **ev)
 
@@ -1170,7 +1637,7 @@ class Job:
             return
         path = Path(rec["path"])
         if path.is_file():
-            self.emit("frame", "", frame=str(path), page=rec.get("page"))
+            self.emit("frame", "", frame=str(path), page=rec.get("page"), frame_t=rec.get("t"))
             self._frame_at = time.time()
         self._frame_pending = None
 
@@ -1193,6 +1660,10 @@ class Job:
             for line in self.proc.stdout:
                 line = line.rstrip("\n")
                 if line:
+                    if (progress := parse_progress(line)) is not None:
+                        text, page, at = progress
+                        self.emit("progress", text, page=page, at=at)
+                        continue
                     self.emit("log", line)
                     recent.append(line)
                     if line.startswith("停下：") or "[ERROR]" in line or "[CRITICAL]" in line:
@@ -1210,7 +1681,10 @@ class Job:
                 self._read_frames(force=True)
         except OSError as e:  # 磁盘满等（N147）：收尾读不了也要往下走到结束，不然线程退出、任务一直「运行中」
             _say(f"任务 {self.id} 收尾读步骤 / 画面出错，跳过：{e}")
-        self.flag.unlink(missing_ok=True)
+        try:  # 孙进程（一键全收集、开局前补扫等套的一层）可能还在读旗标：重试删；删不掉也不能让收尾中断、任务一直「运行中」
+            _unlink_flag(self.flag)
+        except OSError as e:
+            _say(f"任务 {self.id} 收尾删暂停旗标失败，跳过：{e}")
         self.exit_code, self.ended_at = code, time.time()
         if self._on_exit:  # 扫描结果入库等收尾：在结束事件之前做完，跟事件流的客户端看到结束时信息库已经更新
             try:
@@ -1226,21 +1700,44 @@ class Job:
             _say(f"任务 {self.id} 结束状态写盘失败：{e}")
 
     def _finish(self, code: int, tail: list[str], recent) -> None:
-        """写结束事件和最终状态（拿着 _end_lock 调）。"""
+        """写结束事件和最终状态（拿着 _end_lock 调）。原因 / 降级 / 结果以结果文件（hiro.outcome）为准，没有才看日志。"""
         self._ended = True
+        o = outcome.read(self.outcome_path)
+        # 没用上的功能单独放（任务的 degraded 列表，界面另起一块、对话里另起一句），不拼进结果 / 原因：结果是按「；」一项一个勾显示的
+        self.degraded = o.degraded
+        if o.degraded:
+            self.emit("log", f"没用上的：{o.degraded_text()}")
+        n = len(outcome.RESULT_PREFIX)
+        result = o.result or next(
+            (t.strip()[n:] for t in reversed(recent) if t.strip().startswith(outcome.RESULT_PREFIX)), None
+        )
         if self.state == "stopping":
             self.emit("log", f"进程已退出（退出码 {code}）", control="stop")  # N194
             self.emit("stopped", "已停止")
             self.state = "stopped"
         elif code == 0:
-            # 日常等任务最后打一行「结果：…」（每项做了什么）：结束事件就写它，界面上看得到（11-25：原来只有「完成」）
-            result = next((t.strip()[3:] for t in reversed(recent) if t.strip().startswith("结果：")), None)
+            # 日常等任务最后写一条「结果：…」（每项做了什么）：结束事件就写它，界面上看得到（11-25：原来只有「完成」）
             self.emit("done", result or "完成")
             self.state = "done"
         else:
-            self.reason = failure_reason([*tail, *recent])
+            # 结束原因以结果文件为准（每个任务入口都走 outcome.main，非 0 退出一定留一条）。
+            # 进程没留下记录（被杀掉、os._exit、不是 Python 的命令），或只有「没写明原因」（包装进程里面的进程没走到
+            # outcome.main 就死了：导入失败、原生扩展崩溃，Windows 上包装用 subprocess.call，审查 #1）时，从日志里找
+            # 错误日志 / traceback；日志里的「停下：」都已记在结果文件里（或已被处理掉），不再当原因
+            lines = [*tail, *recent]
+            if o.stop is not None and o.stop.get("kind") != "exit":
+                self.reason = _stop_reason(o.stop)
+            else:
+                found = failure_reason(lines, stop_lines=o.stop is None, latest=o.stop is not None)
+                if o.stop is None:
+                    self.reason = found
+                elif found:  # 日志里找到了：带上退出码（复审 #3），总长仍不超过 REASON_MAX
+                    code_note = f"（退出代码 {code}）"
+                    room = REASON_MAX - len(code_note)
+                    self.reason = (found if len(found) <= room else found[: room - 1] + "…") + code_note
+                else:
+                    self.reason = _plain_reason(o.stop["message"])
             # 日常有一项出错时退出码是 1，但别的项（含已买 / 已抽的）做了什么照样要看得到：界面显示的是 reason，接在后面（#122 review）
-            result = next((t.strip()[3:] for t in reversed(recent) if t.strip().startswith("结果：")), None)
             if result:  # 原因没认出来时也留着做了的（CodeRabbit #198）
                 self.reason = f"{self.reason or f'任务出错退出（代码 {code}）'}。做了的：{result}"
             text = f"出错停下：{self.reason}" if self.reason else f"任务出错退出（代码 {code}），看上面的日志"
@@ -1251,6 +1748,7 @@ class Job:
         with self._end_lock:
             if self._ended:  # 已经结束了：不再改成暂停 / 接手
                 return
+            self._note_external_takeover()
             self.flag.write_text(f"{int(time.time())} {why}\n", encoding="utf-8")
             self.state = state
         self.emit(state, why)
@@ -1258,7 +1756,8 @@ class Job:
 
     def resume(self) -> None:
         with self._end_lock:
-            self.flag.unlink(missing_ok=True)
+            self._note_external_takeover()
+            _unlink_flag(self.flag)
             if self._ended:
                 return
             self.state = "running"
@@ -1284,7 +1783,7 @@ class Job:
         proc = self.proc
         if proc is None or not self.request_stop():
             return
-        self.flag.unlink(missing_ok=True)
+        # 保持暂停直到进程退出；_pump 清旗标，避免杀进程前唤醒下一次操作。
         # 结束整个进程组 / 进程树：一键全收集、开局前补扫多套了一层进程，只结束直接子进程时下一层还会接着点游戏（终审 I1）
         # Windows 上 taskkill /T /F 可能同步结束子进程，先记「已发结束信号」避免晚于 reader 线程的「进程已退出」
         self.emit("log", f"已发结束信号（进程 {proc.pid}）", control="stop")
@@ -1298,13 +1797,20 @@ class Job:
         # 「进程已退出」由 _finish 在写「已停止」之前记，跟事件流的客户端一定看得到（CodeRabbit #345）
 
 
-def _collect_all_summary(only: str | None) -> str:
+def _collect_all_summary(only: str | None, *, full: bool = False) -> str:
     """一键全收集的标题：只列要做的几步（中文），不露出 --only 的英文参数（N39，G2 11-26：标题里写着
-    「（只做 account,idols,supports,formations,memories）」）。"""
-    from hiro.collect_all import STEPS
+    「（只做 account,idols,supports,formations,memories）」）。回忆写明全读还是增量（N344）。"""
+    from hiro.collect_all import FULL_AFTER_DAYS, STEPS
 
+    mem = (
+        "回忆（12 片全读）"
+        if full
+        else f"回忆（增量补扫，{FULL_AFTER_DAYS} 天没全读的片全读）"
+        if _slices_on()
+        else "回忆"
+    )
     want = {w.strip() for w in (only or "").split(",") if w.strip()}
-    names = [("回忆（12 片全读）" if k == "memories" else label) for k, _, label in STEPS if not want or k in want]
+    names = [(mem if k == "memories" else label) for k, _, label in STEPS if not want or k in want]
     return "一键全收集：" + " → ".join(names or ["（没有要做的）"]) + "（只读，不改编成）"
 
 

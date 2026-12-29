@@ -20,7 +20,9 @@ def _plan(home, idol="i_card-ttmr-3-000", name="Luna say maybe"):
 def _algo_ok(monkeypatch):
     from hiro.cli import cmd_run
 
+    original = cmd_run.exam_algo_problem
     monkeypatch.setattr(cmd_run, "exam_algo_problem", lambda: None)
+    return original
 
 
 # 方案是给别的偶像的、有库存时：自动给这张卡出方案（tests/cli/test_plan_per_idol.py）。这里是没有库存、出不了方案的情况
@@ -74,6 +76,120 @@ def test_confirm_summary_warns_when_exam_algo_is_missing(run_cli, hiro_home, mon
     code, env = run_cli("run", "start", "hajime", "--idol", KOTONE)
     summary = env["data"]["pending"]["summary"]
     assert code == 3 and "考试出牌只能用规则" in summary and "gkbench" in summary
+
+
+def test_desktop_start_emits_pending_before_loading_exam_algo(hiro_home, monkeypatch):
+    from hiro.cli import cmd_run, main
+
+    _plan(hiro_home, idol="i_card-fktn-3-000", name="世界一可愛い私")
+    frames = []
+
+    def probe(*, on_check):
+        on_check()
+        assert len(frames) == 1 and frames[0]["data"]["exam_check_pending"] is True
+        assert frames[0]["data"]["pending"]["plan"]["support"]["set"] == 16
+        return "缺 Python 模块 gkbench"
+
+    monkeypatch.setattr(cmd_run, "exam_algo_problem", probe)
+    monkeypatch.setattr(main, "emit", frames.append)
+    monkeypatch.setenv("HIRO_DESKTOP_START_PREVIEW", "1")
+    assert main.main(["run", "start", "hajime", "--idol", KOTONE]) == 3
+    assert len(frames) == 2
+    first, final = (frame["data"] for frame in frames)
+    assert first["pending"] == final["pending"]
+    assert "gkbench" in final["exam_warning"] and "exam_check_pending" not in final
+
+
+def test_disabled_uinet_creates_confirmation_without_a_probe(hiro_home, monkeypatch, _algo_ok):
+    from hiro.cli import cmd_run, main, play_prefs
+
+    _plan(hiro_home, idol="i_card-fktn-3-000")
+    (hiro_home / "settings.json").write_text('{"exam_uinet_off": true, "exam_uinet_resident": true}', encoding="utf-8")
+    monkeypatch.setenv("HIRO_BENCH_ADVISOR", "1")
+    monkeypatch.setenv("HIRO_DESKTOP_START_PREVIEW", "1")
+    frames = []
+    monkeypatch.setattr(cmd_run, "exam_algo_problem", _algo_ok)
+    monkeypatch.setattr(main, "emit", frames.append)
+    assert main.main(["run", "start", "hajime", "--idol", KOTONE]) == 3
+    assert len(frames) == 1 and frames[0]["data"]["exam_warning"] == ""
+    job_env = play_prefs.env_from_settings(hiro_home)
+    assert job_env["HIRO_UINET"] == "0" and job_env["HIRO_UINET_RESIDENT"] == ""
+    assert "HIRO_BENCH_ADVISOR" not in job_env
+
+
+def test_desktop_reuses_success_but_rechecks_changed_inputs_and_failures(hiro_home, monkeypatch, _algo_ok):
+    import subprocess
+    from types import SimpleNamespace
+
+    from hiro.bench_bridge import UINET_COMMIT, UINET_TABLES
+    from hiro.cli import cmd_run, main
+
+    _plan(hiro_home, idol="i_card-fktn-3-000")
+    master = hiro_home / "master"
+    bench = hiro_home / "bench"
+    for path in (master, bench):
+        path.mkdir()
+
+    def write_master(commit: str) -> None:
+        (master / "current.json").write_text(json.dumps({"commit": commit}), encoding="utf-8")
+        exported = bench / f"uinet-master-{commit[:12]}"
+        exported.mkdir(exist_ok=True)
+        for table in UINET_TABLES:
+            (exported / f"{table}.jsonl").write_bytes(b"")
+
+    write_master("test-snapshot-1")
+    model = bench / f"gkms_uinet-{UINET_COMMIT[:12]}-opset18.onnx"
+    model.write_bytes(b"model")
+
+    monkeypatch.setenv("HIRO_DESKTOP_START_PREVIEW", "1")
+    monkeypatch.setenv("HIRO_BENCH_ADVISOR", "1")
+    monkeypatch.setenv("HIRO_BENCH_ALGO", "uinet")
+    monkeypatch.setenv("HIRO_BENCH_CACHE", str(bench))
+    monkeypatch.setenv("GAKUMAS_MASTER_DIR", str(master))
+    for name in ("GAKUMAS_MASTER_COMMIT", "GKBENCH_UINET_MASTER", "GKMS_UINET_MODEL"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(cmd_run, "exam_algo_problem", _algo_ok)
+
+    frames = []
+    calls = []
+    outcomes = iter([0, 0, 0, 0, 1, 0])
+
+    def check(argv, **kw):
+        assert argv[-2:] == ["hiro.bench_bridge", "check"]
+        assert frames[-1]["data"]["exam_check_pending"] is True
+        code = next(outcomes)
+        calls.append(code)
+        return SimpleNamespace(returncode=code, stdout="缺 Python 模块 gkbench", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", check)
+    monkeypatch.setattr(main, "emit", frames.append)
+
+    def start(expected_frames, warning=""):
+        frames.clear()
+        assert main.main(["run", "start", "hajime", "--idol", KOTONE]) == 3
+        assert len(frames) == expected_frames
+        result = frames[-1]["data"]["exam_warning"]
+        if warning:
+            assert warning in result
+        else:
+            assert result == ""
+
+    start(2)
+    start(1)
+    model.write_bytes(b"updated model")
+    start(2)
+    start(1)
+    write_master("test-snapshot-2")
+    start(2)
+    start(1)
+    monkeypatch.setenv("HIRO_BENCH_ALGO", "uinet:threads=2")
+    start(2)
+    start(1)
+    model.write_bytes(b"broken model")
+    start(2, "gkbench")
+    start(2)
+    start(1)
+    assert calls == [0, 0, 0, 0, 1, 0]
 
 
 # ---------------------------------------------------------------- 写编成：库存 / 方案过期

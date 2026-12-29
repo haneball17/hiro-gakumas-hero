@@ -184,6 +184,7 @@ def choose(
 
         ctx = dict(sim_context)
         exam = ctx.pop("exam")
+        ctx.pop("permil_notes", None)  # 推算来源仅供相談使用，通用选择按 setup_for 的参考值判定。
         base, notes = rv.setup_for(exam, drinks=[d for d in rule.drinks if d], **ctx)
         if notes:
             # 输入是参考值（牌组没记账 / 倍率没有）时不许跨档偏离（第十八局本战 22:20），跨档候选就不必模拟（协调 2026-11-03：

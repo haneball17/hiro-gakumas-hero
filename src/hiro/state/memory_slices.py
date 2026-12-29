@@ -14,6 +14,38 @@ def slice_key(plan: str, produce: str) -> str:
     return f"{plan}:{produce}"
 
 
+PLAN_CODES = {"sense": "ProducePlanType_Plan1", "logic": "ProducePlanType_Plan2", "anomaly": "ProducePlanType_Plan3",
+              "common": "ProducePlanType_Common"}  # fmt: skip
+
+
+def _card_plan(card_id: str) -> str | None:
+    try:
+        from hiro import master
+
+        c = master.card(card_id)
+    except Exception:  # noqa: BLE001  主数据不在
+        return None
+    return c.plan_type if c else None
+
+
+def slice_of(entry: dict, *, plan_of=None) -> str | None:
+    """一份回忆在哪一片（#455：导入的回忆没有扫描时记的片）：有 slice 就用；否则流派看技能卡的プラン（同游戏筛选，
+    12-07 实机对照）、获得模式看 produce（hajime / nia / hif）或 produce_id（produce-005 这种）。认不出、赠送回忆（gift）返回 None。"""
+    if entry.get("slice") in SLICES:
+        return entry["slice"]
+    if entry.get("gift"):
+        # 赠送回忆（新手礼物、H.I.F 赠送…，游戏数据里没有 produceId）在「獲得シナリオ」筛选里哪一片都不出现（#454 第 15 条）；
+        # 12-07 的转换给过 produce=hif，标了 gift 就不认（rc.3 C：在 sense:hif 片找了 39 格找不到）
+        return None
+    from hiro.state.modes import family
+
+    produce = entry.get("produce") if entry.get("produce") in PRODUCES else family(entry.get("produce_id"))
+    card_id = (entry.get("card") or {}).get("card_id")
+    code = (plan_of or _card_plan)(card_id) if card_id else None
+    plan = next((k for k, v in PLAN_CODES.items() if v == code), None)
+    return slice_key(plan, produce) if plan and produce in PRODUCES else None
+
+
 def slices_for_plan(plan: str | None) -> list[str]:
     """一局要用的片：偶像卡流派的 3 片 + 共通的 3 片；流派不知道（None）时 12 片全要。"""
     if plan is None:

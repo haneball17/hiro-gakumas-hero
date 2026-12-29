@@ -42,3 +42,19 @@ func TestPendingPlanSnapshotRoundTrip(t *testing.T) {
 		t.Error("没有快照时不该写 plan")
 	}
 }
+
+// N278：出错信封里可以带结构化的 data（支援卡升级要问玩家时带上要升级的卡和重发参数）；没有 data 的错误照旧不写这个键。
+func TestCliErrorData(t *testing.T) {
+	var r Result
+	raw := `{"ok":false,"error":{"code":"support_upgrade_ask","message":"发现了更好的支援卡，是否将支援卡升级？","hint":"h","data":{"items":[],"args":["hajime"]}}}`
+	if err := json.Unmarshal([]byte(raw), &r); err != nil || r.Error == nil {
+		t.Fatalf("读回 %+v %v", r, err)
+	}
+	if !strings.Contains(string(r.Error.Data), `"args":["hajime"]`) {
+		t.Errorf("data 没读回来：%s", r.Error.Data)
+	}
+	b, _ := json.Marshal(CliError{Code: "busy", Message: "已经有任务在跑"})
+	if strings.Contains(string(b), "data") {
+		t.Errorf("没有 data 时不该写这个键：%s", b)
+	}
+}

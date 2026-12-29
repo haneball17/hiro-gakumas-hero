@@ -807,11 +807,13 @@ class _ProdLoopbackTransport:
                         "clientHeight": 1280,
                         "virtualInputReady": True,
                         "textInputReady": True,
+                        "version": "0.2.0-candidate",
+                        "capabilities": ["present_capture", "unity_ui_snapshot", "virtual_input", "virtual_input_ready_signal"],
                     }
                 ).encode("utf-8"),
             )
         if method == "GET" and path == "/tools":
-            return 200, {}, b'{"tools": [{"name": "base.tap"}, {"name": "input.text"}, {"name": "input.backspace"}]}'
+            return 200, {}, b'{"tools": [{"name": "base.tap"}, {"name": "base.swipe"}, {"name": "input.text"}, {"name": "input.backspace"}]}'
         if method == "GET" and path.startswith("/ui/snapshot"):
             return 200, {}, b'{"activeScene": "Home", "nodes": []}'
         if method == "GET" and path == "/frame.raw":
@@ -854,14 +856,15 @@ def test_d10_default_open_device_enables_write_ahead_persistence_across_restart(
     from hiro_local.store.component_store import has_active_pending_input
     from hiro_local.store.pending_store import FilePendingRecordStore
 
+    game_dir = str(tmp_path / "game")
     monkeypatch.setenv("HIRO_HOME", str(tmp_path))
     monkeypatch.delenv("HIRO_DMM_PENDING_DIR", raising=False)
     monkeypatch.setenv("HIRO_DEVICE", "dmm")
-    monkeypatch.setenv("HIRO_DMM_GAME_DIR", "E:/Game/Gakumas")
+    monkeypatch.setenv("HIRO_DMM_GAME_DIR", game_dir)
     monkeypatch.delenv("HIRO_DMM_BACKEND", raising=False)
     monkeypatch.setattr(runtime_guard, "word_at", lambda *_a, **_kw: None)
 
-    t1 = _ProdLoopbackTransport()
+    t1 = _ProdLoopbackTransport(install_dir=game_dir)
     dev1 = open_device()
     assert isinstance(dev1, GakuAutoToolsDevice)
     assert isinstance(dev1._pending_store, FilePendingRecordStore)
@@ -888,13 +891,13 @@ def test_d10_default_open_device_enables_write_ahead_persistence_across_restart(
 
     # 模拟进程崩溃重启：清空进程内内存冻结表，仅凭默认 open_device() 必须恢复冻结状态
     GakuAutoToolsDevice.clear_all_freezes()
-    active_pending, detail = has_active_pending_input(None, "E:/Game/Gakumas")
+    active_pending, detail = has_active_pending_input(None, game_dir)
     assert active_pending is True
     assert detail is not None
 
     from hiro.devices.dmm_components import PendingVerificationBlockedError
 
-    t2 = _ProdLoopbackTransport(pid=9999, start_time="t-start-2")
+    t2 = _ProdLoopbackTransport(pid=9999, start_time="t-start-2", install_dir=game_dir)
     dev2 = open_device()
     assert isinstance(dev2, GakuAutoToolsDevice)
     dev2._http = t2  # type: ignore[assignment]
@@ -929,10 +932,11 @@ def test_d11_default_cross_process_lease_and_all_inputs_guard_approval(
     from hiro.runtime import guard as runtime_guard
     from hiro.vision.ocr import Box, Text
 
+    game_dir = str(tmp_path / "game")
     monkeypatch.setenv("HIRO_HOME", str(tmp_path))
     monkeypatch.delenv("HIRO_DMM_PENDING_DIR", raising=False)
     monkeypatch.setenv("HIRO_DEVICE", "dmm")
-    monkeypatch.setenv("HIRO_DMM_GAME_DIR", "E:/Game/Gakumas")
+    monkeypatch.setenv("HIRO_DMM_GAME_DIR", game_dir)
     monkeypatch.delenv("HIRO_DMM_BACKEND", raising=False)
 
     # 1. 真实子进程持有同目录锁 -> 主进程通过默认生产入口必须被 OperationLeaseBusyError 拒绝
@@ -951,7 +955,7 @@ def test_d11_default_cross_process_lease_and_all_inputs_guard_approval(
         "lease.release()\n"
     )
     proc = subprocess.Popen(
-        [sys.executable, "-c", child_code, str(tmp_path), "e:\\game\\gakumas\\", str(ready), str(done)],
+        [sys.executable, "-c", child_code, str(tmp_path), game_dir + "\\", str(ready), str(done)],
         cwd=str(ROOT),
     )
     try:
@@ -961,7 +965,7 @@ def test_d11_default_cross_process_lease_and_all_inputs_guard_approval(
             time.sleep(0.02)
         assert ready.exists()
 
-        t_busy = _ProdLoopbackTransport()
+        t_busy = _ProdLoopbackTransport(install_dir=game_dir)
         dev_busy = open_device()
         dev_busy._http = t_busy  # type: ignore[assignment]
         with pytest.raises(OperationLeaseBusyError):
@@ -972,7 +976,7 @@ def test_d11_default_cross_process_lease_and_all_inputs_guard_approval(
         proc.wait(timeout=10)
 
     # 2. 未持有租约时，默认构造的设备必须以 lease_not_held 拒发所有写操作
-    t = _ProdLoopbackTransport()
+    t = _ProdLoopbackTransport(install_dir=game_dir)
     dev = open_device()
     assert isinstance(dev, GakuAutoToolsDevice)
     dev._http = t  # type: ignore[assignment]
@@ -1039,6 +1043,7 @@ def test_d12_instance_ref_coalesce_and_freeze_inheritance(monkeypatch: pytest.Mo
     import json
 
     from hiro.devices import open_device
+    from hiro.devices.dmm_components import PendingVerificationBlockedError
     from hiro.devices.gaku_autotools import GakuAutoToolsDevice, InputFrozenError
 
     hiro_home = tmp_path / "hiro_home"
@@ -1070,20 +1075,23 @@ def test_d12_instance_ref_coalesce_and_freeze_inheritance(monkeypatch: pytest.Mo
             if method == "GET" and path == "/status":
                 payload: dict[str, Any] = {
                     "protocol": {"major": 1, "minMinor": 0, "maxMinor": 1},
-                    "version": "1.2.0",
+                    "runtimeReady": True, "windowFound": True, "virtualInputReady": True,
+                    "clientWidth": 720, "clientHeight": 1280, "version": "0.2.0-candidate",
                     "ready": True,
                     "pid": 6101,
                     "processStartTime": "2026-12-18T02:00:00Z",
-                    "capabilities": ["input", "capture"],
+                    "capabilities": ["present_capture", "unity_ui_snapshot", "virtual_input", "virtual_input_ready_signal"],
                 }
                 if self.install_dir_in_status is not None:
                     payload["installDir"] = self.install_dir_in_status
                 return 200, {}, json.dumps(payload).encode("utf-8")
+            if method == "GET" and path.startswith("/ui/snapshot"):
+                return 200, {}, b'{"activeScene": "Home", "nodes": []}'
             if method == "GET" and path == "/tools":
                 return (
                     200,
                     {},
-                    b'{"tools": [{"name": "base.tap"}, {"name": "input.text"}, {"name": "input.backspace"}]}',
+                    b'{"tools": [{"name": "base.tap"}, {"name": "base.swipe"}, {"name": "input.text"}, {"name": "input.backspace"}]}',
                 )
             if method == "GET" and path == "/frame.raw":
                 raw = b"\x20" * (720 * 1280 * 3)
@@ -1110,16 +1118,25 @@ def test_d12_instance_ref_coalesce_and_freeze_inheritance(monkeypatch: pytest.Mo
     from hiro.devices.dmm_lifecycle import prepare_gaku_task_device
 
     t1 = _Transport(install_dir_in_status=None)
-    dev1 = open_device()
-    assert isinstance(dev1, GakuAutoToolsDevice)
+    from hiro.devices.gaku_autotools import SessionMismatchError
+
+    strict = open_device()
+    assert isinstance(strict, GakuAutoToolsDevice)
+    strict._http = t1
+    monkeypatch.setattr(strict, "_identity_resolver", lambda _: None)
+    with pytest.raises(SessionMismatchError):
+        prepare_gaku_task_device(strict, owner_prefix="d12-strict")
+    assert not t1.posts
+
+    # Model the older release which allowed a write with no resolved directory.
+    dev1 = GakuAutoToolsDevice(require_lease=False)
     dev1._http = t1
-    lease1 = prepare_gaku_task_device(dev1, owner_prefix="d12-1")
+    dev1.connect()
     dev1.screenshot()
     with dev1.begin_guarded_intent("tap"), pytest.raises(InputFrozenError):
         dev1.tap(360, 640)
     assert len(t1.posts) == 1
     dev1.close()
-    lease1.release()
 
     # 2. 再次打开（先仍无 HIRO_DMM_GAME_DIR，连上后 /status 返回真实 install_dir）
     # 应归并 scope 并继承冻结，禁止任何新 POST
@@ -1128,18 +1145,17 @@ def test_d12_instance_ref_coalesce_and_freeze_inheritance(monkeypatch: pytest.Mo
     dev2 = open_device()
     assert isinstance(dev2, GakuAutoToolsDevice)
     dev2._http = t2
-    lease2 = prepare_gaku_task_device(dev2, owner_prefix="d12-2")
+    with pytest.raises(PendingVerificationBlockedError, match="pending_input_active"):
+        prepare_gaku_task_device(dev2, owner_prefix="d12-2")
     with pytest.raises(InputFrozenError):
         dev2.tap(360, 640)
     assert t2.posts == []
     dev2.close()
-    lease2.release()
 
     # 3. 设上规范化差异的 HIRO_DMM_GAME_DIR 重启，准入与设备连接均应直接冻结
     # （Windows 路径大小写不敏感；POSIX 路径大小写敏感，只验证斜杠/末尾分隔符规范化，另行验证 Windows 盘符大小写归并）
     import os as _os
 
-    from hiro.devices.dmm_components import PendingVerificationBlockedError
     from hiro_local_core import compute_instance_ref
 
     variant_dir = str(real_dir).upper() + "\\" if _os.name == "nt" else str(real_dir).replace("/", "\\") + "\\"
@@ -1170,12 +1186,12 @@ def test_d12_instance_ref_coalesce_and_freeze_inheritance(monkeypatch: pytest.Mo
     dev4 = open_device()
     assert isinstance(dev4, GakuAutoToolsDevice)
     dev4._http = t4
-    lease4 = prepare_gaku_task_device(dev4, owner_prefix="d12-4")
+    with pytest.raises(PendingVerificationBlockedError, match="pending_input_active"):
+        prepare_gaku_task_device(dev4, owner_prefix="d12-4")
     with pytest.raises(InputFrozenError):
         dev4.tap(360, 640)
     assert t4.posts == []
     dev4.close()
-    lease4.release()
 
 
 def test_d12_strict_manual_recovery_and_corrupt_store_protection(
@@ -1220,17 +1236,20 @@ def test_d12_strict_manual_recovery_and_corrupt_store_protection(
                     json.dumps(
                         {
                             "protocol": {"major": 1, "minMinor": 0, "maxMinor": 1},
-                            "version": "1.2.0",
+                            "runtimeReady": True, "windowFound": True, "virtualInputReady": True,
+                    "clientWidth": 720, "clientHeight": 1280, "version": "0.2.0-candidate",
                             "ready": True,
                             "pid": self.pid,
                             "processStartTime": self.start,
                             "installDir": str(game_dir),
-                            "capabilities": ["input", "capture"],
+                            "capabilities": ["present_capture", "unity_ui_snapshot", "virtual_input", "virtual_input_ready_signal"],
                         }
                     ).encode("utf-8"),
                 )
+            if method == "GET" and path.startswith("/ui/snapshot"):
+                return 200, {}, b'{"activeScene": "Home", "nodes": []}'
             if method == "GET" and path == "/tools":
-                return 200, {}, b'{"tools": [{"name": "base.tap"}]}'
+                return 200, {}, b'{"tools": [{"name": "base.tap"}, {"name": "base.swipe"}]}'
             if method == "GET" and path == "/frame.raw":
                 raw = b"\x20" * (720 * 1280 * 3)
                 return (
@@ -1349,20 +1368,23 @@ def test_d13_zero_post_while_frozen_and_forbid_backend_switch(monkeypatch: pytes
                     json.dumps(
                         {
                             "protocol": {"major": 1, "minMinor": 0, "maxMinor": 1},
-                            "version": "1.2.0",
+                            "runtimeReady": True, "windowFound": True, "virtualInputReady": True,
+                    "clientWidth": 720, "clientHeight": 1280, "version": "0.2.0-candidate",
                             "ready": True,
                             "pid": 8101,
                             "processStartTime": "2026-12-18T04:00:00Z",
                             "installDir": str(game_dir),
-                            "capabilities": ["input", "capture"],
+                            "capabilities": ["present_capture", "unity_ui_snapshot", "virtual_input", "virtual_input_ready_signal"],
                         }
                     ).encode("utf-8"),
                 )
+            if method == "GET" and path.startswith("/ui/snapshot"):
+                return 200, {}, b'{"activeScene": "Home", "nodes": []}'
             if method == "GET" and path == "/tools":
                 return (
                     200,
                     {},
-                    b'{"tools": [{"name": "base.tap"}, {"name": "input.text"}, {"name": "input.backspace"}]}',
+                    b'{"tools": [{"name": "base.tap"}, {"name": "base.swipe"}, {"name": "input.text"}, {"name": "input.backspace"}]}',
                 )
             if method == "GET" and path == "/frame.raw":
                 raw = b"\x20" * (720 * 1280 * 3)
@@ -1415,12 +1437,10 @@ def test_d13_zero_post_while_frozen_and_forbid_backend_switch(monkeypatch: pytes
     dev.close()
     lease.release()
 
-    # 冻结期间严禁切换到 dmm-win32 后端绕过冻结
-    with pytest.raises(InputFrozenError):
-        open_device("dmm-win32")
-    monkeypatch.setenv("HIRO_DEVICE", "dmm-win32")
-    with pytest.raises(InputFrozenError):
-        open_device()
+    for name in ("dmm-win32", None):
+        monkeypatch.setenv("HIRO_DEVICE", "dmm-win32")
+        with pytest.raises(ValueError, match="迁移"):
+            open_device(name)
 
 
 @pytest.mark.parametrize(
@@ -1471,17 +1491,20 @@ def test_formal_counterexample_regressions(
                     json.dumps(
                         {
                             "protocol": {"major": 1, "minMinor": 0, "maxMinor": 1},
-                            "version": "1.2.0",
+                            "runtimeReady": True, "windowFound": True, "virtualInputReady": True,
+                    "clientWidth": 720, "clientHeight": 1280, "version": "0.2.0-candidate",
                             "ready": True,
                             "pid": 9101,
                             "processStartTime": "2026-12-18T06:00:00Z",
                             "installDir": str(game_dir),
-                            "capabilities": ["input", "capture"],
+                            "capabilities": ["present_capture", "unity_ui_snapshot", "virtual_input", "virtual_input_ready_signal"],
                         }
                     ).encode("utf-8"),
                 )
+            if method == "GET" and path.startswith("/ui/snapshot"):
+                return 200, {}, b'{"activeScene": "Home", "nodes": []}'
             if method == "GET" and path == "/tools":
-                return 200, {}, b'{"tools": [{"name": "base.tap"}, {"name": "input.text"}]}'
+                return 200, {}, b'{"tools": [{"name": "base.tap"}, {"name": "base.swipe"}, {"name": "input.text"}]}'
             if method == "GET" and path == "/frame.raw":
                 raw = b"\x20" * (720 * 1280 * 3)
                 return (
@@ -1561,3 +1584,143 @@ def test_formal_counterexample_regressions(
     finally:
         dev.close()
         lease.release()
+
+
+@pytest.mark.parametrize("source_cls", [ScreenExamStateSource, SimScreenExamStateSource])
+def test_spec34_r2_atomic_trace_and_replay(tmp_path, source_cls):
+    from hiro.contracts.trace import read_steps
+    from hiro.loop import replay
+
+    session = _make_session(tmp_path)
+    snapshots = [
+        _r2_payload(turns=10, hp=30, score=100, state_seq=1),
+        _r2_payload(turns=8, hp=27, score=300, state_seq=2),
+    ]
+    src = source_cls()
+    src.begin({"exam": "r2", "session": session, "direct_provider": lambda dp: snapshots[dp - 1]})
+    memory = ExamMemory("r2")
+    for dp, expected in enumerate([(10, 30, 100), (8, 27, 300)], 1):
+        frame = _make_frame(raw={"genki": 7})
+        frame.sample_id = f"shot-{dp}"
+        state, _ = src.read(frame, memory)
+        step = session.record()
+        assert (state.remaining_turns, state.hp, state.score) == expected
+        assert memory.last_remaining == expected[0]
+        assert (
+            step.r2
+            == step.observation.r2
+            == {
+                "source": "r2_direct",
+                "decision_point": dp,
+                "sample_id": frame.sample_id,
+                "state_seq": dp,
+                "atomic_locked": True,
+                "fallback_reason": None,
+            }
+        )
+        src.executed("play_card", None)
+    session.trace.close()
+    for _ in range(2):
+        steps = list(read_steps(session.trace.dir))
+        states = replay.run([s.observation for s in steps])
+        assert [s.exam for s in states] == [s.state.exam for s in steps]
+        assert states[-1].exam_session.last_remaining == 8
+        assert steps[-1].r2 == steps[-1].observation.r2
+
+
+def test_spec34_plain_exam_does_not_treat_result_score_as_my_score():
+    src = ScreenExamStateSource()
+    for exam in ("r2", "r1", "qualify-1"):
+        src.begin({"exam": exam})
+        state, _ = src.read(_make_frame(raw={"score": 42}), ExamMemory(exam))
+        assert state.score is None
+        assert src.last_r2_resolution is None
+
+
+@pytest.mark.parametrize("invalid", [{"turns": 29}, {"hp": True}, {"score": "42"}, {"score": 2**40}])
+def test_spec34_malformed_direct_cannot_replace_visible_zero(invalid):
+    src = ScreenExamStateSource()
+    src.begin({"exam": "r2", "direct_provider": lambda dp: _r2_payload(**invalid)})
+    state, _ = src.read(_make_frame(raw={"remaining_turns": 7, "hp": 26, "my_score": 0}), ExamMemory("r2"))
+    assert (state.remaining_turns, state.hp, state.score) == (7, 26, 0)
+    assert src.last_r2_resolution.source == "vision"
+
+
+def test_spec34_save_override_selected_once_before_progress(monkeypatch, tmp_path):
+    from hiro.defaults.exam_bridge import ObservationExamStateSource
+
+    calls = []
+
+    class Save:
+        id = "spec34_save"
+        version = "1.0"
+        contracts = "1"
+        trust = "save"
+        pages = frozenset({"HIF_EXAM"})
+
+        def start(self, context):
+            pass
+
+        def stop(self):
+            pass
+
+        def read(self, page, frame_t, state):
+            calls.append(page)
+            return SourceRead(t=frame_t, fields={"remaining_turns": 6, "hp": 25, "score": 500})
+
+    plugins.register("observation_source", Save, id="spec34_save")
+    monkeypatch.setattr(strategy, "current", lambda: strategy.Strategy(sources=["spec34_save"]))
+    session = _make_session(tmp_path)
+    src = ObservationExamStateSource(ScreenExamStateSource())
+    src.begin({"exam": "r2", "session": session, "direct_provider": lambda dp: _r2_payload()})
+    memory = ExamMemory("r2")
+    frame = _make_frame(raw={"genki": 7})
+    candidate = src.prepare_frame(frame)
+    state, _ = src.read(frame, memory)
+    assert candidate["remaining_turns"] == memory.last_remaining == state.remaining_turns == 6
+    assert (state.hp, state.score) == (25, 500)
+    assert calls == ["HIF_EXAM"]
+    step = session.record()
+    assert step.r2["source"] == "save"
+    assert step.r2["by"]
+    assert step.state.sources["exam.score"].origin == "save"
+    assert step.observation.fields["score"] == step.state.exam["score"] == 500
+    session.trace.close()
+
+
+def test_spec34_bad_vision_never_commits_and_same_frame_refetched_after_action(tmp_path):
+    session = _make_session(tmp_path)
+    src = ScreenExamStateSource()
+    samples = iter([None, _r2_payload(state_seq=1), _r2_payload(turns=7, state_seq=2)])
+    src.begin({"exam": "r2", "session": session, "direct_provider": lambda dp: next(samples)})
+    frame = _make_frame(raw={"remaining_turns": 99, "hp": 24, "my_score": None, "score": 42})
+    memory = ExamMemory("r2")
+    assert src.read(frame, memory)[0] is None
+    assert session.last is None
+    assert src.r2_stats.vision == 0
+    frame = _make_frame(raw={"genki": 7})
+    src.prepare_frame(frame)
+    assert src.read(frame, memory)[0].remaining_turns == 8
+    assert session.last.r2["decision_point"] == 1
+    src.executed("play_card", None)
+    assert src.read(frame, memory)[0].remaining_turns == 7
+    assert session.last.r2["state_seq"] == 2
+    session.trace.close()
+
+
+def test_spec34_verified_score_digit_jump_remains_atomic(tmp_path):
+    session = _make_session(tmp_path)
+    src = ScreenExamStateSource()
+    src.begin(
+        {
+            "exam": "r2",
+            "session": session,
+            "direct_provider": lambda dp: _r2_payload(score=100 if dp == 1 else 1000, state_seq=dp),
+        }
+    )
+    memory = ExamMemory("r2")
+    for score in (100, 1000):
+        state, _ = src.read(_make_frame(raw={"genki": 7}), memory)
+        assert state.score == session.state.exam["score"] == score
+        src.executed("play_card", None)
+    session.trace.close()

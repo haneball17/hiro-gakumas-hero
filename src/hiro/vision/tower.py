@@ -177,6 +177,14 @@ def _find(boxes, word: str, y=(0, 1280)):
     return next((b for t, b in boxes if word in t and y[0] <= (b[1] + b[3]) // 2 <= y[1]), None)
 
 
+def _support_trouble(boxes) -> bool:
+    """编成页顶部的「応援/トラブル」标签（y≤60）。N270（12-07 Windows 偶像之路换赛季后）：Windows SIMD 读成「応援/トラプル」、
+    rapidocr 读成「応援Iトラブル」，原来逐字比对认不出编成页，点完「挑戦する」后 182 s 判 unknown 停机。「応援」后面隔 0–1 个字是「ト」就算。"""
+    import re
+
+    return any(re.search(r"応援.?ト", t) and (b[1] + b[3]) // 2 <= 60 for t, b in boxes)
+
+
 def _center(b) -> list[int]:
     return [int((b[0] + b[2]) // 2), int((b[1] + b[3]) // 2)]
 
@@ -236,8 +244,10 @@ def _formation_fields(boxes, img: np.ndarray | None = None) -> dict:
     import re
 
     out: dict = {}
-    if (st := next((t for t, _ in boxes if re.fullmatch(r"STAGE\d+", t)), None)) is not None:
-        out["layer"] = int(st[5:])
+    # 「STAGE 26」：SIMD 常在 STAGE 和数字之间读出空格（N270）。不放宽大小写：rapidocr 会把新赛季页的「STAGE 26」读成「StAGe 28」，
+    # 读错的层号比没读到更糟（没读到时用层选择页的层号）
+    if (m := next((m for t, _ in boxes if (m := re.fullmatch(r"STAGE ?(\d+)", t))), None)) is not None:
+        out["layer"] = int(m.group(1))
     turn_label = _find(boxes, "ターン", (60, 130))
     if turn_label is not None:
         tx = _center(turn_label)[0]
@@ -433,10 +443,14 @@ def _layers_fields(img: np.ndarray, boxes) -> dict:
     return {"idol": name, "stage": layer, "stars": stars, "locked": orange < LOCK_ORANGE_MIN, "challenge": [cx, cy]}
 
 
-PT_RE = r"(\d{1,3}(?:,\d{3})+|\d+)[Pp][tTlI1]?"  # 「105,438Pt」「54,009pt」；高亮那行（自己）的 Pt 常读成「P1」（Mac 不合格页 11-14）
+# 「105,438Pt」「54,009pt」；高亮那行（自己）的 Pt 常读成「P1」（Mac 不合格页 11-14）。
+# N333（12-14 Windows SIMD）：Pt 后面还会多读出一个竖线 / I / 1（「322,883Pt|」「140,316PtI」「350,749Pt1」），最多容两个字，
+# 否则整行分数丢掉（自己那行丢了就记不上结算分）
+PT_RE = r"(\d{1,3}(?:,\d{3})+|\d+)[Pp][tTlI1|]{0,2}"
 RANK_RE = (
     r"([1-6IlS])(st|nd|rd|th)[lI1|]?"  # 名次标签：「1st」常读成「Ist」、「5th」读成「Sth」、「2nd」后面多读一个「l」
 )
+RANK_LABELS_MIN = 3  # N336：偶像之路里「位」没读到时，名次标签至少读到这么多个才算名次页（实机 SIMD 帧 5 个）
 _SUFFIX_RANK = {"st": 1, "nd": 2, "rd": 3}  # 后缀能定名次：Vision 把「3rd」读成「Srd」（A16 11-26），S 不能一律当 5
 
 
@@ -501,8 +515,17 @@ def tower_dialog(dialog: dict, boxes) -> tuple[str, dict] | None:
     return None
 
 
-def tower_page(img: np.ndarray, boxes) -> tuple[str, dict] | None:
-    """偶像之路的非弹窗页面（考试页由 is_tower_exam 判）。"""
+def _rank_labels(boxes) -> int:
+    """左栏名次标签（「1st」…「6th」，x<150）的个数。"""
+    import re
+
+    return sum(1 for t, b in boxes if _center(b)[0] < 150 and re.fullmatch(RANK_RE, t))
+
+
+def tower_page(img: np.ndarray, boxes, *, in_tower: bool = False) -> tuple[str, dict] | None:
+    """偶像之路的非弹窗页面（考试页由 is_tower_exam 判）。
+    in_tower：调用方确定在偶像之路里（tower_play 的判页 / 考试结束判断）。过关名次页的「位」徽章没读到时，左栏名次标签读到
+    RANK_LABELS_MIN 个也算（N336）；共用判页不放宽——初 / N.I.A 的考试结果页同样是 1st–6th + Pt +「次へ」。"""
     # N170（12-03 Mac）：SIMD 把「へ」读成片假名「ヘ」（「アイドルヘの道」），两种都认
     if (_find(boxes, "アイドルへの道", (0, 120)) or _find(boxes, "アイドルヘの道", (0, 120))) and _find(
         boxes, "STAGE", (600, 1100)
@@ -513,7 +536,21 @@ def tower_page(img: np.ndarray, boxes) -> tuple[str, dict] | None:
     ):
         # 「STAGE」小字在居中大节点的层号上面（y≈690）；左栏「STAGE15 報酬」在 y≈745，不算
         return "TOWER_LAYERS", _layers_fields(img, boxes)
-    if _find(boxes, "応援/トラブル", (0, 60)) and _find(boxes, "審査基準") and _find(boxes, "ターン", (60, 130)):
+    if (
+        (_find(boxes, "おすすめ効果に応じて") or _find(boxes, "メインメモリーのおすすめ"))
+        and _find(boxes, "審査基準")
+        and _find(boxes, "挑戦する", (1000, 1150))
+    ):
+        # N228（12-05 Mac 第一次进这条路线）：编成是空的（Main / Sub 都只有「+」），中间只有「メインメモリーのおすすめ効果に応じて
+        # ターン数、応援/トラブル、Pアイテムが決まります」提示。回合数 / 倍率都是「?」，处理器据此停下说明，不点挑戦する / おまかせ
+        f = _formation_fields(boxes, img)
+        f["empty"] = True
+        if "layer" not in f and (st := _find(boxes, "STAGE", (30, 90))) is not None:
+            # 「STAGE」和层号常分成两个框（「STAGE」「1」）：取同一行右边紧挨着的数字
+            f["layer"] = next((int(t) for t, b in boxes if t.isdigit() and abs(_center(b)[1] - _center(st)[1]) <= 15
+                               and 0 <= b[0] - st[2] <= 40), None)  # fmt: skip
+        return "TOWER_FORMATION", f
+    if _support_trouble(boxes) and _find(boxes, "審査基準") and _find(boxes, "ターン", (60, 130)):
         f = _formation_fields(boxes, img)
         if f.get("page") == 2:
             f["deck"] = read_formation_deck(img)
@@ -521,12 +558,15 @@ def tower_page(img: np.ndarray, boxes) -> tuple[str, dict] | None:
     if _find(boxes, "編成中") and _find(boxes, "審査基準"):
         dec = next((b for t, b in boxes if "決定" in t and _center(b)[1] > 1050), None)
         return "TOWER_MEMORY_SELECT", {"decide": _center(dec) if dec else None}
-    if (
-        _find(boxes, "次へ", (1080, 1260))
-        and _find(boxes, "位", (130, 260))
-        and sum(1 for t, _ in boxes if t.lower().endswith("pt")) >= 3
-    ):
-        return "TOWER_RANKING", _ranking_fields(boxes)
+    # Pt 行数和行解析同一个规则：Pt 后带杂字（「Pt|」「PtI」「Pt1」）也算（N333，#598 审）
+    if _find(boxes, "次へ", (1080, 1260)) and sum(1 for t, _ in boxes if __import__("re").fullmatch(PT_RE, t)) >= 3:
+        if _find(boxes, "位", (130, 260)):
+            return "TOWER_RANKING", _ranking_fields(boxes)
+        if in_tower and _rank_labels(boxes) >= RANK_LABELS_MIN:
+            # N336（12-15 MuMu job 33c8）：「2位」徽章白字压在浅青色光晕上，Windows SIMD 读成「R」「8」，读不到「位」→ 判 unknown，
+            # exam_over 一直 False，考试循环空转 180 s、主循环 60 s 停机，结算分没记。偶像之路里改看左栏名次标签。
+            # 徽章没读到时附近的单字（「8」）不是名次：留空，自己那行由 my_row 按名字认
+            return "TOWER_RANKING", {**_ranking_fields(boxes), "my_rank": None}
     if _find(boxes, "再挑戦確認") or _find(boxes, "ステージを再挑戦"):
         return (
             None  # 再挑戦确认框正在弹出（标题条还没认出来）：结果页在框后面还看得见，不能当结果页再处理一次（实机 r2）

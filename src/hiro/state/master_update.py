@@ -187,6 +187,50 @@ def load_latest(base: str | None = None) -> dict:
     return lt
 
 
+UPSTREAM_API = "https://api.github.com/repos/vertesan/gakumasu-diff"  # 游戏数据的上游（发布的数据包从这里打包）
+
+
+def upstream_api() -> str | None:
+    """上游查询地址：HIRO_MASTER_UPSTREAM 覆盖，设成空 = 不查上游。"""
+    v = os.environ.get("HIRO_MASTER_UPSTREAM")
+    if v is None:
+        return UPSTREAM_API
+    return v.strip().rstrip("/") or None
+
+
+def _api_json(url: str, timeout: float):
+    with _open(url, timeout) as r:
+        return json.loads(r.read().decode("utf-8"))
+
+
+def upstream_status(published: str, api: str | None = None, timeout: float = 5) -> dict | None:
+    """上游 gakumasu-diff 的最新提交，以及我们发布的数据包（published）落后几个提交（N319：只比发布的版本，
+    数据包没人发的时候助手一直说「已经是最新」）。不查上游时 None；查不到返回 {"error": …}，不影响检查本身。
+    最多两次请求，每次超时 5 s（国内网络连 api.github.com 慢时，打开运行环境页最坏多等 10 s，不是 20 s）。"""
+    api = upstream_api() if api is None else (api.rstrip("/") or None)
+    if not api:
+        return None
+    try:
+        head = _api_json(f"{api}/commits?per_page=1", timeout)[0]
+        sha, date = str(head["sha"]), str(head["commit"]["committer"]["date"])
+        behind: int | None = 0
+        if sha != published:
+            behind = int(_api_json(f"{api}/compare/{published}...{sha}", timeout)["ahead_by"])
+    except (urllib.error.URLError, OSError, ValueError, KeyError, IndexError, TypeError) as e:
+        return {"error": f"查不到上游 gakumasu-diff 的最新提交：{e}"}
+    if not is_commit(sha):
+        return {"error": f"上游返回的提交号不对：{sha!r}"}
+    res: dict = {"commit": sha, "short": sha[:7], "committed_at": date, "behind": behind}
+    if behind == 0:
+        res["note"] = "发布的数据包和上游 gakumasu-diff 最新一致"
+    else:
+        res["note"] = (
+            f"上游 gakumasu-diff 已有更新的提交 {sha[:7]}（{date[:10]}），比发布的数据包 {published[:7]} 新 {behind} 个提交；"
+            "要等项目把新数据打包发布，这里才能更新"
+        )
+    return res
+
+
 def _bad(why: str) -> UpdateError:
     return UpdateError("bad_manifest", f"数据包清单不对：{why}", "等发布流程修好后再试")
 
@@ -454,6 +498,9 @@ def check(*, cached: bool = False, base: str | None = None) -> dict:
         "current": st,
         "latest": {"commit": lt["commit"], "short": lt["commit"][:7], "published_at": lt.get("published_at")},
     }
+    # latest 是项目发布的数据包（master-latest 指针），不是上游：顺带报上游最新、落后几个提交（N319）
+    if (up := upstream_status(str(lt["commit"]))) is not None:
+        res["upstream"] = up
     if lt["commit"] == st["commit"]:
         res.update(update_available=False, can_update=False, blocked=None)
     else:

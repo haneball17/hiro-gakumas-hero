@@ -94,7 +94,7 @@ def test_screen_texts_region_sorted_and_sanitized(monkeypatch):
 
 
 # ---------------------------------------------------------------- 非 macOS 能导入
-def test_modules_import_without_macos_frameworks():
+def test_modules_import_without_macos_frameworks(tmp_path):
     """挡住 AppKit / Quartz / Vision / Foundation / objc，模拟 Windows / Linux：这些模块顶层不能依赖它们。"""
     code = """
 import sys
@@ -111,6 +111,8 @@ print('ok')
 """
     env = {**os.environ, "PYTHONPATH": str(SRC)}  # 保留原环境：Windows 上的 Python 缺 SYSTEMROOT 无法初始化
     env.pop("HIRO_OCR", None)
+    # 模拟的是没有 Apple 框架、也没装 SIMD 的机器：本机装了 SIMD（.deps）时 auto 会先选 simd，断言 rapidocr 就对不上
+    env["HIRO_SIMD_DEPS"] = str(tmp_path / "no-simd")
     r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env)
     assert r.returncode == 0 and r.stdout.strip().endswith("ok"), r.stderr[-2000:]
 
@@ -208,6 +210,49 @@ def test_codex_adapter_passes_utf8_prompt_and_reads_reply(monkeypatch, tmp_path)
     assert seen["cwd"] and "hiro-codex-" in seen["cwd"]
     r = a.ask_json_image("s", "u", b"\xff\xd8jpeg")
     assert "-i" in seen["cmd"] and r.data == {"action": "play", "card": 1}
+
+
+def test_codex_cli_retries_once_after_failed_run(monkeypatch, caplog):
+    """12-04 千奈本战第一次调用：Codex 刷新模型列表超时，退回 ChatGPT 账号用不了的默认模型（exit 1），这一步只好按模板兜底。
+    进程失败 / 没有回复时自动再试一次；再失败照旧返回错误；超时不重试（已经等了 timeout）。"""
+    import subprocess as sp
+
+    from hiro.brain import llm
+
+    calls = []
+    err = b"ERROR codex_models_manager::manager: failed to refresh available models: request timed out\nERROR: The 'x' model is not supported"
+
+    def fake_run(cmd, input=None, capture_output=None, timeout=None, cwd=None):
+        calls.append(cmd)
+        if len(calls) == 1:
+            return sp.CompletedProcess(cmd, 1, b"", err)
+        Path(cmd[cmd.index("-o") + 1]).write_text('{"ok": 1}', encoding="utf-8")
+        return sp.CompletedProcess(cmd, 0, b"", b"")
+
+    monkeypatch.setattr(llm.subprocess, "run", fake_run)
+    with caplog.at_level("WARNING", logger=llm.logger.name):
+        r = llm.CodexCLI(binary="codex.exe").ask_json("s", "u")
+    assert len(calls) == 2 and r.error is None and r.data == {"ok": 1}
+    # 重试日志只记退出码，不带 stderr 尾巴（可能含路径 / 账号信息）
+    msgs = [m.getMessage() for m in caplog.records if "再试一次" in m.getMessage()]
+    assert msgs and "exit 1" in msgs[0] and "model is not supported" not in msgs[0] and "refresh" not in msgs[0]
+
+    calls.clear()
+    monkeypatch.setattr(
+        llm.subprocess, "run", lambda cmd, **kw: calls.append(cmd) or sp.CompletedProcess(cmd, 1, b"", err)
+    )
+    r = llm.CodexCLI(binary="codex.exe").ask_json("s", "u")
+    assert len(calls) == 2 and r.error and r.error.startswith("exit 1")
+
+    calls.clear()
+
+    def slow(cmd, **kw):
+        calls.append(cmd)
+        raise sp.TimeoutExpired(cmd, 1)
+
+    monkeypatch.setattr(llm.subprocess, "run", slow)
+    r = llm.CodexCLI(binary="codex.exe", timeout=1).ask_json("s", "u")
+    assert len(calls) == 1 and r.error == "timeout"
 
 
 # ---------------------------------------------------------------- 本战选课：缺倍率换算数据时按 R1 回合数近似（R1_TURN_PROXY）

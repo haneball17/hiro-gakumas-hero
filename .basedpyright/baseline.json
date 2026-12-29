@@ -1782,16 +1782,6 @@
                 }
             }
         ],
-        "./src/hiro/exec/schedule_probe.py": [
-            {
-                "code": "reportArgumentType",
-                "range": {
-                    "startColumn": 30,
-                    "endColumn": 39,
-                    "lineCount": 1
-                }
-            }
-        ],
         "./src/hiro/loop/landscape.py": [
             {
                 "code": "reportMissingImports",
@@ -2138,16 +2128,6 @@
                 }
             }
         ],
-        "./src/hiro/produce/formation_writer.py": [
-            {
-                "code": "reportArgumentType",
-                "range": {
-                    "startColumn": 30,
-                    "endColumn": 43,
-                    "lineCount": 1
-                }
-            }
-        ],
         "./src/hiro/produce/hif.py": [
             {
                 "code": "reportArgumentType",
@@ -2410,14 +2390,6 @@
                 "range": {
                     "startColumn": 16,
                     "endColumn": 17,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportPossiblyUnboundVariable",
-                "range": {
-                    "startColumn": 45,
-                    "endColumn": 46,
                     "lineCount": 1
                 }
             },
@@ -2750,22 +2722,6 @@
                 "range": {
                     "startColumn": 24,
                     "endColumn": 31,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportOptionalMemberAccess",
-                "range": {
-                    "startColumn": 42,
-                    "endColumn": 52,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportOptionalMemberAccess",
-                "range": {
-                    "startColumn": 20,
-                    "endColumn": 30,
                     "lineCount": 1
                 }
             },

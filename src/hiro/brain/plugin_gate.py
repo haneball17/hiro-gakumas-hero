@@ -15,12 +15,14 @@ from typing import Any
 
 from hiro.contracts import ActionKind, Decision
 from hiro.contracts.decision import SOURCES
+from hiro.strategy import TOPS_PAGES
 
 logger = logging.getLogger(__name__)
 
 _W, _C, _N = ActionKind.WAIT, ActionKind.CONTINUE, ActionKind.NOOP
 _COMMON = frozenset({_W, _C, _N})
 ALLOWED_KINDS: dict[str, frozenset[ActionKind]] = {
+    **{page: frozenset({ActionKind.EVENT_SELECT}) for page in TOPS_PAGES},
     "ACTION_SELECT": _COMMON | {ActionKind.PRODUCE_NEXT},
     "SELECT_CARD": _COMMON | {ActionKind.ACTIVATE_EFFECT, ActionKind.EXCLUDE_CARD, ActionKind.REROLL},
     "SELECT_DRINK": _COMMON | {ActionKind.ACTIVATE_EFFECT, ActionKind.EXCLUDE_CARD, ActionKind.DISCARD_DRINK},
@@ -113,10 +115,13 @@ def produce_decide(
     *,
     context: Callable[[], dict[str, Any]],
     invalid: Callable[[str, Decision, int | None, dict], str | None],
+    card_budget: int | None = None,
     mode: str | None = None,
     idol: str | None = None,
 ) -> tuple[Decision | None, str | None]:
-    """这一页配了插件时让插件先定。返回 (插件的决定, None) 或 (None, 交回内置的原因；插件只是不管时为 None)。"""
+    """这一页配了插件时让插件先定。返回 (插件的决定, None) 或 (None, 交回内置的原因；插件只是不管时为 None)。
+    card_budget 不为 None：混合页（相談 / 轮间，GKMS 插件 spec 4.5）里内置决策器要结束了，问插件 card_decide 这一页的卡怎么办，
+    预算是这么多 P 点；插件要在 card_scope_pages 里声明这一页。"""
     from hiro import plugins, strategy
     from hiro.plugin_record import RECORD
 
@@ -129,8 +134,10 @@ def produce_decide(
     if plugin is None:
         _warn_once(f"missing:{pid}", f"strategy.json 配了育成插件 {pid!r}，但它没装或不能用，相关页面用内置决策器")
         return None, None
-    if page not in (getattr(plugin, "pages", None) or ()):
-        _warn_once(f"pages:{pid}:{page}", f"育成插件 {pid!r} 没声明接 {page}，这一页用内置决策器")
+    scope = "card_scope_pages" if card_budget is not None else "pages"
+    if page not in (getattr(plugin, scope, None) or ()):
+        if card_budget is None:
+            _warn_once(f"pages:{pid}:{page}", f"育成插件 {pid!r} 没声明接 {page}，这一页用内置决策器")
         return None, None
     lab = plugins.label(plugin)
     if pid in _failed:
@@ -141,7 +148,12 @@ def produce_decide(
             eff_mode = mode or ctx.get("family")
             eff_idol = idol or ctx.get("idol")
             ctx["options"] = cfg.options_for(pid, mode=eff_mode, idol=eff_idol)
-            plugin.begin(ctx)
+            if (bind := getattr(plugin, "bind", None)) is not None:  # 外部插件代理：按偶像取超时、跳过没声明的模式
+                bind(mode=eff_mode, idol=eff_idol)
+            if page in TOPS_PAGES and not getattr(plugin, "enforces_timeout", False):
+                call_with_timeout(lambda: plugin.begin(ctx), cfg.timeout_for(pid, idol=eff_idol), key=f"produce:{pid}")
+            else:
+                plugin.begin(ctx)
         except Exception as e:  # noqa: BLE001
             _failed.add(pid)
             why = f"插件 {lab} begin 出错：{type(e).__name__}: {e}，之后这个插件的页面都用内置决策器"
@@ -152,11 +164,14 @@ def produce_decide(
 
     view = copy.deepcopy(state)  # 插件拿副本：超时后它的线程还在跑，也碰不到主循环的状态
     try:
-        d = call_with_timeout(
-            lambda: plugin.decide(page, view, n_options=n_options, kw=copy.deepcopy(dict(kw))),
-            cfg.timeout_for(pid, idol=idol),
-            key=f"produce:{pid}",
-        )
+        if card_budget is not None:
+            call = lambda: plugin.card_decide(page, view, budget=card_budget, kw=copy.deepcopy(dict(kw)))  # noqa: E731
+        else:
+            call = lambda: plugin.decide(page, view, n_options=n_options, kw=copy.deepcopy(dict(kw)))  # noqa: E731
+        if getattr(plugin, "enforces_timeout", False):  # 外部插件代理自己限时并杀进程，再套一层线程计时会抢跑
+            d = call()
+        else:
+            d = call_with_timeout(call, cfg.timeout_for(pid, idol=idol), key=f"produce:{pid}")
     except PluginTimeout as e:
         why = f"插件 {lab} {e}，交回内置决策器"
         RECORD.error(point, lab, why)

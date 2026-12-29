@@ -16,6 +16,8 @@ import sys
 
 SETTINGS_URL = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
 HINT = "系统设置 → 隐私与安全性 → 辅助功能，打开「初星助手」"
+# N113：系统按签名认人，换了版本（ad-hoc 签名的测试版、本机构建）后列表里的开关可能还记在旧版本上，开着也判没有；删掉再加才认新版本
+STALE = "已经开着还不行：在列表里选中「初星助手」点「−」删掉"
 
 _AS = "/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices"
 _CF = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"

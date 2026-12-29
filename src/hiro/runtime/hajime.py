@@ -26,7 +26,8 @@ import time
 from pathlib import Path
 from typing import Any
 
-from hiro.loop.errors import ResumeBlocked
+from hiro import outcome
+from hiro.loop.errors import HandBack, ResumeBlocked
 from hiro.runtime import opening
 
 logger = logging.getLogger(__name__)
@@ -58,14 +59,17 @@ def need_rank(label: str, pass_rank: int, final_rank: int | None) -> int:
     return pass_rank
 
 
-def new_produce(rt, difficulty: str, **prep) -> None:
-    """培育入口 → 初 → 难度 → 第 1–4 步（同 H.I.F 选拔）→ プロデュース開始（使用者放行开局后才跑）。"""
+def new_produce(rt, difficulty: str, *, event: bool | None = None, **prep) -> None:
+    """培育入口 → 初 →（按 event 切剧本页イベントモード）→ 难度 → 第 1–4 步（同 H.I.F 选拔）→ プロデュース開始（使用者放行开局后才跑）。"""
     from hiro.runtime import nia_sample
 
     if opening.enter_produce(rt, new=True) != "new":
         raise ResumeBlocked("没进到剧本选择页")
     opening.select_scenario(rt, "Produce.LogoHajime")
-    nia_sample.choose_difficulty(rt, difficulty, words=DIFFICULTY_WORDS[difficulty])
+    # 剧本页「イベントモード」开关：到了对的那一种初（初 / 初 LEGEND）、点难度之前切（None = 保持游戏现状）
+    nia_sample.choose_difficulty(
+        rt, difficulty, words=DIFFICULTY_WORDS[difficulty], mode="hajime", event=event, set_event=True
+    )
     opening.prepare(rt, "qualify", scope=f"hajime:{difficulty}", **prep)
     opening.start(rt)
 
@@ -222,6 +226,8 @@ def hajime_core(scenario_mode: str):
             from hiro.runtime.loop import STAY, stop
 
             reenter = False
+            # 这一节中途交回了主循环（画面离开考试 / 执行层看门狗）时的课程标签：回到课程画面重进同一节不重复计数（下面按标签比对）
+            resume, self.exam_resume_label = self.exam_resume_label, None
             if self._lesson_done:
                 done_at = getattr(self, "_lesson_done_at", None) or time.monotonic()
                 self._lesson_done_at = done_at
@@ -240,6 +246,7 @@ def hajime_core(scenario_mode: str):
             img = active.device.screenshot()
             label = lesson_label(hv.lesson_attr(img), self.last_action_choice, self.last_action_options)
             key = "-".join(str(x) for x in lesson_kind(label))
+            reenter = reenter or (resume is not None and resume == label)
             counts = self.__dict__.setdefault("_lesson_counts", {})
             if not reenter:  # 重进同一节：不重复计数
                 self.lesson_count += 1
@@ -254,9 +261,10 @@ def hajime_core(scenario_mode: str):
                 prod.get("idol_card_id") or getattr(self.profile, "idol_id", None),
             )
             logger.info("初练习课：%s（第 %d 节，同种同属性第 %d 次）", label, self.lesson_count, counts[key])
-            if (saved := self._lesson_from_trace(label)) is not None:
+            if (saved := self._lesson_from_trace(label, reenter=reenter)) is not None:
                 info.restore(saved)
                 logger.info("初练习课：续跑，沿用上一段 trace 的课程读数 %s", info.d)
+            self._lessons_entered = getattr(self, "_lessons_entered", 0) + 1
             self.rec.log("exam_enter", image=img, exam=label)
             self.s.state.exam_session.label = label
             self.s.state.exam_session.lesson = dict(info.d)
@@ -295,17 +303,37 @@ def hajime_core(scenario_mode: str):
                                                        read_left=lambda: lesson_clear_left(active.device.screenshot(), hv))  # fmt: skip
 
                 logger.info("刷回忆 BAD：这节课离通关线还差通关线的 %.0f%% 以内就不再出牌", farm.margin_ratio() * 100)
-            run_exam(self.brain, label, self.rec, ended, session=self.s, advisor=self.advisor, wrap=wrap)
+            rec = self.rec
+            assert rec is not None
+            try:
+                run_exam(
+                    self.brain,
+                    label,
+                    rec,
+                    ended,
+                    session=self.s,
+                    advisor=self.advisor,
+                    wrap=wrap,
+                    deciders=getattr(self, "deciders", None),
+                )
+            except HandBack:
+                self.exam_resume_label = label
+                raise
             if farming and self.s is not None:
                 self.s.note(f"刷回忆 BAD：{label} 结束时离通关还差 {live.get('left')}")
             self.rec.log("exam_end", image=active.device.screenshot(), exam=label, lesson=info.d)
             self.s.note(f"初练习课 {label}：{info.d}")
             self._lesson_done, self._lesson_done_at = True, time.monotonic()
 
-        def _lesson_from_trace(self, label: str) -> dict | None:
-            """上一段 trace 停在这一节课里（最后一步的 exam_session.label 就是它、带课程读数）：返回那份读数；否则 None。"""
+        def _lesson_from_trace(self, label: str, reenter: bool = False) -> dict | None:
+            """上一段 trace 停在这一节课里（最后一步的 exam_session.label 就是它、带课程读数）：返回那份读数；否则 None。
+            只在这个进程进第一节课时沿用（续跑刚起来）：N273（12-07 Windows 第 49 张）当前段也算在 trace 里、课程标签不分第几节，
+            同一段一直在跑时第 3 节 Vi 课沿用了第 2 节的读数（param_start 是第 2 节开课时的属性，课程预览也没读）。
+            reenter：这一节中途交回主循环后重进同一节（执行层看门狗 / 画面离开考试），照旧沿用本节读数。"""
             import json
 
+            if getattr(self, "_lessons_entered", 0) and not reenter:
+                return None
             last = None
             try:
                 dirs = self._prior_trace_dirs()
@@ -432,12 +460,19 @@ def hajime_core(scenario_mode: str):
             )
             if passed:
                 return False
-            texts = screen_texts(img)
+            from hiro.devices.dmm_locale import resolve_dmm_locale
+
+            eff_locale = resolve_dmm_locale()
+            texts = screen_texts(img) if eff_locale == "ja" else screen_texts(img, locale=eff_locale)
             btn = next((t for t in texts if button_text(t.text, "再挑戦") and t.rect.center.y > 900), None)
             if btn is None:
                 self.s.note(f"{label} 第 {res['rank']} 名没进前 {need}，没有再挑戦按钮，继续")
                 return False
-            kind = self._click_retry(label, btn, texts)
+            kind = (
+                self._click_retry(label, btn, texts)
+                if eff_locale == "ja"
+                else self._click_retry(label, btn, texts, locale=eff_locale)
+            )
             if kind is None:
                 return False
             # 初不核对考试有没有重开：点了「決定」就记账（同原来；_click_retry 只记「点了決定」）
@@ -499,14 +534,12 @@ def run(args) -> int:
         try:
             targets = farm.check_targets()  # 转写目标解析不出就开局前停下，不让相談删卡删掉它（审查 #198 第 2 条）
         except ResumeBlocked as e:
-            logger.error("%s", e)
-            print(str(e))
-            return 3
+            return outcome.stop_for(e)
         logger.info("刷回忆：转写目标 %s", "、".join(sorted(targets)))
     support_set = sup_arg if sup_arg is not None else formation_env.SUPPORT_SET
     memory_set = mem_arg if mem_arg is not None else formation_env.MEMORY_SET
     if args.command == "new" and (support_set is None or memory_set is None):
-        logger.error("new 开局要编成号：--support-set / --memory-set，或开局编成方案")
+        outcome.stop("new 开局要编成号：--support-set / --memory-set，或开局编成方案", kind="usage")
         return 2
     from hiro.runtime.segments import resume_difficulty, trace_name
 
@@ -536,12 +569,18 @@ def run(args) -> int:
     core = Core(scenario="qualify", idol=args.idol)
     set_mode(session, mode)
     from hiro.devices import device_name
-    from hiro.devices.dmm_components import PendingVerificationBlockedError, assert_dmm_tasks_allowed
+    from hiro.devices.dmm_components import (
+        PendingVerificationBlockedError,
+        assert_dmm_tasks_allowed,
+        discover_dmm_game_dir,
+        resolve_dmm_locale,
+    )
     from hiro.devices.dmm_lifecycle import ManualInterventionRequired, prepare_gaku_task_device
 
     if device_name() in ("dmm", "dmm-gaku"):
         try:
-            assert_dmm_tasks_allowed()
+            eff_locale = resolve_dmm_locale()
+            assert_dmm_tasks_allowed(game_dir=discover_dmm_game_dir(), locale=eff_locale)
         except PendingVerificationBlockedError as e:
             logger.error("%s", e)
             print(str(e))
@@ -572,7 +611,7 @@ def run(args) -> int:
         rt.screen.shot = opening_shot
         finish.finish_produce_end(rt, go_home=True)
         new_produce(rt, args.difficulty, idol=args.idol, support_set=support_set, memory_set=memory_set, plan=formation_env.ACTIVE_PLAN,
-                    rental_attr=args.main_attr, main_attr=args.main_attr)  # fmt: skip
+                    rental_attr=args.main_attr, main_attr=args.main_attr, **opening.start_kw(args))  # fmt: skip
 
     def resume():
         rt.screen.shot = opening_shot
@@ -588,14 +627,8 @@ def run(args) -> int:
         play.segment_with_date_changes(rt, session, new=start_new if args.command == "new" else None, resume=resume,
                                        play_until=play_until)  # fmt: skip
         return 0
-    except ResumeBlocked as e:
-        logger.error("%s", e)
-        print(str(e))
-        return 3
-    except DeviceError as e:
-        logger.error("设备出错，停机：%s: %s", type(e).__name__, e)
-        print(f"设备出错，停机：{e}")
-        return 3
+    except (ResumeBlocked, DeviceError) as e:  # 停机交给人（设备没了 / 连续空帧也是），不带着 traceback 整个崩掉
+        return outcome.stop_for(e)
     finally:
         active.use(None)
         device.close()
@@ -611,6 +644,18 @@ def main(argv=None) -> int:
         "--difficulty", choices=sorted(MODES), default=None, help="new 缺省 regular；resume 缺省接上一段 trace 的难度"
     )
     ap.add_argument("--main-attr", default=None)
+    ap.add_argument(
+        "--boost",
+        choices=("on", "off"),
+        default=None,
+        help="开局用不用双倍券（獲得量上昇アイテム）；不给 = off（缺省不用券）",
+    )
+    ap.add_argument(
+        "--event",
+        choices=("on", "off"),
+        default=None,
+        help="new 时剧本页「イベントモード」开关：on = 活动模式、off = 普通模式；不给 = 保持游戏现状",
+    )
     ap.add_argument("--support-set", type=int, default=None)
     ap.add_argument("--memory-set", type=int, default=None)
     ap.add_argument("--no-llm", action="store_true")
@@ -625,4 +670,4 @@ def main(argv=None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(outcome.main(main))

@@ -22,6 +22,8 @@ import tempfile
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from hiro import outcome
+
 SWITCH = "HIRO_SCAN_BEFORE_START"
 BUDGET_S = 180  # D5：开局前最多等 3 分钟
 STALE_AFTER = timedelta(days=1)  # D4：超过 1 天算旧
@@ -102,7 +104,8 @@ def check_plan_memories(plan_path: Path | None, style: str | None, *, store) -> 
     if not chosen:
         return
     inv = store.memories_for_plan(style) or {}
-    known = KnownSet(inv.get("entries") or [])
+    # 精确比（N315 审查）：库存是几片拼的，各片基线来自不同次扫描、偏移不一样，不能估一个偏移套到所有片上
+    known = KnownSet(inv.get("entries") or [], offset=False)
     missing = [c.get("card_id") or "?" for c in chosen if not known.take_signature(c["signature"])]
     if missing:
         idol = (plan.get("idol") or {}).get("idol_card_id") or "<偶像卡编号>"
@@ -131,7 +134,7 @@ def _scan(keys: list[str], budget_s: float | None, out_dir: Path) -> dict:
             res = import_inventory("memories", inv, source=f"refresh:{out.stem}")
             print(f"补扫回忆入库：读了 {res['count']} 格，新的 {res.get('added')} 份", flush=True)
         except (OSError, ValueError, KeyError) as e:
-            print(f"补扫回忆的结果没能入库：{e}", flush=True)
+            outcome.degraded("补扫回忆", f"结果没能入库：{e}", fallback="现有库存")
             inv = {}
     if r.returncode == FORMATION_CHANGED_EXIT:
         raise FormationMayHaveChanged("补扫回忆时选择页在扫描中关了，编成可能被改")
@@ -139,8 +142,11 @@ def _scan(keys: list[str], budget_s: float | None, out_dir: Path) -> dict:
         raise LeftMemoryPicker("补扫回忆时进了回忆详情页、退不回选择页（没点过格子，编成没被改）")
     done = {x.get("key") for x in inv.get("slices") or [] if x.get("complete") and not x.get("rejected")}
     pending: list[str] = list(inv["pending"]) if inv.get("pending") is not None else [k for k in keys if k not in done]
-    if r.returncode != 0:
-        print(f"补扫回忆没做完（退出码 {r.returncode}），用现有库存继续；没补完 {len(pending)} 片", flush=True)
+    if r.returncode != 0:  # 补扫自己写的停下原因不算这个任务的（照样开局），改记成降级
+        outcome.handled()
+        outcome.degraded(  # 开局前、打完后都走这里（审查 #6）：名字不写阶段
+            "补扫回忆", f"没做完（退出码 {r.returncode}），没补完 {len(pending)} 片", fallback="现有库存"
+        )
     return {**inv, "pending": pending}
 
 
@@ -151,25 +157,27 @@ def refresh_and_start(
     try:
         r = ensure_fresh(style, store=store, run_scan=scan, budget_s=budget_s)
     except FormationMayHaveChanged as e:
-        print(f"停下、不开局：{e}。请到游戏里核对编成", flush=True)
+        outcome.stop(f"不开局：{e}。请到游戏里核对编成")
         return FORMATION_CHANGED_EXIT
     except LeftMemoryPicker as e:
-        print(f"停下、不开局：{e}。请在游戏里退回首页后再开", flush=True)
+        outcome.stop(f"不开局：{e}。请在游戏里退回首页后再开")
         return LEFT_PICKER_EXIT
     try:
         check_plan_memories(plan_path, style, store=store)
     except PlanMemoryMissing as e:
-        print(f"停下：{e}", flush=True)
+        outcome.stop(str(e))
         return 2
     rc = run(cmd)
     if rc == 0 and r["pending"]:
         print("这局打完了，补完开局前没补完的回忆片", flush=True)
         try:
             scan(r["pending"], None)
-        except FormationMayHaveChanged as e:
-            print(f"打完补扫时停下：{e}。请到游戏里核对编成", flush=True)
-        except LeftMemoryPicker as e:  # 这局已经打完，退出码照旧；只说明补扫停在了详情页（CodeRabbit #255）
-            print(f"打完补扫时停下：{e}。请在游戏里退回首页", flush=True)
+        except FormationMayHaveChanged as e:  # 这局已经打完，退出码照旧；补扫没做成记成降级
+            outcome.handled()
+            outcome.degraded("补扫回忆", f"打完后补扫：{e}。请到游戏里核对编成")
+        except LeftMemoryPicker as e:  # 只说明补扫停在了详情页（CodeRabbit #255）
+            outcome.handled()
+            outcome.degraded("补扫回忆", f"打完后补扫：{e}。请在游戏里退回首页")
     return rc
 
 
@@ -211,4 +219,4 @@ def _plan_file(home: Path) -> Path | None:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(outcome.main(main))

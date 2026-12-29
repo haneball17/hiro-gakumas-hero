@@ -19,6 +19,7 @@ def _session(tmp_path, img):
     return Session(TraceWriter(root=tmp_path, name="guard"), shoot=lambda: img)
 
 
+@pytest.mark.fixtures
 @pytest.mark.parametrize(
     "name, page", [("exam_loading", "TRANSITION"), ("consult_end_scene", None), ("reroll_left1", None)]
 )
@@ -85,6 +86,7 @@ def test_interval_exits_when_screen_left(monkeypatch):
     assert executed == [] and ended == []
 
 
+@pytest.mark.fixtures
 def test_end_does_not_tap_on_character_scene():
     fake = FakeConsult(start="consult_end_scene")
     res = shop.execute_shop(Action(ActionKind.SHOP_END, {}), {}, shoot=fake.shoot, click=fake.click, clock=fake.clock, sleep=fake.sleep,

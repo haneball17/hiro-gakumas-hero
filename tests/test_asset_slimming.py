@@ -207,7 +207,15 @@ def test_repo_pack_dir_follows_pointer_when_no_assets_dir(tmp_path):
     assert repo_pack_dir(root) is None
     (root / ".hiro-assets-pack").write_text(str(shared) + "\n", encoding="utf-8")
     assert repo_pack_dir(root) == shared
-    (root / "assets" / "pack").mkdir(parents=True)  # 源码里自带（整仓归档 / Mac 符号链接）时优先用它
+    # 12-07 Windows（9580c0c）：PowerShell 5.1 的 Set-Content -Encoding UTF8 写的指针带 BOM，原来读成 "\ufeffC:\..."、找不到目录
+    (root / ".hiro-assets-pack").write_text(str(shared) + "\n", encoding="utf-8-sig")
+    assert repo_pack_dir(root) == shared
+    (root / "assets" / "pack").mkdir(parents=True)  # 空目录（换包时留下的）不算自带：照旧跟指针，不退回空包
+    assert repo_pack_dir(root) == shared
+    (root / "assets" / "pack" / "ui").mkdir()  # 只剩空子目录（换包留下的）也不算自带：照旧跟指针
+    assert repo_pack_dir(root) == shared
+    # 有文件：源码里自带（整仓归档 / Mac 符号链接），优先用它
+    (root / "assets" / "pack" / "ui" / "templates.json").write_text("{}", encoding="utf-8")
     assert repo_pack_dir(root) == root / "assets" / "pack"
 
 

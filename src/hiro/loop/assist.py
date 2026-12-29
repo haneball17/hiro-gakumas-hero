@@ -14,6 +14,7 @@ import logging
 import time
 from collections.abc import Callable
 
+from hiro import outcome
 from hiro.loop import rescue
 
 logger = logging.getLogger(__name__)
@@ -66,15 +67,14 @@ class Assist:
                 if rec is None:
                     return False
         except Exception as e:  # noqa: BLE001  兜底出错：退回调用方原来的处理
-            logger.warning("%s：LLM 兜底出错：%r", self.phase, e)
+            outcome.degraded("LLM 兜底", f"出错：{type(e).__name__}: {e}", where=str(self.phase))
             return False
         a = rec["action"]
         if a["action"] == "stop":
-            logger.warning(
-                "%s：LLM 兜底放弃（%s）：%s",
-                self.phase,
-                rec.get("page") or "?",
-                rec.get("blocked") or rec.get("reason"),
+            outcome.degraded(
+                "LLM 兜底",
+                f"放弃（{rec.get('page') or '?'}）：{rec.get('blocked') or rec.get('reason')}",
+                where=str(self.phase),
             )
             return False
         if rec.get("changed"):

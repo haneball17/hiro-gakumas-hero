@@ -122,6 +122,19 @@
 | N.I.A（PRO / MASTER） | 已验收 | 支持三场试镜和营业/外出；碰到未覆盖的页面会存帧停下等人接手 |
 | 领日常奖励 | 可用 | 8 项自由勾选，不消耗钻石 |
 | 偶像之路（アイドルへの道） | 可用 | 按层冲三星，自动评估回忆组合，确认框出现消耗字样即停 |
+| TOPS 等级考试 | 实验中 | 沿用游戏里选好的偶像和回忆编成。当前只在 Sense 上做过实机研究，桌面端全流程还在验证。 |
+
+### TOPS 等级考试
+
+在游戏中选好偶像和回忆编成，回到首页。打开助手的「开局」页，选择 TOPS 和挑战局数。如果有多条路线可选，选择与偶像匹配的路线，核对确认卡后开始。助手会读取开局画面，不会改写编成。默认打 1 局，不再挑战。勾选再挑战后，助手可以使用免费次数和再挑战券。
+
+想改选课、奖励、商店消费、强化、定制或突破偏好，可以使用 [TOPS 策略示例](examples/tops-advisor/README.md)。只勾选要改的步骤，其余沿用内置策略。
+
+考试没通过也算完成一局。还有剩余局数时，助手会继续开局，达到 1 级会提前结束。
+
+任务中断后，先确认游戏账号没变，仍在同一局，再选「继续上局」。助手会读取当前账号和设备上次中断的记录。
+
+如果这局是自己开的，或者找不到中断记录，把游戏停在奖励、选课、商店或突破页，关掉弹窗，核对游戏账号和路线后选「接管当前局」。助手不会返回首页核对账号，也不会读取旧牌组。这一局按可见手牌出牌，商店只处理体力恢复。续打和接管都把当前局计入局数。
 
 ### 运行平台
 
@@ -130,6 +143,11 @@
 | macOS（Apple Silicon） | [PlayCover（MaaTools 分支）](https://github.com/hguandl/PlayCover) | 进程内截图和注入触摸，不要求游戏在前台，也不动鼠标。需要在 PlayCover 游戏设置里打开 `maaTools`，**不支持原版 PlayCover** |
 | Windows · DMM 版 | Win32 窗口（需管理员权限） | 需使用日文原版客户端（不支持汉化补丁）。DMM 版只认真实光标位置，运行期间请不要移动鼠标 |
 | Windows · MuMu 12 | ADB | 后台运行，不占鼠标；hiro 进程约占 3 GB 内存，建议留足空间 |
+
+> **MuMu 用户先设环境变量**：桌面程序在 Windows 上缺省连 DMM 版，界面里还不能选 MuMu（设备选择在做，见 #414）。
+> 在 PowerShell 里执行 `[Environment]::SetEnvironmentVariable('HIRO_DEVICE', 'mumu', 'User')`；MuMu 多开时再设
+> `HIRO_EMULATOR_INSTANCE`（MuMu 多开器里的实例编号，缺省 `0`），然后完全退出初星助手再打开。MuMu 自带的 adb 和实例端口程序会自己找。
+> MuMu 不要用 `HIRO_DEVICE=scrcpy`：scrcpy 虚拟屏在 MuMu 上是白屏，还会把游戏关掉（程序认出模拟器会直接拒绝，见 [docs/android-scrcpy.md](docs/android-scrcpy.md)）。
 
 > 安卓设备 / 其他模拟器（ADB）代码和离线测试已有，但尚未实机打过整局，详情见 [AGENTS.md](AGENTS.md)。
 
@@ -159,7 +177,7 @@
 
 - 识别层（看）、策略层（想）、操作层（动）之间只交换数据契约（`hiro.contracts`），读不到的字段保持 `None`，不猜；状态只由纯函数 `reduce` 修改，每一局都能离线重放。
 - 考试出牌（`hiro/search`）在 Rust 引擎里抽若干确定化世界（只打乱未知的牌堆顺序和未公开回合属性），并行跑 GNRPA 搜索按第一手投票；搜不了或和画面对不上时退回 [gakumas-bench](https://github.com/matto49/gakumas-bench)（缺省 [UINet](https://github.com/yuzeis/GKMSUINet)）或社区规则。
-- 可选的独立考试引擎（默认关，实验功能）：设置页「考试出牌（实验）」勾选或设 `HIRO_GAKUMAS_ENGINE=1`，考试出牌换成 [huochai67/gakumas-engine](https://github.com/huochai67/gakumas-engine)（`hiro/search/gakumas_engine.py`，约 4 MB 预编译包，打开时才由安装脚本下载，没装好退回内置搜索）。缺省 `public-tree`，同样只用画面信息；「种子还原」（`seedlock-fast`，或 `HIRO_GAKUMAS_ENGINE_MODE=auto`）是另一个显式开关，会反推随机种子、提前知道抽牌，锁到种子的对局写进 `plugins.json` 的 `uses_hidden`，报告里单独统计。课程和偶像之路不走它。
+- 可选的独立考试引擎（默认关，实验功能）：设置页「考试出牌（实验）」勾选或设 `HIRO_GAKUMAS_ENGINE=1`，考试出牌换成 [huochai67/gakumas-engine](https://github.com/huochai67/gakumas-engine)（`hiro/search/gakumas_engine.py`，约 4 MB 预编译包，随运行环境一起下载好，没装好退回内置搜索）。缺省 `public-tree`，同样只用画面信息；「种子还原」（`seedlock-fast`，或 `HIRO_GAKUMAS_ENGINE_MODE=auto`）是另一个显式开关，会反推随机种子、提前知道抽牌，锁到种子的对局写进 `plugins.json` 的 `uses_hidden`，报告里单独统计。课程和偶像之路不走它。
 - 五个插件接口（`hiro/plugins.py`）：`asset_source`、`observation_source`、`exam_state_source`、`exam_advisor`、`produce_advisor`，可以用环境变量、`pyproject.toml` 入口点或 `strategy.json` 换实现，不用改主循环（见 [docs/plugins.md](docs/plugins.md)）。
 
 <details>

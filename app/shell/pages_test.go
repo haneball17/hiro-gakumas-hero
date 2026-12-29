@@ -1,6 +1,7 @@
 package shell
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
@@ -12,6 +13,7 @@ import (
 	"github.com/matto49/hiro-gakumas-hero/app/kit"
 	"github.com/matto49/hiro-gakumas-hero/app/plugin"
 	"github.com/matto49/hiro-gakumas-hero/app/plugins/plugintest"
+	"github.com/matto49/hiro-gakumas-hero/app/plugins/start"
 )
 
 func newPagesApp(call *fakeCall, reg *plugin.Registry) (*App, *SyncRunner) {
@@ -347,6 +349,130 @@ func TestPendingSeesWaitingCards(t *testing.T) {
 	}
 }
 
+func TestPageStartPreviewShowsCardUntilExamCheckFinishes(t *testing.T) {
+	for _, tc := range []struct {
+		name, warning                     string
+		interrupt, cancel, expire, cached bool
+		automatic, revoke                 bool
+	}{
+		{name: "ready"},
+		{name: "warning", warning: "考试出牌只能用规则打"},
+		{name: "interrupted", interrupt: true, automatic: true},
+		{name: "cancel", cancel: true, automatic: true},
+		{name: "expired", expire: true, automatic: true},
+		{name: "auto_after_check", automatic: true},
+		{name: "auto_cached", automatic: true, cached: true},
+		{name: "auto_permission_revoked", automatic: true, revoke: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			call := &fakeCall{resp: map[string]hiroapi.Result{
+				"cancel p1":  ok(`{"cancelled":true}`),
+				"confirm p1": ok(`{"job":{"id":"j1","kind":"hajime"}}`),
+			}}
+			a, run := newPagesApp(call, nil)
+			permission, now := PermRead, fixedNow
+			if tc.automatic {
+				permission = PermAll
+			}
+			a.d.Permission = func() string { return permission }
+			a.d.Now = func() time.Time { return now }
+			tt := ui.NewTester(a.View, 1280, 800)
+			a.d.PreviewStart = func(_ context.Context, _ []string, opened func(hiroapi.Pending)) hiroapi.Result {
+				p := hiroapi.Pending{ID: "p1", Command: "run start", Summary: "开局 · 初", Access: "all",
+					Args: map[string]any{"kind": "hajime"}, ExpiresAt: float64(fixedNow.Add(time.Minute).Unix())}
+				ready := hiroapi.Result{OK: true, Pending: &p, Data: []byte(fmt.Sprintf(`{"exam_warning":%q}`, tc.warning))}
+				if tc.cached {
+					return ready
+				}
+				opened(p)
+				run.Drain()
+				tt.Frame()
+				if !tt.HasText("正在检查考试出牌算法…") || !tt.HasText("确认开始") {
+					t.Fatalf("检查完成前没有画出确认卡：%q", tt.Texts())
+				}
+				m, card := a.pageWaiting()
+				a.resolve(m, card, "confirm")
+				run.Drain()
+				if call.called("confirm p1") {
+					t.Fatal("检查尚未完成就发出了 confirm")
+				}
+				if tc.cancel {
+					if err := tt.Click("取消"); err != nil {
+						t.Fatal(err)
+					}
+					run.Drain()
+				}
+				if tc.interrupt {
+					return hiroapi.Result{}
+				}
+				if tc.revoke {
+					permission = PermRead
+				}
+				if tc.expire {
+					now = now.Add(time.Minute)
+				}
+				return ready
+			}
+			a.RunArgs("开局 · 初", []string{"run", "start", "hajime"})
+			run.Drain()
+			tt.Frame()
+			if tc.cancel {
+				if !call.called("cancel p1") || call.called("confirm p1") || a.Pending() {
+					t.Fatal("取消后检查结果不应重新打开卡片")
+				}
+				return
+			}
+			if tc.interrupt {
+				if !tt.HasText("考试出牌算法检查未完成，请取消后重试。") {
+					t.Fatal("检查中断没有提示")
+				}
+				m, card := a.pageWaiting()
+				a.resolve(m, card, "confirm")
+				run.Drain()
+				if call.called("confirm p1") {
+					t.Fatal("检查中断后不应放行")
+				}
+				return
+			}
+			if tc.expire {
+				if call.called("confirm p1") || a.Pending() {
+					t.Fatal("过期后不能自动开始或重新显示确认")
+				}
+				return
+			}
+			if tc.automatic && !tc.revoke {
+				confirmed := 0
+				for _, args := range call.calls {
+					if strings.Join(args, " ") == "confirm p1" {
+						confirmed++
+					}
+				}
+				if confirmed != 1 || a.Pending() {
+					t.Fatalf("全自动应只确认一次：%v", call.calls)
+				}
+				last := a.pages.Messages[len(a.pages.Messages)-1]
+				if len(last.Cards) != 2 || last.Cards[0]["auto"] != PermAll || last.Cards[1]["jobId"] != "j1" {
+					t.Fatalf("任务应记在原确认卡的消息中：%v", last.Cards)
+				}
+				return
+			}
+			if call.called("confirm p1") {
+				t.Fatal("当前权限要求手动确认")
+			}
+			if tc.warning != "" && !tt.HasText(tc.warning) {
+				t.Fatal("确认前未显示算法降级警告")
+			}
+			if err := tt.Click("确认开始"); err != nil {
+				t.Fatal(err)
+			}
+			run.Drain()
+			if !call.called("confirm p1") {
+				t.Fatal("检查返回后应能确认原任务")
+			}
+		})
+	}
+}
+
 // 页面模式里插件页画在主区：PanelSession 也要有编号（扩展插件靠它判断「面板开着」才画），换页换编号，回首页为 0。
 func TestPanelSessionInPagesMode(t *testing.T) {
 	a, _ := newPagesApp(&fakeCall{resp: map[string]hiroapiResult{}}, nil)
@@ -488,4 +614,209 @@ func TestActionBarPinnedBelowScroll(t *testing.T) {
 	if r, ok := tt.Find("钉住的开始"); !ok || r.Y+r.H > 640 {
 		t.Errorf("对话右侧面板：主按钮也要钉在底部：%v %v", ok, r)
 	}
+}
+
+// askReg 是带开局插件问卡画法的注册表（页面弹框里画的就是对话里那张卡）。
+func askReg() *plugin.Registry {
+	reg := viewReg()
+	reg.Add(&plugin.Plugin{ID: "start-cards", Name: "开局卡", Cards: start.New().Cards})
+	return reg
+}
+
+const askArgv = "run start hajime --idol i_card-skin-ttmr-3-0012 --difficulty pro"
+
+func askPagesApp(t *testing.T) (*App, *SyncRunner, *fakeCall, *ui.Tester) {
+	t.Helper()
+	call := &fakeCall{resp: map[string]hiroapiResult{
+		"run start hajime":                 askResult(),
+		askArgv + " --support-upgrade yes": pendingResult("pu", "开局 初"),
+		askArgv + " --support-upgrade no":  pendingResult("pn", "开局 初"),
+	}}
+	a, run := newPagesApp(call, askReg())
+	tt := ui.NewTester(a.View, 1280, 800)
+	a.RunArgs("开局", strings.Fields(askArgv))
+	run.Drain()
+	tt.Frame()
+	return a, run, call, tt
+}
+
+// N278：页面上开局、CLI 问要不要升级支援卡：以弹框问（同确认框），不出提示条；点「升级」带 --support-upgrade yes 重新发起开局，
+// 接着弹开局确认框。
+func TestPageSupportUpgradeAskModal(t *testing.T) {
+	a, run, call, tt := askPagesApp(t)
+	for _, s := range []string{"发现了更好的支援卡，是否将支援卡升级？", "升级", "不升级", "取消"} {
+		if !tt.HasText(s) {
+			t.Errorf("弹框里没有 %q：%q", s, tt.Texts())
+		}
+	}
+	if len(a.toasts) != 0 {
+		t.Errorf("问卡不该出提示条：%+v", a.toasts)
+	}
+	if err := tt.Click("升级"); err != nil {
+		t.Fatal(err)
+	}
+	run.Drain()
+	tt.Frame()
+	if !call.called(askArgv + " --support-upgrade yes") {
+		t.Fatalf("点「升级」没带 yes 重发：%v", call.calls)
+	}
+	if _, c := a.pageAskWaiting(); c != nil {
+		t.Errorf("点过还在问：%+v", c)
+	}
+	if !tt.HasText("确认开始") {
+		t.Errorf("重发后没弹开局确认框：%q", tt.Texts())
+	}
+}
+
+func TestPageSupportUpgradeAskNo(t *testing.T) {
+	_, run, call, tt := askPagesApp(t)
+	if err := tt.Click("不升级"); err != nil {
+		t.Fatal(err)
+	}
+	run.Drain()
+	if !call.called(askArgv+" --support-upgrade no") || call.called(askArgv+" --support-upgrade yes") {
+		t.Fatalf("点「不升级」应带 no 重发：%v", call.calls)
+	}
+}
+
+// Esc / 点外面 = 取消，不当成「不升级」：不重发，卡变成已取消。
+func TestPageSupportUpgradeAskEscCancels(t *testing.T) {
+	a, run, call, tt := askPagesApp(t)
+	_, card := a.pageAskWaiting()
+	if card == nil {
+		t.Fatal("没在问")
+	}
+	tt.Key(0, ui.KeyEscape)
+	run.Drain()
+	tt.Frame()
+	if len(call.calls) != 1 {
+		t.Errorf("Esc 不该重发：%v", call.calls)
+	}
+	if card["status"] != "cancelled" {
+		t.Errorf("Esc 后卡 %+v", card)
+	}
+	if tt.HasText("发现了更好的支援卡，是否将支援卡升级？") {
+		t.Errorf("取消后弹框还在：%q", tt.Texts())
+	}
+}
+
+// 页面上的「取消」按钮同样只关掉，不重发。
+func TestPageSupportUpgradeAskCancelButton(t *testing.T) {
+	a, run, call, tt := askPagesApp(t)
+	_, card := a.pageAskWaiting()
+	if err := tt.Click("取消"); err != nil {
+		t.Fatal(err)
+	}
+	run.Drain()
+	tt.Frame()
+	if len(call.calls) != 1 || card["status"] != "cancelled" {
+		t.Errorf("取消：calls=%v card=%+v", call.calls, card)
+	}
+}
+
+// 连点两次开局出了两张问卡：只弹最新那张，旧的一并取消，不会一张张重新弹出来。
+func TestPageSupportUpgradeAskOnlyLatest(t *testing.T) {
+	a, run, _, tt := askPagesApp(t)
+	_, old := a.pageAskWaiting()
+	old["mark"] = "old"
+	a.RunArgs("开局", strings.Fields(askArgv))
+	run.Drain()
+	tt.Frame()
+	_, latest := a.pageAskWaiting()
+	if latest == nil || latest["mark"] == "old" || old["status"] != "cancelled" {
+		t.Errorf("旧问卡应取消：old=%+v latest=%+v", old, latest)
+	}
+}
+
+// review #1：页面上开局问的卡，切到「AI 助手」后在那边弹出来、点了「升级」：重发的开局照样写进页面记录，
+// 不写进对话（不然不走页面开局的预览确认、还把假的用户话塞进 AI 历史）。
+func TestPageSupportUpgradeAskFromChatStaysInPages(t *testing.T) {
+	a, run, call, tt := askPagesApp(t)
+	before := len(a.pages.Messages)
+	a.SetMode(ModeChat)
+	tt.Frame()
+	if !tt.HasText("发现了更好的支援卡，是否将支援卡升级？") {
+		t.Fatalf("切到对话后问卡应照样弹出来：%q", tt.Texts())
+	}
+	if err := tt.Click("升级"); err != nil {
+		t.Fatal(err)
+	}
+	run.Drain()
+	tt.Frame()
+	if !call.called(askArgv + " --support-upgrade yes") {
+		t.Fatalf("点「升级」没带 yes 重发：%v", call.calls)
+	}
+	if got := len(a.pages.Messages); got != before+2 {
+		t.Errorf("重发的开局应写进页面记录：%d → %d", before, got)
+	}
+	for _, th := range a.threads {
+		for _, m := range th.Messages {
+			if m.Text == "升级支援卡后开局" {
+				t.Errorf("重发的开局写进了对话 %q", th.Title)
+			}
+		}
+	}
+}
+
+// review #4：页面上有确认框在等时问卡先不弹（一次只弹一个）。
+func TestPageSupportUpgradeAskWaitsForConfirm(t *testing.T) {
+	a, run, _, tt := askPagesApp(t)
+	a.addTo(a.pages, "agent", "", CardsFor(pendingResult("pw", "开局 初")))
+	run.Drain()
+	tt.Frame()
+	if !tt.HasText("确认开始") {
+		t.Fatalf("确认框应弹出来：%q", tt.Texts())
+	}
+	if tt.HasText("发现了更好的支援卡，是否将支援卡升级？") {
+		t.Errorf("有确认框在等时问卡不该同时弹：%q", tt.Texts())
+	}
+}
+
+// review #3：对话里点了问卡的「取消」要存盘，重开程序后不再是「待选择」。
+func TestChatSupportUpgradeAskCancelSaved(t *testing.T) {
+	ask, _ := AskCard(askResult().Error)
+	call := &fakeCall{resp: map[string]hiroapiResult{}}
+	store := newMem()
+	a, run := newTestApp(store, call, func(context.Context, []Turn, string, string, func(string, string)) (Reply, error) {
+		return Reply{Text: "好", Cards: []plugin.Card{ask}}, nil
+	}, askReg())
+	a.SetMode(ModeChat)
+	tt := ui.NewTester(a.View, 1280, 800)
+	a.Send("开局")
+	run.Drain()
+	tt.Frame()
+	if err := tt.Click("取消"); err != nil {
+		t.Fatal(err)
+	}
+	run.Drain()
+	tt.Frame()
+	got := savedAsks(loadThreads(store))
+	if len(got) != 1 || got[0]["status"] != "cancelled" {
+		t.Errorf("取消没存盘：%+v", got)
+	}
+}
+
+// review #3：上次运行留下、还在等的问卡（重发参数可能已经过时）重开程序后当作已取消，不能再点。
+func TestLoadThreadsCancelsWaitingAsk(t *testing.T) {
+	store := newMem(`{"ID":"t1","Title":"开局","Messages":[{"ID":"m1","Role":"agent","Cards":[` +
+		`{"type":"support_upgrade","status":"waiting","args":["hajime"]},` +
+		`{"type":"support_upgrade","status":"picked","picked":"yes","args":["hajime"]}]}]}`)
+	got := savedAsks(loadThreads(store))
+	if len(got) != 2 || got[0]["status"] != "cancelled" || got[1]["status"] != "picked" {
+		t.Errorf("重开后的问卡：%+v", got)
+	}
+}
+
+func savedAsks(ts []*Thread) []plugin.Card {
+	var out []plugin.Card
+	for _, th := range ts {
+		for _, m := range th.Messages {
+			for _, c := range m.Cards {
+				if c["type"] == "support_upgrade" {
+					out = append(out, c)
+				}
+			}
+		}
+	}
+	return out
 }

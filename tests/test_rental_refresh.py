@@ -25,10 +25,13 @@ def test_default_rental_refreshes_is_ten(monkeypatch):
     assert rental._env_int("HIRO_RENTAL_REFRESHES", 10, minimum=0) == 0
 
 
-def test_pick_once_refreshes_up_to_ten_times_and_records_exhausted(monkeypatch):
-    monkeypatch.setattr(rental, "RENTAL_REFRESHES", 10)  # 不依赖进程环境里的 HIRO_RENTAL_REFRESHES
+def _exhaust(monkeypatch, *, fallback):
+    """两页一直只有 Vi 卡、打分一张都打不上：数一共点了几次刷新。"""
+    # 模块值按进程启动时的环境算好：这里固定成缺省的 10，不依赖跑测试时的 HIRO_RENTAL_REFRESHES
+    monkeypatch.setattr(rental, "RENTAL_REFRESHES", 10)
     ctrl = {"decide": [497, 1157], "cancel": [220, 1157], "refresh": [400, 1071]}
     state = {"batch": 0, "refreshes": 0}
+    shown: list[str] = []
 
     class Dev:
         def click(self, *a):
@@ -44,7 +47,7 @@ def test_pick_once_refreshes_up_to_ten_times_and_records_exhausted(monkeypatch):
 
     monkeypatch.setattr(rental, "device", Dev())
     monkeypatch.setattr(rental, "_ensure_plan_fit", lambda: None)
-    monkeypatch.setattr(rental, "progress", lambda why: None)
+    monkeypatch.setattr(rental, "progress", shown.append)
     monkeypatch.setattr(rental, "_sleep", lambda s: None)
     monkeypatch.setattr(rental, "_to_top", lambda: None)
     monkeypatch.setattr(
@@ -56,11 +59,26 @@ def test_pick_once_refreshes_up_to_ten_times_and_records_exhausted(monkeypatch):
             "pager": {"page": 1, "pages": 1},
         },
     )
+    picked = rental._pick_once("Da", set(), scorer=lambda r: None, fallback=fallback)
+    return picked, state["refreshes"], shown
 
-    picked = rental._pick_once("Da", set(), scorer=lambda r: None, fallback=lambda attr: attr == "Da")
+
+def test_pick_once_refreshes_up_to_ten_times_and_records_exhausted(monkeypatch):
+    # 没有退路（fallback=None）：照旧最多刷 10 次
+    picked, refreshes, _shown = _exhaust(monkeypatch, fallback=None)
     assert picked is None
-    assert state["refreshes"] == 10
+    assert refreshes == 10
     assert rental.last_failure() == {"reason": "no_card", "refreshes": 10, "max_refreshes": 10}
+
+
+def test_pick_once_with_fallback_refreshes_ten_times_in_plain_words(monkeypatch):
+    # N102：有退路（对应类型等级最高）时也刷满 10 次再退（用户 12-15 定「最好还是十次」）；进度说白话，不写「4-2」
+    picked, refreshes, shown = _exhaust(monkeypatch, fallback=lambda attr: attr == "Da")
+    assert picked is None  # 列表里只有 Vi，退路（Da 等级最高）也选不到
+    assert refreshes == 10
+    assert rental.last_failure() == {"reason": "no_card", "refreshes": 10, "max_refreshes": 10}
+    assert shown and not any("4-2" in t for t in shown)
+    assert "租借：没找到推荐的卡，换一批再找（第 1/10 次）" in shown
 
 
 def test_pick_once_finds_card_after_multiple_refreshes_and_cooldown(monkeypatch):
@@ -179,3 +197,22 @@ def test_mismatch_exhausted_has_its_own_reason(monkeypatch):
     assert rental.last_failure() == {"reason": "mismatch", "tries": 3}
     why = opening._rental_blocked_reason(7, None, None, "Da")
     assert "プラン不一致" in why and "好友" not in why
+
+
+def test_rental_blocked_reason_uses_chinese_card_name(monkeypatch):
+    """N104：目标卡按卡号查中文名（界面其余地方都用中文卡名），查不到中文才用方案里记的日文名。"""
+    from hiro.cli import catalog
+
+    cards = {"s_card-3-0065": {"name": {"ja": "どんな関係なんですか？", "zh": "你们到底是什么关系？"}}}
+    monkeypatch.setattr(catalog, "load_supports", lambda: {"cards": cards})
+    monkeypatch.setattr(rental, "last_failure", lambda: {"reason": "no_card", "refreshes": 10, "max_refreshes": 10})
+    plan = {"support": {"rental": {"support_card_id": "s_card-3-0065", "name": "どんな関係なんですか？", "attr": "Vi"}}}
+    msg = opening._rental_blocked_reason(18, plan, "Vi", "Vi")
+    assert "（目标：「你们到底是什么关系？」）" in msg
+    assert "どんな関係" not in msg
+
+    cards["s_card-3-0065"]["name"]["zh"] = ""
+    assert "（目标：「どんな関係なんですか？」）" in opening._rental_blocked_reason(18, plan, "Vi", "Vi")
+
+    monkeypatch.setattr(catalog, "load_supports", lambda: (_ for _ in ()).throw(OSError("没下载")))
+    assert "（目标：「どんな関係なんですか？」）" in opening._rental_blocked_reason(18, plan, "Vi", "Vi")

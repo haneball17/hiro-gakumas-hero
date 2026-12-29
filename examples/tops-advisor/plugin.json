@@ -1,0 +1,15 @@
+{
+  "id": "example-tops",
+  "name": "TOPS 策略示例",
+  "description": "按偏好选课、领取奖励和安排商店消费。只开启需要修改的决策点。",
+  "version": "0.1.0",
+  "category": "produce",
+  "command": ["${HIRO_PYTHON}", "advisor.py"],
+  "contributes": {
+    "advisors": [{
+      "kind": "produce_advisor",
+      "modes": ["tops"],
+      "pages": ["TOPS_LESSON_SELECT", "TOPS_REWARD", "TOPS_SETUP", "TOPS_SETUP_ENHANCE", "TOPS_SETUP_CUSTOMIZE", "TOPS_BREAKTHROUGH"]
+    }]
+  }
+}

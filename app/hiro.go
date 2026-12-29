@@ -8,7 +8,6 @@ import (
 	"errors"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -60,26 +59,11 @@ func ResolveHiroCommand() []string {
 	return []string{"hiro"}
 }
 
-// HiroHome 和 hiro.cli.home.hiro_home 一致：HIRO_HOME 优先，否则系统的应用数据目录下的 hiro-console。
+// HiroHome 和 hiro.cli.home.hiro_home 一致：HIRO_HOME → 指向文件 → 系统目录里的老数据 → 新装默认（Windows 安装目录下 data），
+// 见 home_location.go。main 启动时把结果写回 HIRO_HOME，之后的调用和子进程都直接用它。
 func HiroHome() string {
-	if v := os.Getenv("HIRO_HOME"); v != "" {
-		return v
-	}
-	home, _ := os.UserHomeDir()
-	switch runtime.GOOS {
-	case "darwin":
-		return filepath.Join(home, "Library", "Application Support", "hiro-console")
-	case "windows":
-		if a := os.Getenv("APPDATA"); a != "" {
-			return filepath.Join(a, "hiro-console")
-		}
-		return filepath.Join(home, "AppData", "Roaming", "hiro-console")
-	default:
-		if x := os.Getenv("XDG_DATA_HOME"); x != "" {
-			return filepath.Join(x, "hiro-console")
-		}
-		return filepath.Join(home, ".local", "share", "hiro-console")
-	}
+	return pickHome(homeEnv{Env: os.Getenv("HIRO_HOME"), SysDir: systemHomeDir(), ExeDir: exeDir(), GOOS: runtime.GOOS},
+		func(p string) error { return os.MkdirAll(p, 0o755) })
 }
 
 func (h *Hiro) command() []string {
@@ -108,6 +92,9 @@ func (h *Hiro) Call(ctx context.Context, args []string) Result {
 	}
 	if h.upgrading.Load() { // 进来时还没在更新、服务刚被更新停掉：别走命令行把服务又拉起来（#204 CodeRabbit）
 		return errUpgrading()
+	}
+	if r, ok := prepareStartViaService(ctx, args, nil); ok {
+		return r
 	}
 	return h.run(ctx, args, nil)
 }
@@ -150,12 +137,31 @@ func (h *Hiro) run(ctx context.Context, args []string, stdin []byte) Result {
 
 // Stream 运行一条 hiro 命令，每行输出边出边交给 onLine（hiro data update 的进度），返回最后一行的信封。不走后台服务。
 func (h *Hiro) Stream(ctx context.Context, args []string, onLine func(string)) Result {
+	return h.stream(ctx, args, nil, onLine)
+}
+
+func (h *Hiro) PreviewStart(ctx context.Context, args []string, onPending func(Pending)) Result {
+	if h.upgrading.Load() {
+		return errUpgrading()
+	}
+	if r, ok := prepareStartViaService(ctx, args, onPending); ok {
+		return r
+	}
+	return h.stream(ctx, args, []string{"HIRO_DESKTOP_START_PREVIEW=1"}, func(line string) {
+		var frame Result
+		if json.Unmarshal([]byte(line), &frame) == nil {
+			showPendingFrame(frame, onPending)
+		}
+	})
+}
+
+func (h *Hiro) stream(ctx context.Context, args, env []string, onLine func(string)) Result {
 	if h.upgrading.Load() {
 		return errUpgrading()
 	}
 	base := h.command()
 	cmd := exec.CommandContext(ctx, base[0], append(append([]string{}, base[1:]...), args...)...)
-	cmd.Env = cmdEnv()
+	cmd.Env = append(cmdEnv(), env...)
 	hideWindow(cmd)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -202,7 +208,12 @@ func parseResult(err error, stdout, stderr string) Result {
 			Hint: "请前往「设置 → 运行环境」检查环境"}}
 	}
 	r.Exit = exit
-	if r.OK && exit == PendingExit {
+	decodePending(&r)
+	return r
+}
+
+func decodePending(r *Result) {
+	if r.OK && r.Exit == PendingExit {
 		var d struct {
 			Pending *Pending `json:"pending"`
 		}
@@ -210,7 +221,6 @@ func parseResult(err error, stdout, stderr string) Result {
 			r.Pending = d.Pending
 		}
 	}
-	return r
 }
 
 // badOutputMessage 是 hiro 没给出信封时界面上显示的一句话。Python 的 traceback 整段丢给用户没法看（N46：用量页满屏 traceback），

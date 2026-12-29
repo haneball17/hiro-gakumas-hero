@@ -1,6 +1,6 @@
 """初星課題（首页左下「TAP」横幅进去的「課題」页）：读 NEXT 这一步（编号、要求、本步进度、总进度），能领的奖励领掉。
 
-页面（720x1280，11-25 账号 3 实机，OCR 框）：
+页面（720x1280，11-25 实机，OCR 框）：
 - 左上标题「課題」；NEXT 卡片的要求文字 y≈550–645（多行，左半边）；本步进度「0/1」在要求下方 y≈650–675；
 - 卡片下方一排编号徽章（36 / 37 / 38），中间那个是当前这一步；
 - 右下「N で獲得」与「進捗 36/ 60」（已完成步数 / 总步数）。
@@ -13,6 +13,7 @@ from __future__ import annotations
 import logging
 import re
 
+from hiro import outcome
 from hiro.daily import common
 from hiro.runtime import nav
 
@@ -178,11 +179,11 @@ def main(argv: list[str] | None = None) -> int:
     Path(args.out).write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
     a = result["next"]
     done = "、".join(str(c["number"]) for c in result["cleared"]) or "无"
-    print(
+    outcome.result(
         f"初星課題：这次完成 {done}；NEXT 第 {a['number']} 步：{a['text']}（进度 {a['progress']}，总 {a['done']}/{a['total']}）"
     )
     return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(outcome.main(main))

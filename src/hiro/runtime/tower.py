@@ -16,14 +16,41 @@ from dataclasses import dataclass, field
 
 MAX_TRIES = 3
 DIALOG_WORDS = ("ジュエル", "アイテム", "チケット", "回数")  # 再挑戦确认框上出现任一个就不点 OK
+ZH_DIALOG_WORDS = (
+    "宝石",
+    "寶石",
+    "道具",
+    "物品",
+    "再挑战券",
+    "再挑戰券",
+    "券",
+    "次数",
+    "次數",
+    "付费",
+    "付費",
+    "购买",
+    "購買",
+    "有偿",
+    "有償",
+)
 
 
-def retry_cost(dialog: dict | None) -> str | None:
+def retry_cost(dialog: dict | None, *, locale: str | None = None) -> str | None:
     """再挑戦确认框（hiro.vision.pages.read_dialog 的结果）上的消耗字样；没有返回 None。读不到弹窗也当有消耗（不确定就不点）。"""
+    from hiro.devices.dmm_locale import resolve_dmm_locale
+
     if not dialog:
         return "（没读到确认框）"
     text = dialog.get("title", "") + dialog.get("body", "")
-    return next((w for w in DIALOG_WORDS if w in text), None)
+    hit = next((w for w in DIALOG_WORDS if w in text), None)
+    if hit is not None:
+        return hit
+    if resolve_dmm_locale(locale) == "zh-CN":
+        from hiro.vision.localify_dict import normalize_display_text
+
+        norm = normalize_display_text(text, field_scope="dialog")[0].replace(" ", "")
+        return next((w for w in ZH_DIALOG_WORDS if w in text or w in norm), None)
+    return None
 
 
 @dataclass

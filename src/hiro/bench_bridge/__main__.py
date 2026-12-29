@@ -23,7 +23,7 @@ def main(argv: list[str] | None = None) -> int:
         if (where := _where(e)) is not None:
             print(f"  出错位置：{where}")
         print(f"  {_hint(e)}")
-        print("考试出牌会退回社区规则（不调 LLM）")
+        print("考试出牌会退回社区规则（不调 LLM）")  # 不算降级（自检命令的说明）
         return 1
     print(f"考试出牌算法 {A.algo_spec()} 可用：{algo.describe()}")
     return 0

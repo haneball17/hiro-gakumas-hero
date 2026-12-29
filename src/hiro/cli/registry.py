@@ -22,11 +22,13 @@ class Risk(str, Enum):
 
 
 class CliError(Exception):
-    """命令失败：code 给程序判断，message / hint 用白话写给人看。"""
+    """命令失败：code 给程序判断，message / hint 用白话写给人看。
+    data：可选的结构化数据（界面按它出卡，例如 support_upgrade_ask 带要升级的卡和重发用的参数）；有才放进信封的 error.data。"""
 
-    def __init__(self, code: str, message: str, hint: str = "", exit_code: int = 1):
+    def __init__(self, code: str, message: str, hint: str = "", exit_code: int = 1, *, data: dict | None = None):
         super().__init__(message)
         self.code, self.message, self.hint, self.exit_code = code, message, hint, exit_code
+        self.data = data
 
 
 @dataclass(frozen=True)

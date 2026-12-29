@@ -17,7 +17,7 @@ SUPPORT_SETTLE_READS, SUPPORT_SETTLE_GAP_S = 12, 0.5  # 翻编成号后卡片还
 def check_support(img, plan: dict | None, set_no=None, *, shoot=None, sleep=None) -> None:
     """有开局编成方案时核对第 2 步的 5 格支援卡；对不上抛 FormationMismatch（不开局）。核对本身出错只记日志。
     给了 shoot / sleep 时先等读数稳定（5 格都认出，或连续两次一样），刚翻过编成号时卡片还在动画里
-    （账号 2 11-16：5 格都认不出却记成「核对通过」）。等完还是一格都认不出：核对不了，抛 FormationMismatch；
+    （11-16：5 格都认不出却记成「核对通过」）。等完还是一格都认不出：核对不了，抛 FormationMismatch；
     部分认不出：记「核对不完整」，不说通过。"""
     if not plan or not (plan.get("support") or {}).get("own"):
         return

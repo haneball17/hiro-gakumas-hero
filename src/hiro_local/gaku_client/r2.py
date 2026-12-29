@@ -18,6 +18,10 @@ _INT_RE = re.compile(r"^\s*([0-9][0-9,]*)\s*$")
 _EXTRA_RE = re.compile(r"^\s*\+\s*([1-9])\s*$")
 
 
+def _runtime_int(value: Any) -> int | None:
+    return value if type(value) is int and value >= 0 else None
+
+
 def _parse_strict_int(val: Any) -> int | None:
     if isinstance(val, bool) or val is None:
         return None
@@ -145,11 +149,11 @@ def decode_r2_ui_snapshot(
         raw_ar = exam_state.get("actionReflected", exam_state.get("action_reflected")) if has_ar else None
         action_reflected: bool | None = raw_ar if isinstance(raw_ar, bool) else None
 
-        available = bool(exam_state.get("available", True))
+        available = exam_state.get("available") is True
         source_kind = (
             str(exam_state.get("sourceKind") or exam_state.get("source_kind") or "unknown").strip() or "unknown"
         )
-        state_seq = _parse_strict_int(exam_state.get("stateSeq", exam_state.get("state_seq")))
+        state_seq = _runtime_int(exam_state.get("stateSeq", exam_state.get("state_seq")))
         raw_inst = exam_state.get("examInstanceId", exam_state.get("exam_instance_id"))
         exam_instance_id = raw_inst.strip() if isinstance(raw_inst, str) and raw_inst.strip() else None
 
@@ -164,9 +168,9 @@ def decode_r2_ui_snapshot(
             occluded=es_occluded,
             modal_open=modal_open or bool(exam_state.get("modalOpen", False)),
             action_reflected=action_reflected,
-            remaining_turns=_parse_strict_int(exam_state.get("remainingTurns", exam_state.get("remaining_turns"))),
-            hp=_parse_strict_int(exam_state.get("hp", exam_state.get("stamina"))),
-            score=_parse_strict_int(exam_state.get("score")),
+            remaining_turns=_runtime_int(exam_state.get("remainingTurns", exam_state.get("remaining_turns"))),
+            hp=_runtime_int(exam_state.get("hp", exam_state.get("stamina"))),
+            score=_runtime_int(exam_state.get("score")),
         )
 
     if not allow_legacy_ui_texts:

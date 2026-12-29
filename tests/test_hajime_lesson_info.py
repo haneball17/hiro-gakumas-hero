@@ -247,6 +247,11 @@ def test_lesson_from_trace(tmp_path):
     core._prior_trace_dirs = lambda: [prev]
     assert core._lesson_from_trace("hajime-lesson-da") == lesson
     assert core._lesson_from_trace("hajime-lesson-vo") is None  # 上一段停在别的课：不沿用
+    # N273（12-07 Windows 第 49 张）：这个进程已经进过课了（不是刚续跑起来），同标签的下一节不能沿用 trace 里上一节的读数
+    core._lessons_entered = 1
+    assert core._lesson_from_trace("hajime-lesson-da") is None
+    # 同一节中途交回主循环后重进（reenter）：照旧沿用本节读数
+    assert core._lesson_from_trace("hajime-lesson-da", reenter=True) == lesson
 
 
 @pytest.mark.parametrize(

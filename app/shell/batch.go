@@ -1,7 +1,11 @@
 package shell
 
 import (
+	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
 
 	"github.com/egoist/mygo/ui"
 
@@ -13,7 +17,8 @@ import (
 
 // 一条回复里的卡片收拢（11-25 review）：
 //   - 禁止同时出现两张确认卡：agent 一轮发起的多条待确认合成一张，卡里逐项列出（像 codex 那样），「全部开始」按顺序做；
-//   - 同一种信息卡只留最后一张（agent 先查全部、再按名字筛，两次结果都变成卡片贴进来过）。
+//   - 同一种信息卡只留最后一张（agent 先查全部、再按名字筛，两次结果都变成卡片贴进来过）；
+//   - 支援卡升级问卡只留最后一张（agent 一轮里发起了两次开局，N278）。
 //
 // 只有一个任务能同时跑，待确认 10 分钟就过期：点「全部开始」时确认第 1 项、退掉其余的待确认，
 // 前一项正常做完后由程序按同样的参数重新发起下一项并确认（用户已经同意过这一串）；前一项出错 / 被停下，后面的都不做。
@@ -22,8 +27,11 @@ import (
 func tidyCards(cards []plugin.Card) []plugin.Card {
 	lastInfo := map[string]int{}
 	choice := map[string]bool{}
+	lastAsk := -1
 	for i, c := range cards {
 		switch c["type"] {
+		case "support_upgrade":
+			lastAsk = i
 		case "info":
 			k, _ := c["kind"].(string)
 			lastInfo[k] = i
@@ -37,6 +45,10 @@ func tidyCards(cards []plugin.Card) []plugin.Card {
 	var batch []any
 	for i, c := range cards {
 		switch c["type"] {
+		case "support_upgrade":
+			if i != lastAsk {
+				continue
+			}
 		case "info":
 			// 同种信息卡只留最后一张；已经有同种选择卡（卡面都在里面）时信息卡不要
 			if k, _ := c["kind"].(string); lastInfo[k] != i || choice[k] {
@@ -99,6 +111,31 @@ func setBatch(card plugin.Card, items []map[string]any) {
 	}
 }
 
+var pendingID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
+var deviceScope = regexp.MustCompile(`^[a-f0-9]{64}$`)
+
+// 取消排队的确认卡前，保留 CLI 预检时的设备摘要。它只用于核对，不是启动参数。
+func pendingDeviceScope(home, id string) string {
+	if home == "" || !pendingID.MatchString(id) {
+		return ""
+	}
+	raw, err := os.ReadFile(filepath.Join(home, "pending", id+".json"))
+	if err != nil {
+		return ""
+	}
+	var record struct {
+		Args struct {
+			Device struct {
+				Scope string `json:"device_scope"`
+			} `json:"_task_device"`
+		} `json:"args"`
+	}
+	if json.Unmarshal(raw, &record) != nil || !deviceScope.MatchString(record.Args.Device.Scope) {
+		return ""
+	}
+	return record.Args.Device.Scope
+}
+
 // afterBatchResolved：「全部开始」确认了第 1 项之后，退掉其余待确认、把它们记成排队（等第 1 项做完）；「先不」时一起退掉。
 func (a *App) afterBatchResolved(card plugin.Card, action, jobID string) {
 	items := batchOf(card)
@@ -111,6 +148,9 @@ func (a *App) afterBatchResolved(card plugin.Card, action, jobID string) {
 	for _, it := range rest {
 		if id, _ := it["id"].(string); id != "" {
 			ids = append(ids, id)
+			if action == "confirm" && jobID != "" && it["command"] == "run start" {
+				it["device_scope"] = pendingDeviceScope(a.d.Home, id)
+			}
 		}
 	}
 	a.d.Run.Go(func() func() {
@@ -219,6 +259,8 @@ func queueNames(queue []any) string {
 func (a *App) startQueued(t *Thread, m *Message, card plugin.Card, item map[string]any) {
 	p, _ := hiroapi.PendingFromMap(item)
 	argv := hiroapi.ArgvOf(p.Command, p.Args)
+	scope, _ := item["device_scope"].(string)
+	home := a.d.Home
 	call := a.d.Call
 	auto := ""
 	if lv, _ := card["auto"].(string); lv != "" {
@@ -231,6 +273,9 @@ func (a *App) startQueued(t *Thread, m *Message, card plugin.Card, item map[stri
 		var why string
 		var ask *hiroapi.Pending // 按权限自动开始的一串：重新发起后档位不允许了，留给用户确认
 		switch {
+		case r.Pending != nil && p.Command == "run start" && (scope == "" || pendingDeviceScope(home, r.Pending.ID) != scope):
+			call(a.ctx, []string{"cancel", r.Pending.ID})
+			why = "排队期间账号、设备、语言或组件已变化或无法核对，请重新发起"
 		case r.Pending != nil && auto != "" && !Allows(auto, r.Pending.Access):
 			ask = r.Pending
 		case r.Pending != nil:

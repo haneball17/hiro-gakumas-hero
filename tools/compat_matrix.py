@@ -615,6 +615,9 @@ def run_cross_version_matrix(
                 token=synth_token,
                 install_dir=synth_install_dir,
                 expected_identity=expected_ident,
+                identity_resolver=lambda _port: SessionIdentity(
+                    pid=synth_pid, start_time=synth_start, install_dir=synth_install_dir
+                ),
                 require_identity=expected_ident is not None,
                 pending_dir=cell_pending_dir,
                 require_lease=True,

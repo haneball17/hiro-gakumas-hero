@@ -94,3 +94,137 @@ def test_observe_complete_with_registered_adapter(tmp_path):
         assert obs2.fields.get("hp") is None
     finally:
         ob.FIELD_ADAPTERS.pop("DEMO_PAGE", None)
+
+
+def test_flush_writes_observations_left_in_buffer(tmp_path):
+    """N266（12-07 Mac / Windows，初 3 局）：最終試験的结算名次页是考试循环 observe 的，按惯例记进下一步的 observations_before；
+    最終之后培育结束、没有下一步，这条观察留在缓冲里随会话丢掉，报告的最終分退回考试最后一步的画面分（24,619 Pt 报成 21,019）。
+    会话结束前 flush：缓冲里还有观察就补写一步（不带决策）。"""
+    s = Session(TraceWriter(root=tmp_path, name="t"), shoot=lambda: np.zeros((1280, 720, 3), np.uint8))
+    s.observe(scene="HIF_EXAM_RESULT", fields={"my_score": 24619, "rank": 1, "passed": True}, save_frame=False)
+    s.flush()
+    s.trace.close()
+    steps = list(read_steps(s.trace.dir))
+    pages = [st.observation.page.name for st in steps] + [o.page.name for st in steps for o in st.observations_before]
+    assert "HIF_EXAM_RESULT" in pages and all(st.decision is None for st in steps)
+    s.flush()  # 缓冲已空：不再写
+    assert len(list(read_steps(s.trace.dir))) == len(steps)
+
+
+def test_observe_sample_dedup_listeners_and_cache_clear(tmp_path):
+    """同一 (scene, sample_id) 去重只调一次 listener；换页（含 fields=False）与 flush 会清缓存；resume_broken 默认 False。"""
+    s = Session(TraceWriter(root=tmp_path, name="dedup"), shoot=lambda: np.zeros((1280, 720, 3), np.uint8))
+    assert s.resume_broken is False
+    s.resume_broken = True
+    seen: list[int | None] = []
+    s.listeners.append(lambda st: seen.append((st.exam or {}).get("score")))
+
+    o1 = s.observe(
+        scene="HIF_EXAM",
+        fields={"remaining_turns": 10, "hp": 30, "score": 100},
+        ready=True,
+        sample_id="frame:1:dp:1",
+        save_frame=False,
+    )
+    o2 = s.observe(
+        scene="HIF_EXAM",
+        fields={"remaining_turns": 10, "hp": 30, "score": 999},
+        ready=True,
+        sample_id="frame:1:dp:1",
+        save_frame=False,
+    )
+    assert o2 is o1 and len(seen) == 1 and seen == [100] and s.resume_broken is True
+
+    # 切到可直返考试的结算页（fields=False）会清掉旧 HIF_EXAM 样本缓存，再回考试复用同 sample_id 必须重新观测
+    s.observe(scene="TOWER_EXAM_RESULT", area="tower", fields=False, save_frame=False)
+    o3 = s.observe(
+        scene="HIF_EXAM",
+        area="tower",
+        fields={"remaining_turns": 12, "hp": 35, "score": 250},
+        ready=True,
+        sample_id="frame:1:dp:1",
+        save_frame=False,
+    )
+    assert o3 is not o1 and o3.seq != o1.seq and len(seen) == 3 and seen[-1] == 250
+
+    s.flush()
+    assert s._last_sample_key is None and s._last_sample_obs is None
+
+
+def test_observe_locked_r2_fields_reject_partial_save_and_screen_overwrite(tmp_path, monkeypatch):
+    """Session.observe 传入 lock_fields 时，同档 screen 插件和半组 save 插件都不得混源覆盖 R2 三项。"""
+    from hiro import plugins, strategy
+    from hiro.loop import sources
+
+    plugins.reset()
+    sources.reset()
+
+    class PartialSaveSource:
+        id = "partial_save"
+        version = "1.0"
+        contracts = "1"
+        trust = "save"
+        pages = frozenset({"HIF_EXAM"})
+
+        def start(self, context): ...
+        def stop(self): ...
+        def read(self, page, frame_t, state):
+            return plugins.SourceRead(t=frame_t, fields={"score": 99999, "genki": 7})
+
+    class ScreenOverwriteSource:
+        id = "screen_over"
+        version = "1.0"
+        contracts = "1"
+        trust = "screen"
+        pages = frozenset({"HIF_EXAM"})
+
+        def start(self, context): ...
+        def stop(self): ...
+        def read(self, page, frame_t, state):
+            return plugins.SourceRead(
+                t=frame_t, fields={"remaining_turns": 1, "hp": 1, "score": 88888, "motivation": 3}
+            )
+
+    plugins.register("observation_source", PartialSaveSource, id="partial_save")
+    plugins.register("observation_source", ScreenOverwriteSource, id="screen_over")
+    monkeypatch.setattr(
+        strategy,
+        "current",
+        lambda: strategy.Strategy(sources=("partial_save", "screen_over")),
+    )
+    try:
+        s = Session(TraceWriter(root=tmp_path, name="locked"), shoot=lambda: np.zeros((16, 16, 3), np.uint8))
+        s.observe(
+            scene="HIF_EXAM",
+            img=np.zeros((16, 16, 3), np.uint8),
+            fields={"remaining_turns": 9, "hp": 30, "score": 1000},
+            ready=True,
+            lock_fields=frozenset({"remaining_turns", "hp", "score"}),
+            sample_id="r2:1",
+            save_frame=False,
+        )
+        assert (s.state.exam["remaining_turns"], s.state.exam["hp"], s.state.exam["score"]) == (9, 30, 1000)
+        assert s.state.exam["genki"] == 7
+        assert s.state.exam["motivation"] == 3
+        assert any("拒绝混源覆盖" in n for n in s.notes)
+    finally:
+        plugins.reset()
+        sources.reset()
+
+
+def test_replay_starts_from_seeded_items_and_still_detects_corruption(tmp_path):
+    from hiro.contracts import Source
+    from hiro.loop import replay
+
+    s, writer = _session(tmp_path, Fake([("LOADING", "produce")]))
+    s.state.produce = {"items": ["pitem_02-3-076-0"]}
+    s.state.sources["produce.items"] = Source("infer", 0)
+    s.observe(fields={})
+    s.flush()
+    writer.close()
+    path = writer.dir / "steps.jsonl"
+    assert replay.report(path)["state_mismatch_vs_trace"] == []
+    step = json.loads(path.read_text(encoding="utf-8"))
+    (step.get("state_after") or step["state"])["produce"]["items"] = []
+    path.write_text(json.dumps(step), encoding="utf-8")
+    assert replay.report(path)["state_mismatch_vs_trace"] == [1]

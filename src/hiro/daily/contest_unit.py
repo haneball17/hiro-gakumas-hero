@@ -2,7 +2,7 @@
 
 初星課題「コンテストのユニット総合力を{N}以上にしよう」（MissionType_AbsolutePvpRateUnitOverallPower）看的就是这个数；
 总合力只取决于回忆，打完一局有了更强的回忆，再跑一次就会变高。
-页面（720x1280，11-25 账号 3 实机）：
+页面（720x1280，11-25 实机）：
 - 首页底栏「コンテスト」→ 竞赛入口页（大按钮「コンテスト」，GRADE / レートPt）→ 竞赛主页（左上「コンテスト」，右侧「ユニット編成」）；
 - ユニット編成页：左上「ユニット編成」，顶部「総合力合計 20640」（OCR 常连成一个框），底部「おまかせ」；
 - おまかせ →「おまかせ編成：…よろしいですか？」→「決定」→「おまかせ確認：おまかせでメモリーが編成されました」→「閉じる」。
@@ -14,6 +14,7 @@ from __future__ import annotations
 import logging
 import re
 
+from hiro import outcome
 from hiro.runtime import nav
 
 logger = logging.getLogger(__name__)
@@ -153,9 +154,9 @@ def main(argv: list[str] | None = None) -> int:
         if lease is not None:
             lease.release()
     Path(args.out).write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
-    print(f"竞赛编队：总合力 {result['before']} → {result['after']}")
+    outcome.result(f"竞赛编队：总合力 {result['before']} → {result['after']}")
     return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(outcome.main(main))

@@ -127,6 +127,12 @@ schedule_hif.json 日程（有则优先于仓库自带）
 - `test_capture_icons.py` 只用合成图（标 `@pytest.mark.synthetic`，不按「读样例截图」跳过），CI 上也跑。
 - 跑带截图样例的测试：设 `HIRO_FIXTURES`（样例目录）、`HIRO_KAA_GAME_DATA`（公开游戏图）、`HIRO_MASTER_DB`（主数据库，可不设：缺省用 `cache/master/game.db`）。
 
+## 考试算法的开局预检
+
+桌面页面和对话都可用已有后台服务准备确认。页面遇到较慢的出牌预检时会先显示确认卡；检查完成后按当前权限决定自动开始还是等玩家确认。后台未启动或旧版服务不支持该接口时走原有命令行路径。后台准备超时不会自动重发。
+
+成功缓存会随 Python 路径、主数据和模型文件变化失效，但不检测手工卸载 `onnxruntime` / `gkbench`。改动这些依赖后，可删除数据目录 `work/exam-algo-ready.json`，下次准备开局重新检查。常驻 UINet 正常随服务退出；强制结束服务时，请检查是否还遗留推理子进程。
+
 ## 文字识别后端：SIMD PaddleOCR、Apple Vision 与 RapidOCR（`HIRO_OCR`）
 
 Windows 与 macOS 缺省都优先用 [SIMD PaddleOCR](#windows-缺省simd-paddleocr)（PP-OCRv6 `small`，约 25.5 MB）；SIMD 装不上或启动失败时，macOS 退回 Apple Vision / RapidOCR，Windows 与其他系统退回 RapidOCR（`rapidocr_onnxruntime`，日文 / 英文 PaddleOCR PP-OCRv3 模型；

@@ -30,6 +30,10 @@ jobs:
             git fetch --no-tags --depth=1 https://github.com/matto49/hiro-gakumas-hero 15ecc6ba6a7ac13efcc860f04689b2b7ef9b1e2d
           fi
       - name: pytest（带覆盖率）
+        env:
+          # 真实 P-ID 的加盐哈希（tests/test_no_real_pids.py）：仓库里不放，fork 的 PR 拿不到就跳过
+          HIRO_REAL_PID_DIGESTS: ${{ secrets.HIRO_REAL_PID_DIGESTS }}
+          HIRO_PID_GUARD_REQUIRED: ${{ github.repository == 'matto49/hiro-gakumas-hero' && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) }}
         run: PYTHONPATH=src python -m pytest -q tests --cov=hiro --cov-report=term:skip-covered --cov-report=markdown:coverage.md
       - name: 覆盖率写进摘要页
         if: always()

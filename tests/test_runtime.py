@@ -87,6 +87,112 @@ def runtime(frames, *, classify=lambda img: UNKNOWN, **kw):
     return rt, clock
 
 
+def pause_at_checkpoint(monkeypatch, rt, flag, *, manual):
+    from hiro.devices import active
+    from hiro.loop import pause_flag
+
+    monkeypatch.setattr(active, "_RT", rt)
+    monkeypatch.setattr(pause_flag, "ENABLED", True)
+    monkeypatch.setattr(pause_flag, "FLAG", flag)
+    monkeypatch.setattr(pause_flag, "_state", {"since": None, "total": 0.0})
+    rt.flow.watcher.flag = flag
+    marker = flag.with_suffix(".flag.manual")
+    wait = rt.flow._go.wait
+
+    def resume(timeout=None):
+        if not rt.flow._go.is_set():
+            assert flag.with_suffix(".flag.ready").exists()
+            assert not marker.exists()
+            if manual:
+                marker.touch()
+            flag.unlink()
+            return False  # 让真实 Watcher 读到暂停旗标已经移除。
+        return wait(timeout)
+
+    monkeypatch.setattr(rt.flow._go, "wait", resume)
+    marker.touch()  # 上一次留下的标记不算本次手动操作。
+    return marker
+
+
+@pytest.mark.parametrize("entry,manual", [("handler", True), ("handler", False), ("advance", True), ("drive", True)])
+def test_inner_step_reclassifies_only_after_manual_input(tmp_path, monkeypatch, entry, manual):
+    from hiro.devices import active
+
+    before, after = frame(fill=1), frame(fill=2)
+    rt, clock = runtime(
+        [before, after], classify=lambda img: PageHit("OLD" if img[0, 0, 0] == 1 else "NEW", "test"), interrupts=()
+    )
+    flag = tmp_path / "pause.flag"
+    marker = pause_at_checkpoint(monkeypatch, rt, flag, manual=manual)
+    calls = []
+
+    def old_step():
+        calls.append("before")
+        flag.touch()
+        active.sleep(0.2)
+        calls.append("stale")
+        return DONE
+
+    if entry == "drive":
+        assert rt.drive(lambda f: old_step() if f is before else DONE, 1.0, "test") == DONE
+        assert rt.screen.frame is after
+    else:
+        if entry == "handler":
+            rt.handlers["OLD"] = lambda *_: old_step()
+        else:
+            rt.advance = lambda *_: old_step().kind == "done"
+        rt.handlers["NEW"] = lambda *_: calls.append("fresh") or DONE
+        assert rt.step() == (STAY if manual else DONE)
+        if manual:
+            assert rt._base is None and rt._err is None and rt._acted_at == clock()
+        assert rt.step() == DONE
+        assert calls[-1] == "fresh"
+    assert ("stale" in calls) == (not manual)
+    assert not marker.exists() and rt._step_depth == 0
+
+
+@pytest.mark.parametrize("destination", ["3", None])
+def test_opening_aborts_rental_after_takeover(tmp_path, monkeypatch, destination):
+    from hiro.devices import active
+    from hiro.produce import formation_steps, prep_steps
+    from hiro.runtime import opening
+
+    s2, after = frame(), frame(fill=2)
+    rt, _ = runtime([s2, s2, s2, after], interrupts=())
+    flag = tmp_path / "pause.flag"
+    marker = pause_at_checkpoint(monkeypatch, rt, flag, manual=True)
+    steps = []
+
+    def rental(*_):
+        steps.append("rental")
+        flag.touch()
+        active.sleep(0.2)
+        pytest.fail("接管后不应继续旧的租借步骤")
+
+    def find(f, name):
+        step = "2" if f is s2 else destination
+        return step is not None and name == f"Produce.TextStepIndicator{step}"
+
+    monkeypatch.setattr(opening.nav, "find", find)
+    monkeypatch.setattr(opening, "step1", lambda rt, idol, scope: steps.append((idol, scope)))
+    monkeypatch.setattr(opening, "step3", lambda *a, **k: steps.append("step3"))
+    monkeypatch.setattr(opening, "step4", lambda *a, **k: steps.append("step4"))
+    monkeypatch.setattr(opening, "_next_enabled", lambda *a: None)
+    monkeypatch.setattr(prep_steps, "select_set", lambda *a, **k: True)
+    monkeypatch.setattr(formation_steps, "autofix_support", lambda *a: None)
+    monkeypatch.setattr(formation_steps, "check_support", lambda *a, **k: None)
+    monkeypatch.setattr(formation_steps, "rental_pick", rental)
+
+    if destination == "3":
+        assert not opening.prepare(rt, "qualify", idol="i", support_set=1, scope="nia:pro")
+        assert steps == [("i", "nia:pro"), "rental", "step3", "step4"]
+    else:
+        with pytest.raises(ResumeBlocked, match="接管后不在开局"):
+            opening.prepare(rt, "qualify", idol="i", support_set=1, scope="nia:pro")
+        assert steps == [("i", "nia:pro"), "rental"]
+    assert not marker.exists() and rt._step_depth == 0
+
+
 RETIRE = {"kind": "retire", "title": "プロデュース・リタイア確認", "danger": True, "y": 600}
 DISCARD = {"kind": "data_discard", "title": "プロデュースデータの破棄", "danger": True, "y": 600}
 PLAIN = {"kind": "other", "title": "確認", "danger": False, "y": 600}
@@ -237,7 +343,7 @@ def test_comm_error_retry_cap_stops_and_saves_frame():
     )
     for _ in range(interrupts.COMM_RETRY_MAX):
         assert interrupts.comm(rt.screen.shot(), rt) == "通信エラー：retry"
-    with pytest.raises(ResumeBlocked, match="通信エラー.*停机.*00009"):  # noqa: RUF043
+    with pytest.raises(ResumeBlocked, match="连不上服务器.*已停下.*检查网络.*00009"):  # noqa: RUF043
         interrupts.comm(rt.screen.shot(), rt)
     assert len(rt.raw_device.taps) == interrupts.COMM_RETRY_MAX and saved
     rt, clock = runtime([_comm_frame()])
@@ -245,6 +351,76 @@ def test_comm_error_retry_cap_stops_and_saves_frame():
         interrupts.comm(rt.screen.shot(), rt)
     clock.now += interrupts.COMM_RESET_S + 1  # 隔了一阵没见到：重新计数
     assert interrupts.comm(rt.screen.shot(), rt) == "通信エラー：retry"
+
+
+def _kicked_frame(button=(380, 1160)):
+    return frame(
+        [
+            T("通信エラー", 360, 940),
+            T("別の端末でログインされたか、アクセストークンの有効", 360, 1020),
+            T("期限が切れたため、タイトルへ戻ります。", 300, 1060),
+            T("タイトルへ", *button),
+        ],
+        {**COMM, "y": 940},
+    )
+
+
+def test_comm_error_kicked_taps_title_once_then_stops():
+    """本项目安全红线：别的设备登录 / 令牌过期弹窗绝不点击「タイトルへ」，存帧并直接停机，不重新登录。"""
+    rt, _ = runtime([_kicked_frame()])
+    with pytest.raises(ResumeBlocked, match="别的设备登录.*未点击「タイトルへ」.*没有自动重新登录"):  # noqa: RUF043
+        interrupts.check(rt.screen.shot(), rt)
+    assert rt.raw_device.taps == []
+
+
+def test_comm_error_kicked_button_moved_does_not_tap():
+    """登录失效款，但重截一帧「タイトルへ」挪了位置（弹窗还在动画里 / 读歪了）：这一拍不点。"""
+    rt, _ = runtime([_kicked_frame(), _kicked_frame((340, 1100))])
+    assert "这一拍不点" in interrupts.comm(rt.screen.shot(), rt)
+    assert rt.raw_device.taps == []
+
+
+def test_comm_error_kicked_without_button_stops_without_tapping():
+    """登录失效的正文读到了、按钮没读到（认不全）：不点タイトルへ，直接停机。"""
+    f = frame(
+        [
+            T("通信エラー", 360, 940),
+            T("別の端末でログインされたか、アクセストークンの有効", 360, 1020),
+            T("期限が切れたため、タイトルへ戻ります。", 300, 1060),
+        ],
+        {**COMM, "y": 940},
+    )
+    rt, _ = runtime([f])
+    with pytest.raises(ResumeBlocked, match="别的设备登录.*没点「タイトルへ」"):  # noqa: RUF043
+        interrupts.check(rt.screen.shot(), rt)
+    assert rt.raw_device.taps == []
+
+
+def test_comm_error_unknown_title_only_stops_without_tapping():
+    """只有居中一个「タイトルへ」、正文不是登录失效那句（认不出款式）：不点，停机交给人。"""
+    f = frame(
+        [T("通信エラー", 360, 940), T("サーバーとの通信に失敗しました。", 360, 1030), T("タイトルへ", 360, 1160)],
+        {**COMM, "y": 940},
+    )
+    rt, _ = runtime([f])
+    with pytest.raises(ResumeBlocked, match="认不出是哪一种，没有点"):
+        interrupts.check(rt.screen.shot(), rt)
+    assert rt.raw_device.taps == []
+
+
+def test_comm_error_unknown_buttons_stop_after_a_while():
+    """认出通信エラー、两种按钮都读不到（也不是被挤下线）：先不点，COMM_UNKNOWN_MAX_S 后存帧停机。"""
+    from types import SimpleNamespace as NS
+
+    f = frame([T("通信エラー", 360, 470), T("通信中にエラーが発生しました", 360, 600)], COMM)
+    rt, clock = runtime([f])
+    rt.session = NS(trace=NS(next_seq=lambda: 7, save_frame=lambda seq, img: "frames/00007.jpg"), note=lambda s: None)
+    for _ in range(3):  # 每 50 秒见一次（短于 COMM_RESET_S，不重新计时），到 150 秒超过 COMM_UNKNOWN_MAX_S
+        assert "unknown" in interrupts.comm(rt.screen.shot(), rt)
+        clock.now += 50
+    with pytest.raises(ResumeBlocked, match="没找到「リトライ」.*00007"):  # noqa: RUF043
+        interrupts.comm(rt.screen.shot(), rt)
+    assert rt.raw_device.taps == []
 
 
 def test_interrupt_first_tick_saves_frame():
@@ -347,6 +523,35 @@ def test_drive_does_not_count_interrupt_time():
     assert clock.now <= 5 * (1 + loop.INTERRUPT_EXTRA) + 3
 
 
+def test_drive_does_not_count_now_loading_time():
+    """12-09 Windows 第 66 张 H.I.F 选拔：选完租借卡回编成页游戏读取了 25 秒以上，「第 2 步点次へ」的 20 秒全花在 NOW LOADING 上，
+    一下都没点就停机。读取画面（整屏浅色、上方只剩一两种颜色）的时间不算超时，读取完照常走到下一步。"""
+    from hiro.runtime import loop
+
+    pale = frame(fill=250)  # NOW LOADING 花纹底：二值化后只剩白色
+    page = frame([T("次へ", 300, 1080)], fill=120)
+    rt, clock = runtime([pale] * 90 + [page])  # 一拍 0.3 s，读取约 27 秒
+    calls = []
+    assert rt.drive(lambda f: calls.append(f) or (True if f is page else None), 20, "第 2 步点次へ") is True
+    assert clock.now > 20 and len(calls) == 91  # 读取那几拍步骤照样调（认得出就结束）
+    assert loop._loading_beat(pale) and not loop._loading_beat(page)
+
+
+def test_drive_loading_forever_still_stops():
+    """一直在读取：最多顺延 LOADING_STEP_MAX_S，之后照常超时停；全黑帧不算读取（照原来按 timeout 停）。"""
+    from hiro.loop.errors import DriveTimeoutError
+    from hiro.runtime import loop
+
+    rt, clock = runtime([frame(fill=250)])
+    with pytest.raises(DriveTimeoutError, match="没完成"):
+        rt.drive(lambda f: None, 5, "x")
+    assert loop.LOADING_STEP_MAX_S <= clock.now <= loop.LOADING_STEP_MAX_S + 5 + 1
+    rt, clock = runtime([frame(fill=0)])
+    with pytest.raises(DriveTimeoutError, match="没完成"):
+        rt.drive(lambda f: None, 5, "x")
+    assert clock.now <= 5 + 1 and not loop._loading_beat(frame(fill=0))
+
+
 def test_step_dispatches_handler_and_stop_raises():
     seen = []
 
@@ -364,6 +569,9 @@ def test_step_unknown_advances_then_watchdog_stops():
     advanced = []
     rt, clock = runtime([frame()], advance=lambda rt, f, hit: advanced.append(hit.name) or False)
     assert rt.step() is STAY and advanced == ["unknown"]
+    for now in range(10, 180, 10):  # 一拍一拍走（两拍间隔太久会被当成进程卡住、计时重来，N225）
+        clock.now = float(now)
+        rt.step()
     clock.now = 179.0
     rt.step()
     clock.now = 181.0
@@ -382,18 +590,25 @@ def test_unknown_stops_even_if_screen_keeps_changing():
 
 
 def test_download_page_with_moving_percent_is_progress():
-    """11-20 账号 2：网络不稳，资源下载页（データダウンロード中 xx%）认不出，E209 リトライ 后接着下，180 秒按认不出停机。
+    """11-20：网络不稳，资源下载页（データダウンロード中 xx%）认不出，E209 リトライ 后接着下，180 秒按认不出停机。
     百分比在涨就不停；百分比不动照常按认不出停机。"""
 
     def dl(p):
         return frame([T("データダウンロード中", 123, 1208), T(f"{p}%", 371, 1208)])
 
     rt, clock = runtime([dl("10.00"), dl("27.27"), dl("55.10"), dl("80.00")])
-    for now in (0.0, 120.0, 240.0, 360.0):
+    for i, now in enumerate((0.0, 120.0, 240.0, 360.0)):
         clock.now = now
         rt._comm_retry = (0.0, now, 9)  # 中间一直有 E209 リトライ
-        rt.step()  # 每拍百分比都变了：不停，リトライ 计数清零
-        assert rt._comm_retry is None
+        rt._comm_unknown = (0.0, now)  # 也有读不到按钮的通信エラー
+        rt.step()  # 每拍百分比都变了：不停，リトライ 计数清零；读不到按钮的计时从第二拍（真涨了）起清零
+        assert rt._comm_retry is None and (rt._comm_unknown is None) == (i > 0)
+    rt3, clock3 = runtime([dl("50.00"), dl("40.00")])
+    rt3.step()
+    rt3._comm_unknown = (0.0, 0.0)
+    clock3.now = 30.0
+    rt3.step()  # 百分比变小（读数抖动）：读不到按钮的计时不清
+    assert rt3._comm_unknown == (0.0, 0.0)
     rt2, clock2 = runtime([dl("27.27")])
     for now in (0.0, 90.0, 179.0):
         clock2.now = now
@@ -410,6 +625,9 @@ def test_known_page_stuck_stops_but_progress_does_not():
         handlers={"ACTION_SELECT": lambda rt, f, hit: STAY},
     )
     rt.step()
+    for now in range(10, 180, 10):  # 一拍一拍走（N225：两拍间隔太久算进程卡住）
+        clock.now = float(now)
+        rt.step()
     clock.now = 181.0
     with pytest.raises(ResumeBlocked, match="ACTION_SELECT 页面和画面"):
         rt.step()
@@ -462,7 +680,7 @@ def test_runtime_imports_no_kaa():
 @pytest.mark.parametrize("name, word", [("tutorial-90_h2_unknown.png", "次へ"), ("tutorial-91_tut_1.png", "閉じる"),
                                         ("tutorial-71_produce_menu.png", "次へ"), ("not-tutorial-sound-settings.png", None)])  # fmt: skip
 def test_tutorial_card_taps_its_only_button(name, word):
-    """新账号第一次进 H.I.F 的教程框（白底卡片 + 页码点 + 底部只有 次へ / 閉じる）：直接点那个按钮（Mac 账号 2，11-14，原来判成 unknown
+    """新账号第一次进 H.I.F 的教程框（白底卡片 + 页码点 + 底部只有 次へ / 閉じる）：直接点那个按钮（Mac，11-14，原来判成 unknown
     182 秒停机）。声音设置页（同样白底、有橙色滑条）不是。"""
     import os
     from pathlib import Path
@@ -498,15 +716,11 @@ def test_reroll_confirm_interrupt_on_resume():
 
     import cv2
 
-    path = (
-        Path(os.environ.get("HIRO_FIXTURES", Path(__file__).parent / "fixtures"))
-        / "settings"
-        / "reroll-confirm-acct2.png"
-    )
+    path = Path(os.environ.get("HIRO_FIXTURES", Path(__file__).parent / "fixtures")) / "settings" / "reroll-confirm.png"
     if not path.exists():
-        pytest.skip("需要实机截图 settings/reroll-confirm-acct2.png")
+        pytest.skip("需要实机截图 settings/reroll-confirm.png")
     f = Frame(cv2.imread(str(path)), 0.0)
-    assert f.dialog["title"] == "スキルカード再抽選確認"
+    assert f.dialog["title"] == "スキルカード再抽選確認" and f.dialog["kind"] == "reroll_confirm"
     taps = []
     assert "再抽選する" in interrupts.reroll_confirm(f, NS(device=NS(tap=lambda x, y: taps.append((x, y)))))
     assert len(taps) == 1 and taps[0][0] > 380 and abs(taps[0][1] - 1160) < 15
@@ -704,7 +918,7 @@ def test_pitem_customize_done_page_is_tapped_through():
 
 @pytest.mark.parametrize("name", ["achievement-toast-home.png", "achievement-toast-step1.png"])
 def test_achievement_toast_waits_without_tapping(name):
-    """成就达成提示条盖住开局第 1 步的页头（Mac 账号 2 11-16）：中断层不点、等它消失；一直在超过 TOAST_MAX_S 就不再拦。"""
+    """成就达成提示条盖住开局第 1 步的页头（Mac 11-16）：中断层不点、等它消失；一直在超过 TOAST_MAX_S 就不再拦。"""
     import os
     from pathlib import Path
 
@@ -769,8 +983,92 @@ def test_idle_stop_logs_and_stops_when_nothing_happens(caplog):
         clock2.now += 10  # 一直有操作：不停
 
 
+def _reward_img(close=True):
+    """活动奖励弹层的合成图：暗底 + 底部中间白色圆钮（中心 (360,1186)、半径 38，实机帧量的）+ 灰色 ✕ 笔画。"""
+    import cv2
+
+    img = np.full((1280, 720, 3), 40, np.uint8)
+    if close:
+        cv2.circle(img, (360, 1186), 38, (255, 255, 255), -1)
+        cv2.line(img, (348, 1174), (372, 1198), (90, 90, 90), 5)
+        cv2.line(img, (372, 1174), (348, 1198), (90, 90, 90), 5)
+    return img
+
+
+def _reward_frame(title="アイテム獲得", close=True, extra=()):
+    f = Frame(_reward_img(close), 0.0)
+    head = [Text(title, Box(184, 308, 533, 369))] if title else []
+    f.__dict__["texts"] = [
+        Text("プロデュース", Box(415, 21, 662, 73)),
+        *head,
+        Text("X", Box(330, 1157, 387, 1215)),
+        *extra,
+    ]
+    return f
+
+
+def test_reward_popup_taps_close():
+    """12-09 千奈 H.I.F 活动模式 r3：プロデュース完了 上先后弹「あさり先生シール獲得」「アイテム獲得」（活动代币ゼミたぬき），
+    只有底部白色圆钮 ✕ 关得掉；判页认不出，主循环一直点左上角 (12,12) 没反应，第二个框停到用户接手。点 ✕，框淡出中不连点。"""
+    for title in ("アイテム獲得", "アイデム獲得", "あさり先生シール獲得"):
+        rt, clock = runtime([frame()])
+        f = _reward_frame(title)
+        assert title in interrupts.reward_popup(f, rt) and rt.raw_device.taps == [interrupts.REWARD_CLOSE]
+        assert "刚点过" in interrupts.reward_popup(f, rt) and len(rt.raw_device.taps) == 1
+        clock.now += interrupts.TAP_GAP_S
+        assert interrupts.reward_popup(f, rt) and len(rt.raw_device.taps) == 2  # 下一个奖励框
+
+
+def test_reward_popup_is_in_main_loop_interrupts():
+    """主循环判页认不出时，中断层先把奖励弹层的 ✕ 点掉（不是点左上角）。"""
+    rt, _ = runtime([_reward_frame()])
+    rt.step()
+    assert rt.raw_device.taps[:1] == [interrupts.REWARD_CLOSE]
+
+
+def test_reward_popup_leaves_other_screens(monkeypatch):
+    rt, _ = runtime([frame()])
+    assert interrupts.reward_popup(_reward_frame(title=None), rt) is None  # 有 ✕ 没有「…獲得」标题（日程表浮层等）
+    assert interrupts.reward_popup(_reward_frame(close=False), rt) is None  # 有标题没有 ✕
+    off = _reward_frame(title=None, extra=[Text("アイテム獲得", Box(184, 700, 533, 760))])  # 标题不在弹层标题位置
+    assert interrupts.reward_popup(off, rt) is None
+    for word in ("ジュエル", "選んでください"):  # 购买字样 / 选择页：不点
+        assert interrupts.reward_popup(_reward_frame(extra=[Text(word, Box(200, 800, 520, 840))]), rt) is None
+    button = _reward_frame(extra=[Text("受け取る", Box(300, 1170, 420, 1205))])  # ✕ 的位置是文字按钮
+    assert interrupts.reward_popup(button, rt) is None
+    # 主页初星課題「報酬獲得」（标题位置、✕ 都一样）：归 daily.main_task 点 ✕ 并记进 rewards，这里不抢
+    daily = _reward_frame(title="報酬獲得", extra=[Text("報酬は自動で受け取られます", Box(220, 1071, 500, 1096))])
+    assert interrupts.reward_popup(daily, rt) is None
+    assert rt.raw_device.taps == []
+    import hiro.runtime.frame as frame_mod
+
+    def no_ocr(img):
+        raise AssertionError("没有 ✕ 也跑了整帧 OCR")
+
+    monkeypatch.setattr(frame_mod, "screen_texts", no_ocr)
+    assert interrupts.reward_popup(Frame(_reward_img(close=False), 0.0), rt) is None  # 没有 ✕：不 OCR、不点
+
+
+def test_reward_popup_on_real_frames():
+    """实机帧（12-09 r3 DMM：00213「あさり先生シール獲得」、00220「アイテム獲得」）：真 OCR + 像素判据点 ✕。"""
+    import os
+    from pathlib import Path
+
+    import cv2
+
+    root = Path(os.environ.get("HIRO_FIXTURES", Path(__file__).parent / "fixtures")) / "pages"
+    for name, title in (("produce-end-seal-get-dmm-20261209.png", "シール獲得"),
+                        ("produce-end-item-get-dmm-20261209.png", "アイテム獲得")):  # fmt: skip
+        if not (root / name).exists():
+            pytest.skip(f"需要实机截图 pages/{name}")
+        rt, _ = runtime([frame()])
+        img = cv2.resize(cv2.imread(str(root / name)), (720, 1280))
+        assert title in interrupts.reward_popup(Frame(img, 0.0), rt)
+        assert rt.raw_device.taps == [interrupts.REWARD_CLOSE]
+
+
 def test_affection_unlock_taps_close_on_real_frame(monkeypatch):
-    """主页「親愛度STEP3解放」（Mac 账号 2 11-17，一连 5 个）：点底部 ×；没有这两个字的同款 ×（日程表浮层）不点。"""
+    """主页「親愛度STEP3解放」（Mac 11-17，一连 5 个）：点底部 ×；没有这两个字的同款 ×（日程表浮层）不点。"""
     import os
     from pathlib import Path
 
@@ -829,12 +1127,12 @@ def test_use_limit_on_real_frame():
         pytest.skip("需要实机截图 pages/home-use-limit.png")
     rt, _ = runtime([frame()])
     assert "使用期限" in interrupts.check(Frame(cv2.resize(cv2.imread(str(path)), (720, 1280)), 0.0), rt)
-    # 按钮中心按 OCR 框算，后端 / 系统版本之间差几个像素（macOS 27.2.1 的 Vision 是 (214, 1161)）
-    assert (
-        len(rt.raw_device.taps) == 1
-        and abs(rt.raw_device.taps[0][0] - 212) <= 6
-        and abs(rt.raw_device.taps[0][1] - 1161) <= 6
-    )
+    # 点落在左下「✕キャンセル」按钮里就行（看图量的范围、两端圆角往里收了一点；右边「イベントへ」在 x > 370）。
+    # 原来比 Vision 的 OCR 框中心 212±6：各后端框的范围不同（SIMD 只框文字、中心 237），点的仍是同一个按钮
+    x1, y1, x2, y2 = (114, 1128, 322, 1190)
+    assert len(rt.raw_device.taps) == 1, rt.raw_device.taps
+    x, y = rt.raw_device.taps[0]
+    assert x1 <= x <= x2 and y1 <= y <= y2, (x, y)
 
 
 def test_live_setting_dialog_on_real_frame():
@@ -854,6 +1152,223 @@ def test_live_setting_dialog_on_real_frame():
     assert "ライブ設定" in interrupts.check(Frame(cv2.resize(cv2.imread(str(path)), (720, 1280)), 0.0), rt)
     ((x, y),) = rt.raw_device.taps
     assert abs(x - 518) < 30 and abs(y - 1160) < 15
+
+
+def test_idle_clock_restarts_after_process_freeze(caplog):
+    """N225（12-04 Windows 第 24 张）：同一台机器克隆 MuMu 实例把系统拖住约 20 分钟，任务进程连截图都做不了；
+    恢复后第一拍空闲计时按墙钟算成「1198s 没有任何操作」立刻停机。两拍之间隔得异常久（> STEP_GAP_S，进程 / 系统被卡住）时，
+    空闲 / 冻结计时从恢复那一刻重新算。"""
+    caplog.set_level("WARNING", logger="hiro.runtime.loop")
+    rt, clock = runtime([frame(fill=0), frame(fill=200)] * 50, classify=lambda img: PageHit("home", "template"),
+                        handlers={"home": lambda rt, f, hit: STAY}, idle_stop_s=60)  # fmt: skip
+    rt.step()
+    clock.now += 10
+    rt.step()
+    clock.now += 1200  # 整机卡住 20 分钟：两拍之间没跑
+    rt.step()  # 不停：从这一刻重新计时
+    assert any("重新" in r.getMessage() and "1200" in r.getMessage() for r in caplog.records)
+    for _ in range(5):
+        clock.now += 10
+        rt.step()  # 恢复后 50 秒：还没到 60 秒
+    with pytest.raises(ResumeBlocked, match="没有任何操作"):
+        for _ in range(3):
+            clock.now += 10
+            rt.step()  # 恢复后真的一直没操作：照旧停
+
+
+def test_normal_gaps_do_not_restart_idle_clock():
+    """正常的拍间隔（含游戏窗口无响应时截图等的 60 秒）不重置空闲计时：一直没操作照旧到点停机。"""
+    from hiro.runtime import loop
+
+    rt, clock = runtime([frame(fill=0), frame(fill=200)] * 50, classify=lambda img: PageHit("home", "template"),
+                        handlers={"home": lambda rt, f, hit: STAY}, idle_stop_s=150)  # fmt: skip
+    rt.step()
+    with pytest.raises(ResumeBlocked, match="没有任何操作"):
+        for _ in range(3):
+            clock.now += loop.STEP_GAP_S - 1
+            rt.step()
+
+
+def _home_runtime(*, classify=None, handler=None, idle_stop_s=60):
+    """一直停在 home 页、处理器一直 stay 的 Runtime；classify / handler 可换（拿到 clock 好在里面推进时间）。"""
+    rt, clock = runtime(
+        [frame(fill=0), frame(fill=200)] * 50,
+        classify=lambda img: (classify(clock) if classify else None) or PageHit("home", "template"),
+        handlers={"home": lambda rt, f, hit: (handler(clock) if handler else None) or STAY},
+        idle_stop_s=idle_stop_s,
+    )
+    return rt, clock
+
+
+def _stall_beats(rt, clock, *, beats=3):
+    """卡住那拍之后正常走几拍（每拍 10 s）：不该停机。"""
+    for _ in range(beats):
+        clock.now += 10
+        rt.step()
+
+
+def test_freeze_inside_classify_does_not_stop_next_beat():
+    """N225 第二处：系统卡住发生在拍内（classify 里 1200 s），上一拍结束到下一拍开头没有间隔，原来下一拍按 f.t - _acted_at
+    算成 1200 s 没操作停机。拍内隔了 STEP_GAP_S 以上也要从恢复时重算。"""
+    stall = {"on": False}
+
+    def classify(clock):
+        if stall["on"]:
+            stall["on"] = False
+            clock.now += 1200
+
+    rt, clock = _home_runtime(classify=classify)
+    rt.step()
+    clock.now += 10
+    rt.step()
+    stall["on"] = True
+    clock.now += 10
+    rt.step()  # classify 里卡了 20 分钟
+    _stall_beats(rt, clock)  # 下一拍不停
+    with pytest.raises(ResumeBlocked, match="没有任何操作"):  # 恢复后真的一直没操作：照旧停
+        _stall_beats(rt, clock, beats=8)
+
+
+def test_freeze_inside_classify_skips_handler_that_beat():
+    """判页里卡住：这一拍不把卡住前截的画面交处理器（画面可能早变了），下一拍重截重判照常调处理器（CodeRabbit #391）。"""
+    stall = {"on": False}
+    calls = []
+
+    def classify(clock):
+        if stall["on"]:
+            stall["on"] = False
+            clock.now += 1200
+
+    def handler(clock):
+        calls.append(clock.now)
+        return None
+
+    rt, clock = _home_runtime(classify=classify, handler=handler)
+    rt.step()
+    n = len(calls)
+    stall["on"] = True
+    clock.now += 10
+    rt.step()  # classify 里卡了 20 分钟
+    assert len(calls) == n  # 这一拍没交处理器
+    clock.now += 10
+    rt.step()
+    assert len(calls) == n + 1  # 下一拍照常
+
+
+def test_long_stay_handler_does_not_reset_watchdog():
+    """处理器里等很久再返回 stay（反复）：不重算计时，看门狗照常在 idle_stop_s 触发（处理器内的冻结不按「被卡住」处理）。"""
+    import pytest
+
+    def handler(clock):
+        clock.now += 130  # 每次在处理器里等 130 s（> STEP_GAP_S）再 stay
+        return None
+
+    rt, _clock = _home_runtime(handler=handler)
+    with pytest.raises(ResumeBlocked):
+        for _ in range(5):
+            rt.step()
+
+
+def test_freeze_inside_screenshot_does_not_stop_next_beat():
+    """卡在截图里（整机卡住时最容易卡在这）：tick 阶段单独计时。"""
+    rt, clock = _home_runtime()
+    real_shot = rt.screen.shot
+    stall = {"on": False}
+
+    def shot():
+        if stall["on"]:
+            stall["on"] = False
+            clock.now += 1200
+        return real_shot()
+
+    rt.screen.shot = shot
+    rt.step()
+    clock.now += 10
+    rt.step()
+    stall["on"] = True
+    clock.now += 10
+    rt.step()
+    _stall_beats(rt, clock)
+
+
+def test_slow_screenshot_is_not_a_freeze():
+    """DMM 截图重试里的慢截图（最坏约 140 s）不是进程被卡住：拍间隔从 tick 开头算，慢截图不重置空闲计时，一直没操作照旧到点停机。"""
+    rt, clock = _home_runtime(idle_stop_s=200)
+    real_shot = rt.screen.shot
+
+    def slow_shot():
+        clock.now += 140
+        return real_shot()
+
+    rt.step()
+    acted = rt._acted_at
+    rt.screen.shot = slow_shot
+    clock.now += 10
+    rt.step()
+    assert rt._acted_at == acted  # 没被当成卡住重置
+    with pytest.raises(ResumeBlocked, match="没有任何操作"):
+        _stall_beats(rt, clock)
+
+
+def test_resync_resets_watchdog_baselines():
+    """重算要把冻结基准、认不出计时、LOADING 计时、空闲计时都重置到恢复时刻。"""
+    rt, _ = _home_runtime()
+    rt.step()
+    assert rt._base is not None
+    rt._unknown_since, rt._loading_since = 5.0, 6.0
+    f = frame(t=1300.0)
+    rt._resync(f, 1300.0, 1200.0, "测试")
+    assert rt._base is None
+    assert rt._unknown_since == 1300.0 and rt._loading_since == 1300.0
+    assert rt._acted_at == 1300.0 and f.t == 1300.0
+
+
+def test_frozen_screen_with_quick_beats_still_trips_watchdog():
+    """画面冻住、每拍都很快返回：不能被当成刚恢复，看门狗照常触发。"""
+    rt, clock = runtime([frame(fill=0)], classify=lambda img: PageHit("home", "template"),
+                        handlers={"home": lambda rt, f, hit: STAY})  # fmt: skip
+    with pytest.raises(ResumeBlocked, match="没变化"):
+        for _ in range(40):
+            rt.step()
+            clock.now += 10
+
+
+RELINK = {"kind": "other", "title": "確認", "danger": False, "y": 950}
+
+
+def test_login_lost_relink_dialog_stops_with_instructions():
+    """N240（12-06 Mac 重启后）：标题页「確認：機種変更をした場合は、データ連携をしてアプリの再起動を…」，点開始就弹。
+    原来没处理器、LLM 兜底点两次「閉じる」后停，只说 DIALOG 认不出；现在停下写清要做データ連携，不点任何按钮。"""
+    rt, _ = runtime([frame([T("確認", 120, 950), T("機種変更をした場合は、", 300, 1010),
+                            T("データ連携をしてアプリの再起動をお願いします。", 360, 1045),
+                            T("閉じる", 225, 1163), T("お問い合わせ", 520, 1163)], RELINK)])  # fmt: skip
+    with pytest.raises(ResumeBlocked, match=r"登录失效.*データ連携"):
+        interrupts.check(rt.screen.shot(), rt)
+    assert rt.raw_device.taps == []
+    # 只有标题页的「データ連携」按钮（没有「機種変更」）：不停
+    rt, _ = runtime([frame([T("データ連携", 95, 119), T("確認", 120, 950), T("何かのお知らせ", 360, 1010)], RELINK)])
+    assert interrupts.stop_notice(rt.screen.shot(), rt) is None
+
+
+def test_login_lost_relink_dialog_real_frame():
+    import os
+    from pathlib import Path
+
+    from hiro.runtime.frame import Frame
+
+    import cv2
+
+    p = (
+        Path(os.environ.get("HIRO_FIXTURES", Path(__file__).parent / "fixtures"))
+        / "dialogs"
+        / "title-relink-needed-20261206.jpg"
+    )
+    if not p.exists():
+        pytest.skip("需要实机截图 dialogs/title-relink-needed-20261206.jpg")
+    f = Frame(cv2.imread(str(p)), 0.0)
+    assert f.has_dialog
+    with pytest.raises(ResumeBlocked, match="登录失效"):
+        interrupts.stop_notice(f, None)
 
 
 def test_long_handler_resets_stall_baseline_on_done():

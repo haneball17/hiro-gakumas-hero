@@ -22,11 +22,19 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol, cast, runtime_checkable
 
+from hiro import outcome
+
 PROMPTS = Path(__file__).parent / "prompts"
 REPO = Path(__file__).resolve().parents[3]
 _VERSION = re.compile(r"<!--\s*version:\s*([\w.\-]+)\s*-->")
 
 logger = logging.getLogger(__name__)
+
+NO_JSON = "no json in reply"  # 各适配器：回复了但读不出 JSON（别的 error 都是调用失败：超时 / 网络 / 退出码）
+SLOW_FAIL_S = 20.0  # 一次调用花了这么久还失败（超时 / 网络卡住）→ 后面 COOLDOWN_S 内不再真问
+COOLDOWN_S = (
+    600.0  # 12-08：Codex 连不上，选卡同步干等 120 秒才超时，之后每次调用都会再等一遍；冷却期间直接失败，调用方走兜底
+)
 
 
 def load_prompt(*names: str) -> str:
@@ -142,7 +150,10 @@ class ClaudeCLI:
             ClaudeCLI.usage_limit_hits += 1
             res.error = f"usage_limit: {reason}"
             if waited >= self.USAGE_LIMIT_MAX_WAIT:
-                logger.error("Claude 用量上限：已等待 %.0f 分钟仍未恢复，本步退回规则兜底", waited / 60)
+                logger.error(
+                    "Claude 用量上限：已等待 %.0f 分钟仍未恢复，本步退回规则兜底", waited / 60
+                )  # watch_job 认 ERROR
+                outcome.degraded("LLM", f"Claude 用量上限，等了 {waited / 60:.0f} 分钟仍未恢复", fallback="规则")
                 return res
             logger.error(
                 "Claude 用量上限（%s）：暂停 %.0f 分钟后重试，已等 %.0f 分钟。游戏停在原地等待。",
@@ -198,7 +209,7 @@ class ClaudeCLI:
             data,
             text,
             dt,
-            None if data is not None else "no json in reply",
+            None if data is not None else NO_JSON,
             self.name,
             self.model,
             **_claude_usage(out),
@@ -241,7 +252,7 @@ class ClaudeCLI:
             data,
             text,
             dt,
-            None if data is not None else "no json in reply",
+            None if data is not None else NO_JSON,
             self.name,
             self.model,
             **_claude_usage(result),
@@ -288,7 +299,22 @@ class CodexCLI:
         self.timeout = timeout
         self.binary = binary or find_codex()
 
+    RETRIES = 1  # 进程失败 / 没回复时再试几次
+
     def _run(self, prompt: str, image_jpeg: bytes | None = None) -> LLMResult:
+        """调一次 codex exec；进程失败（退出码非 0）或没有回复时自动再试一次（12-04 千奈本战第一次调用：刷新模型列表超时，
+        Codex 退回 ChatGPT 账号用不了的默认模型，exit 1，这一步只好按模板兜底）。超时不重试（已经等满 timeout），找不到 codex 也不重试。"""
+        r = self._run_once(prompt, image_jpeg)
+        for _ in range(self.RETRIES):
+            if not (r.error or "").startswith("exit "):
+                break
+            logger.warning("Codex 调用失败（%s），再试一次", (r.error or "").split(":", 1)[0][:12])
+            again = self._run_once(prompt, image_jpeg)
+            again.seconds += r.seconds
+            r = again
+        return r
+
+    def _run_once(self, prompt: str, image_jpeg: bytes | None = None) -> LLMResult:
         import tempfile
 
         if not self.binary:
@@ -329,7 +355,7 @@ class CodexCLI:
             detail = (proc.stderr or b"").decode("utf-8", errors="replace").strip()[-300:]
             return LLMResult(None, text, dt, f"exit {proc.returncode}: {detail}", self.name, self.model)
         data = extract_json(text)
-        return LLMResult(data, text, dt, None if data is not None else "no json in reply", self.name, self.model)
+        return LLMResult(data, text, dt, None if data is not None else NO_JSON, self.name, self.model)
 
     def ask_json(self, system: str, user: str) -> LLMResult:
         return self._run(f"{system}\n\n---\n\n{user}")
@@ -398,7 +424,7 @@ class OpenAICompatible:
             data,
             text,
             dt,
-            None if data is not None else "no json in reply",
+            None if data is not None else NO_JSON,
             self.name,
             self.model,
             **_openai_usage(payload),
@@ -428,17 +454,50 @@ class MockLLM:
         text = r if isinstance(r, str) else json.dumps(r, ensure_ascii=False)
         data = extract_json(text)
         return LLMResult(
-            data, text, self.seconds, None if data is not None else "no json in reply", self.name, self.model, 100, 50
+            data, text, self.seconds, None if data is not None else NO_JSON, self.name, self.model, 100, 50
         )
 
 
 class Metered:
-    """给适配器包一层记账（hiro.usage.ledger）：每次 ask_json / ask_json_image 返回后写一行流水；其余属性读写都透传。
+    """给适配器包一层记账（hiro.usage.ledger）：每次 ask_json / ask_json_image 返回后写一行流水；调用前后记日志、慢失败后冷却（_call）；
+    其余属性读写都透传。
     from_spec 是创建适配器的唯一入口，在这里包，所有调用方都不会漏记（设计稿 §1）。"""
 
     def __init__(self, inner, source: str):
         object.__setattr__(self, "__wrapped__", inner)
         object.__setattr__(self, "_source", source)
+        # 冷却只给同步调用（决策）：卡兜底（source="rescue"）在后台线程问、不挡主循环，它自己按 RESCUE_EVERY 重问、按次数上限放弃，
+        # 也冷却的话一次超时之后的重问全是瞬间失败、3 次就放弃画面（审查复现：跟 12-08 GIFT 停机一样）
+        object.__setattr__(self, "_cooldown", source != "rescue")
+        object.__setattr__(self, "_down_until", 0.0)  # 冷却到这个 monotonic 时刻（慢失败之后）
+        object.__setattr__(self, "_down_why", "")
+
+    def _call(self, fn) -> LLMResult:
+        """调用前后各记一行（同步等 LLM 时看得出在等什么）；慢失败后 COOLDOWN_S 内直接返回失败、不再干等。"""
+        inner = self.__wrapped__
+        now = time.monotonic()
+        if now < self._down_until:
+            why = f"LLM 冷却中（{self._down_why}，还剩 {self._down_until - now:.0f} 秒），不问，走兜底"
+            logger.info("%s（%s）", why, self._source)
+            return LLMResult(None, "", 0.0, why, inner.name, inner.model)
+        if self._down_why:
+            logger.info("LLM 冷却结束（%s），重新问", self._down_why)
+            object.__setattr__(self, "_down_why", "")
+        logger.info("问 LLM（%s，%s）……", inner.name, self._source)
+        result = self._record(fn())
+        if result.error is None:
+            logger.info("LLM 回复了（%.1f 秒）", result.seconds)
+            return result
+        logger.warning("LLM 调用失败（%.1f 秒）：%s", result.seconds, (result.error or "")[:120])
+        if self._cooldown and result.error != NO_JSON and result.seconds >= SLOW_FAIL_S:
+            object.__setattr__(self, "_down_until", time.monotonic() + COOLDOWN_S)
+            object.__setattr__(self, "_down_why", f"上次 {result.seconds:.0f} 秒后失败：{(result.error or '')[:40]}")
+            outcome.degraded(
+                "LLM",
+                f"{result.seconds:.0f} 秒后才失败，之后 {COOLDOWN_S / 60:.0f} 分钟内的调用直接走兜底",
+                fallback="规则",
+            )
+        return result
 
     def _record(self, result: LLMResult) -> LLMResult:
         try:
@@ -452,10 +511,10 @@ class Metered:
         return result
 
     def ask_json(self, system: str, user) -> LLMResult:
-        return self._record(self.__wrapped__.ask_json(system, user))
+        return self._call(lambda: self.__wrapped__.ask_json(system, user))
 
     def ask_json_image(self, system: str, user: str, image_jpeg: bytes) -> LLMResult:
-        return self._record(self.__wrapped__.ask_json_image(system, user, image_jpeg))
+        return self._call(lambda: self.__wrapped__.ask_json_image(system, user, image_jpeg))
 
     @property
     def __class__(self):  # type: ignore[override]  # isinstance(x, CodexCLI) 等按真正的适配器判断

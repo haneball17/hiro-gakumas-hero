@@ -167,13 +167,20 @@ func (r *Registry) Overlays(c *ui.Context, h Host) {
 	}
 }
 
-// Checks 收齐各插件报给首页的准备状态。
+// Checks 收齐各插件报给首页的准备状态（按注册顺序；Last 的挪到最后）。
 func (r *Registry) Checks(h Host) []Check {
-	var out []Check
+	var out, last []Check
 	for _, p := range r.All() {
-		if p.Checks != nil {
-			out = append(out, p.Checks(h)...)
+		if p.Checks == nil {
+			continue
+		}
+		for _, ch := range p.Checks(h) {
+			if ch.Last {
+				last = append(last, ch)
+			} else {
+				out = append(out, ch)
+			}
 		}
 	}
-	return out
+	return append(out, last...)
 }

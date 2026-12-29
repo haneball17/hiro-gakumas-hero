@@ -79,24 +79,35 @@ func dmmComponentStep(e BootEnv, py string) Step {
 	if strings.TrimSpace(e.DmmGameDir) != "" {
 		argv = append(argv, "--game-dir", e.DmmGameDir)
 	}
+	env := []string{"PYTHONUTF8=1", "HIRO_HOME=" + e.Home}
+	if loc := readDmmLocale(e.Home); loc != "" {
+		env = append(env, "HIRO_DMM_LOCALE="+loc)
+	}
+
 	src := filepath.Join(e.Home, "src")
 	return Step{
 		ID:    "dmm-components",
 		Title: "检查与恢复 DMM 组件状态",
 		Dir:   src,
-		Env:   []string{"PYTHONUTF8=1", "HIRO_HOME=" + e.Home},
+		Env:   env,
 		Argv:  argv,
 	}
 }
 
 // PlanBootstrap 算出还差哪几步；已经装好时返回空。缺 uv / 磁盘不够时返回带白话提示的错误。
 func PlanBootstrap(e BootEnv) ([]Step, *CliError) {
+	if offlineRevision != "" {
+		return nil, &CliError{Code: "offline", Message: "请用离线安装包修复运行环境"}
+	}
 	src := filepath.Join(e.Home, "src")
 	py := venvPython(e.Home, e.GOOS)
 	// 装好的判断只看 venv 的 python 和装完标记，不看 .git：新装的源码是压缩包解出来的没有 .git，以前 git clone 的旧安装照样认
 	if e.Exists(py) && e.Exists(filepath.Join(src, installedMarker)) {
 		// Windows 上即使已有运行环境安装标记，若存在 DMM 组件账本或配置了游戏目录，仍须检查/恢复组件状态，不能跳过
 		if e.GOOS == "windows" && (strings.TrimSpace(e.DmmGameDir) != "" || e.Exists(dmmLedgerFile(e.Home))) {
+			if _, err := readDmmLocaleChecked(e.Home); err != nil {
+				return nil, &CliError{Code: "settings_corrupt", Message: "settings.json 无法解析，无法安全确定 DMM 语言模式：" + err.Error(), Hint: "请修复或备份后重建 settings.json"}
+			}
 			return []Step{dmmComponentStep(e, py)}, nil
 		}
 		return nil, nil
@@ -151,6 +162,9 @@ func PlanBootstrap(e BootEnv) ([]Step, *CliError) {
 		steps = append(steps, Step{ID: "simd", Title: "安装 SIMD 文字识别（约 26 MB；失败时自动安装 RapidOCR 备用）", Dir: src, Env: env, Optional: true,
 			Argv: []string{venvPython(e.Home, e.GOOS), filepath.Join(src, "tools", "assets", "simd_ocr.py"), "--fallback-rapidocr"}})
 		if strings.TrimSpace(e.DmmGameDir) != "" || e.Exists(dmmLedgerFile(e.Home)) {
+			if _, err := readDmmLocaleChecked(e.Home); err != nil {
+				return nil, &CliError{Code: "settings_corrupt", Message: "settings.json 无法解析，无法安全确定 DMM 语言模式：" + err.Error(), Hint: "请修复或备份后重建 settings.json"}
+			}
 			steps = append(steps, dmmComponentStep(e, venvPython(e.Home, e.GOOS)))
 		}
 	}
@@ -208,6 +222,41 @@ func readDmmGameDir(home string) string {
 		}
 	}
 	return strings.TrimSpace(os.Getenv("HIRO_DMM_GAME_DIR"))
+}
+
+// readDmmLocaleChecked 解析 DMM 语言模式：显式环境变量 HIRO_DMM_LOCALE 优先于 settings.json 的 dmm_locale。
+// settings.json 不存在时返回 ("", nil)；文件存在但损坏/非对象时返回显式错误，绝不静默回退到 ja。
+func readDmmLocaleChecked(home string) (string, error) {
+	if envLoc := strings.TrimSpace(os.Getenv("HIRO_DMM_LOCALE")); envLoc != "" {
+		return envLoc, nil
+	}
+	if home == "" {
+		return "", nil
+	}
+	b, err := os.ReadFile(filepath.Join(home, "settings.json"))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", nil
+		}
+		return "", err
+	}
+	var cfg struct {
+		DmmLocale string `json:"dmm_locale"`
+	}
+	if err := json.Unmarshal(b, &cfg); err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(cfg.DmmLocale), nil
+}
+
+// readDmmLocale 解析 DMM 语言模式：显式环境变量 HIRO_DMM_LOCALE 优先于 settings.json 的 dmm_locale。
+// 未设置时返回空字符串（下游缺省 ja）；若存在非空值则原样返回给调用方或校验器处理。
+func readDmmLocale(home string) string {
+	loc, err := readDmmLocaleChecked(home)
+	if err != nil {
+		return ""
+	}
+	return loc
 }
 
 func (b *Bootstrap) env(ctx context.Context, probeMirror bool) BootEnv {

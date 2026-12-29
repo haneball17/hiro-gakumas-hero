@@ -155,7 +155,9 @@ def test_retry_when_rank_below_three(monkeypatch):
     btn = NS(text="再挑戦", rect=NS(center=NS(x=100, y=1150)))
     import hiro.devices.active as act
 
-    monkeypatch.setattr(act, "device", NS(screenshot=lambda: None))
+    import numpy as np
+
+    monkeypatch.setattr(act, "device", NS(screenshot=lambda: np.zeros((10, 10, 3), dtype=np.uint8)))
     monkeypatch.setattr("hiro.vision.ocr.screen_texts", lambda img: [btn])
     monkeypatch.setattr(hv, "exam_rank", lambda img: {"rank": 3, "score": 500, "retry": None})
     assert core._retry_if_failed("hajime-mid1") is False and not clicked
@@ -236,7 +238,7 @@ def test_idle_measured_from_handler_return():
 
 
 def test_oikomi_vision_drops_teki():
-    """11-25 账号 3（macOS 27 Vision）：「ボーカルを重点的に」读成「ボーカルを重点に」、「ダンスを重点に」，三条只认出一条，
+    """11-25（macOS 27 Vision）：「ボーカルを重点的に」读成「ボーカルを重点に」、「ダンスを重点に」，三条只认出一条，
     整页没有选项，决策 Wait 三次停机。实机帧 hajime-action-oikomi-vision27.png。"""
     f = _action("hajime-action-oikomi-vision27.png")
     assert _opts(f) == [("training", "Vo", None, True), ("training", "Da", None, True), ("training", "Vi", None, True)]

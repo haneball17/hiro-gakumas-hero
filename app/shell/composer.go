@@ -21,6 +21,10 @@ func (a *App) composer(c *ui.Context) {
 	})
 }
 
+// NoModelPlaceholder 是没配模型时输入框的占位字。要短到对话栏最窄时（右边面板开着）也排得下一行：
+// 输入框按输入的字长高、不按占位字，原来那句「未配置模型，可使用 / 命令（前往「设置 → AI 模型」配置）」折成两行，第二行被裁掉一半（#600 审）。
+const NoModelPlaceholder = "未配模型：可用 / 命令，或去设置配模型"
+
 // inputBox 是输入框那一行（底部和新对话页共用）。
 func (a *App) inputBox(c *ui.Context) {
 	{
@@ -30,7 +34,7 @@ func (a *App) inputBox(c *ui.Context) {
 				ph = "输入回复，或点击上方「确认开始」"
 			}
 			if !a.hasModel() {
-				ph = "未配置模型，可使用 / 命令（前往「设置 → AI 模型」配置）"
+				ph = NoModelPlaceholder
 			}
 			ui.TextAreaBase(c, &a.input).Lines(1, 6).AutoFocus().Placeholder(ph).FontSize(kit.FBody).TextColor(kit.Ink).Padding(kit.S1, 0).
 				Label("输入框").OnTextKey(func(k ui.TextKey) bool {

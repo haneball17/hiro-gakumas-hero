@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 
+from hiro import outcome
 from hiro.devices.base import DeviceError
 from hiro.loop.errors import ResumeBlocked
 
@@ -37,6 +38,10 @@ END_MARKERS = ("メモリーにするフォト", "選抜試験突破者")
 # 第一下已经跳过、第二下落在刚出来的选行动页上，点开「Pドリンク詳細」盖住页面，选行动读不到选项停机）。
 # 点过 SKIP 这么久之内不再点；点之前对新截的帧再核一次底栏还在
 COMMU_RETAP_S = 2.0
+# 快速判页带 tap 的页：同一页、同一位置，截图和上次点的那帧完全一样（游戏卡住，WGC / PrintWindow 一直给旧帧）就这么久之内不再点。
+# 12-13 Windows DMM：课程 PERFECT 页的 P 道具说明浮条，游戏卡了约 5 秒，每 0.1 秒点一次 (360,250)，54 下全排进卡住窗口的消息队列，
+# 之后才判出「応答なし」。画面在动就照旧点；等够这么久仍是同一帧再补一下（游戏真没收到那一下）
+QUICK_RETAP_FROZEN_S = 2.0
 QUICK_WAIT_TAP_POS = {"day_countdown": "safe"}  # 倒计时下面就是选行动页，(12,12) 会点进左上框：改点安全空白
 # 刚看到「選抜試験Nまで N日」倒计时的这几秒，认不出的画面不连点 (12,12)：倒计时后游戏自己切到选行动页，
 # 淡入时 HUD 还没出来、认不出，连点会落进刚出现的左上「選抜試験Nまで」框打开日程表（11-11 dmm2、12-02 千奈 H.I.F 都是这样停机）。
@@ -94,14 +99,16 @@ def advance(rt, frame, hit) -> bool:
     from hiro.vision.pages import dialog_header
 
     if (q := (getattr(hit, "fields", None) or {}).get("_quick")) is not None and q.get("dispatch") is None:
-        return _quick_tap(rt, q, frame.t)
+        return _quick_tap(rt, q, frame.t, frame.img)
     if scenes.live_start(rt, frame):
         return True
     if frame.img is not None and frame.img.shape[1] > frame.img.shape[0]:
         return False  # 横屏演出中：不点
     if hit.name in ADVANCE_PAGES and scenes.tap_next(rt, frame):
         return True
-    if hit.name == "unknown" and scenes.next_goal_talk(rt, frame):
+    if hit.name in ("unknown", "commu") and scenes.next_goal_talk(rt, frame):
+        # N230（12-06 Mac 手毬 初 PRO）：台词框样式像剧情，KAA 模板判成 commu（不是 unknown），原来不走这里；
+        # 提示条「スキルカードを選択して強化」的「選択」「強化」又挡住连点 → 180 s 停机
         return True
     if hit.name == "unknown" and _result_bubble(rt, frame):
         return True
@@ -112,6 +119,17 @@ def advance(rt, frame, hit) -> bool:
         return True
     if hit.name in SHOW_PAGES:
         if frame.img is not None and dialog_header(frame.img) is not None:
+            return False
+        rt.device.tap(*adv.ADVANCE_TAP)
+        return True
+    if hit.name == "TRANSITION" and (getattr(hit, "fields", None) or {}).get("kind") == "dialog_lookalike":
+        # N348：像弹窗的演出（パラメータボーナス / オーディションクリア 名牌）。dialog_header 照样认得出「标题条」，
+        # burst 见到就一下不点：这里直接点角落；画面上有按钮 / 危险字样就不点（判页时已核过，这里按这一拍的字再核一次：
+        # 判页用的同一份停止词和归一化 pages.lookalike_blocked，外加 adv.blocked）
+        from hiro.vision.pages import lookalike_blocked
+
+        texts = [t.text for t in frame.texts]
+        if adv.blocked(texts) or lookalike_blocked(texts):
             return False
         rt.device.tap(*adv.ADVANCE_TAP)
         return True
@@ -179,8 +197,33 @@ def _after_countdown(rt, frame) -> bool:
     return True
 
 
-def _quick_tap(rt, q: dict, now: float) -> bool:
-    """快速判页带 tap 的页直接点；不带 tap 的页同一种等太久点兜底位置。返回是否点了。"""
+def _frozen_retap(rt, q: dict, now: float, img) -> bool:
+    """这一下是不是在对着卡住的游戏重复点：同一页、同一位置，截图和上次点时一样，且离上次不到 QUICK_RETAP_FROZEN_S 秒。
+    顺带记下这一下（不重复时）。没有截图（离线替身）不判。"""
+    import numpy as np
+
+    if img is None:
+        return False
+    key = (q["page"], (q.get("fields") or {}).get("kind"), tuple(q["tap"]))
+    thumb = np.ascontiguousarray(img[::8, ::8]).copy()  # 存一份缩略副本：截图通道复用缓冲区时也比得对
+    last = getattr(rt, "_quick_tap_last", None)
+    if last is not None and last[0] == key and now - last[1] < QUICK_RETAP_FROZEN_S and np.array_equal(last[2], thumb):
+        if not getattr(rt, "_quick_frozen_logged", False):
+            logger.info(
+                "快速判页 %s：画面和上次点的那帧一样（游戏可能卡住），%.0f 秒内不再点 %s",
+                q["page"],
+                QUICK_RETAP_FROZEN_S,
+                q["tap"],
+            )
+            rt._quick_frozen_logged = True
+        return True
+    rt._quick_tap_last, rt._quick_frozen_logged = (key, now, thumb), False
+    return False
+
+
+def _quick_tap(rt, q: dict, now: float, img=None) -> bool:
+    """快速判页带 tap 的页直接点；不带 tap 的页同一种等太久点兜底位置。返回是否点了。
+    img 是这一拍的截图：和上次点的那帧一样时不重复点（_frozen_retap）。"""
     from hiro.vision.quick import SAFE_BLANK_TAP
 
     if (q.get("fields") or {}).get("kind") == "day_countdown":
@@ -191,6 +234,8 @@ def _quick_tap(rt, q: dict, now: float) -> bool:
             "kind"
         )  # 剧情底栏 SKIP（事件台词框 event_dialogue 点的是台词框，不管）
         if skip and not _commu_tap_ok(rt):
+            return False
+        if not skip and _frozen_retap(rt, q, now, img):
             return False
         rt.device.tap(*q["tap"])
         if skip:
@@ -227,7 +272,15 @@ def fit_dmm_window(device, session) -> str | None:
 
     from hiro.devices import device_name
 
-    if device_name() not in ("dmm", "dmm-gaku", "dmm-win32") or os.environ.get("HIRO_DMM_FIT") == "0":
+    if device_name() not in ("dmm", "dmm-gaku", "dmm-win32"):
+        return None
+    from hiro.devices import dmm_backend_name
+
+    try:
+        dmm_backend_name()
+    except ValueError as exc:
+        return str(exc)
+    if os.environ.get("HIRO_DMM_FIT") == "0":
         return None
     if hasattr(device, "fit_window"):
         try:
@@ -239,24 +292,7 @@ def fit_dmm_window(device, session) -> str | None:
         logger.info("%s", note)
         session.note(note)
         return None
-    from hiro.devices import win_window
-
-    try:
-        before, after = win_window.ensure()
-    except Exception as e:  # noqa: BLE001  找不到窗口 / 显示器放不下 540x960 / 不是 Windows
-        return f"DMM 窗口尺寸检查没过：{e}"
-    device.screenshot()  # 改完重截一张，LogicalScreen 记下新的原生尺寸
-    native = getattr(getattr(device, "screen", None), "native", None)
-    note = (
-        f"DMM 游戏客户区 {before[0]}x{before[1]}"
-        + (f" → {after[0]}x{after[1]}" if after != before else "")
-        + f"（截图原生 {native}）"
-    )
-    logger.info("%s", note)
-    session.note(note)
-    if native is not None and tuple(native) != tuple(after):
-        return f"DMM 窗口调成 {after[0]}x{after[1]}，截图原生尺寸却是 {native}：停下报告"
-    return None
+    return "DMM 插件不支持窗口调整，停止任务"
 
 
 def build(args, session, device):
@@ -310,25 +346,34 @@ def recover_date_change(rt, session) -> None:
 def segment_with_date_changes(rt, session, *, new, resume, play_until) -> None:
     """一段培育的外壳（初 / N.I.A 用；H.I.F 的 run 同样的规则）：new 开局（None = 续跑段）、resume 续跑、play_until 打到结束。
     日切换（日本时间 5 点「日付変更」，只有「タイトルへ」）：回首页后，还没开成就重新开局，已经在培育里就续跑；最多 MAX_DATE_CHANGES 次。
-    11-25 账号 3：开「初」正赶上日切换，开局前的结算收尾抛 DateChanged，hajime.run 没接住，整段 traceback 退出。"""
+    11-25：开「初」正赶上日切换，开局前的结算收尾抛 DateChanged，hajime.run 没接住，整段 traceback 退出。"""
     from hiro.loop.date_change import DateChanged
 
-    started = new is None
-    for attempt in range(MAX_DATE_CHANGES + 1):
+    try:
+        started = new is None
+        for attempt in range(MAX_DATE_CHANGES + 1):
+            try:
+                if not started and new is not None:
+                    new()
+                    started = True
+                elif attempt or new is None:
+                    resume()
+                play_until()
+                return
+            except DateChanged:
+                if attempt >= MAX_DATE_CHANGES:
+                    raise ResumeBlocked(f"一段里日切换超过 {MAX_DATE_CHANGES} 次，停机") from None
+                logger.warning("日切换（第 %d 次，%s）：回首页后%s", attempt + 1, "已开局" if started else "还没开局",
+                               "续跑" if started else "重新开局")  # fmt: skip
+                recover_date_change(rt, session)
+    finally:
+        # N332：最終結算页等还在缓冲里的观察补写进 trace（报告取结算分）。N266 只在 run_hif 的 finally 里补了，
+        # 初 / N.I.A 的这个外壳没有，最終分退回考试最后一帧的画面分（12-14 N.I.A 194,050 报成 155,214）。
+        # 正常结束、停机、异常退出都要补；flush 把缓冲清空，重复调用不会重复写
         try:
-            if not started and new is not None:
-                new()
-                started = True
-            elif attempt or new is None:
-                resume()
-            play_until()
-            return
-        except DateChanged:
-            if attempt >= MAX_DATE_CHANGES:
-                raise ResumeBlocked(f"一段里日切换超过 {MAX_DATE_CHANGES} 次，停机") from None
-            logger.warning("日切换（第 %d 次，%s）：回首页后%s", attempt + 1, "已开局" if started else "还没开局",
-                           "续跑" if started else "重新开局")  # fmt: skip
-            recover_date_change(rt, session)
+            session.flush()
+        except Exception as e:  # noqa: BLE001 补写失败不能挡住停机原因往上抛、写报告
+            logger.warning("结束前补写观察失败：%s", e)
 
 
 def run(args, session) -> int:
@@ -344,15 +389,18 @@ def run(args, session) -> int:
 
     formation_env.apply_formation_plan(args.idol)
     # 本战不走编成步骤（opening.prepare 本战分支只核对选拔回忆），不要编成号：原来一律要，只开本战又没方案时一启动就退出码 2，
-    # 界面上看是「点了开始没反应 / 要填编成号」（PUBじ 12-03 群反馈）
+    # 界面上看是「点了开始没反应 / 要填编成号」（12-03 群反馈）
     needs_sets = args.command == "new" and getattr(args, "mode", "qualify") != "main"
     if needs_sets and (formation_env.SUPPORT_SET is None or formation_env.MEMORY_SET is None):
-        logger.error("new 开局要编成号：设 HIRO_SUPPORT_SET / HIRO_MEMORY_SET，或先生成开局编成方案")
+        outcome.stop("new 开局要编成号：设 HIRO_SUPPORT_SET / HIRO_MEMORY_SET，或先生成开局编成方案", kind="usage")
         return 2
     if device_name() in ("dmm", "dmm-gaku"):
         try:
-            assert_dmm_tasks_allowed()
-        except PendingVerificationBlockedError as e:
+            from hiro.devices.dmm_components import discover_dmm_game_dir, resolve_dmm_locale
+
+            eff_locale = resolve_dmm_locale()
+            assert_dmm_tasks_allowed(game_dir=discover_dmm_game_dir(), locale=eff_locale)
+        except (PendingVerificationBlockedError, ValueError) as e:
             logger.error("%s", e)
             print(f"设备出错，停机：{e}")
             return 3
@@ -364,8 +412,7 @@ def run(args, session) -> int:
         print(f"设备出错，停机：{e}")
         return 3
     if (err := fit_dmm_window(device, session)) is not None:
-        logger.error("%s", err)
-        print(err)
+        outcome.stop(err)
         device.close()
         if lease is not None:
             lease.release()
@@ -373,21 +420,29 @@ def run(args, session) -> int:
     _core, rt = build(args, session, device)
     active.use(rt)
     started = args.command != "new"  # resume：本来就在培育里
+    chained = getattr(args, "chained", False)  # 选拔任务带 --then-main 接着开的本战：只从结算停下的本战开始页开
     try:
         for attempt in range(MAX_DATE_CHANGES + 1):
             try:
                 if not started:
-                    if not (args.mode == "main" and opening.on_start_confirm(rt.screen.shot())):
-                        # 上一局停在结算页时先回首页；本战开局时已经在本战开始确认页就留着（new_produce 从这里接着核对，
-                        # 原来点回首页，再从首页进本战走完整编成，Mac p15-main 11-17）
+                    if not chained and not (args.mode == "main" and opening.on_finals_page(rt.screen.shot())):
+                        # 上一局停在结算页时先回首页；本战开局时已经在本战开始确认页 / 本战第 1 步就留着（new_produce 从这里接着走，
+                        # 原来点回首页，再从首页进本战走完整编成，Mac p15-main 11-17；第 1 步：玩家先在游戏里选好回忆，12-16）
                         finish.finish_produce_end(rt, go_home=True)
                     opening.new_produce(rt, args.mode, idol=args.idol, support_set=formation_env.SUPPORT_SET, memory_set=formation_env.MEMORY_SET,
                                         plan=formation_env.ACTIVE_PLAN, rental_attr=args.main_attr, main_attr=args.main_attr,
-                                        expect_memory=tuple(v.strip() for v in args.expect_memory.split(",") if v.strip()))  # fmt: skip
+                                        expect_memory=tuple(v.strip() for v in args.expect_memory.split(",") if v.strip()),
+                                        event=opening.event_kw(getattr(args, "event", None)),
+                                        require_finals_page=chained,
+                                        **opening.boost_kw(getattr(args, "boost", None)))  # fmt: skip
                     started = True
                 elif attempt or args.command == "resume":
                     finish.resume_produce(rt)
                 rt.run(until=lambda: getattr(rt, "finished", False))
+                return 0
+            except opening.NotOnFinalsPage as e:
+                outcome.result(str(e))  # 选拔没过是正常结局：不当停机（不劝「接着打」）
+                logger.warning("%s", e)
                 return 0
             except DateChanged:
                 if attempt >= MAX_DATE_CHANGES:
@@ -395,14 +450,9 @@ def run(args, session) -> int:
                 logger.warning("日切换（第 %d 次，%s）：回首页后%s", attempt + 1, "已开局" if started else "还没开局",
                                "续跑" if started else "重新开局")  # fmt: skip
                 recover_date_change(rt, session)
-    except ResumeBlocked as e:
-        logger.error("%s", e)
-        print(str(e))
-        return 3
-    except DeviceError as e:  # 设备没了 / 连续空帧（hiro.devices）：停机交给人，不带着 traceback 整个崩掉
-        logger.error("设备出错，停机：%s: %s", type(e).__name__, e)
-        print(f"设备出错，停机：{e}")
-        return 3
+                chained = False  # 日切换回了首页：开始页没了，照常从首页进本战（选拔回忆还在）
+    except (ResumeBlocked, DeviceError) as e:  # 设备没了 / 连续空帧也停机交给人，不带着 traceback 整个崩掉
+        return outcome.stop_for(e)
     finally:
         active.use(None)
         device.close()

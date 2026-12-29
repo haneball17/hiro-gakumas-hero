@@ -71,14 +71,15 @@ def _rt(guard, img):
 def test_black_live_does_not_trip_watchdog_until_live_max():
     guard = landscape.LandscapeGuard(active=False)  # 非 Mac：只用 in_live
     rt, clock, _ = _rt(guard, np.zeros((1280, 720, 3), np.uint8))
-    for _ in range(40):  # 黑屏 200 秒（原来 180 秒就停机）
+    # 每拍 5 秒往前走：一下跳过 STEP_GAP_S 会被当成进程 / 系统被卡住、看门狗重新计时（N225），测不到这里
+    while clock.now < loop.LIVE_MAX_S:  # 黑屏一直到 LIVE_MAX_S（原来 180 秒就停机）
         assert rt.step() is STAY
         clock.now += 5
-    clock.now = loop.LIVE_MAX_S + 10
-    rt.step()
-    clock.now += loop.STALL_S + 1
-    with pytest.raises(ResumeBlocked):  # 一直黑到 LIVE_MAX_S 之后：照常停机
-        rt.step()
+    with pytest.raises(ResumeBlocked):  # 一直黑到 LIVE_MAX_S 之后：照常按 STALL_S 停机
+        while clock.now < loop.LIVE_MAX_S + loop.STALL_S + 30:
+            rt.step()
+            clock.now += 5
+    assert clock.now >= loop.LIVE_MAX_S + loop.STALL_S  # 过了 LIVE_MAX_S 才开始按 STALL_S 计时
 
 
 def test_guard_window_action_skips_the_tick():

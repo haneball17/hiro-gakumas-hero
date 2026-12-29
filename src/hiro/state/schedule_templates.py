@@ -522,6 +522,9 @@ def load(paths: list[Path] | None = None) -> Templates:
     for f in t.files:
         for e in f.errors:
             logger.warning("日程模板 %s 用不了：%s（这个文件整份不用，其余照常）", f.path, e)
+            from hiro import outcome
+
+            outcome.degraded("日程模板", f"{f.path} 用不了：{e}", fallback="其余模板")
         for w in f.warnings:
             logger.warning("日程模板 %s：%s（这一项不用）", f.path, w)
     if len(_CACHE) >= 8:  # 文件改过会换键：留几份就够（内置单独一份 + 当前使用者组合）

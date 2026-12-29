@@ -2,6 +2,7 @@ package shell
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -17,6 +18,12 @@ import (
 func pendingOf(card plugin.Card) (hiroapi.Pending, bool) {
 	m, _ := card["pending"].(map[string]any)
 	return hiroapi.PendingFromMap(m)
+}
+
+type examCheck struct {
+	blocked bool
+	text    string
+	warn    bool
 }
 
 // waiting 是这张卡是不是还在等确认（没点过、没过期）。
@@ -53,17 +60,28 @@ func (a *App) latestWaiting() (*Message, plugin.Card) {
 	return nil, nil
 }
 
-// resolve 执行「开始」或「先不」。同一张卡只会发一次。
-func (a *App) resolve(m *Message, card plugin.Card, action string) {
+// resolve 执行「开始」或「先不」，返回这次是否发起了请求。同一张卡同时只发一次。
+func (a *App) resolve(m *Message, card plugin.Card, action string) bool {
 	p, ok := pendingOf(card)
 	if !ok || !a.waiting(card) {
-		return
+		return false
+	}
+	if check, _ := card["examCheck"].(examCheck); action == "confirm" && check.blocked {
+		return false
+	}
+	if fix, _ := card["analysisFix"].(bool); fix && action == "confirm" && a.live != "" {
+		// 出错分析的修复卡不进全局锁（12-07），玩家可能在别的任务跑着时点它：确认是一次性的、服务会因为忙拒绝，卡就废了。
+		// 这时不发，卡照旧等着，写一句为什么（#424 CodeRabbit）
+		card["message"] = "有任务在跑：等它结束再点「开始」，这张修复卡还留着"
+		a.toasts = append(a.toasts, ui.Toast{Title: "有任务在跑，修复先不开始", Description: "等当前任务结束再点「开始」，这张修复卡还留着。",
+			Type: "info", Timeout: 8 * time.Second})
+		return false
 	}
 	if a.ui.resolving == nil {
 		a.ui.resolving = map[string]bool{}
 	}
 	if a.ui.resolving[p.ID] {
-		return
+		return false
 	}
 	a.ui.resolving[p.ID] = true
 	if a.ui.resolvingAct == nil {
@@ -114,6 +132,7 @@ func (a *App) resolve(m *Message, card plugin.Card, action string) {
 			a.save(t)
 		}
 	})
+	return true
 }
 
 // keyOnEmptyInput 处理输入框空时的 Enter / Esc：作用于最新等待的确认卡。返回是否用掉了这个键。
@@ -160,6 +179,7 @@ func (a *App) confirmCard(c *ui.Context, m *Message, card plugin.Card) {
 		e.Subtitle = src
 	}
 	busy := a.ui.resolving[p.ID]
+	check, _ := card["examCheck"].(examCheck)
 	frame := ui.Column(c).MaxWidth(560).Radius(kit.R20).Background(kit.CardBg).Clip()
 	if a.ui.inModal { // 页面上的确认框：弹窗本身就是框，卡不再描边、加阴影（卡里套卡，11-30 critique）
 		frame = frame.Radius(kit.R16).Background(ui.Transparent)
@@ -179,6 +199,9 @@ func (a *App) confirmCard(c *ui.Context, m *Message, card plugin.Card) {
 				ui.Text(c, e.Title).FontSize(kit.FHead).FontWeight(700).TextColor(kit.Ink).Wrap()
 				if e.Subtitle != "" {
 					ui.Text(c, e.Subtitle).FontSize(kit.FSmall).TextColor(kit.Ink2).Wrap()
+				}
+				if msg, _ := card["message"].(string); msg != "" { // 点了没开始的原因（有任务在跑时的修复卡，#424）
+					ui.Text(c, msg).FontSize(kit.FSmall).TextColor(kit.WarnInk).Wrap()
 				}
 				ui.Row(c).Gap(kit.S2).Padding(kit.S1, 0, 0, 0).AlignItems(ui.Center).Children(func() {
 					kit.AttrTag(c, e.Attr)
@@ -215,6 +238,13 @@ func (a *App) confirmCard(c *ui.Context, m *Message, card plugin.Card) {
 			if len(items) > 1 {
 				a.batchItems(c, card, items)
 			}
+			if check.text != "" {
+				if check.warn {
+					kit.Callout(c, "exam-check-"+p.ID, kit.CalloutWarn, "", check.text, false)
+				} else {
+					kit.Note(c, check.text)
+				}
+			}
 			if note := a.confirmNote(); note != "" { // 提醒，不挡（确认流程不变）
 				kit.Callout(c, "confirm-note-"+p.ID, kit.CalloutWarn, "", note, false)
 			}
@@ -244,7 +274,8 @@ func (a *App) confirmCard(c *ui.Context, m *Message, card plugin.Card) {
 					if busy && a.ui.resolvingAct[p.ID] == "confirm" { // 点了确认以后写在干什么（11-30 critique P1-4）；点的是取消就不写（#277 审查）
 						label = "正在开始…"
 					}
-					if kit.PrimaryOff(c, label, busy).Key("confirm-"+p.ID).Label(start).Clicked() && !busy {
+					disabled := busy || check.blocked
+					if kit.PrimaryOff(c, label, disabled).Key("confirm-"+p.ID).Label(start).Clicked() && !disabled {
 						a.resolve(m, card, "confirm")
 					}
 					if !a.ui.inModal {
@@ -276,6 +307,9 @@ func (a *App) confirmNote() string {
 	for _, ch := range a.reg.Checks(a) {
 		// 检测中、还不知道（没有修复动作）时不提醒：「好像没连上（正在检测…）」自相矛盾（#277 审查）
 		if ch.Name == "游戏" && !ch.OK && !ch.Option && !ch.Busy && ch.Fix != "" {
+			if ch.Fix != "检测连接" { // N259：连上了、差权限（辅助功能 / 管理员），照写原因，别叫人去检测连接
+				return "游戏连接还差一步：" + strings.TrimSuffix(ch.Value, "。") + "。可以先到「设置 → 游戏与账号」处理，再确认。"
+			}
 			return "游戏还没连上。先在左下角检测连接，连上了再确认。"
 		}
 	}

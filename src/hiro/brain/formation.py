@@ -386,7 +386,7 @@ def _core_counts(rows: list) -> dict:
 
     out: Counter = Counter()
     for raw in rows:
-        if isinstance(raw, dict) and "cell" in raw and isinstance(raw.get("stats"), dict) and "slot" in raw:
+        if _scan_record(raw):
             try:
                 out[tuple(json.loads(entry_key(raw))[:3])] += 1
             except (TypeError, ValueError):
@@ -394,12 +394,107 @@ def _core_counts(rows: list) -> dict:
     return dict(out)
 
 
-def _inventory_position(raw: dict, core_counts: dict | None = None) -> dict:
-    """库存扫描记录（memory_picker.scan 的 entry）的位置和内容键：开局自动编成（produce.formation_writer）按它找回这份回忆。
-    不是扫描记录（手写 / 旧格式）时返回空。"""
+def _slice_rivals(rows: list) -> dict:
+    """同一片里「卡、强化、入手时机」一样的回忆各自的能力数字（多重集）：{(片, 三项): [(id(raw), 数字), …]}。
+    N284 / N285（12-08 Windows）：写编成时选择页只列这一片，别的片里的同卡回忆根本不会出现；方案里记下同片另几份的数字，
+    写编成时读到数字差一点的那份，能判断它更像方案那份（OCR 多读 / 少读一个数字）还是同片的另一份。"""
+    from hiro.produce.memory_picker import entry_key
+    from hiro.produce.memory_sig import ability_numbers
+
+    out: dict = {}
+    for raw in rows:
+        if not (_scan_record(raw) and raw.get("slice")):
+            continue
+        try:
+            core = tuple(json.loads(entry_key(raw))[:3])
+        except (TypeError, ValueError):
+            continue
+        out.setdefault((raw["slice"], core), []).append((id(raw), ability_numbers(raw.get("abilities"))))
+    return out
+
+
+def _scan_record(raw) -> bool:
     # 只认 hiro.memory_scan（memory_picker.scan）的记录：cell 是全局行号、stats 是 dict；tools.memory_inventory 的 cell 是屏内行号，不能用
-    if not isinstance(raw, dict) or "cell" not in raw or not isinstance(raw.get("stats"), dict) or "slot" not in raw:
-        return {}
+    return isinstance(raw, dict) and "cell" in raw and isinstance(raw.get("stats"), dict) and "slot" in raw
+
+
+def acquired_at(e: dict) -> float | None:
+    """入手时间（秒）：acquired_at（epoch 秒 / 毫秒，或 ISO 时间）或游戏数据里的 shotTime（epoch 毫秒字符串）。认不出返回 None。"""
+    from datetime import datetime
+
+    v = e.get("acquired_at", e.get("shotTime"))
+    if isinstance(v, str) and v.strip().isdigit():
+        v = int(v.strip())
+    if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0:
+        return v / 1000 if v > 1e11 else v  # 毫秒
+    if isinstance(v, str):
+        try:
+            return datetime.fromisoformat(v.strip()).timestamp()
+        except ValueError:
+            return None
+    return None
+
+
+def _same_core(e: dict) -> tuple:
+    card = e.get("card") or {}
+    return card.get("card_id") or e.get("card_text"), card.get("upgrade"), e.get("timing")
+
+
+def content_index(rows: list) -> dict[int, dict]:
+    """没有扫描位置的回忆（#455：抓包 / 游戏数据导入的）→ 按内容在选择页里找要用的信息，键是 id(记录)：
+    slice（片，memory_slices.slice_of）、est（片里按入手时间新到旧推算的位置，只当起点；没有入手时间是 None）、
+    numbers / stats（这份的能力数字、属性）、rivals（整个库存里卡 / 强化 / 时机一样的其他几份的能力数字和属性，
+    逐格比时要比它们都像才选；和这份完全一样的不算）。
+    12-07 实机对照：12 片按入手时间倒序和扫描的格子顺序全部一致（只差扫描后新增的份数，整体平移）。"""
+    from hiro.produce.memory_sig import ability_numbers
+    from hiro.state.memory_slices import slice_of
+
+    dicts = [r for r in rows if isinstance(r, dict)]
+    out: dict[int, dict] = {}
+    for raw in dicts:
+        if _scan_record(raw) or not (raw.get("card") or {}).get("card_id"):
+            continue
+        nums = ability_numbers(raw.get("abilities"))
+        rivals = [
+            {"numbers": n, "stats": o.get("stats")}
+            for o in dicts
+            if o is not raw and _same_core(o) == _same_core(raw)
+            and ((n := ability_numbers(o.get("abilities"))) != nums or o.get("stats") != raw.get("stats"))
+        ]  # fmt: skip
+        out[id(raw)] = {
+            "slice": slice_of(raw),
+            "est": None,
+            "numbers": nums,
+            "stats": raw.get("stats"),
+            "rivals": rivals,
+        }
+    groups: dict[str, list] = {}
+    for raw in dicts:
+        if id(raw) in out and out[id(raw)]["slice"] and (t := acquired_at(raw)) is not None:
+            groups.setdefault(out[id(raw)]["slice"], []).append((t, raw))
+    for items in groups.values():
+        for i, (_, raw) in enumerate(sorted(items, key=lambda x: -x[0])):
+            out[id(raw)]["est"] = i
+    return out
+
+
+def _inventory_position(raw: dict, core_counts: dict | None = None, content: dict | None = None,
+                        rivals: dict | None = None) -> dict:  # fmt: skip
+    """库存扫描记录（memory_picker.scan 的 entry）的位置和内容键：开局自动编成（produce.formation_writer）按它找回这份回忆。
+    没有扫描位置、但有 content（content_index 给的）时：locate=content，写编成时在这一片里按内容逐格找（#455）。
+    都不是（手写 / 旧格式）时返回空。"""
+    if not _scan_record(raw):
+        if not content:
+            return {}
+        from hiro.produce.memory_picker import entry_key
+        from hiro.produce.memory_sig import signature
+
+        pos = {"key": entry_key(raw), "locate": "content", **content}
+        if isinstance(raw.get("stats"), dict):
+            pos["signature"] = signature(raw)
+        if not pos.get("slice"):
+            pos.pop("slice", None)
+        return pos
     from hiro.produce.memory_picker import entry_key
 
     pos = {"cell": list(raw["cell"]), "key": entry_key(raw)}
@@ -414,7 +509,52 @@ def _inventory_position(raw: dict, core_counts: dict | None = None) -> dict:
             core = None
         # 只在这一片（分片库存）或整个库存里数：分片时 rows 已经是全部库存，宁可算多（不唯一就照旧逐格比）
         pos["core_unique"] = core is not None and None not in core and core_counts.get(core) == 1
+        if rivals is not None and raw.get("slice") and core is not None:
+            # 同片三项一样的另几份的能力数字（N284 / N285，见 _slice_rivals）；空列表 = 这一片里只有这一份
+            pos["rivals"] = [n for k, n in rivals.get((raw["slice"], core), []) if k != id(raw)]
     return pos
+
+
+MANUAL_NAMES = 5  # 方案说明里最多点名几份不能自动编成的回忆
+
+
+def _manual_notes(manual: list[dict]) -> list[str]:
+    """不能自动编成的导入回忆 → 方案说明里的一句（没有返回空）。分数够进方案的（would_choose）点名，其余只报份数。"""
+    if not manual:
+        return []
+    strong = [m for m in manual if m.get("would_choose")]
+    rest = len(manual) - len(strong)
+    tail = "要用的话请在游戏里手动放进编成"
+    if not strong:
+        return [f"另有 {rest} 份导入的回忆算不出在选择页哪一片（赠送回忆等），不能自动编成，没参与选；{tail}"]
+    names = "、".join(f"{m['name']}（{m['why']}）" for m in strong[:MANUAL_NAMES])
+    more = f"等 {len(strong)} 份" if len(strong) > MANUAL_NAMES else ""
+    others = f"（另有 {rest} 份同样情况、分数不够进方案，没列）" if rest else ""
+    return [f"{names}{more}分数够进方案，但导入的回忆算不出在选择页哪一片，不能自动编成，方案里没选；{tail}{others}"]
+
+
+def _card_name(card_id: str, profile: str | None) -> str:
+    from hiro.state.memory_priority import card_entry
+
+    if name := (card_entry(card_id, profile) or {}).get("name"):
+        return name
+    try:
+        from hiro.state.context import catalog
+
+        return catalog().card(card_id, 0)["name"]
+    except Exception:  # noqa: BLE001  主数据不在：用卡 id
+        return card_id
+
+
+def _rank_manual(manual: list[tuple[dict, dict]], scored_manual: dict, cutoff: float | None, profile) -> list[dict]:
+    """[(说明, 回忆)] → 按分数从高到低的 manual_only；分数高于方案里最低的一份（cutoff）记 would_choose。"""
+    out = []
+    for info, m in manual:
+        s = scored_manual[id(m)]
+        score = round(s["weight"] + s["quality"], 1)
+        out.append({**info, "name": _card_name(info["card_id"], profile) if info["name"] in (None, "", info["card_id"]) else info["name"], "score": score,
+                    "would_choose": cutoff is not None and score > cutoff})  # fmt: skip
+    return sorted(out, key=lambda x: -x["score"])
 
 
 def select_memories(inventory: dict | list, *, gains: dict | None = None, finals: dict | None = None, plan: str = "ProducePlanType_Plan2",
@@ -433,7 +573,10 @@ def select_memories(inventory: dict | list, *, gains: dict | None = None, finals
 
     rows = (inventory.get("memories") or inventory.get("entries") or []) if isinstance(inventory, dict) else inventory
     core_counts = _core_counts(rows)
+    rivals = _slice_rivals(rows)
+    located = content_index(rows)  # 没有扫描位置的（导入的）：写编成时按内容找（#455）
     mems, skipped = [], []
+    manual: list[tuple[dict, dict]] = []  # 导入的、算不出在选择页哪一片的回忆（说明，回忆）：不能自动编成，没参与选
     for raw in rows:
         if raw.get(
             "suspect"
@@ -450,6 +593,14 @@ def select_memories(inventory: dict | list, *, gains: dict | None = None, finals
             card_plan = None
         if card_plan not in (None, plan, "ProducePlanType_Common"):
             continue  # 别的プラン的卡带不进来
+        where = located.get(id(raw))
+        if where is not None and not where.get("slice"):
+            # #471 后续（rc.3 C）：导入的回忆按内容找要先套上它那一片的筛选；算不出是哪一片（赠送回忆不在任何一片、
+            # 没有获得模式）就找不到，写编成时会白读几十格再停。不选，方案里写明要手动放
+            why = ("赠送回忆，不在任何获得模式的筛选里" if raw.get("gift")
+                   else "不知道是哪个获得模式（初 / N.I.A / H.I.F）的")  # fmt: skip
+            manual.append(({"id": m["id"], "card_id": m["card_id"], "name": m["name"], "why": why}, m))
+            continue
         mems.append(m)
     by_rate = bool(rate)
     # 扫描可疑 / 卡名读不出的记录：可能就是「缺的回忆」里那张（可疑记录多半读成了上一格的卡，不能按卡名算），缺的回忆里提醒重扫
@@ -457,6 +608,9 @@ def select_memories(inventory: dict | list, *, gains: dict | None = None, finals
     # 扫描没读完（预算到了 / 对不齐停了）或有漏行：「库存没有」同样不可信
     incomplete = isinstance(inventory, dict) and (inventory.get("complete") is False or bool(inventory.get("gaps")))
     scored = _score_memories(mems, gains, finals, profile, guide, rate=rate if by_rate else None)
+    scored_manual = _score_memories(
+        [m for _i, m in manual], gains, finals, profile, guide, rate=rate if by_rate else None
+    )
     # 每张卡留质量最好的 3 份（同一张卡不重复带，候选数控制在组合可穷举的范围）
     by_card: dict = {}
     for m in sorted(mems, key=lambda x: -(scored[id(x)]["weight"] + scored[id(x)]["quality"])):
@@ -475,7 +629,10 @@ def select_memories(inventory: dict | list, *, gains: dict | None = None, finals
     if not plans:
         empty = {
             "chosen": [],
-            "notes": ["库存为空或没有可用的回忆"],
+            "notes": [
+                "库存为空或没有可用的回忆",
+                *_manual_notes(manual_only := _rank_manual(manual, scored_manual, 0.0, profile)),
+            ],
             "skipped": skipped,
             "farm": [] if by_rate else farm_list({}, scored, profile),
             "profile": profile or "yaruki",
@@ -484,8 +641,13 @@ def select_memories(inventory: dict | list, *, gains: dict | None = None, finals
             empty.update(
                 method="rate", missing=missing_memories(rate, {}, []), unsure=unsure, scan_incomplete=incomplete
             )
+        if manual_only:
+            empty["manual_only"] = manual_only
         return empty
     best_total, best, best_notes = plans[0]
+    # 最优方案一份回忆都没选上（都被排除 / 没有可用的）时按 0 算，和上面库存为空的分支一致（#492 后 main 上 min() 空序列报错）
+    cutoff = min((scored[id(m)]["weight"] + scored[id(m)]["quality"] for m in best), default=0.0)
+    manual_only = _rank_manual(manual, scored_manual, round(cutoff, 1), profile)
     best_ids = {m["card_id"] for m in best}
     runner = next((p for p in plans[1:] if {m["card_id"] for m in p[1]} != best_ids), None)
     same_cards = next((p for p in plans[1:] if {m["card_id"] for m in p[1]} == best_ids), None)
@@ -498,7 +660,7 @@ def select_memories(inventory: dict | list, *, gains: dict | None = None, finals
         return {"id": m["id"], "card_id": m["card_id"], "name": e.get("name") or m["name"], "upgrade": m["upgrade"],
                 "timing": m["timing"], "weight": s["weight"], "quality": round(s.get("quality_shown", s["quality"]), 1), "role": e.get("role"),
                 "slot": e.get("slot"),
-                "sources": e.get("sources", []), "why": s["why"], "abilities": list(m.get("abilities") or []), **_inventory_position(m["raw"], core_counts),
+                "sources": e.get("sources", []), "why": s["why"], "abilities": list(m.get("abilities") or []), **_inventory_position(m["raw"], core_counts, located.get(id(m["raw"])), rivals),
                 **({"share": s.get("share"), "share_eff": s.get("share_eff")} if by_rate else {}),
                 "vs_same_card": (f"同卡另一份 {alt['id']}：质量 {scored[id(alt)].get('quality_shown', scored[id(alt)]['quality']):.1f}"
                                  f"（{'；'.join(scored[id(alt)]['why']) or '无'}）"
@@ -506,7 +668,7 @@ def select_memories(inventory: dict | list, *, gains: dict | None = None, finals
 
     chosen = [view(m) for m in sorted(best, key=lambda m: -scored[id(m)]["weight"])]
     left_out = [c for c in top_cards if c not in best_ids]
-    out = {"chosen": chosen, "total": round(best_total, 1), "notes": best_notes, "skipped": skipped,
+    out = {"chosen": chosen, "total": round(best_total, 1), "notes": [*best_notes, *_manual_notes(manual_only)], "skipped": skipped,
            "not_chosen": [{"card_id": c, "name": (card_entry(c, profile) or {}).get("name") or by_card[c][0]["name"],
                            "best": round(scored[id(by_card[c][0])]["weight"] + scored[id(by_card[c][0])]["quality"], 1)} for c in left_out[:5]]}  # fmt: skip
     if runner:
@@ -516,6 +678,8 @@ def select_memories(inventory: dict | list, *, gains: dict | None = None, finals
                             "swap": f"把 {'、'.join(view(m)['name'] for m in diff_out)} 换成 {'、'.join(view(m)['name'] for m in diff_in)}"}  # fmt: skip
     if same_cards:
         out["same_cards_other_copies"] = round(best_total - same_cards[0], 1)
+    if manual_only:
+        out["manual_only"] = manual_only
     out["profile"] = profile or "yaruki"
     if by_rate:
         # 按使用率排时「值得刷」不按流派表列（会叫人去刷 巻き返し 这类排行里没有的卡），改列缺的回忆（同支援卡的「缺的卡」）

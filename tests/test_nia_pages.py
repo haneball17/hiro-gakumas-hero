@@ -360,3 +360,81 @@ def test_reward_icon_tie_does_not_raise(monkeypatch):
     cx, cy = nia.REWARD_X0, 900 + nia.REWARD_DY
     img[cy - 22 : cy - 18, cx - 22 : cx + 22] = 255
     assert nia.read_rewards(img, (400, 900)) == ["unknown"]
+
+
+def test_audition_selected_before_start_button_is_still_select_page():
+    """N239（12-06 Mac N.I.A PRO 花海咲季 2 次试镜）：点了 GALAXY、「オーディション開始」还没滑出来那一帧（提示语换成组合名），
+    原来认不出、判 commu，主循环点 (12,12) 把选中点掉，来回转 2 分钟。认成选档页（没展开），处理器等按钮出来。"""
+    name, f = _read("nia-audition-selected-no-start-hski-20261206.jpg")
+    assert name == "NIA_AUDITION_SELECT" and f["expanded"] is False and f.get("start") is None
+    assert f.get("settling") is True  # 过渡帧：处理器不在这上面决策 / 记档位号
+    assert [t["vote_need"] for t in f["tiers"]] == [25000, 14000, 0]
+    name, f = _read("nia-audition-select-collapsed-hski-20261206.jpg")  # 没选中的收起版面照旧认
+    assert name == "NIA_AUDITION_SELECT" and [t["vote_need"] for t in f["tiers"]] == [25000, 14000, 0]
+    assert not f.get("settling")
+
+
+def test_settling_frame_from_texts_only():
+    """不依赖私有帧：只有「推奨投票数ランク」+ 两个档位标签 → settling；有「オーディションを選択」提示的不是。"""
+    from hiro.vision.nia import read_audition_select
+
+    tx = [
+        ("推奨投票数ランク", (300, 600, 420, 630)),
+        ("14,000以上", (300, 790, 420, 820)),
+        ("条件なし", (300, 910, 420, 940)),
+    ]
+    f = read_audition_select(tx)
+    assert f is not None and f["expanded"] is False and f["settling"] is True
+    f = read_audition_select([("オーディションを選択してください", (200, 200, 520, 230)), *tx])
+    assert f is not None and not f.get("settling")
+
+
+def test_settling_frame_does_not_redecide_or_renumber():
+    """CodeRabbit #409：过渡帧档位可能不全（中间一档没显示时按可见顺序编号会把高档记成低档）。已选过档时在过渡帧上只等，
+    不重新决策、不改档位号；一直是过渡帧超过 SETTLE_MAX_S 才照常处理。"""
+    from hiro.produce.nia import ACT_WAIT_S, SETTLE_MAX_S, NiaPages
+
+    tiers = [{"index": i, "number": n, "vote_need": v, "locked": False, "center": [360, 774 + 117 * i]}
+             for i, (n, v) in enumerate(((3, 9000), (2, 4000), (1, 0)))]  # fmt: skip
+    core, rec = _core(1, number=2)
+    p = NiaPages(core)
+    rt, now, taps = _rt()
+    assert p.on_audition_select(rt, None, NS(fields={"tiers": tiers, "expanded": False, "stage": "mid2"})) is DONE
+    assert core.nia_audition_number == 2 and len(rec) == 1
+    partial = [{**tiers[0], "number": 1}, {**tiers[2], "number": 2}]  # 4000 那档没显示：按可见顺序编号就错了
+    now[0] += ACT_WAIT_S
+    for _ in range(3):
+        assert (
+            p.on_audition_select(rt, None, NS(fields={"tiers": partial, "expanded": False, "settling": True})) is STAY
+        )
+        now[0] += 1.0
+    assert len(rec) == 1 and core.nia_audition_number == 2 and len(taps) == 1  # 没重新决策、没改档位号、没多点
+    chosen = {"tiers": tiers[1:], "expanded": True, "chosen_need": 4000, "start": [360, 889]}
+    assert p.on_audition_select(rt, None, NS(fields=chosen)) is DONE and taps[-1] == (360, 889)
+    # 一直是过渡帧：超过 SETTLE_MAX_S 照常处理（不空等）
+    core2, rec2 = _core(1, number=2)
+    p2 = NiaPages(core2)
+    rt2, now2, _ = _rt()
+    settle = {"tiers": tiers, "expanded": False, "settling": True}
+    assert p2.on_audition_select(rt2, None, NS(fields=settle)) is STAY
+    now2[0] += SETTLE_MAX_S
+    assert p2.on_audition_select(rt2, None, NS(fields=settle)) is DONE and len(rec2) == 1
+
+
+@pytest.mark.parametrize(
+    ("text", "ok"),
+    [
+        ("+2,400", True),
+        ("☆+2,400", True),  # SIMD 把卡左边的星形图标读成「☆」
+        ("&+2,400", True),  # RapidOCR 同一处读成「&」
+        ("+ 4,000", True),
+        ("B+", False),  # 右上角评级
+        ("A+2", False),  # 前面是字母：不是图标
+        ("☆+", False),
+        ("-5", False),
+    ],
+)
+def test_is_gain_allows_one_icon_glyph(text, ok):
+    from hiro.vision.nia import _is_gain
+
+    assert _is_gain(text) is ok

@@ -71,8 +71,9 @@ def produce_observation(action: dict) -> dict:
         "max_stamina": action.get("max_stamina"),
         "produce_point": action.get("p_points"),
         "params": _attrs(action.get("params")),
-        # 画面上的成长率是加成部分（41.3%），协议字段是合计千分比（1413）
-        "growth_permil": _attrs({k: round(1000 + v * 10) for k, v in growth.items() if v is not None})
+        # 画面上的成长率是加成部分（41.3%），协议字段是合计千分比（1413）。三项没读全不给（沿用上一次）：
+        # 原来先滤掉 None 再给 _attrs，只有两项的字典照样写进状态、整段换掉上一次读全的（12-10 千奈 Vo 缺项，拼局面 KeyError 停机）
+        "growth_permil": _attrs({k: None if v is None else round(1000 + v * 10) for k, v in growth.items()})
         if len(growth) == 3
         else None,
         "star": action.get("star"),
@@ -131,7 +132,7 @@ def battle_observation(exam: dict) -> dict:
         "remaining_turns": exam.get("remaining_turns"),
         "hp": exam.get("hp"),
         "genki": exam.get("genki"),
-        "score": exam["my_score"] if "my_score" in exam else exam.get("score"),
+        "score": exam.get("my_score"),
         "hand": hand,
         "drinks": drinks,
         "buffs": {e.get("name") or e.get("key"): e.get("value") for e in exam.get("statuses") or []
@@ -305,7 +306,7 @@ def _consult_observation(fields: dict) -> dict:
     if fields.get("drinks_full") and fields.get("drinks") is not None:
         capacity = len(
             fields["drinks"]
-        )  # 游戏说饮料栏满了：容量就是现在持有的瓶数（底栏读数从不把账号 2 的 3 格读成 4，这个值会留着）
+        )  # 游戏说饮料栏满了：容量就是现在持有的瓶数（底栏读数从不把 3 格的饮料栏读成 4，这个值会留着）
     return {"shelf": shelf, "services": fields.get("services"), "rerolls_left": fields.get("rerolls_left"),
             "complete": fields.get("complete"), "drinks": fields.get("drinks"), "drink_capacity": capacity,
             "drinks_full": fields.get("drinks_full") or None,
@@ -473,7 +474,11 @@ FIELD_ADAPTERS = {
     "STUDY": _event_observation,
     "OUTING": _event_observation,
     # 事件选项页：原来没登记，observation 把读出的选项整个丢掉，决策器看到 0 项停机（初开场二选一，协调 11-17）
-    "EVENT_CHOICE": lambda f: {**_event_observation(f), "dialogue_only": f.get("dialogue_only")},
+    "EVENT_CHOICE": lambda f: {
+        **_event_observation(f),
+        "dialogue_only": f.get("dialogue_only"),
+        "none_selected": f.get("none_selected"),
+    },
     "SELECT_PITEM": _select_pitem_observation,
     "PRODUCE_START_CONFIRM": _start_confirm_observation,
     "DECK_LIST": _deck_list_observation,
@@ -502,7 +507,8 @@ FIELD_METHODS: dict[str, dict[str, str]] = {
     "SELECT_DRINK": {"candidates": "template", "held": "template", "full": "ocr"},
     "STUDY": {"choices": "ocr", "selected": "derived", "effect": "ocr", "complete": "derived"},
     "OUTING": {"choices": "ocr", "selected": "derived", "effect": "ocr", "complete": "derived"},
-    "EVENT_CHOICE": {"choices": "ocr", "selected": "derived", "effect": "ocr", "complete": "derived", "dialogue_only": "template"},
+    "EVENT_CHOICE": {"choices": "ocr", "selected": "derived", "effect": "ocr", "complete": "derived", "dialogue_only": "template",
+                     "none_selected": "derived"},
     "SELECT_PITEM": {"pitems": "template", "selected": "derived", "confirm_enabled": "kaa"},
     "PRODUCE_START_CONFIRM": {"supports": "template", "main_attr": "derived"},
     "CONSULT": {"shelf": "template", "services": "ocr", "rerolls_left": "ocr", "complete": "ocr", "drinks": "template", "drink_capacity": "template",

@@ -116,7 +116,11 @@ func (a *App) card(c *ui.Context, m *Message, card plugin.Card) {
 		return
 	}
 	if _, v := a.reg.CardView(typ); v != nil {
+		before := card["status"]
 		v(c, a, card)
+		if card["status"] != before { // 插件卡自己改了状态（问卡点了「取消」等）：存盘，重开程序后不再是待选择（N278 review #3）
+			a.save(a.threadOf(m))
+		}
 		return
 	}
 	genericCard(c, card)

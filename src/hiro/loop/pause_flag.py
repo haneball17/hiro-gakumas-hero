@@ -88,20 +88,28 @@ def reason(flag: Path | None = None) -> str | None:
 
 def wait_until_recording(*, flag: Path | None = None, sleep: Callable[[float], None] = time.sleep, log_every: float = 10.0,
                          clock: Callable[[], float] = time.monotonic) -> float:  # fmt: skip
-    """开局前：旗标在就等它消失（录屏开始正常录）再返回，返回等了多少秒。开关关着直接返回 0。"""
+    """开局前：旗标存在就等它消失，再返回等待时长。开关关着直接返回 0。"""
     flag = flag or FLAG
     if not ENABLED:
         return 0.0
     t0 = last = clock()
     first = True
-    while (why := reason(flag)) is not None:
-        if first or clock() - last >= log_every:
-            logger.warning("等录屏：%s 存在（%s），录屏正常后再开局（已等 %.0fs）", flag, why, clock() - t0)
-            first, last = False, clock()
-        sleep(POLL)
+    ready = None
+    try:
+        while (why := reason(flag)) is not None:
+            if first:
+                ready = flag.with_suffix(".flag.ready")
+                ready.touch()  # 启动前已经停住，同样要确认接管，预览才可接受手动输入
+            if first or clock() - last >= log_every:
+                logger.warning("已暂停开局：%s（已等 %.0fs）", why, clock() - t0)
+                first, last = False, clock()
+            sleep(POLL)
+    finally:
+        if ready is not None:
+            ready.unlink(missing_ok=True)
     waited = clock() - t0
     if waited > 0:
-        logger.warning("录屏已正常（等了 %.0fs），开局", waited)
+        logger.warning("继续开局（暂停 %.0fs）", waited)
     return waited
 
 
@@ -126,11 +134,11 @@ class Watcher:
             dur = time.monotonic() - getattr(self, "_since", time.monotonic())
             _mark(False)
             self.flow.request_resume()
-            self._event("rec_resume", f"录屏恢复，暂停了 {dur:.0f}s")
+            self._event("rec_resume", f"继续运行（暂停 {dur:.0f}s）")
 
     def _event(self, kind: str, why: str) -> None:
         msg = f"{kind}: {time.strftime('%H:%M:%S')} {why}"
-        logger.warning("录屏%s：%s", "中断，暂停对局" if kind == "rec_pause" else "恢复，继续对局", why)
+        logger.warning("%s%s", "收到暂停请求：" if kind == "rec_pause" else "", why)
         self.events.append({"kind": kind, "t": time.time(), "why": why})
         if self.session is not None:
             try:  # noqa: SIM105
@@ -143,14 +151,14 @@ class Watcher:
             try:
                 self.tick()
             except Exception as e:  # noqa: BLE001  看守出错不能打断对局
-                logger.warning("录屏看守出错：%r", e)
+                logger.warning("暂停看守出错：%r", e)
             self._stop.wait(self.poll)
 
     def start(self) -> Watcher:
         if ENABLED and self._thread is None:
             self._thread = threading.Thread(target=self._run, name="hiro-rec-pause", daemon=True)
             self._thread.start()
-            logger.info("录屏看守已启动：%s（每 %.0fs 看一次）", self.flag, self.poll)
+            logger.info("暂停看守已启动：%s（每 %.0fs 看一次）", self.flag, self.poll)
         return self
 
     def stop(self) -> None:

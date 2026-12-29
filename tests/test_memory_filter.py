@@ -200,6 +200,23 @@ def test_sort_direction_from_icon():
     assert mf.sort_direction(np.zeros((1280, 720, 3), np.uint8)) is None
 
 
+def test_sort_direction_ignores_stray_pixels_below_arrow():
+    """12-20 实机（写编成 6ce2 / 12f1，Windows DMM）：图标是 ↓（新的在前），取样框最底下一行多了 2 个亮像素（按钮下方的白底），
+    离箭头隔了 10 行。原来按「最上 ~ 最下亮行」算箭头长度，尖的位置被拉到中间（0.53），认不出，写编成停在「认不出排序方向」。
+    每行亮像素照实机帧排：竖线 3、尖 5–8，箭头 rows 11–30，第 41 行 2 个。"""
+    import numpy as np
+
+    rows = {**dict.fromkeys(range(11, 25), 3), 25: 6, 26: 8, 27: 7, 28: 7, 29: 5, 30: 3, 41: 2}
+    img = np.zeros((1280, 720, 3), np.uint8)
+    x0, y0 = mf.DIR_ICON[0], mf.DIR_ICON[1]
+    for dy, w in rows.items():
+        img[y0 + dy, x0 + 11 - w // 2 : x0 + 11 - w // 2 + w] = 255
+    assert mf.sort_direction(img) == "desc"
+    flipped = img.copy()  # 上下翻过来（↑ + 杂点在最上面）= asc
+    flipped[y0 : mf.DIR_ICON[3]] = img[y0 : mf.DIR_ICON[3]][::-1]
+    assert mf.sort_direction(flipped) == "asc"
+
+
 def test_apply_slice_flips_to_newest_first():
     """入手排序要新的在前（增量补扫靠它：反了会读到旧回忆就停）。方向不对就点一下按钮，再核对。"""
     p = FakePicker()
@@ -730,3 +747,220 @@ def test_tab_skips_when_already_active_and_retries_once_on_drop():
     p.click = flaky
     mf._tab(p, "ソート")
     assert p.tab == "sort" and len(p.clicks) == 2
+
+
+class PickerGoneAfterReset(FakePicker):
+    """点「フィルタをリセット」之后选择页关了，画面回到编成页（12-04 Mac：之后还在编成页上滑着找「プラン」）。"""
+
+    def __init__(self):
+        super().__init__()
+        self.gone = False
+        self.swipes_after_gone = 0
+
+    def _visible(self):
+        if self.gone:
+            return [("メモリー編成1", (180, 98, 300, 122)), ("サポート編成", (60, 1068, 200, 1094)),
+                    ("メモリー編成", (240, 1068, 390, 1094)), ("編成詳細", (520, 1068, 660, 1094))]  # fmt: skip
+        return super()._visible()
+
+    def swipe(self, x1, y1, x2, y2):
+        if self.gone:
+            self.swipes_after_gone += 1
+        super().swipe(x1, y1, x2, y2)
+
+    def click(self, x, y):
+        if self.gone:
+            self.clicks.append((x, y))
+            return
+        before = self.popup and self.tab == "filter"
+        super().click(x, y)
+        if before and any(t == "フィルタをリセット" and x1 <= x <= x2 and y1 <= y <= y2
+                          for t, (x1, y1, x2, y2) in super()._visible()):  # fmt: skip
+            self.gone = True
+
+
+def test_picker_gone_stops_instead_of_searching_on_formation_page():
+    """12-04：选择页关了、画面在编成页时，不在编成页上滑着找「プラン」（原来滑 10 次后报「没找到那一组」），直接 PickerGone。"""
+    p = PickerGoneAfterReset()
+    with pytest.raises(mf.PickerGone, match="选择页已经关了"):
+        mf.apply_slice(p, "sense:hif")
+    assert p.swipes_after_gone == 0
+
+
+def test_open_on_formation_page_does_not_click_blind():
+    """收尾恢复排序时画面已经是编成页：不按缺省位置点排序按钮（原来点了两次，落在编成页的页签 / 圆点附近）。"""
+    p = PickerGoneAfterReset()
+    p.gone = True
+    with pytest.raises(mf.PickerGone):
+        mf.restore(p, {"sort": "入手", "dir": "desc"})
+    assert p.clicks == []
+
+
+def test_formation_tabs_alone_on_picker_page_are_not_gone():
+    """回忆选择页底部只有「編成詳細」，没有两个编成页签：不能误判（761 帧 OCR 缓存里只有编成页同时有两个页签）。"""
+    picker = [
+        ("編成詳細", (520, 1020, 660, 1044)),
+        ("キャンセル", (160, 1135, 270, 1160)),
+        ("決定", (490, 1135, 540, 1160)),
+    ]
+    assert not mf.on_formation_page([(mf.fold(t), b) for t, b in picker])
+
+
+@pytest.mark.fixtures
+def test_real_frame_formation_page_after_picker_closed():
+    """12-04 Mac 那次报「滑了 10 次没找到『プラン』」时存下的帧：其实是编成页（メモリー編成 1/20）。"""
+    from pathlib import Path
+
+    from hiro.vision.ocr import ocr_boxes
+
+    import cv2
+
+    root = Path(__file__).parent / "fixtures"
+    gone = cv2.imread(str(root / "memory" / "filter-gone-formation-page-1204.jpg"))
+    picker = cv2.imread(str(root / "formation_menu" / "hif-memory-picker.jpg"))
+    assert gone is not None and picker is not None
+
+    def boxes(img):
+        return [(mf.fold(t), tuple(int(v) for v in b)) for t, _, b in ocr_boxes(img)]
+
+    assert mf.on_formation_page(boxes(gone))
+    assert not mf.on_formation_page(boxes(picker))
+
+
+# ---------------------------------------------------------------- 一键全收集提速（12-08）：后续片别重复设排序、别重复 OCR 同一画面
+
+
+class _ReopenAtTop(FakePicker):
+    """实机：弹窗重开时列表在顶部（apply_slice 只在上一片空片没关弹窗时回顶；B5 每片设筛选耗时第 1 片和后续片一样约 19.5 s）。
+    记 OCR 次数、切到「ソート」页的次数、点过的排序项。"""
+
+    def __init__(self, *a, **k):
+        super().__init__(*a, **k)
+        self.ocr_n, self.sort_tab_n, self.sort_taps = 0, 0, []
+
+    def ocr(self, img):
+        self.ocr_n += 1
+        return super().ocr(img)
+
+    def click(self, x, y):
+        was_open, was_tab = self.popup, self.tab
+        hit = next((t for t, (x1, y1, x2, y2) in self._visible() if x1 <= x <= x2 and y1 <= y <= y2), None)
+        super().click(x, y)
+        if self.popup and not was_open:
+            self.offset = 0
+        if self.tab == "sort" and was_tab != "sort":
+            self.sort_tab_n += 1
+        if was_open and was_tab == "sort" and hit in mf.SORTS:  # 弹窗开着、在「ソート」页点的排序项（不算点按钮开弹窗）
+            self.sort_taps.append(hit)
+
+
+def test_next_slice_skips_sort_tab_when_already_newest():
+    """按钮上已经是「入手」（上一片设好的，退出弹窗也保留）：不再切「ソート」页、不再点「入手」，直接在「フィルタ」页重置 + 选这一片。"""
+    p = _ReopenAtTop()
+    mf.apply_slice(p, "sense:hajime")
+    assert p.sort_tab_n == 1 and p.sort_taps == ["入手"]
+    mf.apply_slice(p, "logic:nia")
+    assert p.sort_tab_n == 1 and p.sort_taps == ["入手"]  # 第 2 片没再碰排序
+    assert p.sort == "入手" and not p.popup
+    assert checked_in(p, 900, 1090) == ["ロジック"] and checked_in(p, 2150, 2300) == ["NEXT IDOL AUDITION"]
+
+
+def test_first_slice_still_sets_newest_when_pill_shows_other_sort():
+    p = _ReopenAtTop(sort="アイドル")
+    mf.apply_slice(p, "sense:hajime")
+    assert p.sort_taps == ["入手"] and p.sort == "入手"
+
+
+def test_next_slice_reuses_unchanged_frames():
+    """设一片要的整屏 OCR：12-08 前每片 18 次（打开弹窗、切页签、点重置、点決定前后都各读一遍同一画面）。
+    后续片：不碰排序 + 刚打开弹窗那帧直接用来核对页签和找「リセット」+ 核对弹窗还在的那帧直接用来找「決定」。"""
+    p = _ReopenAtTop()
+    mf.apply_slice(p, "sense:hajime")
+    first = p.ocr_n
+    p.ocr_n = 0
+    mf.apply_slice(p, "sense:nia")
+    assert first <= 18 - 1  # 第 1 片也省「決定」那次
+    assert p.ocr_n <= 18 - 7
+
+
+def test_confirm_rechecks_popup_when_decide_not_in_checked_frame():
+    """复核（12-09）：核对时那帧弹窗还开着、但 OCR 漏了「決定」，回退重读的新帧里弹窗已经不在 → 原来直接点选择页的「決定」
+    （终审 I5：会把选中的回忆装进编成）。现在新帧也要核对弹窗还在，不在就不点。"""
+    p = FakePicker()
+    p.popup = True
+    orig = p._visible
+    calls = {"n": 0}
+
+    def visible():
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return [(t, b) for t, b in orig() if t != "決定"]  # 第 1 帧：弹窗在、「決定」漏认
+        p.popup = False  # 之后弹窗已经关了
+        return orig()
+
+    p._visible = visible
+    with pytest.raises(mf.MemoryFilterError):
+        mf._confirm(p)
+    assert p.clicks == []
+
+
+def test_skip_sort_still_switches_to_filter_tab_when_popup_reopens_on_sort():
+    """跳过设排序时弹窗重开停在「ソート」页：照旧点「フィルタ」页签，「リセット」从新帧找。"""
+    p = _ReopenAtTop()
+    mf.apply_slice(p, "sense:hajime")
+    p.tab = "sort"
+    mf.apply_slice(p, "logic:nia")
+    assert p.sort_taps == ["入手"] and p.sort == "入手" and not p.popup
+    assert checked_in(p, 900, 1090) == ["ロジック"] and checked_in(p, 2150, 2300) == ["NEXT IDOL AUDITION"]
+
+
+def test_reused_open_frame_without_reset_falls_back_to_fresh_read():
+    """刚打开弹窗那帧底部还没渲染出「リセット」：按位置核对页签后从新帧找「リセット」，结果照旧。"""
+    p = _ReopenAtTop()
+    mf.apply_slice(p, "sense:hajime")
+    orig = p._visible
+    state = {"first_open_frame": True}
+
+    def visible():
+        out = orig()
+        if p.popup and state["first_open_frame"]:
+            state["first_open_frame"] = False
+            return [(t, b) for t, b in out if b[1] < 900]  # 只渲染出上半截
+        return out
+
+    p._visible = visible
+    p.popup = False
+    mf.apply_slice(p, "anomaly:nia")
+    assert p.sort == "入手" and not p.popup
+    assert checked_in(p, 900, 1090) == ["アノマリー"] and checked_in(p, 2150, 2300) == ["NEXT IDOL AUDITION"]
+
+
+def test_first_slice_skips_sort_when_player_already_sorts_by_newest():
+    p = _ReopenAtTop(sort="入手")
+    mf.apply_slice(p, "sense:hajime")
+    assert p.sort_tab_n == 0 and p.sort_taps == [] and p.sort == "入手"
+    assert checked_in(p, 900, 1090) == ["センス"]
+
+
+def _real_arrow(direction, white=()):
+    """按 12-20 实机帧画的箭头：rows 11–30，竖线 3 像素宽，尖 5–8；asc 上下翻过来。white：再加的整行白（左 22 列）。"""
+    import numpy as np
+
+    rows = {**dict.fromkeys(range(11, 25), 3), 25: 6, 26: 8, 27: 7, 28: 7, 29: 5, 30: 3}
+    if direction == "asc":
+        rows = {41 - dy: w for dy, w in rows.items()}
+    img = np.zeros((1280, 720, 3), np.uint8)
+    x0, y0 = mf.DIR_ICON[0], mf.DIR_ICON[1]
+    for dy, w in rows.items():
+        img[y0 + dy, x0 + 11 - w // 2 : x0 + 11 - w // 2 + w] = 255
+    for dy in white:
+        img[y0 + dy, x0 : x0 + 22] = 255
+    return img
+
+
+@pytest.mark.parametrize("direction,white", [("asc", range(37, 42)), ("desc", range(5))])
+def test_sort_direction_white_rows_outside_arrow_do_not_flip(direction, white):
+    """审查：按钮再往上 / 下偏几个像素时，按钮圆角外的白底会成整行进取样框（左 22 列整行白）。
+    上下半亮像素 2 倍的规则原来按整个取样框数，白行跟着投票：↑ 加尖另一头 5 行白读成 desc（不点、按旧的在前写编成），
+    ↓ 反过来读成 asc。现在只数箭头那一段。"""
+    assert mf.sort_direction(_real_arrow(direction, white)) == direction

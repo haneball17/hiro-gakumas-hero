@@ -37,19 +37,44 @@ def card_key(idol: str) -> str:
 def current_account(home: Path | None = None) -> str | None:
     """信息库（HIRO_HOME/hiro.db，hiro.cli.store）里当前账号的プロデューサーID；没有库、没识别过账号、库读不了都是 None。
     只读：库不存在不建，不走 open_store（它会建目录、补表）。"""
+    return current_account_info(home)[0]
+
+
+def current_account_info(home: Path | None = None) -> tuple[str | None, float | None]:
+    """(当前账号的プロデューサーID, 换到这个账号的时间)；不知道的项为 None（同 current_account，只读、出错当作不知道）。"""
     p = Path(home if home is not None else _home()) / "hiro.db"
     if not p.is_file():
-        return None
+        return None, None
     try:
         from hiro.cli.store import Store
 
         st = Store(p)
         try:
-            return st.current_account() or None
+            return st.current_account() or None, st.account_switched_at()
         finally:
             st.db.close()
     except Exception:  # noqa: BLE001  库坏了 / 被占用：当作不知道账号（不拦）
-        return None
+        return None, None
+
+
+def trace_matches_account(trace_dir: Path, account: str | None, since: float | None) -> bool:
+    """这段 trace 能不能当「当前账号」的上一段接着打（N205：换账号后续跑接了上一个账号的 trace）。
+    不知道当前账号：都算（同原来）。trace 记了账号（run.json 的 account）：一致才算。
+    没记账号的旧 trace：开局早于最近一次换账号（since）就不算，晚于或不知道换号时间算。"""
+    if not account:
+        return True
+    import json
+
+    try:
+        run = json.loads((Path(trace_dir) / "run.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        run = {}
+    if run.get("account"):
+        return run["account"] == account
+    started = run.get("started")
+    if since is not None and isinstance(started, (int, float)):
+        return started >= since
+    return True
 
 
 def _home() -> Path:

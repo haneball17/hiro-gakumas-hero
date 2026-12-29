@@ -4,6 +4,7 @@ RapidOCR 四种读法 2:2 平票（[15] / 15 / 75 / ddddocr 75），以前取了
 
 from hiro.vision import shop
 
+import pytest
 from test_shop_exec import frame
 
 
@@ -19,6 +20,7 @@ def test_known_price_helpers():
     )
 
 
+@pytest.mark.fixtures
 def test_shelf_prices():
     shelf = shop.read_consult(frame("price75_read15"))["shelf"]
     got = {c["index"]: (c.get("card_id") or c.get("drink_id"), c["price"], c["sale"]) for c in shelf}
@@ -27,6 +29,7 @@ def test_shelf_prices():
     assert [got[i][1] for i in range(1, 7)] == [70, 70, 77, 52, 50, 100]
 
 
+@pytest.mark.fixtures
 def test_interval_drink_75_not_read_as_15():
     """DMM 单局测试本战轮间：ミックススムージー（R2，75P）RapidOCR 读成 15，决策按 15P 判「比继续刷新划算」，实扣 75（P 211→136）。"""
     r = shop.read_interval_shelf(frame("interval_smoothie75"))["interval"]

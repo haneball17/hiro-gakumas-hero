@@ -12,8 +12,10 @@
 #   -Tag         trace 名里的局号
 #   -SupportSet / -MemorySet  支援卡 / 回忆编成号（缺省 4 / 5，见 AGENTS.md「开局编成」）
 #   -Device      HIRO_DEVICE（缺省 mumu；也可 adb / leidian / dmm）。dmm = DMM 版：缺省走 GakuAutoTools（同权限，不提权），
-#                仅显式设 HIRO_DMM_BACKEND=dmm-win32（或 win32/legacy）时走旧 Win32 提权与 win_window 适配；先关掉 localify 一类改界面文字的插件
-#   主循环只有 hiro.runtime（不用 KAA；-Device dmm 缺省走 gaku-autotools，回退 dmm-win32 时自己调 Win32）。原来的 -Runtime kaa 和 -AllowDiscard
+#                旧 Win32 配置必须先迁移到 gaku-autotools。
+#   -DmmLocale   HIRO_DMM_LOCALE（ja 缺省 = 日文原版；zh-CN = 已核定的 Hosted GakuLocalify 简体中文组合）。
+#                未传该参数时尊重外面已设的 HIRO_DMM_LOCALE；两者都未设时缺省 ja。非法值直接报错退出
+#   主循环只有 hiro.runtime。原来的 -Runtime kaa 和 -AllowDiscard
 #   2026-11-24 随 KAA 主循环删了：别的端末有进行中的培育时开局一律停下（退出码 3），破不破弃由你在游戏里自己定
 #   -Llm         HIRO_LLM（缺省 codex；用 Claude Code 写 claude:sonnet）
 #   -Proxy       给 LLM 调用设 HTTPS_PROXY / HTTP_PROXY（国内网络通常要）
@@ -51,6 +53,7 @@ param(
     [string]$SupportSet = "4",
     [string]$MemorySet = "5",
     [ValidateSet("mumu", "adb", "leidian", "dmm")][string]$Device = "mumu",
+    [ValidateSet("", "ja", "zh-CN")][string]$DmmLocale = "",
     [string]$Llm = "codex",
     [string]$Proxy = "",
     [switch]$Relaunch,
@@ -71,21 +74,10 @@ param(
 )
 $ErrorActionPreference = "Stop"
 $dmmBackendRaw = if ($env:HIRO_DMM_BACKEND) { $env:HIRO_DMM_BACKEND.Trim().ToLowerInvariant() } else { "" }
-$useLegacyDmmWin32 = $dmmBackendRaw -in @("win32", "dmm-win32", "dmm_win32", "legacy")
-# 仅旧版 dmm-win32 后端要求管理员提权；缺省 GakuAutoTools 候选路径不触发 UAC
-if ($Device -eq "dmm" -and $useLegacyDmmWin32 -and -not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-    $pass = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$PSCommandPath`"")
-    foreach ($kv in $PSBoundParameters.GetEnumerator()) {
-        if ($kv.Value -is [switch]) { if ($kv.Value) { $pass += "-$($kv.Key)" } }
-        else { $pass += @("-$($kv.Key)", "`"$($kv.Value)`"") }
-    }
-    Write-Host "DMM 版要管理员权限：在弹出的 UAC 里点「是」，开局在新窗口里进行"
-    if ($Wait) {  # 前台等：把提权进程的退出码交回调用方（3 = 别的端末有进行中的培育，停下了）
-        $p = Start-Process powershell -Verb RunAs -ArgumentList $pass -PassThru -Wait
-        exit $p.ExitCode
-    }
-    Start-Process powershell -Verb RunAs -ArgumentList $pass
-    exit 0
+if ($Device -eq "dmm" -and ($dmmBackendRaw -notin @("", "gaku-autotools", "gaku_autotools", "gakuautotools") -or
+    $env:HIRO_DEVICE -in @("win32", "legacy", "dmm_win32", "dmm-win32"))) {
+    [Console]::Error.WriteLine("不支持 Win32 或未知后端，请迁移到 HIRO_DEVICE=dmm、HIRO_DMM_BACKEND=gaku-autotools")
+    exit 2
 }
 $OutputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $Root = Split-Path -Parent $PSScriptRoot
@@ -95,14 +87,20 @@ if (-not (Test-Path $Py)) { throw "没有 .venv：先跑 scripts\setup.ps1" }
 
 $env:PYTHONPATH = "src"; $env:PYTHONUTF8 = "1"; $env:PYTHONIOENCODING = "utf-8"
 $env:HIRO_DEVICE = $Device
+if ($PSBoundParameters.ContainsKey("DmmLocale") -and $DmmLocale -ne "") {
+    $env:HIRO_DMM_LOCALE = $DmmLocale
+} elseif ($env:HIRO_DMM_LOCALE) {
+    $normLoc = $env:HIRO_DMM_LOCALE.Trim()
+    if ($normLoc -notin @("ja", "zh-CN")) {
+        throw "不支持的 HIRO_DMM_LOCALE 值：'$normLoc'（仅支持 'ja' 或 'zh-CN'）"
+    }
+    $env:HIRO_DMM_LOCALE = $normLoc
+} else {
+    $env:HIRO_DMM_LOCALE = "ja"
+}
 if ($Device -eq "mumu" -and -not $env:HIRO_SCREENSHOT) { $env:HIRO_SCREENSHOT = "adb" }
 # DMM 版截图很快（PrintWindow 约 0.19s），考试稳帧 3 次读数不到 1 秒，会在两段动画之间判稳、回合没切完就决策：要求一致读数持续 1.5s
 if ($Device -eq "dmm" -and -not $env:HIRO_SETTLE_MIN_S) { $env:HIRO_SETTLE_MIN_S = "1.5" }
-# DMM 窗口（用户 11-14）：游戏客户区按显示器自适应，9:16，高 = 工作区高 - 外框高，上限 1080x1920，下限 540x960。
-# 仅旧版 dmm-win32 在启动阶段调用 hiro.devices.win_window；缺省 GakuAutoTools 由开局 fit_dmm_window 调插件 /window/fit；HIRO_DMM_FIT=0 关掉
-if ($Device -eq "dmm" -and $useLegacyDmmWin32) {
-    & "$Py" -m hiro.devices.win_window 2>&1 | Write-Host
-}
 # 外部暂停旗标（hiro.loop.pause_flag）：文件在就停在下一个检查点，删掉就继续。缺省放在普通用户能写的目录，
 # DMM 版 hiro 以管理员身份跑，普通权限停不了它的进程，要让它停在安全点就靠这个文件（dmmt1 想挡住花券的再挑戦时没有它）
 if (-not $env:HIRO_PAUSE_FLAG) { $env:HIRO_PAUSE_FLAG = Join-Path $env:LOCALAPPDATA "hiro\pause.flag" }

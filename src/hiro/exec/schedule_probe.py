@@ -7,6 +7,10 @@
 
 关闭：先找面板上的「閉じる」/ ✕，找不到再点同一块（可能是开关式）。两次都回不到考试画面就停机（ResumeBlocked），
 不在考试里乱点。点的位置在左上角，离手牌（y≈860 以下）和出牌区很远。
+
+点击走关键点击 hiro.exec.step.press（#453：群友 Win11 + MuMu H.I.F 选拔 2、3「点了没打开」，原来只点一次）：
+打开 = kind="open"（等稳再点，没开就补点，最多 OPEN_RETRIES 次）；关 ✕ = kind="advance"（补点前先看面板还在不在）；
+再点开关是开关式，不补点（会把面板重新打开）。失败或补点过的点击前后帧存进排查截图目录，每次点击写 trace 事件 step_press。
 """
 
 from __future__ import annotations
@@ -28,6 +32,7 @@ BONUS_TAP = (115, 95)  # BonusButtonArea 中部（720x1280）
 CLOSE_X = (360, 1160)  # 面板底部圆形 ✕
 CLOSE_TEXTS = ("閉じる", "とじる", "✕", "×")
 OPEN_WAIT = 5.0  # 点了以后等面板出来（白色大面板盖上来才算打开）
+OPEN_RETRIES = 2  # 没开时补点几次（#453）
 CLOSE_WAIT = 3.0  # 每次关闭后等回到考试画面
 CHANGED_MIN = 8.0  # 整屏灰度平均差：面板盖上来远大于这个；同一考试画面两帧（角色在动）实测 < 4
 
@@ -74,17 +79,6 @@ def screen_diff(a: np.ndarray, b: np.ndarray) -> float:
     return float(np.abs(ga - gb).mean())
 
 
-def _wait(pred: Callable[[np.ndarray], bool], timeout: float, shoot, clock, sleep) -> tuple[bool, np.ndarray]:
-    end = clock() + timeout
-    img = shoot()
-    while not pred(img):
-        if clock() >= end:
-            return False, img
-        sleep(0.25)
-        img = shoot()
-    return True, img
-
-
 def probe(
     before: np.ndarray,
     *,
@@ -104,16 +98,19 @@ def probe(
     """点开审查日程、存帧、读面板（read_panel，hiro.vision.schedule.read_schedule_panel）、关掉，返回
     {opened, closed, close_by, open_ms, close_ms, total_ms, texts, panel}；panel = {turn_types, permil, pass_rank, pass_score, current_turn}
     或 None。行数比总回合少时往下滑接着读（最多 SCROLLS 次）。关不掉抛 ResumeBlocked。"""
+    from hiro.exec import step
     from hiro.loop.errors import ResumeBlocked
     from hiro.produce.ops import find_text
-
-    t0 = clock()
-    click(*BONUS_TAP)
     from hiro.vision.schedule import panel_open
 
+    t0 = clock()
     # 按白色大面板认打开，不按整屏差（协调 11-18 N.I.A MASTER：试镜里偶像在跳舞，整屏差过阈值判成「打开了」，面板其实没出来，
-    # 读数全 None，还在出牌区下面点了 ✕ 的位置）
-    opened, img = _wait(panel_open, OPEN_WAIT, shoot, clock, sleep)
+    # 读数全 None，还在出牌区下面点了 ✕ 的位置）。没开就等稳补点（#453：选拔 2、3 开场第一下被吞）。
+    # 补点的前提是还在考试页（is_exam），不拿点击位置那块和第一帧比：开场效果正好在左上闪时，第一帧是闪的那一下，
+    # 之后那块和它差得多，会误判成「画面去了别处」不补点（审查 I1）
+    r = step.press("schedule_probe_open", BONUS_TAP, expect=panel_open, kind="open", retries=OPEN_RETRIES, timeout=OPEN_WAIT,
+                   still_there=is_exam, shoot=shoot, click=click, clock=clock, sleep=sleep, log=log)  # fmt: skip
+    opened, img = r.ok, (r.img if r.img is not None else shoot())
     t_open = clock()
     img = _settle(
         shoot, sleep, clock
@@ -127,6 +124,8 @@ def probe(
         "closed": None,
         "close_by": None,
         "open_ms": round((t_open - t0) * 1000),
+        "open_taps": len(r.taps),
+        "open_reason": r.reason,
         "texts": texts,
         "panel": None,
     }
@@ -148,32 +147,44 @@ def probe(
     _settle(
         shoot, sleep, clock
     )  # 滑过以后面板还在惯性滚动：这时点 ✕ 只会让滚动停下（初 PRO 最終 11-18：2 种关法都没关上）
-    # 面板底部中间的圆形 ✕（实拍 (360,1160)；OCR 读成「X」）。点两次：第一下万一只是停住了滚动
-    attempts = [("close_x", CLOSE_X), ("close_x", CLOSE_X)]
+    # 面板底部中间的圆形 ✕（实拍 (360,1160)；OCR 读成「X」）。点两次（advance 补点一次）：第一下万一只是停住了滚动。
+    # 每种关法：(方式, 位置, 补点几次)。再点开关是开关式，不补点
+    attempts: list[tuple[str, tuple[int, int], int]] = [("close_x", CLOSE_X, 1)]
     hit = find_text(boxes, CLOSE_TEXTS)
     if hit is not None:
-        attempts.append(("close_text", hit))
-    attempts.append(("retap", BONUS_TAP))
+        attempts.append(("close_text", hit, 0))
+    attempts.append(("retap", BONUS_TAP, 0))
     t_close = clock()
     back = False
-    for i, (how, xy) in enumerate(attempts):
+
+    def gone() -> None:
+        out["close_by"] = "panel_gone"
+        logger.info("[%s] 审查日程探测：面板已经不在了（考试页没认出），不再点开关", exam)
+
+    for i, (how, xy, again) in enumerate(attempts):
         if i > 0:
-            # 第 2 次起每次点之前都先看面板还在不在：上一下其实已经关上、只是考试页没认出时，再点 ✕ 会点在真实考试页的手牌区，
+            # 换一种关法之前都先看面板还在不在：上一下其实已经关上、只是考试页没认出时，再点 ✕ 会点在真实考试页的手牌区，
             # 再点开关会把面板重新打开（11-28 DMM；#211 review：原来只有最后一招查）
             cur = shoot()
             if not panel_open(cur):
                 back, img = True, cur
-                out["close_by"] = "panel_gone"
-                logger.info("[%s] 审查日程探测：面板已经不在了（考试页没认出），不再点开关", exam)
+                gone()
                 break
-        click(*xy)
-        back, img = _wait(lambda im: _closed(im, before, is_exam), CLOSE_WAIT, shoot, clock, sleep)
-        if back:
-            out["close_by"] = how
+        # 同一种关法补点前 press 也先看面板还在不在（still_there=panel_open）：不在了 → reason gone，按关上了算
+        rc = step.press(f"schedule_probe_{how}", xy, expect=lambda im: _closed(im, before, is_exam), kind="advance",
+                        retries=again, timeout=CLOSE_WAIT, still_there=panel_open, shoot=shoot, click=click, clock=clock,
+                        sleep=sleep, log=log)  # fmt: skip
+        img = rc.img if rc.img is not None else img
+        if rc.ok:
+            back, out["close_by"] = True, how
+            break
+        if rc.reason == "gone":
+            back = True
+            gone()
             break
         boxes = ocr_boxes(img)
-        if (h2 := find_text(boxes, CLOSE_TEXTS)) is not None and ("close_text", h2) not in attempts:
-            attempts.append(("close_text", h2))
+        if (h2 := find_text(boxes, CLOSE_TEXTS)) is not None and all(a[1] != h2 for a in attempts):
+            attempts.append(("close_text", h2, 0))
     out.update(closed=back, close_ms=round((clock() - t_close) * 1000), total_ms=round((clock() - t0) * 1000))
     if log:
         log("exam_schedule_probe_closed", image=img, exam=exam, closed=back, close_by=out["close_by"])
@@ -300,7 +311,7 @@ def apply_panel(panel: dict | None, session, memory) -> None:
 
 
 def _report(out: dict, exam: str, note) -> None:
-    msg = (f"[{exam}] 审查日程探测：{'打开了' if out['opened'] else '点了没打开'}，"
+    msg = (f"[{exam}] 审查日程探测：{'打开了' if out['opened'] else '点了没打开'}（点 {out.get('open_taps', 1)} 次），"
            f"{'关闭方式 ' + str(out['close_by']) if out['closed'] else '没关掉'}；打开 {out['open_ms']}ms，"
            f"关闭 {out.get('close_ms')}ms，共 {out.get('total_ms')}ms；读数 {out.get('panel')}；面板文字 {out['texts'][:12]}")  # fmt: skip
     logger.info(msg)

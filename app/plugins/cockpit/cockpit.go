@@ -22,7 +22,8 @@ import (
 const MaxStreamSteps = 30
 
 type state struct {
-	busy map[string]bool // 正在发控制命令的任务
+	preview *livePreview
+	busy    map[string]bool // 正在发控制命令的任务
 	// stopArm 是点过一次「停止」、在等第二下的任务和点的时间（用户 12-01 定：停止要二次确认，误点会停掉一局 40 分钟的培育）
 	stopArm map[string]time.Time
 	review  map[string]string
@@ -60,6 +61,7 @@ func New() *plugin.Plugin {
 		},
 		Panel:        func(c *ui.Context, h plugin.Host, route string) { s.panel(c, h, route) },
 		Page:         func(c *ui.Context, h plugin.Host, route string) { s.page(c, h, route) },
+		FullHeight:   func(route string) bool { return strings.HasPrefix(route, "review:") }, // 复盘是整页网页，占满高度（N69）
 		ContextTitle: "运行状态",
 		Context:      func(ctx context.Context, h plugin.Host) string { return s.context(ctx, h) },
 	}
@@ -77,7 +79,8 @@ func title(v *plugin.JobView, id string) string {
 		}
 		return labels.Kind(v.Job.Kind)
 	}
-	return "对局 " + id
+	// N298（12-09 MuMu）：任务详情还没读到时（刚点「重试」）原来一律叫「对局 <id>」，扫描 / 读首页数值也这么叫
+	return "任务 " + id
 }
 
 func elapsed(h plugin.Host, v *plugin.JobView) string {
@@ -196,16 +199,88 @@ func tidyProgress(text string) string {
 
 var logPrefix = regexp.MustCompile(`^\[[^\]]*\]\s*\[[A-Z]+\]\s*\[[^\]]*\]\s*`)
 
-// progress 是不打牌的任务现在做到哪：最近一条日志（去掉时间 / 级别 / 模块前缀），如「回忆扫描：第 70 页，已读 204 格」；
-// 没有日志时按状态给一句。
-func progress(v *plugin.JobView) string {
-	if v != nil {
-		for i := len(v.Events) - 1; i >= 0; i-- {
-			if e := v.Events[i]; e.Type == "log" {
-				if t := tidyProgress(e.Text); t != "" {
-					return t
-				}
+func activityText(e plugin.JobEvent) string {
+	if e.Type == "progress" {
+		if page := labels.ProgressPage(e.Page); page != "" {
+			if e.Text == "" {
+				return page
 			}
+			return page + " · " + e.Text
+		}
+		if e.Text == "" {
+			return "正在处理游戏画面"
+		}
+		return e.Text
+	}
+	return tidyProgress(e.Text)
+}
+
+var tracebackException = regexp.MustCompile(`^[\pL_][\pL\pN_.]*(:|$)`)
+
+// tracebackLogs 按日志顺序识别整段 Python 堆栈，只供界面略过，不改原始事件。
+func tracebackLogs(events []plugin.JobEvent) map[int]bool {
+	var hidden map[int]bool
+	inTraceback := false
+	for _, e := range events {
+		if e.Type != "log" {
+			continue
+		}
+		var hide bool
+		switch {
+		case e.Text == "Traceback (most recent call last):":
+			inTraceback, hide = true, true
+		case e.Text == "During handling of the above exception, another exception occurred:",
+			e.Text == "The above exception was the direct cause of the following exception:":
+			hide = true
+		case inTraceback:
+			if strings.HasPrefix(e.Text, " ") || strings.HasPrefix(e.Text, "\t") {
+				hide = true
+			} else {
+				inTraceback, hide = false, tracebackException.MatchString(e.Text)
+			}
+		}
+		if hide {
+			if hidden == nil {
+				hidden = make(map[int]bool)
+			}
+			hidden[e.Seq] = true
+		}
+	}
+	return hidden
+}
+
+// activeUpdate 按发生时间取当前状态。
+func activeUpdate(v *plugin.JobView) plugin.JobEvent {
+	if v == nil {
+		return plugin.JobEvent{}
+	}
+	if plays(v) {
+		if e := v.LatestEvent(func(e plugin.JobEvent) bool { return e.Type == "progress" || e.Type == "step" }); e.Type != "" {
+			return e
+		}
+	}
+	hidden := tracebackLogs(v.Events)
+	return v.LatestEvent(func(e plugin.JobEvent) bool {
+		return e.Type == "progress" || e.Type == "log" && !hidden[e.Seq] && activityText(e) != ""
+	})
+}
+
+func activityClock(e plugin.JobEvent) string {
+	if at := e.OccurredAt(); at > 0 {
+		return time.Unix(int64(at), 0).Format("15:04:05")
+	}
+	return ""
+}
+
+// progress 是紧凑任务卡的一行状态。
+func progress(v *plugin.JobView) string {
+	if v.Live() {
+		e := activeUpdate(v)
+		if e.Type == "step" {
+			return "最近完成：" + labels.Page(e.Page)
+		}
+		if e.Type != "" {
+			return activityText(e)
 		}
 	}
 	switch {
@@ -219,7 +294,7 @@ func progress(v *plugin.JobView) string {
 		}
 		return "运行出错"
 	}
-	return labels.State(v.State)
+	return labels.State(v.DisplayState())
 }
 
 // ---- 对话里的对局卡：摘要 + 流式步骤 ----
@@ -243,7 +318,7 @@ func (s *state) runCard(c *ui.Context, h plugin.Host, id string) {
 			ui.Column(c).Gap(kit.S0).Shrink(1).Children(func() {
 				ui.Row(c).Gap(kit.S3).AlignItems(ui.Center).Children(func() {
 					ui.Text(c, title(v, id)).FontSize(kit.FSmall).FontWeight(600).TextColor(kit.Ink)
-					kit.StatePillOf(c, kindOf(v), v.State)
+					kit.StatePillOf(c, kindOf(v), v.DisplayState())
 				})
 				ui.Text(c, stats(h, v)).FontSize(kit.FNote).TextColor(kit.Ink3)
 			})
@@ -253,7 +328,16 @@ func (s *state) runCard(c *ui.Context, h plugin.Host, id string) {
 			h.OpenPanel("cockpit", "job:"+id)
 		}
 		ui.Column(c).Padding(kit.S1, kit.S3, kit.S3, kit.S3).Children(func() {
-			if len(streamRows(steps)) == 0 {
+			hasRows := len(streamRows(steps)) > 0
+			if v.Live() {
+				if e := activeUpdate(v); e.Type == "progress" {
+					ui.Text(c, activityText(e)+"  "+activityClock(e)).FontSize(kit.FNote).TextColor(kit.Ink2).Wrap().Padding(kit.S3, kit.S2)
+					if !hasRows {
+						return
+					}
+				}
+			}
+			if !hasRows {
 				msg := "暂无步骤记录"
 				switch {
 				case !plays(v):
@@ -293,8 +377,13 @@ func (s *state) streamBefore(c *ui.Context, id string, v *plugin.JobView, limit 
 		ui.Text(c, fmt.Sprintf("已折叠较早 %d 条（完整记录见复盘）", n)).FontSize(kit.FNote).TextColor(kit.Ink3).Padding(kit.S2, kit.S2)
 		rows = rows[n:]
 	}
+	latest := activeUpdate(v)
 	for i, r := range rows {
-		now := i == len(rows)-1 && v.Live() && (!dropLast || len(r.exam) > 0)
+		seq := r.step.Seq
+		if len(r.exam) > 0 {
+			seq = r.exam[len(r.exam)-1].Seq
+		}
+		now := i == len(rows)-1 && v.Live() && latest.Type == "step" && latest.Seq == seq
 		if len(r.exam) > 0 {
 			s.examRow(c, id, r.exam, now)
 		} else {
@@ -309,7 +398,7 @@ func failLine(c *ui.Context, v *plugin.JobView) {
 		// 做完的结果（日常每项做了什么），一项一行
 		ui.Column(c).Gap(kit.S1).Padding(kit.S3, kit.S4).Background(kit.Surface2).Children(func() {
 			ui.Text(c, "结果").FontSize(kit.FNote).FontWeight(600).TextColor(kit.Ink2)
-			for _, part := range strings.Split(done, "；") {
+			for _, part := range resultParts(done) {
 				ui.Text(c, part).FontSize(kit.FNote).TextColor(kit.Ink).Wrap()
 			}
 		})
@@ -403,11 +492,7 @@ func (s *state) examRow(c *ui.Context, jobID string, steps []plugin.JobEvent, no
 		b = b.Background(kit.Surface2)
 	}
 	if b.Children(func() {
-		t := labels.Clock(steps[0].T)
-		if now {
-			t = "现在"
-		}
-		ui.Text(c, t).FontSize(kit.FLabel).TextColor(kit.Ink3).Width(36).Shrink(0)
+		ui.Text(c, activityClock(steps[len(steps)-1])).FontSize(kit.FLabel).TextColor(kit.Ink3).Width(58).Shrink(0)
 		ui.Column(c).Gap(kit.S0).Shrink(1).Children(func() {
 			ui.Row(c).Gap(kit.S2).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, labels.Page(steps[0].Page)).FontSize(kit.FNote).FontWeight(600).TextColor(kit.Ink)
@@ -439,11 +524,7 @@ func stepRow(c *ui.Context, e plugin.JobEvent, now bool) {
 		r = r.Background(kit.BrandT)
 	}
 	r.Children(func() {
-		t := labels.Clock(e.T)
-		if now {
-			t = "现在"
-		}
-		ui.Text(c, t).FontSize(kit.FLabel).TextColor(kit.Ink3).Width(36).Shrink(0)
+		ui.Text(c, activityClock(e)).FontSize(kit.FLabel).TextColor(kit.Ink3).Width(58).Shrink(0)
 		ui.Column(c).Gap(kit.S0).Shrink(1).Children(func() {
 			ui.Row(c).Gap(kit.S2).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, labels.Page(e.Page)).FontSize(kit.FNote).FontWeight(600).TextColor(kit.Ink)
@@ -466,7 +547,6 @@ func (s *state) pinned(c *ui.Context, h plugin.Host, id string) {
 	if v == nil { // 宿主还没开始盯这个任务：当空任务画（CodeRabbit #221）
 		v = &plugin.JobView{}
 	}
-	steps := v.Steps()
 	b := ui.ButtonBase(c).Key("pinned-"+id).Label(title(v, id)).Justify(ui.Start).AlignItems(ui.Center).Gap(kit.S4).Padding(kit.S3, kit.S4).
 		Radius(kit.R16-2).Background(kit.CardBg).Border(kit.Hair, kit.LineStr).Shadow(0, 4, 16, 0, kit.ShadowWarm)
 	if b.Children(func() {
@@ -478,11 +558,7 @@ func (s *state) pinned(c *ui.Context, h plugin.Host, id string) {
 				ui.Text(c, name).FontSize(kit.FSmall).FontWeight(600).TextColor(kit.Ink).SingleLine().Shrink(1)
 				ui.Text(c, stats(h, v)).FontSize(kit.FNote).TextColor(kit.Ink3).SingleLine().Shrink(0)
 			})
-			last := progress(v) // 对局还没有步骤时（开局前准备）也显示最近一条进度，不固定写「正在连接游戏」（N78）
-			if n := len(steps); n > 0 {
-				last = labels.Page(steps[n-1].Page) + " · " + labels.Reason(steps[n-1].Text)
-			}
-			ui.Text(c, last).FontSize(kit.FNote).TextColor(kit.Ink2).MaxLines(1).Ellipsis("…")
+			ui.Text(c, progress(v)).FontSize(kit.FNote).TextColor(kit.Ink2).MaxLines(1).Ellipsis("…")
 		})
 		s.controls(c, h, v, id, true)
 	}).Clicked() {
@@ -510,7 +586,11 @@ func (s *state) controls(c *ui.Context, h plugin.Host, v *plugin.JobView, id str
 			}
 		}
 	case "paused", "takeover":
-		bs = append(bs, btn{"resume", "继续", kit.IcPlay})
+		label := "继续"
+		if v.DisplayState() == "pausing" {
+			label = "取消暂停"
+		}
+		bs = append(bs, btn{"resume", label, kit.IcPlay})
 	}
 	armed := s.stopArmed(h, id)
 	ui.Row(c).Gap(kit.S2).Wrap().AlignItems(ui.Center).Children(func() {
@@ -695,7 +775,10 @@ func (s *state) context(ctx context.Context, h plugin.Host) string {
 		if v == nil { // 宿主还没开始盯这个任务：当空任务画（CodeRabbit #221）
 			v = &plugin.JobView{}
 		}
-		b.WriteString("正在跑：" + title(v, id) + "（" + labels.StateOf(kindOf(v), v.State) + "，" + stats(h, v) + "）\n")
+		b.WriteString("正在跑：" + title(v, id) + "（" + labels.StateOf(kindOf(v), v.DisplayState()) + "，" + stats(h, v) + "）\n")
+		if v.State == "running" {
+			b.WriteString("进度：" + progress(v) + "\n")
+		}
 		st := v.Steps()
 		if n := len(st); n > 0 {
 			b.WriteString("最近几步：\n")

@@ -51,12 +51,17 @@ type Chip struct {
 
 // Manifest 是 plugin.json。
 type Manifest struct {
-	ID          string   `json:"id"`
-	Name        string   `json:"name"`
-	Version     string   `json:"version"`
-	Icon        string   `json:"icon"`
-	Command     []string `json:"command"`
-	Acts        []string `json:"acts"`
+	ID      string   `json:"id"`
+	Name    string   `json:"name"`
+	Version string   `json:"version"`
+	Icon    string   `json:"icon"`
+	Command []string `json:"command"`
+	Acts    []string `json:"acts"`
+	// Description / Author / Category 是市场展示用（变了不用重新同意）；UsesHidden 是会用画面上看不到的信息（要同意）。
+	Description string `json:"description,omitempty"`
+	Author      string `json:"author,omitempty"`
+	Category    string `json:"category,omitempty"`
+	UsesHidden  bool   `json:"uses_hidden,omitempty"`
 	Contributes struct {
 		Tools    []Tool    `json:"tools"`
 		Commands []Command `json:"commands"`
@@ -65,6 +70,8 @@ type Manifest struct {
 		Panels   []Panel   `json:"panels"`
 		Settings bool      `json:"settings"`
 		Context  bool      `json:"context"`
+		// Advisors 是策略插件能接管的决策点（新增种类或决策点要重新同意）。
+		Advisors []AdvisorDecl `json:"advisors,omitempty"`
 	} `json:"contributes"`
 	// Requires.Hiro 是要求的初星助手版本（如 ">=0.1.1"），本机不满足时不装、不启用。
 	Requires struct {
@@ -81,7 +88,10 @@ var (
 )
 
 // builtinIDs 是内置插件的 ID，外部插件不能用。
-var builtinIDs = map[string]bool{"start": true, "plan": true, "library": true, "cockpit": true, "settings": true}
+// usage 是内置的用量页；builtin 是 strategy.json 里「用内置」的写法（插件叫这个名字，关接管时会把用户写的 builtin 一起删掉）；
+// gkms 是随包的 GKMS 育成插件（hiro 里随包优先，外部插件同名会被盖掉）。
+var builtinIDs = map[string]bool{"start": true, "plan": true, "library": true, "cockpit": true, "settings": true,
+	"usage": true, "builtin": true, GkmsID: true}
 
 // LoadManifest 读并校验 dir/plugin.json。
 func LoadManifest(dir string) (*Manifest, error) {
@@ -119,6 +129,9 @@ func LoadManifest(dir string) (*Manifest, error) {
 		}
 	}
 	if _, err := parseRequire(m.Requires.Hiro); err != nil {
+		return nil, err
+	}
+	if err := validateAdvisors(&m); err != nil {
 		return nil, err
 	}
 	abs, err := filepath.Abs(dir)

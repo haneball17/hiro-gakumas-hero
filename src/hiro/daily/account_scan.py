@@ -1,10 +1,10 @@
 """读首页数值和プロデューサーID（初星助手「读首页数值」任务 scan-account）。
 
 首页顶栏读 PLv / AP / ジュエル（hiro.vision.home_values），再点右下菜单 →「プロフィール」，读「P-ID XXXXXXXX」和名字，
-最后回首页。信息库按プロデューサーID 分账号（hiro.cli.store），读到新的 ID 就切过去（11-25：Mac 在账号 2 / 3 之间切换后，
+最后回首页。信息库按プロデューサーID 分账号（hiro.cli.store），读到新的 ID 就切过去（11-25：Mac 在两个账号之间切换后，
 信息库还是上一个账号的库存）。
 
-プロフィール页（720x1280，11-25 账号 2 实机 OCR）：左上标题「プロフィール」；「P-ID XXXXXXXX」(43,543)–(236,564)
+プロフィール页（720x1280，11-25 实机 OCR）：左上标题「プロフィール」；「P-ID XXXXXXXX」(43,543)–(236,564)
 （有时 ID 单独成框，在同一行右边）；名字在 P-ID 下面、「PLv 65」上面那一行的左半边。
 """
 
@@ -13,7 +13,9 @@ from __future__ import annotations
 import logging
 import re
 
+from hiro import outcome
 from hiro.daily import common
+from hiro.loop.errors import DriveTimeoutError
 from hiro.runtime import nav
 from hiro.vision.home_values import read_home_values
 
@@ -66,15 +68,44 @@ def _menu_profile(boxes: list[Box]) -> tuple[int, int] | None:
     return (x1 + x2) // 2, (y1 + y2) // 2
 
 
-def run(rt) -> dict:
-    """首页读数值 → 菜单 → プロフィール 读 ID → 回首页。返回 {plv, ap, ap_max, jewel, producer_id, name}。"""
-    nav.goto_home(rt)
-    vals = read_home_values(common.frame(rt).img) or {}
-    if not vals:
-        logger.warning("首页数值没读出来（弹窗挡住？），只读プロデューサーID")
-    rt.device.tap(*MENU_TAP)
-    rt.sleep(1.5)
+MAX_DATE_CHANGES = 2
 
+
+def run(rt) -> dict:
+    """首页读数值 → 菜单 → プロフィール 读 ID → 回首页。返回 {plv, ap, ap_max, jewel, producer_id, name}。
+    12-09 DMM（读账号 ad3f）：游戏停在「日付変更」框，goto_home 抛 DateChanged 没人接，读首页数值直接失败退出。
+    日切换（含通信错误回标题）按 back_home 的路回首页（タイトルへ → TAP TO START → 首页），从头再读一遍，最多 MAX_DATE_CHANGES 次。"""
+    from hiro.loop.date_change import DateChanged
+
+    for n in range(MAX_DATE_CHANGES + 1):
+        try:
+            return _run_once(rt)
+        except DateChanged as e:
+            if n == MAX_DATE_CHANGES:
+                raise
+            logger.warning("读首页数值时游戏%s：回标题再进首页，重新读", _why(e))
+            if not nav.recover_date_change_home(rt):
+                raise
+    raise AssertionError("unreachable")
+
+
+def go_home(rt) -> None:
+    """回首页；中途碰到日切换就回标题再进首页（回不去照样抛 DateChanged）。"""
+    from hiro.loop.date_change import DateChanged
+
+    try:
+        nav.goto_home(rt)
+    except DateChanged as e:
+        logger.warning("回首页时游戏%s：回标题再进首页", _why(e))
+        if not nav.recover_date_change_home(rt):
+            raise
+
+
+def _why(e: Exception) -> str:
+    return "通信错误回标题" if type(e).__name__ == "CommErrorToTitle" else "日切换（日付変更）"
+
+
+def _run_once(rt) -> dict:
     def step(f):
         if (p := parse_profile(f.boxes)) is not None:
             return p
@@ -83,9 +114,27 @@ def run(rt) -> dict:
             rt.sleep(1.5)
         return None
 
-    prof = rt.drive(step, TIMEOUT, "进プロフィール读プロデューサーID", every=0.5)
+    def read_profile() -> tuple[dict, dict]:
+        nav.goto_home(rt)
+        values = read_home_values(common.frame(rt).img) or {}
+        if not values:
+            logger.warning("首页数值没读出来（弹窗挡住？），只读プロデューサーID")
+        rt.device.tap(*MENU_TAP)
+        rt.sleep(1.5)
+        return values, rt.drive(step, TIMEOUT, "进プロフィール读プロデューサーID", every=0.5)
+
+    try:
+        vals, prof = read_profile()
+    except DriveTimeoutError:
+        logger.warning("读取账号超时，返回首页后再试一次")
+        vals, prof = read_profile()
     logger.info("账号：プロデューサーID %s（%s）", prof["producer_id"], prof["name"] or "?")
-    nav.goto_home(rt)
+    from hiro.loop.date_change import DateChanged
+
+    try:
+        go_home(rt)  # ID 已经读到：收尾回首页时日切换就回标题再进首页，不重读
+    except DateChanged as e:  # 回标题后也回不到首页：读到的照样返回，不让外层再恢复一遍、重读（#519 review）
+        logger.warning("读完账号后没回到首页（%s），读到的结果照样返回", e)
     return {**{k: vals.get(k) for k in ("plv", "ap", "ap_max", "jewel")}, **prof}
 
 
@@ -136,7 +185,7 @@ def main(argv: list[str] | None = None) -> int:
         rt = make_runtime(dev, popup=Popup())
         result = run(rt)
         # 走 rt.device（带危险点击拦截，终审 Important 4），不用裸设备
-        result["unlocks"] = read_unlocks_safe(rt.device, go_home=lambda: nav.goto_home(rt))
+        result["unlocks"] = read_unlocks_safe(rt.device, go_home=lambda: go_home(rt))
     finally:
         try:
             if callable(close := getattr(dev, "close", None)):
@@ -157,4 +206,4 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(outcome.main(main))

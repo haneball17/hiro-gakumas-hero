@@ -11,6 +11,7 @@ HUD、状态栏、分数等数字是 Campus-Alphanumeric-SemiBold（客户端 da
 
 import re
 from functools import cache
+from itertools import pairwise
 
 from hiro.vision import assets
 
@@ -130,8 +131,12 @@ def _read_glyphs_at(
     if not comps:
         return "", False, None
     boxes = [(i, *stats[i][:4]) for i in sorted(comps, key=lambda i: stats[i][cv2.CC_STAT_LEFT])]
+    dropped = []
     if align:  # 只用于 HUD 回合 / 体力 / 元气：排名分数的数字会和玩家卡白边连成一块，按对齐过滤会把它静默丢掉
-        boxes = _aligned(boxes, labels, (by2 - by1) * scale) or boxes
+        kept = _aligned(boxes, labels, (by2 - by1) * scale)
+        if kept:
+            dropped = [b for b in boxes if b not in kept]
+            boxes = kept
     tallest = max(b[4] for b in boxes)
     boxes = [b for b in boxes if b[4] >= tallest * MIN_HEIGHT_RATIO]
     # 最左一个整高白块的左缘（无字体时裁 OCR 框的左边用）：不分组，描边被闪光盖住 / 压在角标上的白字（rejected）也算
@@ -174,7 +179,7 @@ def _read_glyphs_at(
             out.append(ch)
         else:
             uncertain = True  # 字符被特效（闪光等）遮挡变形，整串不可信
-    info["occluded"] = _occluded_neighbor(stats, rejected, group)
+    info["occluded"] = _occluded_neighbor(stats, rejected, group) or _dropped_neighbor(dropped, group)
     if out and not uncertain:
         uncertain = info["occluded"]
     return "".join(out), uncertain, info
@@ -222,6 +227,30 @@ def _occluded_neighbor(stats, rejected: list[int], group) -> bool:
         if 0.75 * h <= ch <= 1.35 * h and cw <= 2 * w and x < right and x + cw > left:
             return True
     return False
+
+
+DROPPED_H = (0.75, 1.6)  # 被 align 丢掉、却可能是字的块：高度是这串字的这个倍数之内
+DROPPED_BOTTOM = 0.25  # 底边和这串字对齐（差不超过字高的这个比例）
+
+
+def _dropped_neighbor(dropped: list[tuple], group) -> bool:
+    """N350（12-15 DMM N.I.A 1d2f）：出牌特效的浅色楔形粘在剩余回合「10」的「0」顶上，「0」那块变高（1.26 倍），
+    _aligned 按行对齐把它当背景丢掉，只剩「1」且字体比对有把握，剩余回合读成 1。背景块（浅色地面、元气角标底边）
+    和数字不在同一行；粘了特效的字底边仍和数字对齐、紧挨着这串：这样的块被丢掉时整串不可信（交 ddddocr）。"""
+    if not dropped:
+        return False
+    heights = sorted(b[4] for b in group)
+    widths = sorted(b[3] for b in group)
+    h, w = heights[len(heights) // 2], widths[len(widths) // 2]
+    left, right = group[0][1] - w, group[-1][1] + group[-1][3] + w
+    bottom = max(b[2] + b[4] for b in group)
+    return any(
+        DROPPED_H[0] * h <= bh <= DROPPED_H[1] * h
+        and abs(by + bh - bottom) <= DROPPED_BOTTOM * h
+        and bx < right
+        and bx + bw > left
+        for _, bx, by, bw, bh in dropped
+    )
 
 
 GLYPH_H_RANGE = (12, 20)  # 状态栏数字的原始高度约 16 像素
@@ -340,6 +369,79 @@ def read_white_digits(img: MatLike, box: tuple[int, int, int, int]) -> int | Non
     ).translate(DDDD_FIX)
     m = re.search(r"\d+", text)
     return int(m.group()) if m else None
+
+
+PILL_SCALE = 3  # 药丸里的字原始高约 14 像素，放大后再取字形
+PILL_WHITE = (
+    np.array((0, 0, 200), np.uint8),
+    np.array((180, 60, 255), np.uint8),
+)  # 白字：亮、低饱和（左边的箭头图标是粉 / 蓝 / 橙，饱和度高）
+PILL_MIN_AREA = 15 * PILL_SCALE  # 更小的连通块是噪点
+PILL_BIG_H = 0.35  # 整高字符至少占框高的这个比例（用来估字高）
+PILL_SAME_H = (0.8, 1.2)  # 和字高中位数比，算整高字符
+PILL_SMALL_H = (0.3, 0.7)  # 「%」断开时的小圈
+PILL_GAP_MAX = 1.0  # 相邻整高字符的空隙上限（字高的倍数）；超过说明中间有字被丢了
+PILL_LEAD_MIN = 1.0  # 第一个字离框左边至少这么多字高（箭头图标的位置；实测 1.5–2 字高）
+PILL_LEAD_W = 1.5  # 第一个字左边查多宽（字宽的倍数）有没有被切掉的字
+PILL_LEAD_PX = 2  # 那里贴边块的白像素超过「字高 × 这个数」（约两列整高）就算有字被切
+
+
+def read_pill_pct(img: MatLike, box: tuple[int, int, int, int]) -> float | None:
+    """半透明深色药丸上的白字百分比（选行动页成长率「20.0%」）。读法：只取白色像素（不要求深色描边：药丸底和描边一样深，
+    read_text 的外圈判定在这里会把字当背景丢掉）、不贴框边的连通块；左起整高的数字逐个按字体比对，紧接着必须是「%」
+    （连成一块按字体认出，或者斜线旁边有半高小圈）且它是最后一个整高字符。小数点太小被丢掉，按固定一位小数还原：「200%」→ 20.0。
+    认不出、格式对不上返回 None（交给 OCR 兜底）。"""
+    x1, y1, x2, y2 = box
+    crop = img[y1:y2, x1:x2]
+    if crop.size == 0 or not _templates():
+        return None
+    crop = cv2.resize(crop, None, fx=PILL_SCALE, fy=PILL_SCALE, interpolation=cv2.INTER_CUBIC)
+    mask = cv2.inRange(cv2.cvtColor(crop, cv2.COLOR_BGR2HSV), *PILL_WHITE)
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(mask)
+    h_img, w_img = mask.shape
+    comps, edge = [], []
+    for i in range(1, n):
+        x, y, w, h, area = (int(v) for v in stats[i])
+        if area < PILL_MIN_AREA:
+            continue  # 噪点
+        # 贴框边的多是药丸外的背景亮块，不当字；但也可能是被框边切到的字（框没对准），下面查
+        (edge if x == 0 or y == 0 or x + w >= w_img or y + h >= h_img else comps).append((x, y, w, h, i))
+    big = [c for c in comps if c[3] >= PILL_BIG_H * h_img]
+    if not big:
+        return None
+    gh = float(np.median([c[3] for c in big]))
+    tall = sorted((c for c in big if PILL_SAME_H[0] * gh <= c[3] <= PILL_SAME_H[1] * gh), key=lambda c: c[0])
+    small = [c for c in comps if PILL_SMALL_H[0] * gh <= c[3] <= PILL_SMALL_H[1] * gh]
+    # 框没对准、有字被框边切掉时不能少一位拼出格式对的错数（12-10 复审：框下移 6 像素「51.0%」的「0」贴顶被丢 → 5.1；
+    # 左边切掉「2」→ 0.0），都交给 OCR：①相邻整高字符的空隙超过一个字高（中间丢了字；正常只隔一个小数点，约 0.6 字高）；
+    # ②第一个字左边一个半字宽、字所在的那几行里有贴边块的白像素（首位被切或贴边被丢；药丸里这块是深底和彩色箭头）；
+    # ③第一个字离框左边不到一个字高：箭头不在框里，框偏右，首位可能整个在框外（12-10 复审：左边界右移 30 像素 20.0 → 0.0）。
+    # 末位被切会连带「%」不完整，下面认不出「%」本来就返回 None。药丸外的亮背景也贴边，但不进药丸里，不会被这条误判
+    if not tall or any(b[0] - (a[0] + a[2]) > PILL_GAP_MAX * gh for a, b in pairwise(tall)):
+        return None
+    fx, _fy, fw, _fh, _fi = tall[0]
+    top, bottom = min(c[1] for c in tall), max(c[1] + c[3] for c in tall)
+    x0 = max(0, int(fx - PILL_LEAD_W * fw))
+    if fx < PILL_LEAD_MIN * gh:
+        return None
+    if edge and np.isin(labels[top:bottom, x0:fx], [e[4] for e in edge]).sum() >= PILL_LEAD_PX * gh:
+        return None
+    digits = ""
+    for k, (x, _y, w, h, i) in enumerate(tall):
+        score, ch = _best_char(_scale(labels[_y : _y + h, x : x + w] == i))
+        if ch != "%" and score >= MIN_SCORE:
+            if ch is None:
+                return None
+            digits += ch
+            continue
+        whole = ch == "%" and score >= MIN_SCORE
+        ring = any(x - w <= c[0] + c[2] / 2 <= x + 2 * w for c in small)
+        if not (whole or ring) or k != len(tall) - 1:
+            return None
+        break
+    else:
+        return None  # 没有「%」
+    return int(digits) / 10 if 2 <= len(digits) <= 4 else None
 
 
 DDDD_FIX = str.maketrans({"o": "0", "O": "0", "l": "1", "I": "1"})

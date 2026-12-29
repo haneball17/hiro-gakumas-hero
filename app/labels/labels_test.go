@@ -32,7 +32,7 @@ func TestElapsed(t *testing.T) {
 }
 
 func TestNames(t *testing.T) {
-	if Page("HIF_EXAM") != "考试中" || Page("NEW_THING") != "NEW_THING" || Page("") != "—" {
+	if Page("HIF_EXAM") != "考试中" || Page("ALLOWANCE") != "活动支给" || Page("NEW_THING") != "NEW_THING" || Page("") != "—" {
 		t.Error("页面名")
 	}
 	if Action("PlayCard") != "出牌" || Kind("hajime") != "初" || State("takeover") != "接管中" {

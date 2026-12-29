@@ -2,12 +2,14 @@
 
 档案形如 {"modes": {"hif": {"state": "locked", "hint": "…で解放"}}, "features": {...}, "checked_at": "…"}，
 state 是 open / locked / unknown；hint 是游戏里的解锁条件原文。键用点号路径，如 "modes.hif"、"features.difficulty.hajime.master"。
-开放情况看游戏画面（切替框横幅上的锁和「…で解放」），不按 PLv 猜：12-03 账号 3 PLv 38，H.I.F 要親愛度 Lv27 照样锁着。
+locked 的节点另带 checked_at（记下的时刻，epoch 秒）：难度锁靠它判过期（prepare_start.difficulty_locked）；没有的旧记录当已过期。
+开放情况看游戏画面（切替框横幅上的锁和「…で解放」），不按 PLv 猜：12-03 实机，PLv 不低时 H.I.F 要親愛度 Lv27 照样锁着。
 """
 
 from __future__ import annotations
 
 import logging
+import time
 
 logger = logging.getLogger(__name__)
 
@@ -62,6 +64,8 @@ def merge(old: dict, new: dict) -> dict:
         for k, v in ((new or {}).get(g) or {}).items():
             if not _keep_old(out[g].get(k), v):
                 out[g][k] = {"state": v.get("state") or UNKNOWN, "hint": v.get("hint")}
+                if v.get("checked_at") is not None:
+                    out[g][k]["checked_at"] = v["checked_at"]
     if (old or {}).get("checked_at"):
         out["checked_at"] = old["checked_at"]
     return out
@@ -82,6 +86,14 @@ def load() -> dict:
         return empty()
 
 
+def checked_at_of(arch: dict, feature: str) -> float | None:
+    """节点的记录时刻（epoch 秒）；没有 / 不是有限数字都是 None。"""
+    t = (_node(arch, feature) or {}).get("checked_at")
+    if isinstance(t, bool) or not isinstance(t, (int, float)) or t != t or t in (float("inf"), float("-inf")):
+        return None
+    return float(t)
+
+
 def record(feature: str, state: str, hint: str | None = None) -> None:
     """运行中撞到锁 / 切成功时回写（下次开跑前就跳过）；写不进去只记日志。
     当前账号还没识别出来就不写：档案按账号存，不往空账号的 key 里写。"""
@@ -91,6 +103,9 @@ def record(feature: str, state: str, hint: str | None = None) -> None:
         if store.current_account() is None:
             logger.info("还没识别出当前账号，开放档案不回写（%s=%s）", feature, state)
             return
-        store.save_unlocks({group: {key: {"state": state, "hint": hint}}})
+        node = {"state": state, "hint": hint}
+        if state == LOCKED:
+            node["checked_at"] = time.time()  # 锁会因玩家推进解开：带时间，调用方按它过期
+        store.save_unlocks({group: {key: node}})
     except Exception as e:  # noqa: BLE001
         logger.warning("开放档案没写成（%s=%s）：%s", feature, state, e)

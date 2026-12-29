@@ -27,7 +27,9 @@ def _status(a: dict) -> dict:
 @command(
     "data check",
     Risk.READ,
-    "检查有没有新的游戏数据：新版本、要变几张表、要下载多少字节、能不能更新（打局中 / 要新版程序时不能）。不下载表数据。",
+    "检查有没有新的游戏数据：新版本、要变几张表、要下载多少字节、能不能更新（打局中 / 要新版程序时不能）。不下载表数据。"
+    "latest 是项目发布的数据包；upstream 是上游 gakumasu-diff 的最新提交和数据包落后几个提交（behind），"
+    "update_available=false 只表示已是发布的最新包，upstream.behind>0 时要说明上游还有更新、要等发布。",
     args=(Arg("--cached", "一天内查过就用上次的结果（初星助手启动时用）", type="bool"),),
 )
 def _check(a: dict) -> dict:

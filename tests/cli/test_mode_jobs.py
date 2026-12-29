@@ -17,6 +17,14 @@ def test_hif_passes_main_attr_and_sets_formations_via_env(hiro_home):
     assert env["HIRO_SUPPORT_SET"] == "4" and env["HIRO_MEMORY_SET"] == "5"
 
 
+def test_boost_passed_to_produce_jobs(hiro_home):
+    """开局页「双倍券」选项：--boost on / off 传给 H.I.F / 初 / N.I.A；没选不传（命令行缺省 = 不用，开局时取消画面上的勾）。"""
+    for kind in ("hif", "hajime", "nia"):
+        a = argv(kind, {"command": "new", "idol": "i_card-skin-shro-3-007", "boost": "on"})
+        assert a[a.index("--boost") + 1] == "on", kind
+        assert "--boost" not in argv(kind, {"command": "new", "idol": "i_card-skin-shro-3-007"}), kind
+
+
 def test_hajime_job(hiro_home):
     d = Path("/j/J1")
     a = argv(
@@ -202,6 +210,21 @@ def test_play_prefs_exam_engine_switches(hiro_home, monkeypatch):
     assert env["HIRO_EXAM_SCHEDULE_PROBE"] == "1"
 
 
+def test_play_prefs_gkms_switch(hiro_home, monkeypatch):
+    """12-07 用户定：GKMS 育成插件随包、默认启用；设置里关掉才写 HIRO_GKMS=0，开着时从环境里去掉（按本机装没装决定）。"""
+    import json
+
+    def env_with(settings):
+        hiro_home.mkdir(parents=True, exist_ok=True)
+        (hiro_home / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
+        return Job(hiro_home, KINDS["hajime"], {"command": "resume"}).child_env()
+
+    monkeypatch.setenv("HIRO_GKMS", "0")  # 启动环境里有也不算：设置页没关就是开
+    assert "HIRO_GKMS" not in env_with({})
+    assert env_with({"gkms_off": True})["HIRO_GKMS"] == "0"
+    assert "HIRO_GKMS" not in env_with({"gkms_off": False})
+
+
 def test_dmm_settle_default(hiro_home, monkeypatch):
     """DMM 上助手开的局也要 HIRO_SETTLE_MIN_S=1.5（原来只有 play.ps1 设）；自己设了就用自己的。"""
     monkeypatch.setenv("HIRO_DEVICE", "dmm")
@@ -251,3 +274,38 @@ def test_user_wait_applies_to_all_waits(hiro_home):
     assert all(env[v] == "180" for v in play_prefs.USER_WAIT_VARS)
     (hiro_home / "settings.json").write_text(json.dumps({"user_wait": "9999"}), encoding="utf-8")
     assert Job(hiro_home, KINDS["hajime"], {}).child_env()["HIRO_PHOTO_TIMEOUT_S"] == "60"  # 认不出的值按缺省
+
+
+def test_event_mode_passed_to_produce_jobs_and_summary(hiro_home):
+    """开局页「活动模式」：--event on / off 传给 H.I.F / 初 / N.I.A（12-14 起初 / N.I.A 剧本页的开关也切）；没选不传（= 保持游戏现状）。
+    摘要写明是不是活动模式，确认卡上看得到。"""
+    p = {"command": "new", "idol": "i_card-skin-shro-3-007"}
+    for kind in ("hif", "hajime", "nia"):
+        for v in ("on", "off"):
+            a = argv(kind, {**p, "event": v})
+            assert a[a.index("--event") + 1] == v, kind
+        assert "--event" not in argv(kind, p), kind
+        resume = {"command": "resume", "idol": p["idol"], "event": "on"}
+        assert "--event" not in argv(kind, resume), kind  # 续跑不碰开关
+    for kind in ("hajime", "nia"):
+        assert "活动模式" in KINDS[kind].summary({**p, "event": "on"}), kind
+        assert "活动模式" not in KINDS[kind].summary({**p, "event": "off"}), kind
+        assert "活动模式" not in KINDS[kind].summary({**p, "command": "resume", "event": "on"}), kind
+    assert "活动模式" in KINDS["hif"].summary({**p, "event": "on"})
+    assert "活动模式" in KINDS["hif"].summary({**p, "mode": "main", "event": "on"})
+    assert "活动模式" not in KINDS["hif"].summary({**p, "event": "off"})
+    assert "活动模式" not in KINDS["hif"].summary({**p, "command": "resume", "event": "on"})  # 续跑不碰开关
+
+
+def test_run_start_accepts_event(run_cli):
+    code, env = run_cli("run", "start", "hif", "--mode", "main", "--idol", "i_card-skin-shro-3-007", "--event", "on")
+    assert code == 3 and "活动模式" in env["data"]["pending"]["summary"]
+    _code, env = run_cli(
+        "run", "start", "hif", "--mode", "main", "--idol", "i_card-skin-shro-3-007", "--event", "maybe"
+    )
+    assert env["ok"] is False and env["error"]["code"] == "bad_args"
+
+
+def test_event_not_passed_on_resume(hiro_home):
+    """续跑不碰开关：resume 不带 --event。"""
+    assert "--event" not in argv("hif", {"command": "resume", "mode": "qualify", "event": "on"})

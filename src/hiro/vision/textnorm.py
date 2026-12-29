@@ -18,7 +18,10 @@ from __future__ import annotations
 import unicodedata
 
 # ♥ / ♡：主数据「カワイイ♡はじめました」，OCR 读成实心「♥」（11-23 偶像卡扫描）
-_FOLD = str.maketrans({"ヘ": "へ", "ベ": "べ", "ペ": "ぺ", "工": "エ", "拔": "抜", "♥": "♡"})
+# 姬 / 姫：同一个字的中文字形，OCR 把「姫崎莉波」读成「姬崎莉波」（12-10 Windows 一键全收集）：角色名对不上，偶像卡没对上编号，
+# 入库「只增不减」又把上次那条（姫、带编号）留下，同一张卡存了两遍
+# 增 / 増：同上，SIMD 读饮料效果「…上昇量増加」给简体「增」（12-15，见 CHAR_VARIANTS）
+_FOLD = str.maketrans({"ヘ": "へ", "ベ": "べ", "ペ": "ぺ", "工": "エ", "拔": "抜", "姬": "姫", "增": "増", "♥": "♡"})
 
 
 def fold(text: str) -> str:
@@ -82,3 +85,11 @@ def same(text: str, word: str, max_err: int | None = None) -> bool:
     t, w = fold(text), fold(word)
     k = max_errors(w) if max_err is None else max_err
     return t == w or (k > 0 and len(w) - len(t) <= k // 2 and len(t) - len(w) <= k and distance(t, w) <= k)
+
+
+# 异体 / 旧字形：OCR 会读成旧字形或异体。只收实机见过的，不做通用繁简转换（会把真不同的卡名合到一起）：
+# 「仮装狂騒曲」读成「騷」（12-01 Windows 偶像卡名，N132）；「潜在能力」读成「潛」（12-08 Mac 回忆详情，识别效率 goal）；
+# 「姫崎莉波」读成「姬」（12-10 Windows 一键全收集，角色名那条路见 _FOLD / #538；卡名里的「姫」同样会读成「姬」）。
+# 「パラメータ上昇量増加」读成简体「增」（12-15 SIMD，第三十三局 pdrink_max 被切掉的那一行，饮料效果前缀比对，见 hiro.vision.items）。
+# 技能卡名（hiro.vision.deck._dash_key）、偶像卡名（hiro.produce.idol_scan）和饮料效果说明（hiro.vision.items._norm_effect）共用这一份
+CHAR_VARIANTS = str.maketrans({"騷": "騒", "髙": "高", "﨑": "崎", "德": "徳", "潛": "潜", "姬": "姫", "增": "増"})

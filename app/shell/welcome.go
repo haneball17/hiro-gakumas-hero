@@ -41,19 +41,33 @@ func (a *App) welcome(c *ui.Context) {
 				ui.Text(c, sub).FontSize(kit.FSmall).TextColor(kit.Ink2)
 			})
 			// 新手不用打字也能用（PRODUCT.md 原则 4）：引导卡在输入框上面；第一张（开始培育）整行宽、带「开始」，另两张并排（1 + 2）
+			// 宽度跟着对话栏走、最多 welcomeWidth：右边面板开着时对话栏只剩约 400 宽，固定 680 会两边溢出被裁、输入框被面板挡住（N340）
 			if len(starters) > 0 {
-				ui.Row(c).Width(welcomeWidth).Shrink(1).Gap(kit.S3).Wrap().Children(func() {
-					if lead < len(starters) {
-						a.starterCard(c, lead, starters[lead], true)
+				rest := make([]int, 0, len(starters))
+				for i := range starters {
+					if i != lead {
+						rest = append(rest, i)
 					}
-					for i, s := range starters {
-						if i != lead {
-							a.starterCard(c, i, s, false)
-						}
+				}
+				ui.Column(c).FillWidth().MaxWidth(welcomeWidth).Gap(kit.S3).Children(func() {
+					a.starterCard(c, lead, starters[lead], true)
+					for k := 0; k < len(rest); k += 2 {
+						pair := rest[k:min(k+2, len(rest))]
+						// 每行两个一样的等宽格子，卡片在格子里撑满；落单时第二格留空，只占半行、和成对时一样宽。
+						// 不能让卡片自己 Grow 平分：卡片的基础宽度会先抬到内边距 + 边框，和空占位分不均（#600 审，CodeRabbit）
+						ui.Row(c).FillWidth().Gap(kit.S3).Children(func() {
+							for k := range 2 {
+								ui.Column(c).Width(0).Grow(1).Shrink(1).Children(func() {
+									if k < len(pair) {
+										a.starterCard(c, pair[k], starters[pair[k]], false)
+									}
+								})
+							}
+						})
 					}
 				})
 			}
-			ui.Column(c).Width(welcomeWidth).Shrink(1).Gap(kit.S3).Children(func() {
+			ui.Column(c).FillWidth().MaxWidth(welcomeWidth).Gap(kit.S3).Children(func() {
 				if !a.hasModel() { // 没配模型：说清楚能做什么、怎么配（改后 critique P1：原来只有一句灰色占位符）
 					kit.Callout(c, "welcome-no-model", kit.CalloutInfo, "还没配 AI 模型",
 						"上面的卡和 / 命令照样能用；想直接跟助手说话，先在设置里配一个模型（DeepSeek 等，或用本机的 Codex / Claude）。", false,
@@ -69,7 +83,7 @@ func (a *App) welcome(c *ui.Context) {
 	})
 }
 
-// welcomeWidth 是新对话页内容的宽（引导卡一行、输入框）；窄窗口时跟着缩。
+// welcomeWidth 是新对话页内容最宽多宽（引导卡一行、输入框）；对话栏窄时跟着缩（N340）。
 const welcomeWidth = 680
 
 // hero 是标题上方那块：初星助手的标志（探头的广），下面一条 Vo / Da / Vi 三色。
@@ -92,12 +106,9 @@ func (a *App) starterCard(c *ui.Context, i int, s plugin.Starter, top bool) {
 	if top && a.live != "" {
 		s.Sub = "任务进行中，跑完再开始" // 灰掉的卡写原因（#276 审查）
 	}
-	w := float32(welcomeWidth-kit.S3) / 2
-	if top {
-		w = welcomeWidth
-	}
 	b := ui.ButtonBase(c).Key(fmt.Sprintf("starter-%d", i)).Label(s.Label).Justify(ui.Start).AlignItems(ui.Center).Gap(kit.S3).
-		Width(w).Shrink(1).Padding(kit.S3, kit.S4).Radius(kit.R16).Background(kit.CardBg).Border(kit.Hair, kit.LineStr)
+		Padding(kit.S3, kit.S4).Radius(kit.R16).Background(kit.CardBg).Border(kit.Hair, kit.LineStr)
+	b = b.FillWidth() // 「开始培育」撑满整行；其余的撑满自己那一格（格子在 welcome 里平分一行）
 	switch {
 	case lead:
 		b = b.Border(1, kit.Brand)

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from functools import cached_property
 
-from hiro.vision.ocr import Text, screen_texts
+from hiro.vision.ocr import Text, screen_localized_texts, screen_texts
 
 import numpy as np
 
@@ -12,8 +12,17 @@ import numpy as np
 class Frame:
     """一张截图。texts / boxes / dialog 第一次用到才算，算一次就缓存。"""
 
-    def __init__(self, img: np.ndarray, t: float):
+    def __init__(
+        self,
+        img: np.ndarray,
+        t: float,
+        *,
+        resource_epoch=None,
+        locale: str | None = None,
+    ):
         self.img, self.t = img, t
+        self.resource_epoch = resource_epoch
+        self.locale = locale
 
     @cached_property
     def has_dialog(self) -> bool:
@@ -27,11 +36,19 @@ class Frame:
         """弹窗 {kind, title, body, danger, y}（hiro.vision.pages.read_dialog）；没有弹窗 None。"""
         from hiro.vision.pages import read_dialog
 
-        return read_dialog(self.img) if self.has_dialog else None
+        if not self.has_dialog:
+            return None
+        return read_dialog(self.img, locale=self.locale) if self.locale == "zh-CN" else read_dialog(self.img)
 
     @cached_property
     def texts(self) -> list[Text]:
-        return screen_texts(self.img)
+        if self.locale is None:
+            return screen_texts(self.img)
+        return screen_texts(self.img, locale=self.locale)
+
+    @cached_property
+    def localized_texts(self) -> list:
+        return screen_localized_texts(self.img, locale=self.locale, epoch=self.resource_epoch)
 
     @property
     def boxes(self) -> list[tuple[str, float, tuple[int, int, int, int]]]:
@@ -42,10 +59,20 @@ class Frame:
 class Screen:
     """设备截图 → Frame；记住最近一帧（守卫和处理器看的都是它）。"""
 
-    def __init__(self, device, clock):
+    def __init__(self, device, clock, *, resource_epoch=None, locale: str | None = None):
         self.device, self.clock = device, clock
+        self.resource_epoch = resource_epoch
+        self.locale = locale
         self.frame: Frame | None = None
 
     def shot(self) -> Frame:
-        self.frame = Frame(self.device.screenshot(), self.clock())
+        if self.resource_epoch is None and self.locale is None:
+            self.frame = Frame(self.device.screenshot(), self.clock())
+        else:
+            self.frame = Frame(
+                self.device.screenshot(),
+                self.clock(),
+                resource_epoch=self.resource_epoch,
+                locale=self.locale,
+            )
         return self.frame

@@ -1,0 +1,2001 @@
+{
+ "_note": "N315 实机回忆扫描片段（Windows 账号 1，12-07～12-10，hiro.db 备份见 digital-hiro/.temp/n315-incremental）：同一批回忆在不同次扫描里读到的属性带不同的常数偏移。字段只留签名 / 续读核对要用的。",
+ "n315_2683_hif17": {
+  "slice": "common:hif",
+  "context": {
+   "mode": "hif",
+   "formation_set": 17,
+   "empty": true
+  },
+  "entries": [
+   {
+    "card": {
+     "card_id": "p_card-00-men-3_005",
+     "name": "仕切り直し",
+     "upgrade": 0
+    },
+    "card_text": "仕切り直し",
+    "stats": {
+     "Vo": 114,
+     "Da": 80,
+     "Vi": 15,
+     "hp": 0
+    },
+    "timing": "mid",
+    "abilities": [
+     {
+      "text": "H.I.F後、スキルカード使用数追加+1H.I.F専用重複発動不可",
+      "disabled": false
+     },
+     {
+      "text": "E初期ダンス上昇+15",
+      "disabled": false
+     },
+     {
+      "text": "ボーカルパラメータボーナス+1.4%",
+      "disabled": false
+     },
+     {
+      "text": "試験ごとに、以降2回まで、えいえいお一使用",
+      "disabled": false
+     },
+     {
+      "text": "初期ビジュアル上昇+15",
+      "disabled": false
+     }
+    ],
+    "page": 0,
+    "slot": 0,
+    "cell": [
+     0,
+     0
+    ]
+   },
+   {
+    "card": {
+     "card_id": "p_card-00-men-3_005",
+     "name": "仕切り直し",
+     "upgrade": 0
+    },
+    "card_text": "仕切り直し",
+    "stats": {
+     "Vo": 114,
+     "Da": 65,
+     "Vi": 15,
+     "hp": 0
+    },
+    "timing": "mid",
+    "abilities": [
+     {
+      "text": "後、スキルカード使用数追加+1H.I.F専用重複発動不可",
+      "disabled": true
+     },
+     {
+      "text": "ボーカルパラメータボーナス+2.1%",
+      "disabled": false
+     },
+     {
+      "text": "初期ビジュアル上昇+15",
+      "disabled": false
+     },
+     {
+      "text": "試験ごとに、以降2回まで、幸せな時間使用",
+      "disabled": false
+     },
+     {
+      "text": "ダンスパラメータボーナス+2.1%",
+      "disabled": false
+     }
+    ],
+    "page": 0,
+    "slot": 1,
+    "cell": [
+     0,
+     1
+    ]
+   },
+   {
+    "card": {
+     "card_id": "p_card-00-men-2_012",
+     "name": "アイドル宣言",
+     "upgrade": 1
+    },
+    "card_text": "アイドル宣言+",
+    "stats": {
+     "Vo": 114,
+     "Da": 65,
+     "Vi": 0,
+     "hp": 0
+    },
+    "timing": "mid",
+    "abilities": [
+     {
+      "text": "H.I.F",
+      "disabled": false
+     },
+     {
+      "text": "ルカードを引く…C3",
+      "disabled": false
+     },
+     {
+      "text": "ボーカルパラメータボーナス+2.1%",
+      "disabled": false
+     },
+     {
+      "text": "ダンスパラメータポーナス+1.4%",
+      "disabled": false
+     },
+     {
+      "text": "試験ごとに、以降1回まで、ありがとうの言葉使用後、スキルカード使用数追加+1・スキもっとみる",
+      "disabled": false
+     },
+     {
+      "text": "ビジュアルパラメータボーナス+2.1%",
+      "disabled": false
+     }
+    ],
+    "page": 0,
+    "slot": 2,
+    "cell": [
+     0,
+     2
+    ]
+   },
+   {
+    "card": {
+     "card_id": "p_card-00-men-2_012",
+     "name": "アイドル宣言",
+     "upgrade": 0
+    },
+    "card_text": "アイドル宣言",
+    "stats": {
+     "Vo": 114,
+     "Da": 80,
+     "Vi": 0,
+     "hp": 0
+    },
+    "timing": "mid",
+    "abilities": [
+     {
+      "text": "用後、スキルカード使用数追加+1H.I.F専用重複発動不可",
+      "disabled": true
+     },
+     {
+      "text": "初期Pポイント+40",
+      "disabled": false
+     },
+     {
+      "text": "ビジュアルパラメータボーナス+2.1%",
+      "disabled": false
+     },
+     {
+      "text": "試験ごとに、以降2回まで、あふれる思い出使",
+      "disabled": false
+     },
+     {
+      "text": "初期ダンス上昇+15",
+      "disabled": false
+     }
+    ],
+    "page": 0,
+    "slot": 3,
+    "cell": [
+     1,
+     0
+    ]
+   },
+   {
+    "card": {
+     "card_id": "p_card-00-men-2_012",
+     "name": "アイドル宣言",
+     "upgrade": 1
+    },
+    "card_text": "アイドル宣言+",
+    "stats": {
+     "Vo": 114,
+     "Da": 65,
+     "Vi": 0,
+     "hp": 0
+    },
+    "timing": "mid",
+    "abilities": [
+     {
+      "text": "H.I.F",
+      "disabled": false
+     },
+     {
+      "text": "外に移動...",
+      "disabled": false
+     },
+     {
+      "text": "ボーカルパラメータボーナス+2.1%",
+      "disabled": false
+     },
+     {
+      "text": "ビジュアルパラメータボーナス+1.4%",
+      "disabled": false
+     },
+     {
+      "text": "試験ごとに、以降1回まで、ワクワクが止まらない使用後、ランダムな山札か捨札の眠気を除もっとみる",
+      "disabled": false
+     },
+     {
+      "text": "ダンスパラメータボーナス+2.1%",
+      "disabled": false
+     }
+    ],
+    "page": 0,
+    "slot": 4,
+    "cell": [
+     1,
+     1
+    ]
+   },
+   {
+    "card": {
+     "card_id": "p_card-00-men-2_012",
+     "name": "アイドル宣言",
+     "upgrade": 1
+    },
+    "card_text": "アイドル宣言+",
+    "stats": {
+     "Vo": 129,
+     "Da": 80,
+     "Vi": 0,
+     "hp": 0
+    },
+    "timing": "mid",
+    "abilities": [
+     {
+      "text": "H.I.F試験ごとに、以降2回まで、後、スキルカード使用数追加+1H.I.F専用重複発動不可",
+      "disabled": false
+     },
+     {
+      "text": "初期ボーカル上昇+15",
+      "disabled": false
+     },
+     {
+      "text": "ビジュアルパラメータボーナス+2.1%",
+      "disabled": false
+     },
+     {
+      "text": "思い出し笑い使用",
+      "disabled": false
+     },
+     {
+      "text": "初期ダンス上昇+15",
+      "disabled": false
+     }
+    ],
+    "page": 0,
+    "slot": 5,
+    "cell": [
+     1,
+     2
+    ]
+   },
+   {
+    "card": {
+     "card_id": "p_card-00-men-3_005",
+     "name": "仕切り直し",
+     "upgrade": 1
+    },
+    "card_text": "仕切り直し+",
+    "stats": {
+     "Vo": 114,
+     "Da": 65,
+     "Vi": 15,
+     "hp": 0
+    },
+    "timing": "mid",
+    "abilities": [
+     {
+      "text": "H.I.F",
+      "disabled": false
+     },
+     {
+      "text": "ルカードを引く…C3",
+      "disabled": false
+     },
+     {
+      "text": "ボーカルパラメータボーナス+2.8%",
+      "disabled": false
+     },
+     {
+      "text": "初期ビジュアル上昇+15",
+      "disabled": false
+     },
+     {
+      "text": "試験ごとに、以降1回まで、ありがとうの言葉使用後、スキルカード使用数追加+1・スキもっとみる",
+      "disabled": false
+     },
+     {
+      "text": "ダンスパラメータボーナス+2.1%",
+      "disabled": false
+     }
+    ],
+    "page": 0,
+    "slot": 6,
+    "cell": [
+     2,
+     0
+    ]
+   },
+   {
+    "card": {
+     "card_id": "p_card-00-men-2_012",
+     "name": "アイドル宣言",
+     "upgrade": 1
+    },
+    "card_text": "アイドル宣言+",
+    "stats": {
+     "Vo": 114,
+     "Da": 80,
+     "Vi": 0,
+     "hp": 0
+    },
+    "timing": "mid",
+    "abilities": [
+     {
+      "text": "H.I.Fランダムな山札か捨札の眠気を除外に移動H.I.F専用重複発動不可",
+      "disabled": false
+     },
+     {
+      "text": "ダンスレッスン終了時、60%の確率で体力回復4",
+      "disabled": false
+     },
+     {
+      "text": "ビジュアルパラメータボーナス+2.1%",
+      "disabled": false
+     },
+     {
+      "text": "試験ごとに、以降1回まで、キラメキ使用後、",
+      "disabled": false
+     },
+     {
+      "text": "初期ダンス上昇+15",
+      "disabled": false
+     }
+    ],
+    "page": 0,
+    "slot": 7,
+    "cell": [
+     2,
+     1
+    ]
+   },
+   {
+    "card": {
+     "card_id": "p_card-00-men-2_012",
+     "name": "アイドル宣言",
+     "upgrade": 1
+    },
+    "card_text": "アイドル宣言+",
+    "stats": {
+     "Vo": 129,
+     "Da": 65,
+     "Vi": 0,
+     "hp": 0
+    },
+    "timing": "mid",
+    "abilities": [
+     {
+      "text": "H.I.F試験ごとに、以降1回まで、精一杯使用6日カードを引く…",
+      "disabled": false
+     },
+     {
+      "text": "初期Pポイント+40",
+      "disabled": false
+     },
+     {
+      "text": "ビジュアルパラメータボーナス+2.1%",
+      "disabled": false
+     },
+     {
+      "text": "後、スキルカード使用数追加+1・スキルもっとみる",
+      "disabled": false
+     },
+     {
+      "text": "初期ボーカル上昇+15",
+      "disabled": false
+     }
+    ],
+    "page": 0,
+    "slot": 8,
+    "cell": [
+     2,
+     2
+    ]
+   },
+   {
+    "card": {
+     "card_id": "p_card-00-men-2_012",
+     "name": "アイドル宣言",
+     "upgrade": 1
+    },
+    "card_text": "アイドル宣言+",
+    "stats": {
+     "Vo": 139,
+     "Da": 80,
+     "Vi": 10,
+     "hp": 0
+    },
+    "timing": "mid",
+    "abilities": [
+     {
+      "text": "H.I.F",
+      "disabled": false
+     },
+     {
+      "text": "カードを引く…",
+      "disabled": false
+     },
+     {
+      "text": "初期ボーカル上昇+25",
+      "disabled": false
+     },
+     {
+      "text": "初期ビジュアル上昇+10",
+      "disabled": false
+     },
+     {
+      "text": "試験ごとに、以降1回まで、イメチエン使用後、スキルカード使用数追加+1・スキルもっとみる",
+      "disabled": false
+     },
+     {
+      "text": "初期ダンス上昇+15",
+      "disabled": false
+     }
+    ],
+    "page": 1,
+    "slot": 9,
+    "cell": [
+     3,
+     0
+    ]
+   },
+   {
+    "card": {
+     "card_id": "p_card-00-men-3_003",
+     "name": "アイドル魂",
+     "upgrade": 0
+    },
+    "card_text": "アイドル魂",
+    "stats": {
+     "Vo": 114,
+     "Da": 65,
+     "Vi": 0,
+     "hp": 0
+    },
+    "timing": "mid",
+    "abilities": [
+     {
+      "text": "H.I.F12動…",
+      "disabled": false
+     },
+     {
+      "text": "ボーカルパラメータボーナス+2.1%",
+      "disabled": false
+     },
+     {
+      "text": "初期Pポイント+20",
+      "disabled": false
+     },
+     {
+      "text": "試験ごとに、以降1回まで、スタンドプレー使用後、ランダムな山札か捨札の眠気を除外に移もっとみる",
+      "disabled": false
+     },
+     {
+      "text": "ダンスパラメータボーナス+1.4%",
+      "disabled": false
+     }
+    ],
+    "page": 1,
+    "slot": 10,
+    "cell": [
+     3,
+     1
+    ]
+   }
+  ]
+ },
+ "n315_4a72_nia16": {
+  "slice": "common:hif",
+  "context": {
+   "mode": "nia",
+   "formation_set": 16,
+   "empty": true
+  },
+  "entries": [
+   {
+    "card": {
+     "card_id": "p_card-00-men-3_005",
+     "name": "仕切り直し",
+     "upgrade": 0
+    },
+    "card_text": "仕切り直し",
+    "stats": {
+     "Vo": 0,
+     "Da": 67,
+     "Vi": 126,
+     "hp": 0
+    },
+    "timing": "mid",
+    "abilities": [
+     {
+      "text": "後、スキルカード使用数追加+1H.I.F専用重複発動不可",
+      "disabled": true
+     },
+     {
+      "text": "尼初期ダンス上昇+15",
+      "disabled": false
+     },
+     {
+      "text": "ボーカルパラメータボーナス+1.4%",
+      "disabled": false
+     },
+     {
+      "text": "試験ごとに、以降2回まで、えいえいお一使用",
+      "disabled": false
+     },
+     {
+      "text": "初期ビジュアル上昇+15",
+      "disabled": false
+     }
+    ],
+    "page": 0,
+    "slot": 0,
+    "cell": [
+     0,
+     0
+    ]
+   },
+   {
+    "card": {
+     "card_id": "p_card-00-men-3_005",
+     "name": "仕切り直し",
+     "upgrade": 0
+    },
+    "card_text": "仕切り直し",
+    "stats": {
+     "Vo": 0,
+     "Da": 52,
+     "Vi": 126,
+     "hp": 0
+    },
+    "timing": "mid",
+    "abilities": [
+     {
+      "text": "後、スキルカード使用数追加+1H.I.F専用重複発動不可",
+      "disabled": true
+     },
+     {
+      "text": "ボーカルパラメータボーナス+2.1%",
+      "disabled": false
+     },
+     {
+      "text": "初期ビジュアル上昇+15",
+      "disabled": false
+     },
+     {
+      "text": "試験ごとに、以降2回まで、幸せな時間使用",
+      "disabled": false
+     },
+     {
+      "text": "ダンスパラメータボーナス+2.1%",
+      "disabled": false
+     }
+    ],
+    "page": 0,
+    "slot": 1,
+    "cell": [
+     0,
+     1
+    ]
+   },
+   {
+    "card": {
+     "card_id": "p_card-00-men-2_012",
+     "name": "アイドル宣言",
+     "upgrade": 1
+    },
+    "card_text": "アイドル宣言+",
+    "stats": {
+     "Vo": 0,
+     "Da": 52,
+     "Vi": 111,
+     "hp": 0
+    },
+    "timing": "mid",
+    "abilities": [
+     {
+      "text": "ルカードを引く…",
+      "disabled": false
+     },
+     {
+      "text": "ボーカルパラメータボーナス+2.1%",
+      "disabled": false
+     },
+     {
+      "text": "ダンスパラメータボーナス+1.4%",
+      "disabled": false
+     },
+     {
+      "text": "試験ごとに、以降1回まで、ありがとうの言葉使用後、スキルカード使用数追加+1・スキもっとみる",
+      "disabled": false
+     },
+     {
+      "text": "ビジュアルパラメータボーナス+2.1%",
+      "disabled": false
+     }
+    ],
+    "page": 0,
+    "slot": 2,
+    "cell": [
+     0,
+     2
+    ]
+   },
+   {
+    "card": {
+     "card_id": "p_card-00-men-2_012",
+     "name": "アイドル宣言",
+     "upgrade": 0
+    },
+    "card_text": "アイドル宣言",
+    "stats": {
+     "Vo": 0,
+     "Da": 67,
+     "Vi": 111,
+     "hp": 0
+    },
+    "timing": "mid",
+    "abilities": [
+     {
+      "text": "用後、スキルカード使用数追加+1H.I.F専用重複発動不可",
+      "disabled": true
+     },
+     {
+      "text": "初期Pポイント+40",
+      "disabled": false
+     },
+     {
+      "text": "ビジュアルパラメータボーナス+2.1%",
+      "disabled": false
+     },
+     {
+      "text": "試験ごとに、以降2回まで、あふれる思い出使",
+      "disabled": false
+     },
+     {
+      "text": "初期ダンス上昇+15",
+      "disabled": false
+     }
+    ],
+    "page": 0,
+    "slot": 3,
+    "cell": [
+     1,
+     0
+    ]
+   },
+   {
+    "card": {
+     "card_id": "p_card-00-men-2_012",
+     "name": "アイドル宣言",
+     "upgrade": 1
+    },
+    "card_text": "アイドル宣言+",
+    "stats": {
+     "Vo": 0,
+     "Da": 52,
+     "Vi": 111,
+     "hp": 0
+    },
+    "timing": "mid",
+    "abilities": [
+     {
+      "text": "外に移動...",
+      "disabled": false
+     },
+     {
+      "text": "ボーカルパラメータボーナス+2.1%",
+      "disabled": false
+     },
+     {
+      "text": "ビジュアルパラメータボーナス+1.4%",
+      "disabled": false
+     },
+     {
+      "text": "試験ごとに、以降1回まで、ワクワクが止まらない使用後、ランダムな山札か捨札の眠気を除もっとみる",
+      "disabled": false
+     },
+     {
+      "text": "ダンスパラメータボーナス+2.1%",
+      "disabled": false
+     }
+    ],
+    "page": 0,
+    "slot": 4,
+    "cell": [
+     1,
+     1
+    ]
+   },
+   {
+    "card": {
+     "card_id": "p_card-00-men-2_012",
+     "name": "アイドル宣言",
+     "upgrade": 1
+    },
+    "card_text": "アイドル宣言+",
+    "stats": {
+     "Vo": 15,
+     "Da": 67,
+     "Vi": 111,
+     "hp": 0
+    },
+    "timing": "mid",
+    "abilities": [
+     {
+      "text": "後、スキルカード使用数追加+1H.I.F専用重複発動不可",
+      "disabled": true
+     },
+     {
+      "text": "初期ボーカル上昇+15",
+      "disabled": false
+     },
+     {
+      "text": "ビジュアルパラメータボーナス+2.1%",
+      "disabled": false
+     },
+     {
+      "text": "試験ごとに、以降2回まで、思い出し笑い使用",
+      "disabled": false
+     },
+     {
+      "text": "FE初期ダンス上昇+15",
+      "disabled": false
+     }
+    ],
+    "page": 0,
+    "slot": 5,
+    "cell": [
+     1,
+     2
+    ]
+   },
+   {
+    "card": {
+     "card_id": "p_card-00-men-3_005",
+     "name": "仕切り直し",
+     "upgrade": 1
+    },
+    "card_text": "仕切り直し+",
+    "stats": {
+     "Vo": 0,
+     "Da": 52,
+     "Vi": 126,
+     "hp": 0
+    },
+    "timing": "mid",
+    "abilities": [
+     {
+      "text": "ルカードを引く…",
+      "disabled": false
+     },
+     {
+      "text": "ボーカルパラメータボーナス+2.8%",
+      "disabled": false
+     },
+     {
+      "text": "初期ビジュアル上昇+15",
+      "disabled": false
+     },
+     {
+      "text": "試験ごとに、以降1回まで、ありがとうの言葉使用後、スキルカード使用数追加+1・スキもっとみる",
+      "disabled": false
+     },
+     {
+      "text": "ダンスパラメータボーナス+2.1%",
+      "disabled": false
+     }
+    ],
+    "page": 0,
+    "slot": 6,
+    "cell": [
+     2,
+     0
+    ]
+   },
+   {
+    "card": {
+     "card_id": "p_card-00-men-2_012",
+     "name": "アイドル宣言",
+     "upgrade": 1
+    },
+    "card_text": "アイドル宣言+",
+    "stats": {
+     "Vo": 0,
+     "Da": 67,
+     "Vi": 111,
+     "hp": 0
+    },
+    "timing": "mid",
+    "abilities": [
+     {
+      "text": "ランダムな山札か捨札の眠気を除外に移動重複発動不可H.I.F専用",
+      "disabled": true
+     },
+     {
+      "text": "ダンスレッスン終了時、60%の確率で体力回復4",
+      "disabled": false
+     },
+     {
+      "text": "ビジュアルパラメータボーナス+2.1%",
+      "disabled": false
+     },
+     {
+      "text": "試験ごとに、以降1回まで、キラメキ使用後、",
+      "disabled": false
+     },
+     {
+      "text": "初期ダンス上昇+15",
+      "disabled": false
+     }
+    ],
+    "page": 0,
+    "slot": 7,
+    "cell": [
+     2,
+     1
+    ]
+   },
+   {
+    "card": {
+     "card_id": "p_card-00-men-2_012",
+     "name": "アイドル宣言",
+     "upgrade": 1
+    },
+    "card_text": "アイドル宣言+",
+    "stats": {
+     "Vo": 15,
+     "Da": 52,
+     "Vi": 111,
+     "hp": 0
+    },
+    "timing": "mid",
+    "abilities": [
+     {
+      "text": "試験ごとに、以降1回まで、精一杯使用642",
+      "disabled": true
+     },
+     {
+      "text": "カードを引く…",
+      "disabled": false
+     },
+     {
+      "text": "初期Pポイント+40",
+      "disabled": false
+     },
+     {
+      "text": "ビジュアルパラメータボーナス+2.1%",
+      "disabled": false
+     },
+     {
+      "text": "後、スキルカード使用数追加+1・スキルもっとみる",
+      "disabled": false
+     },
+     {
+      "text": "初期ボーカル上昇+15",
+      "disabled": false
+     }
+    ],
+    "page": 0,
+    "slot": 8,
+    "cell": [
+     2,
+     2
+    ]
+   },
+   {
+    "card": {
+     "card_id": "p_card-00-men-2_012",
+     "name": "アイドル宣言",
+     "upgrade": 1
+    },
+    "card_text": "アイドル宣言+",
+    "stats": {
+     "Vo": 25,
+     "Da": 67,
+     "Vi": 121,
+     "hp": 0
+    },
+    "timing": "mid",
+    "abilities": [
+     {
+      "text": "カードを引く…",
+      "disabled": false
+     },
+     {
+      "text": "初期ボーカル上昇+25",
+      "disabled": false
+     },
+     {
+      "text": "初期ビジュアル上昇+10",
+      "disabled": false
+     },
+     {
+      "text": "試験ごとに、以降1回まで、イメチェン使用後、スキルカード使用数追加+1・スキルもっとみる",
+      "disabled": false
+     },
+     {
+      "text": "初期ダンス上昇+15",
+      "disabled": false
+     }
+    ],
+    "page": 1,
+    "slot": 9,
+    "cell": [
+     3,
+     0
+    ]
+   },
+   {
+    "card": {
+     "card_id": "p_card-00-men-3_003",
+     "name": "アイドル魂",
+     "upgrade": 0
+    },
+    "card_text": "アイドル魂",
+    "stats": {
+     "Vo": 0,
+     "Da": 52,
+     "Vi": 111,
+     "hp": 0
+    },
+    "timing": "mid",
+    "abilities": [
+     {
+      "text": "12動...",
+      "disabled": true
+     },
+     {
+      "text": "ボーカルパラメータボーナス+2.1%",
+      "disabled": false
+     },
+     {
+      "text": "初期Pポイント+20",
+      "disabled": false
+     },
+     {
+      "text": "試験ごとに、以降1回まで、スタンドプレー使用後、ランダムな山札か捨札の眠気を除外に移もっとみる",
+      "disabled": false
+     },
+     {
+      "text": "ダンスパラメータボーナス+1.4%",
+      "disabled": false
+     }
+    ],
+    "page": 1,
+    "slot": 10,
+    "cell": [
+     3,
+     1
+    ]
+   }
+  ]
+ },
+ "n315_4f2a_nia16": {
+  "slice": "sense:hajime",
+  "context": {
+   "mode": "nia",
+   "formation_set": 16,
+   "empty": true
+  },
+  "entries": [
+   {
+    "card": {
+     "card_id": "p_card-01-act-1_036",
+     "name": "エキサイト",
+     "upgrade": 1
+    },
+    "card_text": "エキサイト+",
+    "stats": {
+     "Vo": 114,
+     "Da": 135,
+     "Vi": 15,
+     "hp": 0
+    },
+    "timing": "start",
+    "abilities": [
+     {
+      "text": "初期ダンス上昇+15",
+      "disabled": false
+     },
+     {
+      "text": "【センス専用】ダンスレッスン開始時、35％の確率で好調1ターン",
+      "disabled": true
+     },
+     {
+      "text": "ボーカルパラメータボーナ酒ス+1.4%",
+      "disabled": false
+     },
+     {
+      "text": "初期ビジュアル上昇+15",
+      "disabled": false
+     },
+     {
+      "text": "ボーカルレッスン開始元時、25％の確率で気+2",
+      "disabled": true
+     }
+    ],
+    "page": 0,
+    "slot": 0,
+    "cell": [
+     0,
+     0
+    ]
+   },
+   {
+    "card": {
+     "card_id": "p_card-01-act-2_061",
+     "name": "破竹の勢い",
+     "upgrade": 0
+    },
+    "card_text": "破竹の勢い",
+    "stats": {
+     "Vo": 124,
+     "Da": 120,
+     "Vi": 0,
+     "hp": 0
+    },
+    "timing": "mid",
+    "abilities": [
+     {
+      "text": "【センス専用】ダンスSPレッスン開始時、60％の確率で集中+2M",
+      "disabled": true
+     },
+     {
+      "text": "初期ボーカル上昇+10",
+      "disabled": false
+     },
+     {
+      "text": "初期Pポイント+20",
+      "disabled": false
+     },
+     {
+      "text": "【センス専用】ボーカルレッスン開始時、25％の確率で集中+1",
+      "disabled": true
+     },
+     {
+      "text": "ダンスパラメータボーナス+1.4%",
+      "disabled": false
+     }
+    ],
+    "page": 0,
+    "slot": 1,
+    "cell": [
+     0,
+     1
+    ]
+   },
+   {
+    "card": {
+     "card_id": "p_card-01-act-1_068",
+     "name": "軌道修正",
+     "upgrade": 0
+    },
+    "card_text": "軌道修正",
+    "stats": {
+     "Vo": 114,
+     "Da": 120,
+     "Vi": 0,
+     "hp": 0
+    },
+    "timing": "mid",
+    "abilities": [
+     {
+      "text": "【センス専用】ダンスSPレッスン開始時、40％の確率で集中+2M",
+      "disabled": true
+     },
+     {
+      "text": "ボーカルパラメータボーナス+1.4%",
+      "disabled": false
+     },
+     {
+      "text": "ビジュアルSPレッスン開始時、35％の確率で元気+4",
+      "disabled": true
+     },
+     {
+      "text": "初期Pポイント+20",
+      "disabled": false
+     }
+    ],
+    "page": 0,
+    "slot": 2,
+    "cell": [
+     0,
+     2
+    ]
+   },
+   {
+    "card": {
+     "card_id": "p_card-01-men-2_040",
+     "name": "意地",
+     "upgrade": 0
+    },
+    "card_text": "意地",
+    "stats": {
+     "Vo": 114,
+     "Da": 120,
+     "Vi": 10,
+     "hp": 0
+    },
+    "timing": "mid",
+    "abilities": [
+     {
+      "text": "【センス専用】ダンスレッスン開始時、40%の確率集中+1で",
+      "disabled": true
+     },
+     {
+      "text": "初期ビジュアル上昇+10",
+      "disabled": false
+     },
+     {
+      "text": "ボーカルSPレッスン開始時、35％の確率で消費体力減少2ターン",
+      "disabled": true
+     },
+     {
+      "text": "初期Pポイント+20",
+      "disabled": false
+     }
+    ],
+    "page": 0,
+    "slot": 3,
+    "cell": [
+     1,
+     0
+    ]
+   },
+   {
+    "card": {
+     "card_id": "p_card-01-act-1_068",
+     "name": "軌道修正",
+     "upgrade": 0
+    },
+    "card_text": "軌道修正",
+    "stats": {
+     "Vo": 114,
+     "Da": 130,
+     "Vi": 15,
+     "hp": 0
+    },
+    "timing": "mid",
+    "abilities": [
+     {
+      "text": "ビジュアルレッスン開始時、40％の確率で消費体力減少1ターン",
+      "disabled": true
+     },
+     {
+      "text": "ブンスレッスン開始消時、25％の確率で費体力減少1ターン",
+      "disabled": true
+     },
+     {
+      "text": "L初期ダンス上昇+10",
+      "disabled": false
+     },
+     {
+      "text": "初期ビジュアル上昇+15",
+      "disabled": false
+     },
+     {
+      "text": "ボーカルパラメータボーナス+1.4%",
+      "disabled": false
+     }
+    ],
+    "page": 0,
+    "slot": 4,
+    "cell": [
+     1,
+     1
+    ]
+   },
+   {
+    "card": {
+     "card_id": "p_card-01-act-1_023",
+     "name": "勢い任せ",
+     "upgrade": 1
+    },
+    "card_text": "勢い任せ+",
+    "stats": {
+     "Vo": 114,
+     "Da": 120,
+     "Vi": 10,
+     "hp": 0
+    },
+    "timing": "mid",
+    "abilities": [
+     {
+      "text": "初期Pポイント+30",
+      "disabled": false
+     },
+     {
+      "text": "ボーカルSPレッスン開始元時、35％の確率で気+4",
+      "disabled": true
+     },
+     {
+      "text": "初期ビジュアル上昇+10",
+      "disabled": false
+     },
+     {
+      "text": "【センス専用】ビジュアルSPレッスン開始時、40%の確率で集中+2",
+      "disabled": true
+     },
+     {
+      "text": "ダンスパラメータボーナス+1.4%",
+      "disabled": false
+     }
+    ],
+    "page": 0,
+    "slot": 5,
+    "cell": [
+     1,
+     2
+    ]
+   },
+   {
+    "card": {
+     "card_id": "p_card-01-act-1_068",
+     "name": "軌道修正",
+     "upgrade": 0
+    },
+    "card_text": "軌道修正",
+    "stats": {
+     "Vo": 124,
+     "Da": 120,
+     "Vi": 0,
+     "hp": 0
+    },
+    "timing": "mid",
+    "abilities": [
+     {
+      "text": "【センス専用】ビジュアルSPレッスン開始時、40%の確率で集中+2",
+      "disabled": true
+     },
+     {
+      "text": "初期ボーカル上昇+10",
+      "disabled": false
+     },
+     {
+      "text": "ブンスレッスン開始元時、25％の確率で気+2",
+      "disabled": true
+     },
+     {
+      "text": "ビジュアルパラメータボーナス+1.4%",
+      "disabled": false
+     }
+    ],
+    "page": 0,
+    "slot": 6,
+    "cell": [
+     2,
+     0
+    ]
+   },
+   {
+    "card": {
+     "card_id": "p_card-01-act-3_185",
+     "name": "脚光",
+     "upgrade": 0
+    },
+    "card_text": "脚光",
+    "stats": {
+     "Vo": 114,
+     "Da": 135,
+     "Vi": 0,
+     "hp": 0
+    },
+    "timing": "mid",
+    "abilities": [
+     {
+      "text": "ボーカルレッスン開始時、40%の確率で元気+2",
+      "disabled": true
+     },
+     {
+      "text": "ビジュアルパラメータボーナス+2.1%",
+      "disabled": false
+     },
+     {
+      "text": "初期ダンス上昇+15",
+      "disabled": false
+     },
+     {
+      "text": "【センス専用】ダンスSPレッスン開始時、50％の確率で好調2ターン",
+      "disabled": true
+     }
+    ],
+    "page": 0,
+    "slot": 7,
+    "cell": [
+     2,
+     1
+    ]
+   },
+   {
+    "card": {
+     "card_id": "p_card-01-men-2_035",
+     "name": "静かな意志",
+     "upgrade": 0
+    },
+    "card_text": "静かな意志",
+    "stats": {
+     "Vo": 124,
+     "Da": 120,
+     "Vi": 10,
+     "hp": 0
+    },
+    "timing": "mid",
+    "abilities": [
+     {
+      "text": "【センス専用】ビジュアルレッスン開始時、40％の確率で集中+1M",
+      "disabled": true
+     },
+     {
+      "text": "初期ボーカル上昇+10",
+      "disabled": false
+     },
+     {
+      "text": "ボーカルSPレッスン開始時、55％の確率で消費体力減少2ターン",
+      "disabled": true
+     },
+     {
+      "text": "初期ビジュアル上昇+10",
+      "disabled": false
+     }
+    ],
+    "page": 0,
+    "slot": 8,
+    "cell": [
+     2,
+     2
+    ]
+   },
+   {
+    "card": {
+     "card_id": "p_card-01-act-2_061",
+     "name": "破竹の勢い",
+     "upgrade": 1
+    },
+    "card_text": "破竹の勢い+",
+    "stats": {
+     "Vo": 114,
+     "Da": 135,
+     "Vi": 15,
+     "hp": 0
+    },
+    "timing": "mid",
+    "abilities": [
+     {
+      "text": "【センス専用】ビジュアルSPレッスン開始時、60%の確率で集中+2",
+      "disabled": true
+     },
+     {
+      "text": "佳初期ダンス上昇+15",
+      "disabled": false
+     },
+     {
+      "text": "ボーカルレッスン終了時、30%の確率で体力回復4",
+      "disabled": false
+     },
+     {
+      "text": "ブンスレッスン開始消時、40%の確率で費体力減少1ターン",
+      "disabled": true
+     },
+     {
+      "text": "初期ビジュアル上昇+15",
+      "disabled": false
+     }
+    ],
+    "page": 1,
+    "slot": 9,
+    "cell": [
+     3,
+     0
+    ]
+   },
+   {
+    "card": {
+     "card_id": "p_card-01-act-3_049",
+     "name": "至高のエンタメ",
+     "upgrade": 1
+    },
+    "card_text": "至高のエンタメ+",
+    "stats": {
+     "Vo": 114,
+     "Da": 120,
+     "Vi": 20,
+     "hp": 0
+    },
+    "timing": "mid",
+    "abilities": [
+     {
+      "text": "ボーカルパラメータボーナス+3.5%",
+      "disabled": false
+     },
+     {
+      "text": "初期ビジュアル上昇+20",
+      "disabled": false
+     },
+     {
+      "text": "ボーカルSPレッスン開始時、55％の確率で消費体力減少2ターン",
+      "disabled": true
+     },
+     {
+      "text": "ダンスパラメータポーナス+2.8%",
+      "disabled": false
+     },
+     {
+      "text": "【センス専用】ビジュアルSPレッスン開始時、70%の確率で好調2ターン",
+      "disabled": true
+     }
+    ],
+    "page": 1,
+    "slot": 10,
+    "cell": [
+     3,
+     1
+    ]
+   },
+   {
+    "card": {
+     "card_id": "p_card-01-men-2_038",
+     "name": "願いの力",
+     "upgrade": 0
+    },
+    "card_text": "願いの力",
+    "stats": {
+     "Vo": 114,
+     "Da": 120,
+     "Vi": 0,
+     "hp": 0
+    },
+    "timing": "mid",
+    "abilities": [
+     {
+      "text": "ボーカルパラメータボーナス+2.8%",
+      "disabled": false
+     },
+     {
+      "text": "ビジュアルパラメータボーOナス+2.8%",
+      "disabled": false
+     },
+     {
+      "text": "ビジュアルレッスン開始時、40%の確率で消費体力減少1ターン",
+      "disabled": true
+     },
+     {
+      "text": "ダンスパラメータポーナス+2.8%",
+      "disabled": false
+     },
+     {
+      "text": "【センス専用】ボーカルSPレッスン開始時、60%集中+2の確率で",
+      "disabled": true
+     }
+    ],
+    "page": 1,
+    "slot": 11,
+    "cell": [
+     3,
+     2
+    ]
+   }
+  ]
+ },
+ "n315_2391_nia16": {
+  "slice": "sense:hajime",
+  "context": {
+   "mode": "nia",
+   "formation_set": 16,
+   "empty": true
+  },
+  "entries": [
+   {
+    "card": {
+     "card_id": "p_card-01-act-1_036",
+     "name": "エキサイト",
+     "upgrade": 1
+    },
+    "card_text": "エキサイト+",
+    "stats": {
+     "Vo": 114,
+     "Da": 135,
+     "Vi": 15,
+     "hp": 0
+    },
+    "timing": "start",
+    "abilities": [
+     {
+      "text": "初期ダンス上昇+15",
+      "disabled": false
+     },
+     {
+      "text": "【センス専用】ダンスレッスン開始時、35％の確率で好調1ターン",
+      "disabled": true
+     },
+     {
+      "text": "ボーカルパラメータボーナ酒ス+1.4%",
+      "disabled": false
+     },
+     {
+      "text": "初期ビジュアル上昇+15",
+      "disabled": false
+     },
+     {
+      "text": "ボーカルレッスン開始元時、25％の確率で気+2",
+      "disabled": true
+     }
+    ],
+    "page": 0,
+    "slot": 0,
+    "cell": [
+     0,
+     0
+    ]
+   },
+   {
+    "card": {
+     "card_id": "p_card-01-act-2_061",
+     "name": "破竹の勢い",
+     "upgrade": 0
+    },
+    "card_text": "破竹の勢い",
+    "stats": {
+     "Vo": 124,
+     "Da": 120,
+     "Vi": 0,
+     "hp": 0
+    },
+    "timing": "mid",
+    "abilities": [
+     {
+      "text": "【センス専用】ダンスSPレッスン開始時、60％の確率で集中+2M",
+      "disabled": true
+     },
+     {
+      "text": "初期ボーカル上昇+10",
+      "disabled": false
+     },
+     {
+      "text": "初期Pポイント+20",
+      "disabled": false
+     },
+     {
+      "text": "【センス専用】ボーカルレッスン開始時、25％の確率で集中+1",
+      "disabled": true
+     },
+     {
+      "text": "ダンスパラメータボーナス+1.4%",
+      "disabled": false
+     }
+    ],
+    "page": 0,
+    "slot": 1,
+    "cell": [
+     0,
+     1
+    ]
+   },
+   {
+    "card": {
+     "card_id": "p_card-01-act-1_068",
+     "name": "軌道修正",
+     "upgrade": 0
+    },
+    "card_text": "軌道修正",
+    "stats": {
+     "Vo": 114,
+     "Da": 120,
+     "Vi": 0,
+     "hp": 0
+    },
+    "timing": "mid",
+    "abilities": [
+     {
+      "text": "【センス専用】ダンスSPレッスン開始時、40％の確率で集中+2M",
+      "disabled": true
+     },
+     {
+      "text": "ボーカルパラメータボーナス+1.4%",
+      "disabled": false
+     },
+     {
+      "text": "ビジュアルSPレッスン開始時、35％の確率で元気+4",
+      "disabled": true
+     },
+     {
+      "text": "初期Pポイント+20",
+      "disabled": false
+     }
+    ],
+    "page": 0,
+    "slot": 2,
+    "cell": [
+     0,
+     2
+    ]
+   },
+   {
+    "card": {
+     "card_id": "p_card-01-men-2_040",
+     "name": "意地",
+     "upgrade": 0
+    },
+    "card_text": "意地",
+    "stats": {
+     "Vo": 114,
+     "Da": 120,
+     "Vi": 10,
+     "hp": 0
+    },
+    "timing": "mid",
+    "abilities": [
+     {
+      "text": "【センス専用】ダンスレッスン開始時、40%の確率集中+1で",
+      "disabled": true
+     },
+     {
+      "text": "初期ビジュアル上昇+10",
+      "disabled": false
+     },
+     {
+      "text": "ボーカルSPレッスン開始時、35％の確率で消費体力減少2ターン",
+      "disabled": true
+     },
+     {
+      "text": "初期Pポイント+20",
+      "disabled": false
+     }
+    ],
+    "page": 0,
+    "slot": 3,
+    "cell": [
+     1,
+     0
+    ]
+   },
+   {
+    "card": {
+     "card_id": "p_card-01-act-1_068",
+     "name": "軌道修正",
+     "upgrade": 0
+    },
+    "card_text": "軌道修正",
+    "stats": {
+     "Vo": 114,
+     "Da": 130,
+     "Vi": 15,
+     "hp": 0
+    },
+    "timing": "mid",
+    "abilities": [
+     {
+      "text": "ビジュアルレッスン開始時、40％の確率で消費体力減少1ターン",
+      "disabled": true
+     },
+     {
+      "text": "ブンスレッスン開始消時、25％の確率で費体力減少1ターン",
+      "disabled": true
+     },
+     {
+      "text": "L初期ダンス上昇+10",
+      "disabled": false
+     },
+     {
+      "text": "初期ビジュアル上昇+15",
+      "disabled": false
+     },
+     {
+      "text": "ボーカルパラメータボーナス+1.4%",
+      "disabled": false
+     }
+    ],
+    "page": 0,
+    "slot": 4,
+    "cell": [
+     1,
+     1
+    ]
+   },
+   {
+    "card": {
+     "card_id": "p_card-01-act-1_023",
+     "name": "勢い任せ",
+     "upgrade": 1
+    },
+    "card_text": "勢い任せ+",
+    "stats": {
+     "Vo": 114,
+     "Da": 120,
+     "Vi": 10,
+     "hp": 0
+    },
+    "timing": "mid",
+    "abilities": [
+     {
+      "text": "初期Pポイント+30",
+      "disabled": false
+     },
+     {
+      "text": "ボーカルSPレッスン開始元時、35％の確率で気+4",
+      "disabled": true
+     },
+     {
+      "text": "初期ビジュアル上昇+10",
+      "disabled": false
+     },
+     {
+      "text": "【センス専用】ビジュアルSPレッスン開始時、40%の確率で集中+2",
+      "disabled": true
+     },
+     {
+      "text": "ダンスパラメータボーナス+1.4%",
+      "disabled": false
+     }
+    ],
+    "page": 0,
+    "slot": 5,
+    "cell": [
+     1,
+     2
+    ]
+   },
+   {
+    "card": {
+     "card_id": "p_card-01-act-1_068",
+     "name": "軌道修正",
+     "upgrade": 0
+    },
+    "card_text": "軌道修正",
+    "stats": {
+     "Vo": 124,
+     "Da": 120,
+     "Vi": 0,
+     "hp": 0
+    },
+    "timing": "mid",
+    "abilities": [
+     {
+      "text": "【センス専用】ビジュアルSPレッスン開始時、40%の確率で集中+2",
+      "disabled": true
+     },
+     {
+      "text": "初期ボーカル上昇+10",
+      "disabled": false
+     },
+     {
+      "text": "ブンスレッスン開始元時、25％の確率で気+2",
+      "disabled": true
+     },
+     {
+      "text": "ビジュアルパラメータボーナス+1.4%",
+      "disabled": false
+     }
+    ],
+    "page": 0,
+    "slot": 6,
+    "cell": [
+     2,
+     0
+    ]
+   },
+   {
+    "card": {
+     "card_id": "p_card-01-act-3_185",
+     "name": "脚光",
+     "upgrade": 0
+    },
+    "card_text": "脚光",
+    "stats": {
+     "Vo": 114,
+     "Da": 135,
+     "Vi": 0,
+     "hp": 0
+    },
+    "timing": "mid",
+    "abilities": [
+     {
+      "text": "ボーカルレッスン開始時、40%の確率で元気+2",
+      "disabled": true
+     },
+     {
+      "text": "ビジュアルパラメータボーナス+2.1%",
+      "disabled": false
+     },
+     {
+      "text": "初期ダンス上昇+15",
+      "disabled": false
+     },
+     {
+      "text": "【センス専用】ダンスSPレッスン開始時、50％の確率で好調2ターン",
+      "disabled": true
+     }
+    ],
+    "page": 0,
+    "slot": 7,
+    "cell": [
+     2,
+     1
+    ]
+   },
+   {
+    "card": {
+     "card_id": "p_card-01-men-2_035",
+     "name": "静かな意志",
+     "upgrade": 0
+    },
+    "card_text": "静かな意志",
+    "stats": {
+     "Vo": 124,
+     "Da": 120,
+     "Vi": 10,
+     "hp": 0
+    },
+    "timing": "mid",
+    "abilities": [
+     {
+      "text": "【センス専用】ビジュアルレッスン開始時、40％の確率で集中+1M",
+      "disabled": true
+     },
+     {
+      "text": "初期ボーカル上昇+10",
+      "disabled": false
+     },
+     {
+      "text": "ボーカルSPレッスン開始時、55％の確率で消費体力減少2ターン",
+      "disabled": true
+     },
+     {
+      "text": "初期ビジュアル上昇+10",
+      "disabled": false
+     }
+    ],
+    "page": 0,
+    "slot": 8,
+    "cell": [
+     2,
+     2
+    ]
+   },
+   {
+    "card": {
+     "card_id": "p_card-01-act-2_061",
+     "name": "破竹の勢い",
+     "upgrade": 1
+    },
+    "card_text": "破竹の勢い+",
+    "stats": {
+     "Vo": 114,
+     "Da": 135,
+     "Vi": 15,
+     "hp": 0
+    },
+    "timing": "mid",
+    "abilities": [
+     {
+      "text": "【センス専用】ビジュアルSPレッスン開始時、60%の確率で集中+2",
+      "disabled": true
+     },
+     {
+      "text": "佳初期ダンス上昇+15",
+      "disabled": false
+     },
+     {
+      "text": "ボーカルレッスン終了時、30%の確率で体力回復4",
+      "disabled": false
+     },
+     {
+      "text": "ブンスレッスン開始消時、40%の確率で費体力減少1ターン",
+      "disabled": true
+     },
+     {
+      "text": "初期ビジュアル上昇+15",
+      "disabled": false
+     }
+    ],
+    "page": 1,
+    "slot": 9,
+    "cell": [
+     3,
+     0
+    ]
+   },
+   {
+    "card": {
+     "card_id": "p_card-01-act-3_049",
+     "name": "至高のエンタメ",
+     "upgrade": 1
+    },
+    "card_text": "至高のエンタメ+",
+    "stats": {
+     "Vo": 114,
+     "Da": 120,
+     "Vi": 20,
+     "hp": 0
+    },
+    "timing": "mid",
+    "abilities": [
+     {
+      "text": "ボーカルパラメータボーナス+3.5%",
+      "disabled": false
+     },
+     {
+      "text": "初期ビジュアル上昇+20",
+      "disabled": false
+     },
+     {
+      "text": "ボーカルSPレッスン開始時、55％の確率で消費体力減少2ターン",
+      "disabled": true
+     },
+     {
+      "text": "ダンスパラメータポーナス+2.8%",
+      "disabled": false
+     },
+     {
+      "text": "【センス専用】ビジュアルSPレッスン開始時、70%の確率で好調2ターン",
+      "disabled": true
+     }
+    ],
+    "page": 1,
+    "slot": 10,
+    "cell": [
+     3,
+     1
+    ]
+   },
+   {
+    "card": {
+     "card_id": "p_card-01-men-2_038",
+     "name": "願いの力",
+     "upgrade": 0
+    },
+    "card_text": "願いの力",
+    "stats": {
+     "Vo": 114,
+     "Da": 120,
+     "Vi": 0,
+     "hp": 0
+    },
+    "timing": "mid",
+    "abilities": [
+     {
+      "text": "ボーカルパラメータボーナス+2.8%",
+      "disabled": false
+     },
+     {
+      "text": "ビジュアルパラメータボーOナス+2.8%",
+      "disabled": false
+     },
+     {
+      "text": "ビジュアルレッスン開始時、40%の確率で消費体力減少1ターン",
+      "disabled": true
+     },
+     {
+      "text": "ダンスパラメータポーナス+2.8%",
+      "disabled": false
+     },
+     {
+      "text": "【センス専用】ボーカルSPレッスン開始時、60%集中+2の確率で",
+      "disabled": true
+     }
+    ],
+    "page": 1,
+    "slot": 11,
+    "cell": [
+     3,
+     2
+    ]
+   }
+  ]
+ }
+}

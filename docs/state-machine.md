@@ -73,7 +73,7 @@ GameState 只在外面包一层：当前做什么、在哪个页面、字段来�
 3. 来源优先级：存档 > 截图识别 > 推断。低优先级不覆盖高优先级的新值；冲突记入日志，不静默吞掉。
 4. 页面切换按允许的转移图校验（例：HIF_EXAM 之后只能是 HIF_EXAM / HIF_EXAM_RESULT / 弹窗）；不合法的跳变要连续 3 帧才接受，防抖。
    IDLE（在培育里但没认出具体页面；弹窗选中项时 KAA 也判 IDLE）是弱证据，同样要连续 3 帧才离开当前页面。
-6. 只属于当前页面的字段（选项、候选、推荐、complete、老师建议、牌组页 cards / problems）进 `page_fields`，换页清空；进考试清空 `exam`，按 `remaining_turns` 变小计回合。
+6. 只属于当前页面的字段（选项、候选、推荐、complete、老师建议、牌组页 cards / problems）进 `page_fields`，换页清空；进考试清空 `exam`，按 `remaining_turns` 变小计回合；剩余回合比上一次少了 2 以上（中间每有一拍没读到多允许少 1）的单拍读数先挂起（`exam_session.pending_remaining`），下一拍和它对得上才采信；上跳 2 以上只在上一次采信的 ≤ 2 或其后见过结算 / 名次 / 再挑戦确认 / 过场 / 加载页（`exam_session.left_exam`，瞬态页面也记）时当新的一场，否则同样先挂起；超过回合上限 28 的读数按没读到算（N352）。
 5. mode 由 page 推出（培育内页面 → produce，首页 → home …），不单独猜。
 
 ## 4. preview()：每类页面的预演
@@ -175,5 +175,5 @@ HiroController._update（每周期）
 - **故障恢复**统一记 `recover:<kind>`：`page_misjudged`（转移校验 / 补判）、`missing_fields`（最多等 5 帧）、`llm_invalid`（规则兜底）、`tap_no_effect`（重试 / 跳过）、`dialog`（KAA 中断 / H.I.F 确认框）、`crash_restart`（主循环异常续跑）。
 - **LLM 用量上限**：`ClaudeCLI` 识别到（`duration_api_ms=0`）后打 ERROR、每 5 分钟重试、最长 6 小时，不静默兜底；报告单独计 `usage_limit`。
 - **报告** `python -m hiro.loop.report traces/<run>`：考试内截图→点击耗时分布、LLM 调用 / 失败 / 用量上限 / token、恢复次数、每场考试。
-- **入口** `python -m hiro.run_hif resume|new [--mode qualify|main] [--idol <skin>] [--main-attr Vo|Da|Vi] [--exams-done N] [--llm claude:sonnet|openai:<model>] [--no-save] [--trace 名]`，运行前核对 `hiro.loop.manifest`。
+- **入口** `python -m hiro.run_hif resume|new [--mode qualify|main] [--idol <skin>] [--main-attr Vo|Da|Vi] [--boost on|off] [--event on|off] [--exams-done N] [--llm claude:sonnet|openai:<model>] [--no-save] [--trace 名]`，运行前核对 `hiro.loop.manifest`。`--event` 只在 `new` 走 H.I.F 页时生效（初 / N.I.A 的入口 `hiro.runtime.hajime` / `nia_sample` 也有 `--event`，new 时在剧本页点难度之前切）：`resume` 忽略它；`new --mode main` 已经停在本战开始确认页或本战第 1 步时也不经过 H.I.F 页，活动模式跟着画面上那一局。本战开局不选回忆：第 1 步选中的偶像不对就在底部轮播里换（回忆用游戏给它默认的那份），已经停在第 1 步时从这页接着走、不回首页（玩家可以先在游戏里选好回忆）。
 - **下一步**：状态推算与识别互验（事件 → 预测 → 互验 → 主动查看），方案见 `docs/state-events.md`（待用户确认）。

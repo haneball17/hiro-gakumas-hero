@@ -15,9 +15,18 @@ import inspect
 import logging
 from collections.abc import Callable
 
+from hiro.loop.errors import ResumeBlocked
 from hiro.runtime.loop import DONE, STAY, Outcome
 
 EXAM_PAGES = ("HIF_EXAM", "EXAM")
+# 考试里的技能卡移动选卡页（N280，标题 / 按钮「移動」）：考试循环交回后主循环看到它，重进考试（考试循环先处理这一页）
+EXAM_OVERLAY_PAGES = ("EXAM_CARD_MOVE",)
+# 考试 / 初练习课本身：中途交回后重进它们时要沿用场次（core.exam_resume_label），不清
+RESUME_PAGES = (*EXAM_PAGES, *EXAM_OVERLAY_PAGES, "PRACTICE")
+# 培育的删卡 / 强化页：考试里卡效果 / 饮料弹的选卡页和它们同一个布局（N280）。考试刚交回主循环（exam_resume_label 还在、中间没处理过别的页）
+# 就判成这两页，多半是考试里的选卡页被误判：停机交给人，不按培育规则删 / 强化（#473 review）
+# 换卡页（SKILL_CARD_CHANGE_1 / 2）同属培育的不可逆卡操作（loop.transitions.CARD_OPS），一并拦
+CARD_EDIT_PAGES = ("SKILL_CARD_REMOVAL", "SKILL_CARD_ENHANCE", "SKILL_CARD_CHANGE_1", "SKILL_CARD_CHANGE_2")
 ONGOING = "プロデュース中"  # 首页中间的按钮：有进行中的培育
 ONGOING_BOX = (179, 937, 551, 1091)  # Produce.BoxProduceOngoing 兜底区域（720x1280）
 ONGOING_PAD = 20
@@ -59,9 +68,21 @@ def make_handlers(core) -> dict[str, Callable]:
         if reset is not None:
             reset()
 
+    def forget_resume(hit) -> None:
+        """处理过考试以外的页：中途交回主循环的那场考试不会再接着打了，下一场重新定场次。"""
+        if getattr(core, "exam_resume_label", None) is not None and getattr(hit, "name", None) not in RESUME_PAGES:
+            core.exam_resume_label = None
+
     def page(fn) -> Callable:
         def handler(rt, frame, hit) -> Outcome:
+            name = getattr(hit, "name", None)
+            if name in CARD_EDIT_PAGES and getattr(core, "exam_resume_label", None) is not None:
+                # 放在 forget_resume 之前：它会清掉标签
+                raise ResumeBlocked(
+                    f"考试（{core.exam_resume_label}）刚交回主循环就判成 {name}：多半是考试里的选卡页被误判，停下交给人，不按培育规则动手"
+                )
             gate["exam_done"] = False
+            forget_resume(hit)
             if fn != action_select:
                 left_action_select()
             out = fn(None)
@@ -86,6 +107,7 @@ def make_handlers(core) -> dict[str, Callable]:
         from hiro.runtime import finish
 
         gate["exam_done"] = False
+        forget_resume(hit)
         left_action_select()
         core.s.record(core.s.observe(scene="PRODUCE_END", fields=False, save_frame=True))
         return finish.on_produce_end(rt, frame, hit)
@@ -95,6 +117,7 @@ def make_handlers(core) -> dict[str, Callable]:
         from hiro.runtime import finish
 
         gate["exam_done"] = False
+        forget_resume(hit)
         left_action_select()
         obs = core.s.observe(scene="ALLOWANCE")
         out = finish.on_allowance(rt, frame, hit)
@@ -110,6 +133,7 @@ def make_handlers(core) -> dict[str, Callable]:
         if not any(_in_ongoing_box(t, area) and _is_ongoing_text(t.text) for t in frame.texts):
             return STAY
         gate["exam_done"] = False
+        forget_resume(hit)
         left_action_select()
         logger.warning("培育中回到了首页（通信错误重连 / 游戏重新加载）：点「%s」接着打", ONGOING)
         finish.resume_produce(rt)
@@ -157,6 +181,6 @@ def make_handlers(core) -> dict[str, Callable]:
         # （Mac h11 11-15：原来没有处理器，回到这页 180 秒停机，少定制 2 张）
         "SPECIAL_GUIDANCE": page(core.on_special_guidance),
     }
-    for name in EXAM_PAGES:
+    for name in (*EXAM_PAGES, *EXAM_OVERLAY_PAGES):
         handlers[name] = exam
     return handlers

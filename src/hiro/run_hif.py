@@ -22,6 +22,7 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
+from hiro import outcome
 from hiro.contracts import TraceWriter
 from hiro.loop import manifest as manifest_mod
 from hiro.loop.report import markdown, report
@@ -48,6 +49,9 @@ def last_run_identity(mode: str, root: Path | None = None) -> dict | None:
     from hiro.contracts.trace import TRACES
 
     best = None
+    from hiro.state import idol_locks
+
+    account, since = idol_locks.current_account_info()
     best_key = (-1.0, -1)
     for f in (root or TRACES).glob("*/run.json"):
         try:
@@ -56,6 +60,8 @@ def last_run_identity(mode: str, root: Path | None = None) -> dict | None:
             continue
         if not isinstance(meta, dict):
             continue
+        if not idol_locks.trace_matches_account(f.parent, account, since):
+            continue  # 换过账号：不接上一个账号的局（N205）
         for seg_idx, entry in _iter_run_entries(meta, f.parent.name):
             if entry.get("mode") != mode or not entry.get("idol"):
                 continue
@@ -154,6 +160,8 @@ def resolve_r2_fault_run_id(
     """为正常 new/resume 入口解析同一局共享的 R2 故障注入身份；未开启注入时返回 None。"""
     import re
 
+    if not (os.environ if env is None else env).get("HIRO_DMM_R2_FAULT_INJECT_DP"):
+        return None
     from hiro.devices.exam_direct import parse_r2_fault_inject, r2_fault_run_id
 
     if parse_r2_fault_inject(env) is None:
@@ -184,6 +192,19 @@ def main():
         default=None,
         help="主属性（按支援卡编成定）；不给时按识别到的支援卡，再不行按成长率推测",
     )
+    parser.add_argument(
+        "--boost",
+        choices=["on", "off"],
+        default=None,
+        help="开局用不用双倍券（開始確認页「獲得量上昇アイテム」两项）；不给 = off（缺省不用券）",
+    )
+    parser.add_argument(
+        "--event",
+        choices=["on", "off"],
+        default=None,
+        help="new 时 H.I.F 页「イベントモード」开关：on = 活动模式、off = 普通模式；不给 = 保持游戏现状。"
+        "要开但这一期没有开关、切不过去时停下不开局",
+    )
     parser.add_argument("--exams-done", type=int, default=0, help="续跑时已完成的考试场数（决定 qualify-N 标签）")
     parser.add_argument("--trace", default=None, help="trace 目录名（默认时间戳）")
     parser.add_argument("--force", action="store_true", help="资源清单有问题（素材包过期等）也继续")
@@ -196,6 +217,12 @@ def main():
         "--expect-memory",
         default="",
         help="本战开局前核对选中的选拔回忆：逗号分隔的属性数字（如 1697,1936,815），对不上就不开局",
+    )
+    parser.add_argument(
+        "--chained",
+        action="store_true",
+        help="（服务内部用）选拔任务带了 --then-main、打完后接着开的本战：只从选拔结算停下的「H.I.F本戦へ」开始页开，"
+        "不在那页（选拔没过等）就写明结果、不开",
     )
     args = parser.parse_args()
     if args.debug_recog:
@@ -239,13 +266,19 @@ def main():
         for p in manifest.problems:
             logger.error("资源清单：%s", p)
         if not args.force:
-            print("资源清单不一致，停止。确认无误可加 --force。", file=sys.stderr)
+            # 原因写出具体哪项（任务卡原来看的是上面那条 ERROR；#537 复审）：前 2 项，其余只报个数，全部在日志里
+            shown = "；".join(manifest.problems[:2])
+            more = len(manifest.problems) - 2
+            more_text = f"；另有 {more} 项见日志" if more > 0 else ""
+            outcome.stop(f"资源清单不一致：{shown}{more_text}。确认无误可加 --force。", kind="usage")
             return 2
 
     name = args.trace or datetime.now().strftime("%Y%m%d-%H%M%S")
     prev_meta = find_prev_run_meta(args.mode, args.trace) if args.command == "resume" else None
     prev_fault_env = os.environ.get("HIRO_DMM_R2_FAULT_RUN_ID")
-    fault_run_id = resolve_r2_fault_run_id(args.command, args.mode, name, prev_meta=prev_meta)
+    fault_run_id = None
+    if args.mode == "main" and os.environ.get("HIRO_DEVICE", "").strip().lower() == "dmm":
+        fault_run_id = resolve_r2_fault_run_id(args.command, args.mode, name, prev_meta=prev_meta)
     if fault_run_id:
         os.environ["HIRO_DMM_R2_FAULT_RUN_ID"] = fault_run_id
     meta = {
@@ -271,6 +304,10 @@ def main():
     try:
         return play.run(args, session)
     finally:
+        try:
+            session.flush()  # N266：最終結算页等还在缓冲里的观察补写进 trace（报告取结算分）
+        except Exception as e:  # noqa: BLE001 补写失败不能挡住关 trace、写报告
+            logger.warning("结束前补写观察失败：%s", e)
         if prev_fault_env is None:
             os.environ.pop("HIRO_DMM_R2_FAULT_RUN_ID", None)
         else:
@@ -293,4 +330,4 @@ def _write_report(trace, name: str) -> None:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(outcome.main(main))

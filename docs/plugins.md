@@ -142,7 +142,7 @@ class Hook:
 
 上面四节说的是 Python 插件（跟着 `.venv` 走）。初星助手还有一种**外部插件**：一个目录，根上一份 `plugin.json`，
 程序用任何语言写，初星助手按 `command` 起它，走 stdin / stdout 的 JSON-RPC（协议见 `docs/ryugi/specs/2026-11-24-hiro-console-native-chat-first-design.md` §5.4）。
-用户在设置 →「管理插件」里装：填本机文件夹，或者填 GitHub 仓库 `owner/repo`。从 GitHub 装的插件，初星助手每天查一次有没有新版本，
+用户在「插件」页的「已安装」栏里装：填本机文件夹，或者填 GitHub 仓库 `owner/repo`；上架到插件市场的插件在「市场」栏一键装（见第 6 节）。从 GitHub 装的插件，初星助手每天查一次有没有新版本，
 有就在管理插件页提示，用户点了才更新（不自动装）。
 
 ### 清单里和发布有关的字段
@@ -249,3 +249,155 @@ jobs:
 - 来源记录在 `HIRO_HOME/plugins/sources.json`，检查结果和上次检查时间在 `HIRO_HOME/plugins/updates.json`。
 - 本地测试发布流程时，可以把环境变量 `HIRO_GITHUB_API` 指到自己起的假服务（缺省 `https://api.github.com`），下载地址用 Release 资源里给的 `browser_download_url`。
 - 官方插件清单在仓库的 `plugins/official.json`（现在是空的，空的时候管理插件页不出「官方」一组）。
+
+## 6. 外部策略插件与插件市场
+
+外部插件除了画面板、给 AI 工具，还能当**策略插件**：接管考试出牌、育成某几页、或者当数据来源，和第 1–3 节的 Python 插件一样按
+`strategy.json` 选用，只是代码跑在单独的进程里、可以从插件市场一键装。完整的例子在 [examples/advisor-plugin](../examples/advisor-plugin/)。
+
+### 清单
+
+```json
+{
+  "id": "my-advisor",
+  "name": "我的出牌插件",
+  "version": "1.0.0",
+  "description": "一句话简介（市场卡片上显示）",
+  "author": "显示的作者名",
+  "category": "exam",
+  "command": ["${HIRO_PYTHON}", "advisor.py"],
+  "uses_hidden": false,
+  "contributes": {
+    "advisors": [
+      {"kind": "exam_advisor", "modes": ["hif", "hajime", "nia"]},
+      {"kind": "produce_advisor", "modes": ["hif"], "pages": ["ACTION_SELECT", "SELECT_CARD"]},
+      {"kind": "observation_source", "trust": "save", "pages": ["HIF_EXAM"]}
+    ]
+  }
+}
+```
+
+- `category`：`exam` / `produce` / `source` / `tools`，市场按它分类。`description` / `author` / `category` 变了不用重新同意。
+- `contributes.advisors`：每种 `kind` 最多一项。`modes` 取 `hif` / `hajime` / `nia` / `tower`，不写 = 全部；育成的 `pages` 必须在
+  `hiro.strategy.PRODUCE_PAGES` 里，数据来源的 `pages` 必须在 `FIELD_CATALOG` 里（允许列表见 `app/extplugin/plugin_rules.json`，
+  市场上传时用同一份校验）。数据来源的 `trust` 写 `save` / `screen` / `infer`：`save` 表示读数当真值、压过画面。
+- `uses_hidden`：会用画面上看不到的信息（存档、种子、牌库顺序）时写 `true`。用它定过一步的对局打 `uses_hidden` 标记、战绩单列。
+  没声明却在回复里带了 `hidden`，照样打标记，`plugins.json` 里另记一条警告。
+- 新增接管的种类 / 模式 / 页面、改 `trust`、开始用隐藏信息，都要用户重新同意；去掉接管不用。
+- `command` 里的 `${HIRO_PYTHON}` 是初星助手自己的 Python（`HIRO_HOME/src/.venv`），只能用标准库和 hiro 已经带的包，**不能往这个环境里装东西**。
+  要第三方库就自己打包成可执行文件，或者用自己的运行环境。
+
+### 用户怎么打开接管
+
+装上、同意后，「插件」页的卡片（市场详情的「权限与接管」或已安装卡）上每个决策点一个开关：「考试出牌 · H.I.F」「育成 · H.I.F · 相談」「数据来源」。
+打开就写进 `HIRO_HOME/strategy.json`（考试写 `exam.<模式>`，育成写 `produce.<模式>` 里的页面，数据来源加进 `sources`），
+关上只删值是这个插件 id 的键。已经由别的插件接管的，打开前会问。按偶像覆盖（`idols`）不进界面，开关旁写「部分偶像另有设置」。
+
+### 进程和协议
+
+初星助手把能用的（装了、同意了、没被市场屏蔽）策略插件写进 `HIRO_HOME/plugins/advisors.json`，hiro 按它生成代理（`hiro plugins list` 里来源写 `external`）。
+代码注册或入口点有同 id 的插件时用那一个。**第一次真用到时才起进程**；stdin / stdout 一行一条 JSON-RPC 2.0（带请求 `id`），
+工作目录是插件目录，环境只带起程序要的系统变量（`PATH`、`HOME`、`TEMP`…）和 `HIRO_HOME`、`HIRO_PLUGIN_ID`、`HIRO_PLUGIN_DATA`、
+`HIRO_PLUGIN_ROLE=advisor`，模型 Key 之类一概不带。stderr 写到这段对局 trace 目录的 `plugin-<id>.log`；stdout 只能写回复。
+
+| 方法 | 参数 | 返回 |
+|---|---|---|
+| `initialize` | `{role, contracts, hiro_version}` | `{ok: true, notify?: [...]}`；10 秒内不回算启动失败 |
+| `exam.round_start` / `exam.decide` / `exam.round_end` | `{round_no, context}` / `{state, memory, previews, legal}` / `{result}` | `exam.decide` 回 `{pick, reason?, hidden?}`（`pick` 是 `legal` 的下标）或 `null` |
+| `exam.executed` / `exam.not_executed`（通知） | `{pick}` / `{pick, reason}` | 不回；`initialize` 里 `notify` 声明了才发 |
+| `produce.begin` / `produce.decide` / `produce.end` | `{context}` / `{page, state, n_options, kw}` / `{result}` | `produce.decide` 回 `Decision` 字典（可带 `hidden`）或 `null` |
+| `source.start` / `source.read` / `source.stop` | `{context}` / `{page, frame_t, state}` / 无 | `source.read` 回 `{t, fields, meta, hidden}` 或 `null` |
+| `shutdown` | 无 | 之后 2 秒不退就杀 |
+
+- `null` = 这一步不管，交回内置；出错就回 JSON-RPC `error`，同样交回内置并记一次错。
+- 考试回下标而不是动作本身：JSON 往返后动作参数的类型会变。越界算不合法。`state` 是 `BattleState` 的公开字段（见 `docs/contracts.md`）。
+- 单步超时：考试 30 秒、育成 60 秒、数据来源 1 秒；`strategy.json` 的 `timeouts` 按插件 id 能改。超时杀进程（连子进程），这一步交回内置。
+- 一段对局里最多起两次进程，再挂就整段不用它、全交回内置。
+- 安全检查和 Python 插件一样：出招只能在合法动作里选，育成的输出过页面允许的动作种类和合法性检查，数据来源过 0.5 秒新鲜度、字段允许列表和画面互验。
+
+### 本地测
+
+「插件」页 →「已安装」→「从文件夹安装」填插件目录，同意后打开接管，开一局看 trace 目录的 `plugin-<id>.log` 和 `plugins.json`。
+从文件夹安装会把插件复制到 `HIRO_HOME/plugins/<id>`：改原来那个文件夹里的程序，要从同一个文件夹重装、再同意一次才生效；直接改 `HIRO_HOME/plugins/<id>` 里的程序，下一局起进程就用新的（只适合临时调试）。改了 `plugin.json` 一律要重装。
+
+### 上架到插件市场（gakumas.wiki）
+
+1. 用 GitHub 登录 gakumas.wiki，在「我的插件」（`/me/plugins`）新建插件：id（3–40 个小写字母、数字、`-`，和 `plugin.json` 的 `id` 一样）、名字、简介、分类。
+2. 上传版本：网页上传 `plugin.zip`（根上是 `plugin.json`，最大 50 MB），可以附更新说明和 README；或者在「我的」页（`/me`）建一个令牌，命令行上传：
+   ```bash
+   curl -X POST https://gakumas.wiki/api/plugins/<id>/versions -H "Authorization: Bearer $TOKEN" \
+     -F package=@plugin.zip --form-string "notes=这一版改了什么" -F "readme=<README.md"
+   ```
+   推标签自动上传的工作流见 [examples/advisor-plugin/release.yml](../examples/advisor-plugin/release.yml)。
+3. 审核：新版本进待审队列，管理员看过包里的代码和权限变化（新增的接管、开始用隐藏信息）才上架；没审过的版本不进目录、不能下载。
+   同一个版本号审过以后不能再传。
+4. 上架后：用户在初星助手「插件」页的「市场」栏看到它，装的时候按目录里的 sha256 核对包；评分在网页上（要登录），下载量按来源去重计。
+   查更新看市场目录里的最新审核版，不看 GitHub Release。违规的插件会被屏蔽：从目录拿掉，已经装了的停用（不自动删）。
+
+## 7. 随包插件：GKMS 育成插件（gkms）
+
+仓库自带一个育成插件 `gkms`（`src/hiro/gkms/`，设计稿 `docs/ryugi/specs/2026-11-26-gkms-produce-plugin-design.md`）。它调用本机装的 [GKMS](https://github.com/yuzeis/GKMSProject)：初的选行动用 GKMS 的路线规划（`hajime_route`），选卡类页面用 GKMS 的选卡包 pickv（每张偶像卡 H.I.F 排行榜前 100 条记录里的卡牌频次 V）。GKMS 的代码不在本仓库里，插件只在 GKMS 自己的 Python 子进程里调用它。
+
+**装了 GKMS 就默认启用**，没装照旧用内置逻辑。它随初星助手一起发布，不是市场里可装卸的插件：「插件」页的市场栏里是一张「内置」卡（12-07 用户定），开关在设置里，不参与外部插件的接管开关。
+
+
+
+| 页面 | GKMS 插件怎么定 |
+|---|---|
+| `ACTION_SELECT` | 初（四个难度）：GKMS 路线规划从本周排到最后一周，选计划里本周那一项。H.I.F、N.I.A 这一版不管 |
+| `SELECT_CARD` | V 最高的那张；刷新收益超过 pickv 的阈值且还有刷新次数时刷新 |
+| `SKILL_CARD_CHANGE_1` / `_2` | 换入 V 最高的；换出 V 最低的（跳过トラブル、定制过的卡） |
+| `SKILL_CARD_REMOVAL` | 先删トラブル，再删 V 最低的；没有能删的就取消 |
+| `SKILL_CARD_ENHANCE` | 没强化过的卡里「V × 强化率」最高的 |
+| `CONSULT` / `HIF_ROUND_INTERVAL` | 内置先看去掉卡的页面（饮料、回体力照它做）；它要离开时插件按 V 买 / 删 / 强化卡。H.I.F 選抜留出特別指導的钱，本戦的相談给轮间留 200P |
+
+初、N.I.A 没有自己的选卡包，用同一张偶像卡的 H.I.F 包近似，理由里会写「pickv（H.I.F 的包）」。
+
+- **什么算装了**：能找到 GKMS 目录（`HIRO_GKMS_HOME` → Windows `%LOCALAPPDATA%\Programs\GKMS` → `~/github/_ext/GKMSProject`），里面有 `GakumasCLI/produce/{hajime_route,nia_route,pickv}.py` 和主数据目录。Python 用 GKMS 自带的（安装版 `python/`、克隆的 `.venv`），没有就用 hiro 自己的；`HIRO_GKMS_PYTHON` 可以指定。`hiro plugins list` 会写清能不能用、为什么。
+- **选卡包**：从 GKMS 网站公开接口下载（默认 `http://m5.ctymc.cn:23331`，设 `GKMS_HUB_URL` 可换），缓存在 GKMS 目录里；第一次用到某张偶像卡最多等 10 秒，下不到这一步就交回内置。
+- **日程列表**：GKMS 接管选行动时，初 / N.I.A 第一次到选行动页会自动点开日程列表读整局日程（`HIRO_SCHEDULE_PROBE=0` 关掉；关掉后选行动拿不到日程，这一步交回内置）。
+- **关掉**：某页在 `strategy.json` 写 `"builtin"`（例如 `"produce": {"ACTION_SELECT": "builtin"}`）只关这一页；`HIRO_GKMS=0` 整个关。
+- **记录**：每步的理由写明用的是「GKMS 路线」还是「pickv」；trace 目录的 `gkms.jsonl` 记每步的输入摘要、GKMS 的输出和不管的原因；`plugins.json` 的 `mapping.defaults` 列出默认接管的决策点。
+- **离线对比**：`PYTHONPATH=src python tools/gkms_compare.py <trace 目录…> [--idol-default <偶像卡>]`，在记录过的局面上问 GKMS 插件、和当时的选择比，报告写到 `reports/gkms-compare/`。
+- **测试**：`tests/conftest.py` 默认设 `HIRO_GKMS=0`，免得本机装没装 GKMS 影响其余测试；`tests/test_gkms_*.py` 里要真 GKMS 的用例在没装时跳过（`HIRO_GKMS_HOME` 指过去就跑）。
+
+## TOPS 决策点
+
+桌面安装和六个节点的取值见 [TOPS 策略示例](../examples/tops-advisor/README.md)。外部插件在 `contributes.advisors` 里声明 `kind: "produce_advisor"` 和 `modes: ["tops"]`，用 `pages` 列出要接管的节点。省略 `pages` 会得到一个整组开关。旧插件的全部模式开关不包含 TOPS。当前清单需要单独声明 TOPS，不能把其他模式混在这一项里。
+
+### 只改优先级
+
+无需安装外部插件。把需要的键合并进 `HIRO_HOME/strategy.json`，保留原有的其他模式和插件配置。下面的设置优先选 Da，角色短码为 shro 时改选 Vi。两者都优先领取指定奖励组，其他步骤照旧。
+
+```json
+{
+  "version": 1,
+  "produce.tops": {
+    "TOPS_LESSON_SELECT": "tops_priority",
+    "TOPS_REWARD": "tops_priority"
+  },
+  "options.tops": {
+    "tops_priority": {
+      "TOPS_LESSON_SELECT": ["Da"],
+      "TOPS_REWARD": ["アドリブ", "TOPS辞典（紫）"]
+    }
+  },
+  "idols": {
+    "shro": {"options.tops": {"tops_priority": {"TOPS_LESSON_SELECT": ["Vi"]}}}
+  }
+}
+```
+
+内置的 `tops_priority` 按顺序精确匹配每个候选的 `keys`。没有匹配就交还内置策略。示例插件的动态规则 `lowest` 只在示例中提供。按角色或偶像卡覆盖时，可以把单个节点设为 `"builtin"`。
+
+### 接入自己的插件
+
+每次 `produce.decide` 收到 `page`、`state`、`n_options` 和 `kw.choices`。TOPS 的 `state` 是当前对局的快照，含 `idol_id`、`formation_no`、`plan`、`run_no`、`section`、`hp`、`max_hp`、`bonus_pct`（Vo、Da、Vi）、`p_points`、`tickets`、`deck`、`item_names`、`drinks`、`breakthroughs`、`lesson_attr` 和 `screen_only`。当 `screen_only` 为真时，牌组与道具记录可能不全。
+
+`choices` 每项都带匹配用的 `keys`。选课有 `attr`，商店有 `policy`，奖励有 `items` 和 `score`，突破有 `bonus` 和 `score`，强化和定制有 `name`、`upgrade`、`customized`。灰色或不符合条件的卡会先被过滤。返回的序号从 0 开始，指向本次列表。比如选第一项时返回以下 JSON-RPC result。
+
+```json
+{"action":{"kind":"EventSelect","args":{"select":0}},"source":"plugin","reason":"选第一项"}
+```
+
+进程内插件返回 `Decision(Action.event_select(i), source="plugin")`。返回 `null`（Python 的 `None`）、超时、异常、下标越界或附加坐标等参数都会交还内置策略。插件等待期间如果切页，助手会放弃旧选择，重新识别画面。调用统计写入任务的 `plugins.json`。这些节点没有开放考试出牌、点击、重试、支付或丢弃存档操作。

@@ -206,6 +206,8 @@ def result_triggers(ex, pre, post, events, ctx):
             for c in kw['cards']:
                 out += move_card_triggers(ex, c, kw['pos'], ctx)
             out += move_effects_for(ex, k, kw)
+        elif k == 'card_add':
+            out += phase_L_C(ex, PH['ExamCardAdd'], ctx)
     # 12 指针变化
     if post['stance'] != pre['stance'] or post['stance_count'] != pre['stance_count']:
         out += stance_triggers(ex, pre, post, ctx)

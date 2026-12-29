@@ -11,6 +11,7 @@ import logging
 import re
 
 from hiro.loop import resume_rules as rr
+from hiro.progress import report as report_progress
 from hiro.runtime import nav, photo_pick
 from hiro.runtime.loop import DONE, Outcome
 from hiro.vision.ui_templates import box
@@ -20,6 +21,7 @@ logger = logging.getLogger(__name__)
 RESUME_TIMEOUT = 40.0
 LESSON_PARAM_UP = "上昇した"  # 课程结束属性上涨条「Vo.が0上昇した!」
 LESSON_PARAM_UP_TAP = (360, 640)  # 画面中间空白（12-01 Windows 实机：点这里翻到「PERFECT / 獲得Pポイント」）
+BRIEFING_HEAD, BRIEFING_PASS = "審査基準", "合格条件"  # 考前说明页（初 / H.I.F / N.I.A）的两个标题，N231
 UNKNOWN_HOME_S = 8.0  # 续跑时画面一直认不出这么久：按回首页的按钮点一下（主页通知框之类，中断层没接的）
 FINISH_TIMEOUT = 180.0
 BLANK_TAP = (12, 12)  # 没有按钮的过场：点左上角空白（同 KAA skip() / hiro.loop.advance.ADVANCE_TAP）
@@ -34,10 +36,23 @@ def _texts(f) -> list[str]:
 # （11-26 C1：游戏卡死后重开，续跑 40 秒没进培育，因为不认识标题页）
 TITLE_ID_HINT = "プロデューサーID"
 TITLE_OTHER_HINTS = ("Ver.", "メニュー", "データ連携", "BANDAI")
+ZH_TITLE_ID_HINTS = ("制作人ID", "製作人ID")
+ZH_TITLE_OTHER_HINTS = ("Ver.", "菜单", "数据联动", "数据继承", "BANDAI")
 
 
-def at_title(texts: list[str]) -> bool:
-    return any(TITLE_ID_HINT in t for t in texts) and any(h in t for t in texts for h in TITLE_OTHER_HINTS)
+def at_title(texts: list[str], *, locale: str | None = None) -> bool:
+    from hiro.devices.dmm_locale import resolve_dmm_locale
+
+    if any(TITLE_ID_HINT in t for t in texts) and any(h in t for t in texts for h in TITLE_OTHER_HINTS):
+        return True
+    if resolve_dmm_locale(locale) == "zh-CN":
+        from hiro.vision.localify_dict import normalize_display_text
+
+        norm = [normalize_display_text(t, field_scope="general")[0].replace(" ", "") for t in texts]
+        return any(h in t for t in norm for h in ZH_TITLE_ID_HINTS) and any(
+            h in t for t in norm for h in ZH_TITLE_OTHER_HINTS
+        )
+    return False
 
 
 def leave_title(rt) -> None:
@@ -56,7 +71,7 @@ def leave_title(rt) -> None:
     try:
         try_click_rule(rt, "title.tap_to_start")
     except (MissingTargetError, UnknownMenuPathError, CapabilityMissingError) as exc:
-        logger.debug("标题页 Unity 节点不可用，退回视觉恢复：%s", exc)
+        logger.debug("标题页 Unity 节点不可用，退回视觉恢复：%s", exc)  # 不算降级
     ok = date_change.recover_to_home(
         lambda: rt.screen.shot().img, rt.device.tap, ocr_boxes, lambda img: classify(img).name == "home"
     )
@@ -67,7 +82,7 @@ def leave_title(rt) -> None:
 def resume_produce(rt, timeout: float = RESUME_TIMEOUT) -> str:
     """进行中的培育续跑：首页 / 「プロデュース再開」框 → 点「再開する」→ 进培育。返回 resumed（点了再開）/ already（本来就在培育里）。
     活动登录奖励挡在前面时点底部空白翻掉。
-    认不出的画面（unknown）不当成「已在培育内」（Mac 账号 2 11-17：主页连弹 5 个「親愛度STEP3解放」+「使用期限確認」，判成 unknown
+    认不出的画面（unknown）不当成「已在培育内」（Mac 11-17：主页连弹 5 个「親愛度STEP3解放」+「使用期限確認」，判成 unknown
     → 直接开主循环，182 秒停机）：先交中断层处理，一直认不出 UNKNOWN_HOME_S 秒就点回首页的按钮；认出培育页 / 剧情才算 already，
     到超时还认不出就停机（ResumeBlocked），不盲进主循环。"""
     from hiro.loop import comm_error
@@ -92,10 +107,20 @@ def resume_produce(rt, timeout: float = RESUME_TIMEOUT) -> str:
             return "resumed"
         if not home:
             texts = [t.text for t in f.texts]
-            if any(h in t for t in texts for h in comm_error.TITLE_HINTS):  # noqa: SIM102
-                # 通信エラー（E209 资源下载失败等）：只点リトライ。11-19 账号 2：续跑入口没认这个框，判 unknown 9 秒后把
-                # 「X タイトルへ」上的 X 当成关闭图标点了，游戏回标题（违反「通信错误不点タイトルへ」）
-                if comm_error.handle(f.boxes, rt.device.tap, sleep=rt.sleep) is not None:
+            frame_locale = getattr(f, "locale", None)
+            title_hints = comm_error.TITLE_HINTS + (comm_error.ZH_TITLE_HINTS if frame_locale == "zh-CN" else ())
+            if any(h in t for t in texts for h in title_hints):  # noqa: SIM102
+                # 通信エラー（E209 资源下载失败等）：有リトライ 只点リトライ；按安全红线绝不点击「タイトルへ」。
+                if (
+                    comm_error.handle(
+                        f.boxes,
+                        rt.device.tap,
+                        sleep=rt.sleep,
+                        recheck=lambda: rt.screen.shot().boxes,
+                        locale=frame_locale,
+                    )
+                    is not None
+                ):
                     state["unknown_since"] = None
                     return None
             if any(LESSON_PARAM_UP in t for t in texts):
@@ -135,13 +160,17 @@ def resume_produce(rt, timeout: float = RESUME_TIMEOUT) -> str:
                     # 初的考前说明页（審査基準 / 合格条件 / タップして次へ）同样靠这层 OCR 兜底才认得出（协调 11-20：停在这一页 resume 40 秒超时）
                     logger.info("已在培育内（%s），直接开始主循环", h2_name)
                     return "already"
+            flat = _texts(f)  # 去掉空格再比：OCR 常把标题读成「審査 基準」（CodeRabbit #402）
+            if any(BRIEFING_HEAD in t for t in flat) and any(BRIEFING_PASS in t for t in flat):
+                logger.info("已在培育内（考前说明页，「タップして次へ」读不到），直接开始主循环")
+                return "already"
             now = rt.clock()
             if state["unknown_since"] is None:
                 state["unknown_since"] = now
                 logger.info("续跑：画面认不出（%s），不当成培育内，等中断层 / 回首页", hit.name)
             elif now - state["unknown_since"] >= UNKNOWN_HOME_S:
                 if any(comm_error.TO_TITLE_BUTTON in t for t in texts):
-                    # 画面上有「タイトルへ」：关闭图标可能就是这个按钮上的 X，不点，等它变
+                    # 画面上有「タイトルへ」：关闭图标可能就是这个按钮上的 X，不点，等它变（タイトルへ 只由 comm_error / date_change 认准了点）
                     logger.warning("续跑：画面认不出，但有「タイトルへ」，不点关闭按钮")
                     return None
                 for name in nav.HOME_BUTTONS:
@@ -183,6 +212,14 @@ def finish_produce_end(rt, *, go_home: bool = False, timeout: float = FINISH_TIM
     """培育结束后的结算画面（プロデュース完了、获得道具、升级、活动积分、回忆照片…）点回首页。返回 True：回到首页，或停在了
     开始确认页（go_home=False 时到此为止，是否开下一局由上层决定）。超时抛 ResumeBlocked。"""
     t = {"home_icon": (85, 1185), "settled": False}
+    last_progress = ""
+
+    def photo_progress(text: str) -> None:
+        nonlocal last_progress
+        if text != last_progress:
+            report_progress(text)
+            last_progress = text
+
     photo_state = {"confirmed": False, "noted_confirm": False}
     memory_gen = {"clicked": False, "result_observed": False, "result_saved": False, "result_path": None}
     memory_result_features = (
@@ -200,11 +237,34 @@ def finish_produce_end(rt, *, go_home: bool = False, timeout: float = FINISH_TIM
     )
 
     def first(f, words, *, exact=True, min_y=0):
+        from hiro.devices.dmm_locale import resolve_dmm_locale
+
+        eff_locale = resolve_dmm_locale(getattr(f, "locale", None))
         for b in f.texts:
-            # 按钮左边的箭头图标常被 OCR 读进来（11-25 账号 3 初结算总览页「→完了する」，精确比对不上，一直点空白 180 秒停机）
+            # 按钮左边的箭头图标常被 OCR 读进来（11-25 初结算总览页「→完了する」，精确比对不上，一直点空白 180 秒停机）
             s = _BUTTON_ARROWS.sub("", b.text.replace(" ", "").strip())
             if (s in words if exact else any(w in s for w in words)) and b.rect.center.y > min_y:
                 return b
+            if eff_locale == "zh-CN" and b.rect.center.y > min_y:
+                from hiro.vision.localify_dict import normalize_display_text
+
+                ns = normalize_display_text(s, field_scope="button")[0].replace(" ", "")
+                zh_words = set()
+                for w in words:
+                    if w in ("次へ",):
+                        zh_words.add("下一步")
+                    elif w in ("完了する", "完了"):
+                        zh_words.update(("完成", "完毕"))
+                    elif w in ("閉じる",):
+                        zh_words.add("关闭")
+                    elif w in ("決定",):
+                        zh_words.update(("确定", "决定"))
+                    elif w in ("OK",):
+                        zh_words.add("OK")
+                    else:
+                        zh_words.add(w)
+                if ns in zh_words if exact else any(zw in ns for zw in zh_words):
+                    return b
         return None
 
     def _note_photo_saved() -> None:
@@ -287,6 +347,7 @@ def finish_produce_end(rt, *, go_home: bool = False, timeout: float = FINISH_TIM
                 s.note(f"结算：观测到可信回忆生成结果页，但截图未落盘（证据未完整验证）：{summary}")
 
     def step(f):
+        nonlocal last_progress
         if nav.at_home(f):
             if not t["settled"]:
                 # 一路没点过结算画面（开局前「先确保在首页」：一上来就在首页，或从编成菜单点 ⌂ 回来）。N139：原来照样写
@@ -302,7 +363,7 @@ def finish_produce_end(rt, *, go_home: bool = False, timeout: float = FINISH_TIM
         if go_home and rr.is_home_move_confirm(texts):
             ok = next((b for b in f.texts if "OK" in b.text.upper() and b.rect.center.y > 1000), None)
             rt.device.tap(
-                *(ok.rect.center if ok is not None else (500, 1160))
+                *(ok.rect.center if ok is not None else rr.HOME_MOVE_OK)
             )  # ホーム移動確認：OK 只是回首页，回忆保留
             return None
         if any("開始確認" in s or "本戦へ" in s for s in texts):
@@ -327,12 +388,14 @@ def finish_produce_end(rt, *, go_home: bool = False, timeout: float = FINISH_TIM
             rt.sleep(1.0)
             return None
         if photo_pick.is_saving(texts):
+            photo_progress("结算：正在保存回忆照片")
             rt.sleep(0.5)  # N163：照片在保存（转圈），等转完；通信エラー 盖上来由中断层点リトライ
             return None
         if photo_pick.is_photo_confirm(texts):
             # 先判确认框：它弹出来后上面还露着选照片页的标题，先判选照片页会一直点 (360,1157)（键间空隙，N118 11-30 Windows）
             t["settled"] = True
             logger.info("结算：回忆照片保存确认框，点「決定」")
+            photo_progress("结算：确认保存回忆照片")
             photo_state["confirmed"] = True
             if not photo_state["noted_confirm"] and (s := getattr(rt, "session", None)) is not None:
                 s.note("结算：回忆照片保存确认框，已点「決定」")
@@ -346,6 +409,7 @@ def finish_produce_end(rt, *, go_home: bool = False, timeout: float = FINISH_TIM
                 rt.device.tap(500, 1157)
             return None
         if photo_pick.should_wait(texts):
+            photo_progress("结算：等待你选择回忆照片")
             t["settled"] = True  # 人在游戏里点过结算画面（选照片），回首页要记刷回忆结果
             photo_pick.wait(
                 texts=lambda: _texts(rt.screen.shot())
@@ -354,11 +418,15 @@ def finish_produce_end(rt, *, go_home: bool = False, timeout: float = FINISH_TIM
         if photo_pick.is_photo_page(texts):
             t["settled"] = True
             logger.info("结算：选回忆照片页，用选中的那张点「次へ」")  # N50：这两个分支原来不写日志，卡住时看不出点没点
+            photo_progress("结算：选择回忆照片")
             nxt = first(f, ("次へ",), min_y=700) or first(f, ("次へ",), exact=False, min_y=700)
             rt.device.tap(*(nxt.rect.center if nxt is not None else (360, 1157)))  # 选回忆照片：默认第一张
             return None
+        if last_progress:
+            report_progress("结算收尾回首页")
+            last_progress = ""
         if go_home:
-            # 编成页 / 偶像一览 / 设置这类菜单页：左下工具栏的 ⌂ 是 Common.ButtonToolbarHome（Mac 账号 2 的メモリー編成页 0.87，
+            # 编成页 / 偶像一览 / 设置这类菜单页：左下工具栏的 ⌂ 是 Common.ButtonToolbarHome（Mac 的メモリー編成页 0.87，
             # Common.ButtonHome 只有 0.36）。原来只认 ButtonHome，认不到就一直点 (12,12)，180 秒超时停机（协调 11-14）
             if (m := nav.home_button(f)) is not None:
                 nav.tap_match(rt, m)

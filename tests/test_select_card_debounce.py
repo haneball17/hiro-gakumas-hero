@@ -152,7 +152,7 @@ def _acquire_core(monkeypatch, img, popup):
 
 
 def test_select_card_under_acquire_popup_taps_blank(monkeypatch):
-    """11-25 账号 3 初レギュラー：拿了 楽観的 后获得演出（放大的卡 + 名称栏）盖住三张候选，底下「受け取る」还在，
+    """11-25 初レギュラー：拿了 楽観的 后获得演出（放大的卡 + 名称栏）盖住三张候选，底下「受け取る」还在，
     判成又一次选卡；候选一张都认不出，决策 Wait → 停机。获得演出在上面就点空白等它过去，不决策。"""
     import numpy as np
 

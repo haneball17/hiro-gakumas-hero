@@ -2,7 +2,7 @@
 下一个扫偶像卡开头盲点首页底栏，12 秒就失败，对话里还只说「日志里没写原因」。
 
 - 扫支援卡 / 回忆（--from-home）读完回首页；扫偶像卡开头先回首页，回不去就说清楚停下。
-- 工具写「…，停下」在句尾时，任务失败原因也要认出来。
+- 工具停下时写明原因（12-09 起走 hiro.outcome.stop，任务原因以结果文件为准；句尾「…，停下」的猜法去掉了）。
 """
 
 import sys
@@ -18,8 +18,7 @@ import pytest
 SHOT = Path(__file__).parent / "fixtures" / "g1" / "memory-formation-page.png"  # 私有截图（游戏画面不随仓库发布）
 
 
-def test_failure_reason_reads_trailing_stop():
-    assert failure_reason(["没进到偶像详情页（找不到「一覧」），停下"]) == "没进到偶像详情页（找不到「一覧」）"
+def test_failure_reason_reads_stop_line():
     assert failure_reason(["停下：游戏不在首页"]) == "游戏不在首页"
     assert failure_reason(["正常日志", "扫描完成"]) is None
 
@@ -199,3 +198,47 @@ def test_memory_scan_keeps_scene_even_if_saving_fails(monkeypatch, tmp_path):
     # #116 第二轮审查：标记打上后又出错，按「编成可能被改」以 FORMATION_CHANGED_EXIT 退出（开局前补扫才会停下不开局），照样保留现场
     assert ms.main() == ms.FORMATION_CHANGED_EXIT
     assert calls == []
+
+
+def test_back_home_recovers_from_date_change(monkeypatch):
+    """N267（12-07 Windows 一键全收集）：回忆扫完回首页撞「日付変更」，DateChanged 原来直接冒出去、扫描以退出码 1 结束。
+    现在走日切换恢复（タイトルへ → TAP TO START → 首页），回到首页算成功；回不去返回 False，都不抛异常。"""
+    from hiro.loop import date_change
+    from hiro.loop.comm_error import CommErrorToTitle
+
+    def changed(rt, timeout=nav.HOME_TIMEOUT):
+        raise date_change.DateChanged("日付変更")
+
+    monkeypatch.setattr(nav, "goto_home", changed)
+    calls = []
+    monkeypatch.setattr(date_change, "recover_to_home", lambda *a, **k: calls.append(k) or True)
+    raw = SimpleNamespace(name="fake", screenshot=lambda: None, tap=lambda x, y: None)
+    assert nav.back_home(raw) is True and len(calls) == 1 and "home_button" in calls[0]
+
+    monkeypatch.setattr(date_change, "recover_to_home", lambda *a, **k: False)
+    assert nav.back_home(raw) is False
+
+    def comm(rt, timeout=nav.HOME_TIMEOUT):
+        raise CommErrorToTitle("通信エラー")
+
+    monkeypatch.setattr(nav, "goto_home", comm)
+    monkeypatch.setattr(date_change, "recover_to_home", lambda *a, **k: True)
+    assert nav.back_home(raw) is True
+
+
+def test_back_home_data_link_page_returns_false(monkeypatch):
+    """CodeRabbit #434：日切换恢复撞到「データ連携」页时 recover_to_home 抛 DataLinkBlocked；back_home 不抛、返回 False，
+    データ連携页不点（交给人）。"""
+    from hiro.loop import date_change
+
+    def changed(rt, timeout=nav.HOME_TIMEOUT):
+        raise date_change.DateChanged("日付変更")
+
+    def blocked(*a, **k):
+        raise date_change.DataLinkBlocked("データ連携")
+
+    monkeypatch.setattr(nav, "goto_home", changed)
+    monkeypatch.setattr(date_change, "recover_to_home", blocked)
+    taps = []
+    raw = SimpleNamespace(name="fake", screenshot=lambda: None, tap=lambda x, y: taps.append((x, y)))
+    assert nav.back_home(raw) is False and taps == []

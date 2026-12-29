@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -28,12 +30,16 @@ type Approval struct {
 	// 程序启动第一次载入时按当时的清单补上，不额外弹同意（插件更新设计 §6 第 5 步）；之后的载入不补。
 	Command []string `json:"command,omitempty"`
 	Web     []string `json:"web,omitempty"`
+	// Advisors / UsesHidden 是同意过的接管范围和隐藏信息（设计稿第 6 节）；老记录没有，等于没同意过接管。
+	Advisors   []AdvisorDecl `json:"advisors,omitempty"`
+	UsesHidden bool          `json:"uses_hidden,omitempty"`
 }
 
 // approvalFor 是按清单现在要的写一份同意。
 func approvalFor(m *Manifest) Approval {
 	return Approval{Version: m.Version, Acts: append([]string{}, m.Acts...), Tools: len(m.Contributes.Tools) > 0,
-		Context: m.Contributes.Context, Command: append([]string{}, m.Command...), Web: m.webPanels()}
+		Context: m.Contributes.Context, Command: append([]string{}, m.Command...), Web: m.webPanels(),
+		Advisors: append([]AdvisorDecl(nil), m.Contributes.Advisors...), UsesHidden: m.UsesHidden}
 }
 
 // legacy 是没记启动命令的老同意记录。
@@ -60,7 +66,10 @@ func (a Approval) coversGrants(m *Manifest) bool {
 	if m.Contributes.Context && !a.Context {
 		return false
 	}
-	return true
+	if m.UsesHidden && !a.UsesHidden {
+		return false
+	}
+	return advisorsCovered(a.Advisors, m.Contributes.Advisors)
 }
 
 // screen 是一个面板页或一张卡上插件画的东西。
@@ -101,15 +110,29 @@ func newExt(m *Manifest, ap Approval, home string, env []string) *Ext {
 	if home != "" && idRe.MatchString(m.ID) {
 		_ = os.MkdirAll(dataDir(home, m.ID), 0o755)
 	}
-	argv := append([]string{}, m.Command...)
+	argv := expandCommand(m.Command, home)
 	e.c = newClient(m.Dir, argv, append(pluginEnv(home, m.ID), e.env...), e.serve)
 	return e
+}
+
+// expandCommand 把 command 里的 ${HIRO_PYTHON} 换成 hiro 自己的 Python（HIRO_HOME/src/.venv 那个，和 hiro 端
+// hiro.plugins_external.expand_command 同一套）。插件不能往这个环境里装东西。
+func expandCommand(command []string, home string) []string {
+	py := filepath.Join(home, "src", ".venv", "bin", "python")
+	if runtime.GOOS == "windows" {
+		py = filepath.Join(home, "src", ".venv", "Scripts", "python.exe")
+	}
+	out := make([]string, len(command))
+	for i, a := range command {
+		out[i] = strings.ReplaceAll(a, "${HIRO_PYTHON}", py)
+	}
+	return out
 }
 
 // pluginEnv 是插件进程的环境：只带起程序要的系统变量和 HIRO_HOME / HIRO_PLUGIN_ID / HIRO_PLUGIN_DATA；模型 Key 之类一概不带。
 // HIRO_PLUGIN_DATA（HIRO_HOME/plugin-data/<id>）是插件放自己数据的地方，更新、回退都不动。
 func pluginEnv(home, id string) []string {
-	env := []string{"HIRO_HOME=" + home, "HIRO_PLUGIN_ID=" + id, "HIRO_PLUGIN_DATA=" + dataDir(home, id), "PYTHONUTF8=1"}
+	env := []string{"HIRO_HOME=" + home, "HIRO_PLUGIN_ID=" + id, "HIRO_PLUGIN_DATA=" + dataDir(home, id), "HIRO_PLUGIN_ROLE=ui", "PYTHONUTF8=1"}
 	for _, k := range []string{"PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "EXTPLUGIN_FAKE",
 		"SYSTEMROOT", "SystemRoot", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP", "USERPROFILE", "APPDATA", "LOCALAPPDATA"} {
 		if v, ok := os.LookupEnv(k); ok {
@@ -311,7 +334,7 @@ func (e *Ext) draw(c *ui.Context, h plugin.Host, key, method string, params map[
 	switch {
 	case s.err != "":
 		ui.Text(c, "插件「"+e.m.Name+"」出错："+s.err).FontSize(kit.FNote).TextColor(kit.BadInk).Wrap()
-		if kit.Ghost(c, "重试").Key(key + "-retry").Clicked() {
+		if kit.Ghost(c.Key(key+"-retry"), "重试").Clicked() {
 			s.err = ""
 			s.tree = nil
 		}
@@ -387,6 +410,15 @@ func (e *Ext) Plugin() *plugin.Plugin {
 				return
 			}
 			kit.Note(c, "插件「"+m.Name+"」没有这一页："+route)
+		}
+		// 网页面板整页占满高度（N69）；插件自己画的面板照旧可以滚动
+		p.FullHeight = func(route string) bool {
+			for _, pn := range m.Contributes.Panels {
+				if pn.Route == route {
+					return pn.Kind == "web"
+				}
+			}
+			return false
 		}
 	}
 	if m.Contributes.Settings {

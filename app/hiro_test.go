@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 )
@@ -13,9 +12,6 @@ import (
 // fakeHiro 写一个假的 hiro 命令：按第一个参数打印不同的信封。
 func fakeHiro(t *testing.T) []string {
 	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("假命令用 sh 脚本")
-	}
 	p := filepath.Join(t.TempDir(), "hiro")
 	script := `#!/bin/sh
 case "$1" in
@@ -29,7 +25,7 @@ esac
 	if err := os.WriteFile(p, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	return []string{p}
+	return scriptCommand(t, p)
 }
 
 func TestCallParsesOkEnvelope(t *testing.T) {

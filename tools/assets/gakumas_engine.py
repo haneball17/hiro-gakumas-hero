@@ -7,9 +7,9 @@
     python tools/assets/gakumas_engine.py install [--deps DIR] [--force] [--if-enabled]  # 下载、校验 SHA256、原子安装
     python tools/assets/gakumas_engine.py manifest <目录>      # CI 用：生成 manifest.json（平台键 → 文件名 + sha256）
 
-独立考试引擎是可选的实验功能、默认关（12-03 用户定）：安装脚本带 `--if-enabled` 调用，只有插件打开
-（环境变量 HIRO_GAKUMAS_ENGINE=1、设置页勾选后写进 settings.json 的 exam_engine_gakumas，或安装时设 HIRO_SETUP_GAKUMAS_ENGINE=1）
-才下载；没打开就跳过，不下 4 MB 预编译包。不带 `--if-enabled` 直接跑 `install` 是显式要装，照常下载。
+独立考试引擎是可选的实验功能、开关默认关（12-03 用户定），但预编译包跟运行环境一起装好（12-13 用户定：设置里有的能力，
+资源默认全部下载好）：安装脚本直接跑 `install`。`--if-enabled` 只在插件打开（环境变量 HIRO_GAKUMAS_ENGINE=1、设置页勾选后
+写进 settings.json 的 exam_engine_gakumas，或安装时设 HIRO_SETUP_GAKUMAS_ENGINE=1）时才下载，留给想省这 4 MB 的手动安装用。
 
 只用 Python 标准库；装在 `.deps/gakumas-engine/`（或 HIRO_GAKUMAS_ENGINE_DEPS），不改系统 PATH、不需要管理员权限。
 安装失败不中断 setup.sh / setup.ps1：运行时会自动回退到内置 SearchAdvisor / UINet / 规则。

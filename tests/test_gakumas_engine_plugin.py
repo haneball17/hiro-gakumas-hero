@@ -68,9 +68,7 @@ class FakeClient:
             "action": ["play", 1],
             "elapsed_ms": 3.5,
             "rollouts": 1200,
-            "locked": True,
-            "seed": 42,
-            "burn": 33,
+            "locked": False,
         }
         self.raise_on_decide = raise_on_decide
 
@@ -266,6 +264,10 @@ def test_budget_clamp_and_rejected_action_undo_and_client_replacement(
     d = adv.decide(_fake_state(), SimpleNamespace(turn=1), None, [Action.play_card(0), Action.skip()])
     assert d.source == "bench" and bad_act.undos == 1
 
+    bad_act.reply = {"ok": True, "action": ["play", 0], "locked": True}
+    d = adv.decide(_fake_state(), SimpleNamespace(turn=1), None, [Action.play_card(0), Action.skip()])
+    assert d.source == "bench" and d.action == Action.skip() and bad_act.undos == 2
+
     # 3. 子进程死亡被替换后，_ge_began 必须重置，新进程会先收到 begin
     dead = FakeClient()
     dead.alive = False
@@ -293,7 +295,7 @@ for line in sys.stdin:
     if cmd == "ping":
         print(json.dumps({"ok": True, "pong": True}), flush=True)
     elif cmd == "begin":
-        print(json.dumps({"ok": True, "mode": req.get("mode")}), flush=True)
+        print(json.dumps({"ok": True, "mode": req.get("mode"), "default": sys.argv[sys.argv.index("--mode")+1]}), flush=True)
     elif cmd == "decide":
         act = req["obs"]["legal"][0]
         print(json.dumps({"ok": True, "action": act, "elapsed_ms": 2.1, "rollouts": 42, "locked": True, "seed": 7, "burn": 33}), flush=True)
@@ -315,11 +317,12 @@ for line in sys.stdin:
 
     dummy_master = tmp_path / "master.gkmp"
     dummy_master.write_bytes(b"GKMP")
-    client = ge.GakumasEngineClient(exe, dummy_master, threads=4)
+    client = ge.GakumasEngineClient(exe, dummy_master, threads=4, default_mode="hybrid")
     try:
         assert client.alive and client.ready_info["protocol"] == 1
         assert client.call({"cmd": "ping"})["pong"] is True
-        client.begin(mode="seedlock-fast", budget_ms=300, loadout={"deck_cards": []})
+        info = client.begin(mode="seedlock-fast", budget_ms=300, loadout={"deck_cards": []})
+        assert info["mode"] == info["default"] == "public-tree"
         rep = client.decide({"legal": [["play", 0], ["end"]]})
         assert rep["action"] == ["play", 0] and rep["locked"] is True
         assert client.undo() is True
@@ -524,7 +527,7 @@ def test_child_env_drops_model_keys(monkeypatch):
 
 
 def test_gakumas_engine_honors_strategy_options(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """strategy.json 的 options.gakumas_engine 能按模式 / 偶像覆盖 budget_ms、threads 和 mode。"""
+    """strategy.json 的 options.gakumas_engine 能按模式 / 偶像覆盖 budget_ms、threads，不能启用种子还原。"""
     client = FakeClient(reply={"ok": True, "action": ["play", 1], "elapsed_ms": 9.0, "rollouts": 900, "locked": False})
     adv = _make_advisor(monkeypatch, tmp_path, client)
     ctx = {
@@ -536,4 +539,29 @@ def test_gakumas_engine_honors_strategy_options(monkeypatch: pytest.MonkeyPatch,
     adv.decide(_fake_state(), SimpleNamespace(turn=1), None, legal)
     assert client.begins[0]["budget_ms"] == 1450
     assert client.begins[0]["threads"] == 6
-    assert client.begins[0]["mode"] == "seedlock-fast"
+    assert client.begins[0]["mode"] == "public-tree"
+
+
+def test_waiting_for_permils_is_not_degraded_but_engine_error_is(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """12-09 日志重构 + 审查 #3：画面还没读到三项倍率退回内置出招是在等，不记降级；引擎出错退回才记。"""
+    from hiro import outcome
+
+    monkeypatch.setenv(outcome.ENV, str(tmp_path / "outcome.jsonl"))
+    monkeypatch.setattr(
+        ge.SearchAdvisor,
+        "decide",
+        lambda self, s, m, p, lg: Decision(action=lg[-1], reason="fallback", source="bench"),
+    )
+    legal = [Action.play_card(0), Action.skip()]
+    adv = _make_advisor(monkeypatch, tmp_path, FakeClient(raise_on_decide=ge.GakumasEngineError("boom")))
+    adv.on_round_start(1, {"exam": "r1"})
+    fix = adv._fix_obs
+    monkeypatch.setattr(adv, "_fix_obs", lambda obs: obs.setdefault("exam", {}).update(permil=[0, 0, 0]))
+    assert adv.decide(_fake_state(), SimpleNamespace(turn=1), None, legal).source == "bench"
+    assert outcome.read(tmp_path / "outcome.jsonl").degraded == []
+    monkeypatch.setattr(adv, "_fix_obs", fix)
+    adv.decide(_fake_state(), SimpleNamespace(turn=1), None, legal)
+    [d] = outcome.read(tmp_path / "outcome.jsonl").degraded
+    assert d["what"] == "gakumas-engine" and "boom" in next(iter(d["why"]))

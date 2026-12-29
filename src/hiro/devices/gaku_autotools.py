@@ -115,7 +115,7 @@ def normalize_install_dir(path: str | Path | None) -> str:
         (len(raw) >= 3 and raw[0].isalpha() and raw[1] == ":" and raw[2] in "\\/") or raw.startswith("\\\\")
     ):
         return normalize_scope_key(raw)
-    norm = os.path.normpath(os.path.abspath(raw))
+    norm = os.path.normpath(os.path.realpath(raw))
     return normalize_scope_key(norm)
 
 
@@ -262,6 +262,10 @@ def _identity_from_status(payload: dict[str, Any], fallback_dir: str = "") -> Se
 
 def _parse_session_key_identity(key: str) -> SessionIdentity | None:
     return parse_session_key_identity(key)
+
+
+def session_ref(identity: SessionIdentity) -> str:
+    return hashlib.sha256(identity.session_key.encode()).hexdigest()
 
 
 def resolve_local_port_identity(port: int) -> SessionIdentity | None:
@@ -482,6 +486,7 @@ class GakuAutoToolsDevice:
         effective_lease_check = (
             lease_check if lease_check is not None else (self._default_lease_check if self._require_lease else None)
         )
+        self._lease_check = effective_lease_check
         self._safety = InputSafetyController(
             self._pending_store,
             require_guard_approval=require_guard_approval,
@@ -750,7 +755,9 @@ class GakuAutoToolsDevice:
                         self._FREEZE_ACTION_IDS[new_key] = aid
 
     def _verify_and_bind_identity(self, status_payload: dict[str, Any]) -> SessionIdentity:
-        observed = _identity_from_status(status_payload, fallback_dir=self.install_dir)
+        observed = _identity_from_status(
+            status_payload, fallback_dir="" if self._require_identity else self.install_dir
+        )
         if self._identity_resolver is not None and (
             observed.pid is None or not observed.start_time or not observed.install_dir
         ):
@@ -763,6 +770,14 @@ class GakuAutoToolsDevice:
                         details={"expected": observed.session_key, "observed": resolved.session_key},
                     )
                 observed = observed.merge(resolved)
+        if self._require_identity and (
+            not observed.is_bound()
+            or not observed.start_time
+            or not observed.install_dir
+            or (self.install_dir and not SessionIdentity(install_dir=self.install_dir).matches(observed))
+        ):
+            self._invalidate_cached_frame()
+            raise SessionMismatchError("游戏进程身份不完整或安装目录与任务不符")
         try:
             merged, old_key, changed = self._binder.verify_and_bind(observed)
         except SessionBindingError as exc:
@@ -812,6 +827,8 @@ class GakuAutoToolsDevice:
             if isinstance(tools, list):
                 for item in tools:
                     name = str(item.get("name") or "") if isinstance(item, dict) else ""
+                    if name in ("base.tap", "base.swipe"):
+                        caps.add(name)
                     if name in ("input.text", "base.input_text", "formation.rename_text"):
                         caps.add("input_text")
                     if name in ("input.backspace", "base.input_backspace", "formation.rename_backspace"):
@@ -835,6 +852,10 @@ class GakuAutoToolsDevice:
             raise PluginNotReadyError("GakuAutoTools /health 返回未就绪", details=health)
         self._connected = True
         self.probe_capabilities()
+        if self._lease_check is None:
+            self.apply_window_preferences()
+
+    def apply_window_preferences(self) -> None:
         if self._keep_bottom is not None and not self.is_input_frozen:
             with contextlib.suppress(GakuDeviceError):
                 self.set_keep_bottom(self._keep_bottom)
@@ -859,9 +880,13 @@ class GakuAutoToolsDevice:
             health = self.fetch_health()
             status = self.fetch_status()
             report.plugin_healthy = (
-                health.get("ok", True) is not False and status.get("runtimeReady", True) is not False
+                health.get("ok") is True and status.get("runtimeReady") is True
+                and status.get("ok", True) is True
+                and status.get("version") == "0.2.0-candidate"
+                and health.get("version", status.get("version")) == status.get("version")
+                and status.get("plugin", "gaku.autotools") == "gaku.autotools"
             )
-            report.window_found = status.get("windowFound", True) is not False
+            report.window_found = status.get("windowFound") is True
             report.session_bound = self._bound_identity is not None and (
                 self._bound_identity.is_bound() or not self._require_identity
             )
@@ -871,13 +896,16 @@ class GakuAutoToolsDevice:
             if cw and ch:
                 report.client_size = (cw, ch)
             caps = self.probe_capabilities()
-            # 虚拟输入就绪信号：显式 inputReady/virtualInputReady，或未声明时需单独安全实测确认
-            if "virtualInputReady" in status or "inputReady" in status or "virtualInputHooks" in status:
-                report.virtual_input_ready = bool(
-                    status.get("virtualInputReady", status.get("inputReady", status.get("virtualInputHooks")))
+            declared = status.get("capabilities")
+            report.virtual_input_ready = (
+                status.get("virtualInputReady") is True
+                and status.get("virtualInputHooks", True) is True
+                and isinstance(declared, list)
+                and {"present_capture", "unity_ui_snapshot", "virtual_input", "virtual_input_ready_signal"}.issubset(
+                    str(c) for c in declared
                 )
-            else:
-                report.virtual_input_ready = "virtual_input" in caps
+                and {"base.tap", "base.swipe"} <= caps
+            )
             report.text_input_ready = {"input_text", "input_backspace"}.issubset(caps)
         except (GakuDeviceError, GakuConnectionLost) as exc:
             report.errors.append(f"status:{exc.code.value}:{exc}")
@@ -885,16 +913,19 @@ class GakuAutoToolsDevice:
 
         try:
             snap = self.ui_snapshot(include_buttons=True, timeout_ms=2000)
-            report.ui_readable = isinstance(snap, dict)
+            report.ui_readable = snap.get("ok", True) is True and any(
+                isinstance(snap.get(key), str) and snap[key].strip() for key in ("topScreen", "activeScene")
+            )
         except (GakuDeviceError, GakuConnectionLost) as exc:
             report.errors.append(f"ui:{exc.code.value}:{exc}")
 
         try:
             _img, meta = self._grab_raw_bgr(update_screen=False)
-            report.first_frame_valid = True
+            LogicalScreen().frame(_img)
+            report.first_frame_valid = meta.native_size == meta.client_size == report.client_size
             report.frame_source = meta.frame_source
-        except (GakuDeviceError, GakuConnectionLost) as exc:
-            report.errors.append(f"frame:{exc.code.value}:{exc}")
+        except (DeviceUnavailable, GakuConnectionLost) as exc:
+            report.errors.append(f"frame:{exc}")
 
         return report
 
@@ -1472,11 +1503,19 @@ class GakuAutoToolsDevice:
         self.fetch_status()
         self._post_input("/input/backspace", "backspace", {"count": count, "activate": False})
 
+    def _check_auxiliary_write(self) -> None:
+        if self._lease_check is not None:
+            self.fetch_status()
+            self._ensure_not_frozen("window")
+            if not self._lease_check():
+                raise PluginNotReadyError("DMM 窗口操作缺少有效目录租约")
+
     def set_keep_bottom(self, enabled: bool) -> dict[str, Any]:
         """显式设置窗口置底守护（keepBottom），绝不解除已有的输入冻结。"""
         self._ensure_not_frozen("window_guard")
         if not self._connected:
             raise PluginNotReadyError("设备未连接，无法切换 keepBottom")
+        self._check_auxiliary_write()
         status, _headers, raw = self._http.request(
             "POST",
             "/window/guard",
@@ -1497,6 +1536,7 @@ class GakuAutoToolsDevice:
         self._ensure_not_frozen("input_guard")
         if not self._connected:
             raise PluginNotReadyError("设备未连接，无法切换 input guard")
+        self._check_auxiliary_write()
         status, _headers, raw = self._http.request(
             "POST",
             "/input/guard",
@@ -1521,6 +1561,7 @@ class GakuAutoToolsDevice:
         bh = _parse_optional_int(before_status.get("clientHeight"))
         before = (bw, bh) if bw and bh else None
 
+        self._check_auxiliary_write()
         status_code, _headers, _raw = self._http.request(
             "POST",
             "/window/fit",

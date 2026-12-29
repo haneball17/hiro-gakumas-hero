@@ -3,7 +3,7 @@
 
     python -m hiro.produce.idol_scan --out reports/live/idol-inventory.json
 
-一览页（720x1280 逻辑坐标，11-19 Mac 账号 2 实测）：上方是选中卡的详情（卡名 y≈39、角色名 y≈73、稀有度 x≈84 y≈58、
+一览页（720x1280 逻辑坐标，11-19 Mac 实测）：上方是选中卡的详情（卡名 y≈39、角色名 y≈73、稀有度 x≈84 y≈58、
 プラン x≈650 y≈89、推荐效果 x>480 y≈164），下方 4 列网格（列中心 x 105 / 275 / 445 / 615，可见区 y≈590–960，行距 220），
 再往下被筛选按钮（y≈975–1025）和「決定」挡住。卡名 + 角色名在主数据里唯一（140 张实测无重复），入库时按资料库对上 idol_card_id。
 输出：{scanned_at, complete, idols: [{title, character, rarity, plan, effect, idol_card_id?}]}。
@@ -17,8 +17,9 @@ import logging
 import time
 from pathlib import Path
 
+from hiro import outcome
 from hiro.devices.active import sleep as _sleep
-from hiro.vision.textnorm import fold
+from hiro.vision.textnorm import CHAR_VARIANTS, fold
 
 logger = logging.getLogger(__name__)
 
@@ -79,6 +80,59 @@ def read_header(boxes) -> dict | None:
         "plan": plan,
         "effect": effect,
     }
+
+
+# 卡片行露出来至少这么高才点：能点到的行顶范围要不窄于原来固定 4 个高度（620–940）的（复核 12-09）
+TAP_MIN_VISIBLE = 12
+ROW_FG_MIN, ROW_GAP_MIN = (
+    0.10,
+    8,
+)  # 分行：每条横线「不是背景」占比 ≥ 这个算有卡；空白带至少这么高才算行缝（实机行缝约 26）
+
+
+def tap_points(img) -> list[tuple[int, int]]:
+    """这一屏要点的位置：按像素找出露出来的卡片行（行高约 193、行缝约 26），每行在露出部分的中间点一次，空格（白底）不点。
+    12-09 探索（Mac 2ebf）：原来每屏固定 4 个高度 × 4 列 = 16 下，240 下只认出 74 张，69% 点在已读的卡或卡缝上。
+    每次滑动挪约 300 像素、可见区约 370 像素，每一行总有一屏露出 ≥ 70 像素，不会漏。不是图片（离线假截图）时照旧固定 16 下。"""
+    if img is None or not hasattr(img, "shape"):
+        return [(x, y) for y in ROW_Y for x in COL_X]
+    import cv2  # pyright: ignore[reportMissingImports]
+    import numpy as np
+
+    if img.shape[:2] != (1280, 720):
+        img = cv2.resize(img, (720, 1280))
+    hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
+    fg = (hsv[:, :, 1] >= 30) | (hsv[:, :, 2] <= 180)
+    cols = np.array([fg[:, cx - 40 : cx + 40].mean(1) for cx in COL_X])  # 每列中间 80 像素
+    filled = cols.max(axis=0) >= ROW_FG_MIN
+    bands, start, gap = [], None, 0
+    for y in range(GRID_TOP - 40, GRID_BOTTOM + 40):
+        if filled[y]:
+            if start is None:
+                start = y
+            gap = 0
+        elif start is not None:
+            gap += 1
+            if gap >= ROW_GAP_MIN:
+                bands.append((start, y - gap + 1))
+                start, gap = None, 0
+    if start is not None:
+        bands.append((start, GRID_BOTTOM + 40))
+    out = []
+    for top, bottom in bands:
+        y1, y2 = max(top, GRID_TOP + 5), min(bottom, GRID_BOTTOM - 5)
+        if y2 - y1 < TAP_MIN_VISIBLE:
+            continue
+        y = (y1 + y2) // 2
+        out += [(x, y) for i, x in enumerate(COL_X) if cols[i, y1:y2].mean() >= ROW_FG_MIN]
+    return out or [
+        (x, y) for y in ROW_Y for x in COL_X
+    ]  # 一行都没认出（不像一览页）：照旧固定 16 下（点前 on_list 会核）
+
+
+def _needs_retap(head: dict | None, prev_key) -> bool:
+    """这一下没读成：卡头读不出，或和上一下（同一屏另一个位置 = 另一张卡）读到同一张——卡头还没换过来。"""
+    return head is None or card_key(head) == prev_key
 
 
 SWIPE_RETRIES = 2  # 滑了列表没动时再滑几次
@@ -143,10 +197,25 @@ def on_idol_list(img) -> bool:
 
 def scan(shoot, tap, swipe, ocr, sleep=_sleep, *, max_screens: int = MAX_SCREENS, on_list=None) -> dict:
     """停在一览页：逐行逐列点卡、读顶部；往下滑，连续两屏没有新卡算到底。最后点「<<」退出。返回输出 dict。
-    on_list(img) -> bool：每次点击前核一下还在不在一览，不在就抛 ListLost（N203：12-03 Mac 账号 3 读完第 1 张后画面回了首页，
+    on_list(img) -> bool：每次点击前核一下还在不在一览，不在就抛 ListLost（N203：12-03 Mac 读完第 1 张后画面回了首页，
     继续盲点点开了活动页、差点点进培育；N212：改成点之前核，离开一览后第一下也不点）。不给时照旧不核。"""
+    from hiro.produce.scan_pipeline import enabled
+
+    if enabled() and on_list is not None:
+        return _scan_batched(shoot, tap, swipe, ocr, sleep, max_screens, on_list)
     seen: dict[tuple[str, str], dict] = {}
     idle, complete = 0, False
+    master: list = []  # 进度日志补稀有度用：第一次要时才读主数据
+
+    def rarity_for_log(head: dict) -> str | None:
+        # 稀有度角标常读不到（12-06 Windows 96 张里 80 张日志写 None）；结果里 attach_ids 会按主数据补，日志这里先补上，不改 head
+        if head["rarity"]:
+            return head["rarity"]
+        if not master:
+            master.append(_Master.load())
+        mst = master[0]
+        cid = mst.resolve(head) if mst is not None else None
+        return mst.rarity.get(cid) if mst is not None and cid else None
 
     def check() -> None:
         if on_list is not None and not on_list(shoot()):
@@ -155,26 +224,32 @@ def scan(shoot, tap, swipe, ocr, sleep=_sleep, *, max_screens: int = MAX_SCREENS
 
     for _ in range(max_screens):
         new = 0
-        for y in ROW_Y:
-            for x in COL_X:
+        prev_key = None
+        for x, y in tap_points(shoot()):
+            check()
+            tap(x, y)
+            sleep(0.8)
+            head = read_header(ocr(shoot()))
+            if _needs_retap(head, prev_key):  # 每张卡大多只点一次：这一下没读成就原位补点一次（复核 12-09）
                 check()
                 tap(x, y)
                 sleep(0.8)
-                head = read_header(ocr(shoot()))
-                if head is None:
-                    continue
-                if card_key(head) not in seen:
-                    seen[card_key(head)] = head
-                    new += 1
-                    logger.info(
-                        "偶像卡 %d：【%s】%s %s %s %s",
-                        len(seen),
-                        head["title"],
-                        head["character"],
-                        head["rarity"],
-                        head["plan"],
-                        head["effect"],
-                    )
+                head = read_header(ocr(shoot())) or head
+            prev_key = card_key(head) if head else None
+            if head is None:
+                continue
+            if card_key(head) not in seen:
+                seen[card_key(head)] = head
+                new += 1
+                logger.info(
+                    "偶像卡 %d：【%s】%s %s %s %s",
+                    len(seen),
+                    head["title"],
+                    head["character"],
+                    rarity_for_log(head),
+                    head["plan"],
+                    head["effect"],
+                )
         # 这一屏最后一下点完可能已经离开一览（读不到卡头就 continue）：先核，不然会把「没新卡」算进到底、点 BACK、报完整（CodeRabbit #367）
         check()
         idle = idle + 1 if new == 0 else 0
@@ -205,12 +280,96 @@ def scan(shoot, tap, swipe, ocr, sleep=_sleep, *, max_screens: int = MAX_SCREENS
     return {"scanned_at": time.strftime("%Y-%m-%d %H:%M:%S"), "complete": complete, "idols": list(seen.values())}
 
 
+def _scan_batched(shoot, tap, swipe, ocr, sleep, max_screens, on_list):
+    from hiro.produce.scan_pipeline import ScanQueue
+
+    seen: dict[tuple[str, str], dict] = {}
+    futures = []
+
+    queue: ScanQueue | None = None
+
+    def collect(*, allow_cancelled: bool = False) -> int:
+        added = 0
+        while futures and futures[0].done():
+            fut = futures.pop(0)
+            if allow_cancelled and fut.cancelled():
+                continue
+            head = fut.result()
+            if head and card_key(head) not in seen:
+                seen[card_key(head)] = head
+                added += 1
+        return added
+
+    def check(img=None):
+        frame = shoot() if img is None else img
+        if not on_list(frame):
+            if queue is not None:
+                queue.close(cancel_pending=True)
+                collect(allow_cancelled=True)
+            raise ListLost({"scanned_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                            "complete": False, "idols": list(seen.values())})  # fmt: skip
+        return frame
+
+    complete = False
+    with ScanQueue() as q:
+        queue = q
+        for n in range(max_screens):
+            screen = []
+            for x, y in tap_points(shoot()):  # 每下点击前照旧 check()；取点只截一帧
+                check()
+                tap(x, y)
+                sleep(0.8)
+                img = check()
+                fut = queue.submit(lambda im: read_header(ocr(im)), img)
+                futures.append(fut)
+                screen.append((x, y, fut))
+                collect()
+            # 滑走前等这一屏读完：没读成的那几下原位补点一次（复核 12-09：每张卡大多只点一次，读失败就漏、还报完整）。
+            # 先按点击顺序收完这一屏的读数，补点读到的新卡排在后面
+            for _, _, fut in screen:
+                fut.result()
+            collect()
+            prev_key = None
+            for x, y, fut in screen:
+                got = fut.result()
+                if _needs_retap(got, prev_key):
+                    check()
+                    tap(x, y)
+                    sleep(0.8)
+                    again = read_header(ocr(check()))
+                    if again and card_key(again) not in seen:
+                        seen[card_key(again)] = again
+                    got = again or got
+                prev_key = card_key(got) if got else None
+            logger.info("偶像卡：第 %d 屏采集完成（已认出 %d 张）", n + 1, len(seen))
+            before = _grid(check())
+            for _ in range(SWIPE_RETRIES + 1):
+                check()
+                swipe(*SWIPE)
+                sleep(1.2)
+                after = check()
+                if _moved(before, _grid(after)):
+                    break
+            else:
+                complete = True
+                break
+
+    for future in futures:
+        head = future.result()
+        if head and card_key(head) not in seen:
+            seen[card_key(head)] = head
+    check()
+    tap(*BACK)
+    sleep(1.0)
+    return {"scanned_at": time.strftime("%Y-%m-%d %H:%M:%S"), "complete": complete, "idols": list(seen.values())}
+
+
 # 汉字「一」和长音「ー」字形一样，OCR 会互认（11-26「【一つ踏み出した先に】」读成「ーつ」）：卡名两边都统一成长音再比
 _DASHES = str.maketrans({"一": "ー", "－": "ー", "-": "ー", "―": "ー", "ｰ": "ー"})
 
 
-# 异体字：OCR 会读成旧字形 / 异体（12-01 Windows：「仮装狂騒曲」读成「騷」，N132）。只收见过的，不做通用繁简转换
-_VARIANTS = str.maketrans({"騷": "騒", "髙": "高", "﨑": "崎", "德": "徳"})
+# 异体字：OCR 会读成旧字形 / 异体（12-01 Windows：「仮装狂騒曲」读成「騷」，N132）。和技能卡名共用一份（hiro.vision.deck）
+_VARIANTS = CHAR_VARIANTS
 
 
 def _title_key(title: str) -> str:
@@ -239,32 +398,77 @@ def _fuzzy_title(key: str, candidates: dict[str, str]) -> str | None:
     return best[1] if best[0] >= FUZZY_MIN and best[0] - second >= FUZZY_MARGIN else None
 
 
+class _Master:
+    """主数据里偶像卡的索引（attach_ids / 扫描进度日志共用）：角色姓名 → 角色 id、(卡名键, 角色 id) → 卡 id、卡 id → 稀有度 / 卡名。
+    主数据取 game.db + 模拟器主数据里 game.db 没有的新卡；不可用时 load() 返回 None。"""
+
+    def __init__(self, cat):
+        self.chars = {fold(f"{r['lastName']}{r['firstName']}"): r["id"] for r in cat.rows_merged("Character")}
+        cards = cat.rows_merged("IdolCard")
+        self.index = {(_title_key(r["name"]), r["characterId"]): r["id"] for r in cards}
+        self.by_char: dict[str, dict[str, str]] = {}
+        for (k, ch), cid in self.index.items():
+            self.by_char.setdefault(ch, {})[k] = cid
+        self.rarity = {r["id"]: str(r.get("rarity") or "").rsplit("_", 1)[-1].upper() or None for r in cards}
+        self.names = {r["id"]: fold(r["name"]) for r in cards}
+
+    @staticmethod
+    def load() -> _Master | None:
+        try:
+            from hiro.state.context import catalog
+
+            return _Master(catalog())
+        except Exception as e:  # noqa: BLE001  主数据不在：只出原文
+            logger.info("主数据不可用，idol_card_id 留空：%s", e)
+            return None
+
+    def resolve(self, c: dict) -> str | None:
+        cid = self.chars.get(fold(c["character"]))
+        key = _title_key(c["title"])
+        return (self.index.get((key, cid)) or _fuzzy_title(key, self.by_char.get(cid) or {})) if cid else None
+
+    def exact(self, c: dict) -> bool:
+        """读到的卡名（只 fold）和主数据卡名一字不差：同一张卡读了两条时优先留这条。"""
+        return bool(c.get("idol_card_id")) and fold(c["title"]) == self.names.get(c["idol_card_id"])
+
+
+def dedupe_ids(idols: list[dict], master: _Master | None = None) -> list[dict]:
+    """同一个 idol_card_id 只留一条（N254：12-06 Windows【わたしが一番!】花海咲季一次读成「わたしがー番!」，
+    扫描按卡名原文去重、两条都留下，又都对上 i_card-hski-2-000，入库 96 条、实际 95 张）。
+    卡名和主数据一字不差的优先，都一样就留先读到的；没对上 id 的照留（不知道是不是同一张）。"""
+    keep: dict[str, int] = {}
+    out: list[dict] = []
+    for c in idols:
+        cid = c.get("idol_card_id")
+        if not cid:
+            out.append(c)
+            continue
+        if cid not in keep:
+            keep[cid] = len(out)
+            out.append(c)
+            continue
+        first = out[keep[cid]]
+        if master is not None and master.exact(c) and not master.exact(first):
+            out[keep[cid]] = c
+            first, c = c, first
+        logger.info("偶像卡重复：【%s】%s 和【%s】%s 是同一张 %s，只留前者", first["title"], first["character"], c["title"],
+                    c["character"], cid)  # fmt: skip
+    return out
+
+
 def attach_ids(inv: dict) -> dict:
     """按主数据对上 idol_card_id：IdolCard.name == 卡名、角色姓名 == 读到的角色名，两边都 fold（去空格、全角半角统一）再比；
-    主数据取 game.db + 模拟器主数据里 game.db 没有的新卡。对上后稀有度没读到的按主数据补。
+    主数据取 game.db + 模拟器主数据里 game.db 没有的新卡。对上后稀有度没读到的按主数据补，同一张卡读了两条的只留一条（N254）。
     主数据有的卡名用全角标点（「Yellow Big Bang！」），OCR 读成半角「!」，不 fold 就对不上、卡面出不来（11-25）。对不上的留空，入库时再按资料库对。"""
-    try:
-        from hiro.state.context import catalog
-
-        cat = catalog()
-        chars = {fold(f"{r['lastName']}{r['firstName']}"): r["id"] for r in cat.rows_merged("Character")}
-        cards = cat.rows_merged("IdolCard")
-        index = {(_title_key(r["name"]), r["characterId"]): r["id"] for r in cards}
-        by_char: dict[str, dict[str, str]] = {}
-        for (k, ch), cid in index.items():
-            by_char.setdefault(ch, {})[k] = cid
-        rarity = {r["id"]: str(r.get("rarity") or "").rsplit("_", 1)[-1].upper() or None for r in cards}
-    except Exception as e:  # noqa: BLE001  主数据不在：只出原文
-        logger.info("主数据不可用，idol_card_id 留空：%s", e)
+    master = _Master.load()
+    if master is None:
         return inv
     for c in inv["idols"]:
-        cid = chars.get(fold(c["character"]))
         # 对不上时留着原来的编号（入库合并上一份时，旧记录里已经对上的不能被清空）
-        key = _title_key(c["title"])
-        hit = (index.get((key, cid)) or _fuzzy_title(key, by_char.get(cid) or {})) if cid else None
-        c["idol_card_id"] = hit or c.get("idol_card_id")
+        c["idol_card_id"] = master.resolve(c) or c.get("idol_card_id")
         if c["idol_card_id"] and not c.get("rarity"):  # 稀有度角标 OCR 常读不到（R 卡几乎全空）：按主数据补
-            c["rarity"] = rarity.get(c["idol_card_id"])
+            c["rarity"] = master.rarity.get(c["idol_card_id"])
+    inv["idols"] = dedupe_ids(inv["idols"], master)
     return inv
 
 
@@ -324,18 +528,18 @@ def main() -> int:
         return [(t.text, tuple(int(v) for v in t.rect)) for t in screen_texts(img)]
 
     def has(marks, crop, tries=8):
-        for _ in range(tries):
-            if page_seen(d.screenshot(), ocr, marks, crop, lambda im: ocr_crop(im, scale=3)):
-                return True
-            _sleep(0.8)
-        return False
+        # N288（12-08 MuMu 新装）：第一次进アイドル游戏要下资源（「データダウンロード中」），等它下完、不占这 8 次
+        from hiro.produce.download_wait import wait_marks
+
+        return wait_marks(d.screenshot, ocr, marks, sleep=_sleep, tries=tries,
+                          seen=lambda im, o: page_seen(im, o, marks, crop, lambda c: ocr_crop(c, scale=3)))  # fmt: skip
 
     from hiro.runtime import nav
 
     if not nav.back_home(
         d
     ):  # 底栏「アイドル」按坐标点，先确保在首页（G1-F1：上一个扫描停在メモリー編成页，盲点后 12 秒失败）
-        print("停下：游戏不在首页，也没能自己退回首页；回到首页后再扫一次", flush=True)
+        outcome.stop("游戏不在首页，也没能自己退回首页；回到首页后再扫一次")
         return 3
     close_info_popups(d.screenshot, d.tap, ocr)  # 回首页后弹出的新公告（G1 第 3 轮）
     d.tap(*NAV_IDOL)
@@ -343,11 +547,11 @@ def main() -> int:
     close_info_popups(d.screenshot, d.tap, ocr, rounds=2, settle=0.5)
     d.tap(*NAV_P_IDOL)
     if not has(DETAIL_MARKS, DETAIL_CROP):
-        print("停下：没进到偶像详情页（找不到「一覧」）", flush=True)
+        outcome.stop("没进到偶像详情页（找不到「一覧」）")
         return 3
     d.tap(*LIST_BUTTON)
     if not has(LIST_MARKS, LIST_CROP):
-        print("停下：没打开偶像一览（找不到「決定」）", flush=True)
+        outcome.stop("没打开偶像一览（找不到「決定」）")
         return 3
 
     def on_list(img) -> bool:
@@ -367,7 +571,7 @@ def main() -> int:
             )
         )
     except ListLost as e:
-        print(f"停下：{e}；回到首页后再扫一次", flush=True)
+        outcome.stop(f"{e}；回到首页后再扫一次")
         return 3
     d.tap(*HOME)
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
@@ -377,4 +581,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(outcome.main(main))

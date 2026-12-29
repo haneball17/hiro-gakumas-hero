@@ -65,13 +65,36 @@ def _monthly(a: dict) -> dict:
     return _table(_rows(a), "month", bool(a.get("breakdown")))
 
 
-@command("usage job", Risk.READ, "一局的模型用量：合计、按来源（决策 / 兜底）和模型拆、每次调用一行。",
+@command("usage job", Risk.READ, "一个任务的模型用量：合计、按来源（决策 / 兜底）和模型拆、每次调用一行。"
+         "这一局停了再续打、分了几段时另给 game：各段任务编号（segments）、这是第几段（segment）和整局合计。",
          args=(Arg("job", "任务编号（hiro run status 里的 id）", required=True),))  # fmt: skip
 def _job(a: dict) -> dict:
-    saved = hiro_home() / "jobs" / str(a["job"]) / "usage.json"
+    jid = str(a["job"])
+    saved = hiro_home() / "jobs" / jid / "usage.json"
+    rows = None
     if saved.is_file():  # 局结束时定下来的那份
-        return json.loads(saved.read_text(encoding="utf-8"))
-    return usage_report.job_usage(str(a["job"]), _rows())
+        out = json.loads(saved.read_text(encoding="utf-8"))
+    else:
+        out = usage_report.job_usage(jid, rows := _rows())
+    if game := _game_usage(jid, rows):
+        out["game"] = game
+    return out
+
+
+def _game_usage(jid: str, rows: list[dict] | None) -> dict | None:
+    """N126：这个任务所在的那一局分了几段（停了再续打）时，整局的合计：segments、segment（第几段）和各项用量加总；只有一段为 None。"""
+    from hiro.cli.jobs import game_members, read_game_key
+
+    jobs = hiro_home() / "jobs"
+    if (key := read_game_key(jobs / jid)) is None:
+        return None
+    segs = game_members(jobs, {jid: key})[key[0]]
+    if len(segs) < 2:
+        return None
+    mine = [r for r in (_rows() if rows is None else rows) if r.get("job") in segs]
+    (total,) = usage_report.summarize(mine) or [{"key": "all", **usage_report.empty()}]
+    total.pop("key", None)
+    return {"segments": segs, "segment": segs.index(jid) + 1, **total}
 
 
 @command("usage chat", Risk.READ, "对话助手的模型用量，按对话分组。", args=(Arg("--thread", "只看这个对话"),))
@@ -80,21 +103,57 @@ def _chat(a: dict) -> dict:
     return _table(rows, "thread")
 
 
-@command("usage recent", Risk.READ, "最近几局的模型用量（每局一行：模式、偶像、调用次数、token、花费）。",
+@command("usage recent", Risk.READ, "最近几局的模型用量（每局一行：模式、偶像、调用次数、token、花费；分了几段的局并成一行，segments 列出各段）。",
          args=(Arg("--limit", "最多几局（缺省 20）", type="int"),))  # fmt: skip
 def _recent(a: dict) -> dict:
-    out = []
+    """一局一行（N126）：停了再续打的几段并成一行，用最后一段的编号，segments 列出各段，用量加总；「平均每局」按局算。
+    到了条数也接着往前读，把已列出的局更早的段加完（任务编号按开局时刻，早于这几局第一段就停）。"""
+    from hiro.cli.jobs import JOB_STAMP, game_of
+
+    out: list[dict] = []
+    games: dict[str, tuple[dict, list[tuple[int, str]]]] = {}
+    limit = a.get("limit") or 20
     jobs = hiro_home() / "jobs"
     for d in sorted(jobs.glob("*/usage.json"), reverse=True) if jobs.is_dir() else []:
+        jid = d.parent.name
+        if len(out) >= limit and jid < min((g if JOB_STAMP.fullmatch(g) else "" for g in games), default=jid + "~"):
+            break
         try:
             u = json.loads(d.read_text(encoding="utf-8"))
             meta_p = d.parent / "job.json"
             meta = json.loads(meta_p.read_text(encoding="utf-8")) if meta_p.is_file() else {}
         except ValueError:
             continue
-        out.append({"job": d.parent.name, "kind": meta.get("kind"), "summary": meta.get("summary"),
-                    "params": meta.get("params") or {}, "started_at": meta.get("started_at"),
-                    **{k: u.get(k) for k in ("calls", "total", "cost", "subscription_usd", "unpriced", "no_usage")}})  # fmt: skip
-        if len(out) >= (a.get("limit") or 20):
-            break
+        key = game_of(meta) if isinstance(meta, dict) and meta.get("id") == jid else None
+        if key and key[0] in games:  # 已列出那一局更早的一段：加进去
+            row, segs = games[key[0]]
+            _add_usage(row, u)
+            segs.append((key[1], jid))
+            row["started_at"] = meta.get("started_at") or row["started_at"]
+            continue
+        if len(out) >= limit:
+            continue
+        row = {"job": jid, "kind": meta.get("kind"), "summary": meta.get("summary"),
+               "params": meta.get("params") or {}, "started_at": meta.get("started_at"),
+               **{k: u.get(k) for k in USAGE_KEYS}}  # fmt: skip
+        out.append(row)
+        if key:
+            games[key[0]] = (row, [(key[1], jid)])
+    for row, segs in games.values():
+        if len(segs) > 1:
+            row["segments"] = [jid for _, jid in sorted(segs)]
     return {"jobs": out, "prices_checked": usage_report.load_prices().get("checked")}
+
+
+USAGE_KEYS = ("calls", "total", "cost", "subscription_usd", "unpriced", "no_usage")
+
+
+def _add_usage(row: dict, u: dict) -> None:
+    """把另一段的用量（usage.json）加进这一行：次数、token、各币种花费分别相加。"""
+    for k in ("calls", "total", "unpriced", "no_usage", "subscription_usd"):
+        if u.get(k) is not None:
+            row[k] = (row.get(k) or 0) + u[k]
+    cost = dict(row.get("cost") or {})
+    for cur, v in (u.get("cost") or {}).items():
+        cost[cur] = cost.get(cur, 0.0) + v
+    row["cost"] = cost

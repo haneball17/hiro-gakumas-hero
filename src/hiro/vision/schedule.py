@@ -34,6 +34,11 @@ def panel_open(img: np.ndarray) -> bool:
     return float(((hsv[..., 2] > 230) & (hsv[..., 1] < 25)).mean()) >= PANEL_WHITE_MIN
 
 
+# 倍率那一行只有三个「图标 + 数字 + %」：RapidOCR 常把「%」读成「:」「“」或漏掉（rc.3 A1：「3366」「2298“」「2673:」，
+# 同 vision/hif.py 的 _parse_attr）。先按带 % 的认；这一行至少有一格带真的 % 时（确实是面板的倍率行），其余格数字后面跟这些
+# 或什么都不跟也认。不带 % 的一格都没有就不放宽（偶像之路考试画面这一高度的零散数字，全量帧比过，12-08）
+PERMIL_NUM = re.compile(r"(\d{2,5})\s*[%％]")
+PERMIL_NUM_LOOSE = re.compile(r"^\D?(\d{2,5})\s*(?:[%％:：“”\"']|$)")
 PERMIL_X = ((60, 260), (260, 460), (460, 660))  # Vo / Da / Vi 三格（图标 + 数字，从左到右固定顺序）
 
 
@@ -62,7 +67,7 @@ PERMIL_RATIO_MAX = 5.0  # 一项和另外两项的中位数比超过这个倍数
 
 def sane_permil(permil: dict) -> dict | None:
     """倍率读数合理性校验：和另外两项比差 5 倍以上的丢掉（协调 11-19 N.I.A MASTER 最終：Da 1467% 读成 31467%，图标被认成「3」）。
-    只剩读得对的那几项；一项都不剩 None。不修补（不猜去掉哪一位）。"""
+    只剩读得对的那几项；一项都不剩 None。图标粘成首位的修补在 fix_icon_digit（只去掉第一位、要和另外两项对上）。"""
     if not permil:
         return None
     vals = sorted(permil.values())
@@ -71,6 +76,24 @@ def sane_permil(permil: dict) -> dict | None:
     ref = vals[len(vals) // 2]  # 三项按中位数比（错的那一项不会是中位数，除非错了两项）
     out = {a: v for a, v in permil.items() if ref > 0 and 1 / PERMIL_RATIO_MAX <= v / ref <= PERMIL_RATIO_MAX}
     return out or None
+
+
+def fix_icon_digit(raw: dict[str, str]) -> dict[str, int]:
+    """三格倍率的数字串（不含 %）→ 千分比。属性图标在数字左边，OCR 常把它读成一位数字粘在前面（rc.3 A1 本战：Vo「2894%」读成
+    「82894%」，11-19 N.I.A：「1467%」读成「31467%」），原来整项被 sane_permil 丢掉。粘上去的只可能是第一位，所以：
+    某一项过不了比例校验时，去掉它的第一位，能和另外两项对上就用；对不上照旧丢掉。只修一位、只修首位，不做别的猜测。"""
+    vals = {a: int(d) * 10 for a, d in raw.items()}
+    ok = sane_permil(vals) or {}
+    for a, d in raw.items():
+        if a in ok or len(d) < 3:
+            continue
+        others = {b: v for b, v in ok.items() if b != a}
+        if len(others) < 2:
+            continue  # 另外两项都可信才敢修
+        fixed = sane_permil({**others, a: int(d[1:]) * 10})
+        if fixed and a in fixed:
+            ok[a] = int(d[1:]) * 10
+    return ok
 
 
 def read_schedule_panel(img: np.ndarray, texts=None) -> dict | None:
@@ -116,12 +139,17 @@ def read_schedule_panel(img: np.ndarray, texts=None) -> dict | None:
             last_y = yy
         if lines:
             effects[off] = "".join(t for line in lines for _, t in sorted(line))
-    permil = {}
-    for (x1, x2), a in zip(PERMIL_X, ("Vo", "Da", "Vi")):
-        num = next((int(m.group(1)) for s, x, y in tx if x1 <= x < x2 and PERMIL_Y[0] <= y <= PERMIL_Y[1]
-                    and (m := re.search(r"(\d{2,5})\s*[%％]", s))), None)  # fmt: skip
-        if num is not None:
-            permil[a] = num * 10
+    raw: dict[str, str] = {}
+    for pattern in (PERMIL_NUM, PERMIL_NUM_LOOSE):
+        if pattern is PERMIL_NUM_LOOSE and not raw:
+            break  # 这一行一格带 % 的都没有：不是面板的倍率行，不放宽
+        for (x1, x2), a in zip(PERMIL_X, ("Vo", "Da", "Vi")):
+            if a in raw:
+                continue
+            num = next((m.group(1) for s, x, y in tx if x1 <= x < x2 and PERMIL_Y[0] <= y <= PERMIL_Y[1]
+                        and (m := pattern.search(s))), None)  # fmt: skip
+            if num is not None:
+                raw[a] = num
     # 过线条件一行（「3位以上で中間試験突破」「3位以上またはスコア1700以上で中間試験突破」；N.I.A「…オーディション突破」）：
     # 先认带「突破」的那行，没有再退回「以上 + 位」。原文写进 pass_text（8a3a1e7 11-18：场次按原文关键词认中間 / 最終 / 1次 / 2次）
     cond = next((s for s, _, _ in tx if "突破" in s), "") or next(
@@ -133,7 +161,7 @@ def read_schedule_panel(img: np.ndarray, texts=None) -> dict | None:
         "current_turn": cur,
         "rows": rows,
         "effects": effects,
-        "permil": sane_permil(permil),
+        "permil": fix_icon_digit(raw) or None,
         "pass_rank": int(rank.group(1)) if rank else None,
         "pass_score": int(score.group(1).replace(",", "")) if score else None,
         "pass_text": cond or None,

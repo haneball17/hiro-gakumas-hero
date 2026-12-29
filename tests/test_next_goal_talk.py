@@ -39,7 +39,14 @@ def test_other_pages_untouched():
     assert taps == []
 
 
-@pytest.mark.parametrize("name", ["next-goal-commu-temari-mac-20261201.jpg", "next-goal-commu-saki-mac-20261201.jpg"])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "next-goal-commu-temari-mac-20261201.jpg",
+        "next-goal-commu-saki-mac-20261201.jpg",
+        "next-goal-commu-temari-20261206.png",
+    ],
+)
 def test_real_frames(name):
     """实机两帧（Mac 12-01，手毬 / 咲季，LLM 兜底那一帧）：认得出、点台词框。"""
     from hiro.runtime.frame import Frame
@@ -51,3 +58,18 @@ def test_real_frames(name):
         pytest.skip(f"没有 {name}")
     rt, taps, _ = _rt()
     assert scenes.next_goal_talk(rt, Frame(cv2.imread(str(p)), 0.0)) and taps == [scenes.NEXT_GOAL_TALK_TAP]
+
+
+def test_advance_taps_next_goal_when_classified_as_commu(monkeypatch):
+    """N230（12-06 Mac）：NEXT 目标对话判成 commu（KAA 模板）时也点台词框；原来只认 unknown，
+    提示条「スキルカードを選択して強化」挡住连点，180 s 停机。"""
+    from hiro.runtime import play
+
+    import numpy as np
+
+    rt, taps, _ = _rt()
+    rt.screen = NS(shot=lambda: NS(img=np.zeros((1280, 720, 3), np.uint8)))
+    texts = [T("NEXT", 120, 518), T("ボーカル1000以上", 180, 563), T("限界突破", 120, 605),
+             T("スキルカードを選択して強化", 300, 702), T("手毬", 90, 928), T("もちろんです。", 200, 995)]  # fmt: skip
+    f = NS(img=np.zeros((1280, 720, 3), np.uint8), texts=texts, t=0.0)
+    assert play.advance(rt, f, NS(name="commu", fields={})) is True and taps == [scenes.NEXT_GOAL_TALK_TAP]

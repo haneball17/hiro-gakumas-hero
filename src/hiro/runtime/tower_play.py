@@ -23,8 +23,9 @@ import os
 from pathlib import Path
 from types import SimpleNamespace
 
+from hiro import outcome
 from hiro.devices.base import DeviceError
-from hiro.loop.errors import ResumeBlocked
+from hiro.loop.errors import HandBack, ResumeBlocked
 from hiro.runtime import nav, tower_cache
 from hiro.runtime.loop import DONE, STAY, Outcome
 from hiro.runtime.tower import DIALOG_WORDS, MAX_TRIES, TowerRun
@@ -138,13 +139,17 @@ def loadout(fields: dict, tower_id: str | None, layer: int | None) -> dict:
     """编成页字段 → HIRO_TOWER_LOADOUT（gkms.exam_loadout.v1；读不到的不写，8a3a1e7 11-14）。"""
     lo = {"produce_id": "tower", "tower_id": tower_id, "layer": layer, "turns": fields.get("turns"),
           "score_bonus_permils": fields.get("score_bonus_permils"), "max_stamina": fields.get("max_stamina"),
-          "idol_card_id": fields.get("idol_card_id")}  # fmt: skip
+          "idol_card_id": fields.get("idol_card_id"),
+          # 编成页三属性（进考试的参数）：没有层绑定时按它和倍率反推考试设置（N243，hiro.search.tower.complete_loadout）
+          "stage_params": fields.get("params")}  # fmt: skip
     return {k: v for k, v in lo.items() if v is not None}
 
 
 CONTEST_TAB = (496, 1177)  # 首页底栏「コンテスト」（OCR 读不到时的位置，实机帧）
 LIST_SCROLL_MAX = 3  # 路线列表往下滑找偶像的次数上限（N170）
 LIST_SWIPE = (360, 1050, 360, 560)  # 往下滑一屏左右（手指从下往上拖）
+LIST_SWIPE_UP = (360, 560, 360, 1050)  # 往回滑一屏（N283：回到列表顶重找）
+LIST_REWIND_SWIPES = LIST_SCROLL_MAX + 1  # 回到顶往回滑几次（比往下滑的次数多一次，保证到顶）
 ROAD_BUTTON = (148, 925)  # コンテスト页左下圆形按钮「アイドル / への道」（两行字，OCR 认不成一个词；协调实机给的位置）
 IDLE_STOP_S = 60.0  # 偶像之路：任何页面 60 秒没有任何操作就写日志停机（g5 11-17：停在首页 4 分钟静默空转）
 
@@ -164,7 +169,26 @@ def find_idol(idols: list[dict], want: str) -> dict | None:
     scored = sorted(
         ((SequenceMatcher(None, _name_key(i["name"]), key).ratio(), n) for n, i in enumerate(named)), reverse=True
     )
-    return named[scored[0][1]] if scored and scored[0][0] >= 0.75 else None
+    if scored and scored[0][0] >= 0.75:
+        return named[scored[0][1]]
+    if len(key) >= 3:
+        # N337（12-15 MuMu job 03a1）：列表滑到底，最下面一排的名字最后一个字被右下角浮动菜单按钮挡住，SIMD 读成「篠澤店」
+        # （三个字错一个，相似度 0.67）。只差一个字（替换 / 少 / 多一个）、这一屏只有这一张时认；两张都只差一个字不猜
+        near = [i for i in named if _edit_distance(_name_key(i["name"]), key) <= 1]
+        if len(near) == 1:
+            return near[0]
+    return None
+
+
+def _edit_distance(a: str, b: str) -> int:
+    """编辑距离（替换 / 插入 / 删除各算 1）。"""
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        cur = [i]
+        for j, cb in enumerate(b, 1):
+            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb)))
+        prev = cur
+    return prev[-1]
 
 
 def contest_page(texts) -> bool:
@@ -176,11 +200,30 @@ def contest_page(texts) -> bool:
     )
 
 
+def _next_button(img) -> bool:
+    """画面上有「次へ」按钮（Common.ButtonNext 模板，不做 OCR）。"""
+    from hiro.vision.ui_templates import tpl
+
+    try:
+        return bool(tpl("Common.ButtonNext").exists(img))
+    except Exception:  # noqa: BLE001  测试替身 / 坏帧：当没有
+        return False
+
+
 def tower_classify(img):
     """偶像之路用的判页：コンテスト页先认出来（共用判页会把它当 commu、去点 SKIP），其余交 hiro.vision.classify。"""
     from hiro.vision.classify import PageHit, classify
 
     hit = classify(img)
+    if hit.name == "unknown" and _next_button(img):
+        from hiro.vision.pages import _texts
+        from hiro.vision.tower import tower_page
+
+        # N336（12-15 MuMu job 33c8）：过关名次页「2位」徽章 SIMD 读不到「位」，共用判页认不出，60 s 停机；
+        # 偶像之路里按左栏名次标签认（共用判页不放宽：初 / N.I.A 的考试结果页长得一样）。
+        # 先用「次へ」按钮模板挡一下（偶像之路夹具 48 张只在过关名次页命中），别的 unknown 帧不多做一次整帧 OCR
+        if (t := tower_page(img, _texts(img), in_tower=True)) is not None and t[0] == "TOWER_RANKING":
+            return PageHit("TOWER_RANKING", "page_ocr", fields=t[1])
     if hit.name in ("commu", "unknown"):
         from hiro.vision.ocr import screen_texts
 
@@ -218,16 +261,24 @@ def exam_over(img) -> bool:
 
     if hif._match(img, "hif_exam_remaining_turns", (0, 0, 160, 45))[0] >= TURNS_MIN:
         return False  # 还在考试（先用模板，便宜）
-    page = tower_page(img, _texts(img))
+    page = tower_page(img, _texts(img), in_tower=True)  # N336：过关名次页「位」徽章没读到也认
     return page is not None and page[0] in ("TOWER_RANKING", "TOWER_RESULT")
+
+
+def my_row(ranking: dict, idol_name: str | None) -> dict | None:
+    """名次页里自己那行：按名字认（名字去空格），名字没读到用徽章名次。"""
+    rows = ranking.get("rows") or []
+    name = (idol_name or "").replace(" ", "")
+    mine = next((r for r in rows if name and r.get("name") == name), None)
+    if mine is None and ranking.get("my_rank"):
+        mine = next((r for r in rows if r.get("rank") == ranking["my_rank"]), None)
+    return mine
 
 
 def rivals(ranking: dict, idol_name: str | None) -> list[int]:
     """名次页 → 对手分数（名次从高到低，去掉自己那行；按名字认，名字没读到用徽章名次）。有一行分数没读到返回空（不猜）。"""
     rows = ranking.get("rows") or []
-    mine = next((r for r in rows if idol_name and r.get("name") == idol_name), None)
-    if mine is None and ranking.get("my_rank"):
-        mine = next((r for r in rows if r.get("rank") == ranking["my_rank"]), None)
+    mine = my_row(ranking, idol_name)
     if mine is None:
         return []
     others = [r.get("score") for r in rows if r is not mine]
@@ -252,6 +303,9 @@ class TowerPlay:
         self._partial_since: float | None = None  # 再挑戦确认框按钮没读全从什么时候开始
         self._nav_reset()
         self.exam_no = 0  # 本段打过几场考试：结果页按场次只记一次
+        self._handed_back_layer = None  # 考试中途交回主循环（HandBack）时所在的层：回来重进同一层时不重复计场次
+        # 同上：那一场开考时的 trace 序号，重进同一层沿用（抽牌记录要从开局手牌起算）
+        self._handed_back_after_seq: int | None = None
         self._counted: tuple | None = (
             None  # (场次, 结论, 时刻)：这一场的结果已经记过（g9 11-17：再挑戦确认框淡出时结果页又被认出、又记一次）
         )
@@ -288,23 +342,48 @@ class TowerPlay:
         idols = hit.fields.get("idols") or []
         idol = find_idol(idols, self.idol_name)
         if idol is None:
+            from hiro.tool_device import LIST_HOLD_S
+
             # N170（12-03 Mac 篠澤広）：路线列表一屏只露出前两排，后面的偶像要往下滑才看得到；原来第一屏没有就停
             n = getattr(self, "_list_scrolls", 0)
+            rewinding = getattr(self, "_list_rewinding", 0)
+            if rewinding:
+                # N283（12-08 Mac 28df）：进列表时弹新内容公告，列表在公告下面被滑了两次，公告关掉时已经滑过第一行的目标。
+                # 往下滑满还没有：先往回滑到顶，从头再找一遍（拖到终点停一下再松手，同往下滑）
+                self._list_rewinding = rewinding - 1
+                logger.info(
+                    "偶像之路：回到列表顶重找「%s」（往回滑第 %d 次）",
+                    self.idol_name,
+                    LIST_REWIND_SWIPES - rewinding + 1,
+                )
+                rt.device.swipe(*LIST_SWIPE_UP, hold=LIST_HOLD_S)
+                return DONE
             if n < LIST_SCROLL_MAX:
                 self._list_scrolls = n + 1
                 logger.info("偶像之路：列表这一屏没有「%s」，往下滑（第 %d 次）", self.idol_name, n + 1)
-                from hiro.tool_device import LIST_HOLD_S
-
                 rt.device.swipe(
                     *LIST_SWIPE, hold=LIST_HOLD_S
                 )  # 拖到终点停一下再松手：不带惯性，下一拍截到的是停稳的列表
-                return STAY
+                # 滑动算一次操作（同 on_layers）：返回 STAY 会按「没有操作」计时，往下滑满 + 回到顶 + 再滑一遍要 10 拍，
+                # 一拍 3–6 秒（Windows CPU 跑 OCR）会撞上 60 秒没操作停机（#495 review）
+                return DONE
+            if not getattr(self, "_list_rewound", False):
+                self._list_rewound = True
+                self._list_scrolls = 0
+                self._list_rewinding = LIST_REWIND_SWIPES - 1
+                logger.info("偶像之路：往下滑了 %d 次没找到「%s」，回到列表顶从头再找一遍", n, self.idol_name)
+                rt.device.swipe(*LIST_SWIPE_UP, hold=LIST_HOLD_S)
+                return DONE
             raise ResumeBlocked(
-                f"偶像之路列表里没找到「{self.idol_name}」（往下滑了 {n} 次，最后读到 {[i.get('name') for i in idols]}）"
+                f"偶像之路列表里没找到「{self.idol_name}」（往下滑了 {n} 次，回到顶又找了一遍，最后读到 {[i.get('name') for i in idols]}）"
             )
-        self._list_scrolls = 0
+        self._list_reset()
         rt.device.tap(*idol["center"])
         return DONE
+
+    def _list_reset(self) -> None:
+        """路线列表找偶像的状态从头来：找到以后、日切换后重进列表（列表回到顶）都清掉（#495 review）。"""
+        self._list_scrolls, self._list_rewinding, self._list_rewound = 0, 0, False
 
     def _just_acted(self, rt, page: str) -> bool:
         return self._acted is not None and self._acted[0] == page and _now(rt) - self._acted[1] < ACT_WAIT_S
@@ -355,7 +434,21 @@ class TowerPlay:
         if fields.get("idol") and fields["idol"] != self.idol_name:
             raise ResumeBlocked(f"层选择页是「{fields['idol']}」，不是要打的「{self.idol_name}」")
         if fields.get("stage") is None:
-            return STAY  # 还没读全：等下一帧
+            if not fields.get("locked"):
+                return STAY  # 还没读全：等下一帧
+            # 12-08 Mac 5a0a：滑一下挪了两层，居中是锁着的层，灰色层号读不出——原来一直等，60 s 停机。
+            # 锁着的层都在最前沿上面：先等一帧（可能还在吸附），还是读不出就往下滑一层，回到读得出层号的层再按层号走
+            if not nv.get("unread"):
+                nv["unread"] = True
+                return STAY
+            if nv["moves"] >= NAV_MAX_MOVES:
+                raise ResumeBlocked(f"层选择页滑了 {nv['moves']} 次，居中还是锁着、层号读不出的层，停下报告")
+            dist = int(min(NAV_SWIPE_MAX, max(NAV_PX_MIN, nv["px"])))
+            logger.info("偶像之路：居中的层锁着、层号读不出（在最前沿上面），往下滑一层（拖 %d px）", dist)
+            rt.device.swipe(NAV_X, NAV_DOWN_Y, NAV_X, NAV_DOWN_Y - dist, duration=NAV_SWIPE_S, hold=NAV_HOLD_S)
+            nv.update(pending=None, at=_now(rt), moves=nv["moves"] + 1, unread=False, from_unread=True)
+            return DONE
+        nv["unread"] = False
         if fields.get("challenge") is None and nv.get("nobtn") != fields["stage"]:
             nv["nobtn"] = fields[
                 "stage"
@@ -374,6 +467,14 @@ class TowerPlay:
         if nv["start"] is None:
             nv["start"] = stage
         nv["seen"][stage] = (stars, locked)
+        if nv.pop("from_unread", False):
+            # 读不出的锁层不进 seen：_nav_target 会一直往上找、在两层间来回滑（review 12-08）。同一层被弹回两次，
+            # 说明它上面一层就是锁着的（只弹回一次可能是一下滑过了头，不记），记成锁着，往下找
+            bounce = nv.setdefault("bounce", {})
+            bounce[stage] = bounce.get(stage, 0) + 1
+            if bounce[stage] >= 2 and stage + 1 not in nv["seen"]:
+                nv["seen"][stage + 1] = (0, True)
+                logger.info("偶像之路：第 %s 层上面的层两次都是锁着、层号读不出，当它锁着，往下找", stage)
         if self._playable(stage, stars, locked):
             self.layer = stage
             logger.info("偶像之路：第 %s 层（%s 星），点挑戦する", stage, stars)
@@ -411,6 +512,13 @@ class TowerPlay:
         from dataclasses import replace
 
         fields = hit.fields
+        if fields.get("empty"):
+            # N228：这条路线没编过成（Main / Sub 回忆都空着）。第一次实机不替用户编成、おまかせ 也不点：停下写清楚怎么办
+            layer = fields.get("layer") or self.layer
+            raise ResumeBlocked(
+                f"偶像之路{f'第 {layer} 层' if layer else ''}的编成是空的（Main / Sub 回忆都没放）：初星助手不替你编成，也不点おまかせ。"
+                "请先在游戏里给这条路线编好回忆（点中间的「編成」，或点おまかせ让游戏自动编），再重新开始偶像之路"
+            )
         if fields.get("page") == 2:
             self.deck = fields.get("deck")
             if self.page1 is None:  # 直接落在第 2 页（续跑）：先翻回第 1 页读倍率 / 体力
@@ -429,7 +537,7 @@ class TowerPlay:
             logger.info("偶像之路编成：卡名读成「%s」，%s → %s", p1.get("idol_card_title"), how, card)
         if card is None:
             logger.warning(
-                "偶像之路编成：认不出偶像卡（卡名读成「%s」，偶像 %s，牌组里也没有专属卡），出牌搜索开不了局、会退回 uinet",
+                "偶像之路编成：认不出偶像卡（卡名读成「%s」，偶像 %s，牌组里也没有专属卡），出牌搜索开不了局、会退回 uinet",  # 不算降级：真退回时开局失败那里记
                 p1.get("idol_card_title"),
                 self.idol_name,
             )
@@ -556,17 +664,37 @@ class TowerPlay:
         from hiro.exec.exam import run_exam
 
         core = self.core
-        self.exam_no += 1
+        resumed_seq = None
+        if self._handed_back_layer is None or self._handed_back_layer != self.layer:
+            self.exam_no += 1
+        else:
+            resumed_seq = self._handed_back_after_seq
+        self._handed_back_layer = None
+        self._handed_back_after_seq = None
         self.ensure_loadout()
         label = f"tower-{self.layer or 'x'}"
         core.rec.log("exam_enter", image=device.screenshot(), exam=label)
         core.s.state.exam_session.label = label
-        after_seq = core.s.trace.seq
+        # 交回后重进同一层：沿用第一次开考的序号，别拿现在的 seq（那时手牌已是中途的，会被当成开局手牌）
+        after_seq = resumed_seq if resumed_seq is not None else core.s.trace.seq
 
         def ended(img) -> bool:
             return exam_over(img)
 
-        run_exam(core.brain, label, core.rec, ended, session=core.s, advisor=core.advisor)
+        try:
+            run_exam(
+                core.brain,
+                label,
+                core.rec,
+                ended,
+                session=core.s,
+                advisor=core.advisor,
+                deciders=getattr(core, "deciders", None),
+            )
+        except HandBack:
+            self._handed_back_layer = self.layer
+            self._handed_back_after_seq = after_seq
+            raise
         core.rec.log("exam_end", image=device.screenshot(), exam=label)
         try:
             self.record_draws(Path(core.s.trace.dir) / "steps.jsonl", label, after_seq)
@@ -642,13 +770,17 @@ class TowerPlay:
         没过关（左上「不合格」，4–6 位）时没有「次へ」也没有结果页：在这一页按 TowerRun 的规则定再挑戦 / 回列表。"""
         fields = hit.fields
         if fields.get("failed"):
-            return self._on_failed_ranking(rt, fields)
+            return self._on_failed_ranking(rt, f, fields)
         self.result_handled = False
         if self._just_acted(rt, "TOWER_RANKING"):
             return STAY  # 刚记过、点过次へ：同一张名次页不再记一次
         layer = int(self.layer or 0)
-        self.run.rankings.setdefault(layer, []).append({"my_rank": fields.get("my_rank"), "rows": fields.get("rows")})
-        logger.info("偶像之路第 %s 层名次：第 %s 名（%s）", layer, fields.get("my_rank"), fields.get("rows"))
+        my_rank = fields.get("my_rank")
+        if my_rank is None and (mine := my_row(fields, self.idol_name)) is not None:
+            my_rank = mine.get("rank")  # N336：徽章没读到，用按名字认出的那行的名次标签
+        self.run.rankings.setdefault(layer, []).append({"my_rank": my_rank, "rows": fields.get("rows")})
+        logger.info("偶像之路第 %s 层名次：第 %s 名（%s）", layer, my_rank, fields.get("rows"))
+        self._observe_result(f, fields, my_rank, passed=True)
         if self.exam_draws is not None:
             self._save_draws(rivals(fields, self.idol_name))
             self.exam_draws = None
@@ -657,19 +789,41 @@ class TowerPlay:
             self._mark_acted(rt, "TOWER_RANKING")
         return out
 
-    def _on_failed_ranking(self, rt, fields):
+    def _observe_result(self, f, fields: dict, my_rank, *, passed: bool) -> None:
+        """名次页的结算分记进 trace（scene=TOWER_EXAM_RESULT，score 为自己那行的分数）。复盘页 / 成绩摘要按结算页取这场的最终分；
+        名次页原来只记在 TowerRun 里，trace 里没有结算页，最终分退回考试最后一步的画面分（N306：比名次页少 5,478）。
+        不用培育的 HIF_EXAM_RESULT：它回 HIF_EXAM 要防抖，下一层 / 再挑戦的头两帧会被并进上一场（d23553b #541 review）。
+        字段已经是契约字段（ready=True）；页名不登记进 FIELD_CATALOG（那是插件市场的数据来源页面允许列表，插件不该给这一页供数）。"""
+        mine = my_row({**fields, "my_rank": my_rank}, self.idol_name)
+        if mine is None or mine.get("score") is None:
+            return  # 自己那行没认出 / 分数没读到：不猜，复盘页照旧用最后一步的分
+        if my_rank is not None and mine.get("rank") is not None and mine["rank"] != my_rank:
+            logger.warning(
+                "偶像之路名次页：按名字认出的自己那行是第 %s 名，徽章是第 %s 名，对不上，不记结算分",
+                mine["rank"],
+                my_rank,
+            )
+            return
+        entries = [{"name": r.get("name"), "score": r.get("score"), "me": r is mine} for r in fields.get("rows") or []]
+        try:
+            self.core.s.observe(scene="TOWER_EXAM_RESULT", img=getattr(f, "img", None), save_frame=f is not None, ready=True,
+                                fields={"score": mine["score"], "rank": mine.get("rank"), "passed": passed,
+                                        "entries": entries})  # fmt: skip
+        except Exception:  # noqa: BLE001  记录失败不影响往下打
+            logger.exception("偶像之路：结算分记录失败")
+
+    def _on_failed_ranking(self, rt, f, fields):
         if self.result_handled:
             return STAY  # 刚点过再挑戦 / 一覧に戻る：确认框 / 下一页还没出来，不再算一次
         if self._counted is not None and self._counted[0] == self.exam_no:
             return self._redo_result(rt, fields)  # 这一场已经记过（名次也记过）：不再记
-        mine = next(
-            (r for r in fields.get("rows") or [] if r.get("name") == (self.idol_name or "").replace(" ", "")), None
-        )
+        mine = my_row({"rows": fields.get("rows")}, self.idol_name)  # 不合格页没有名次徽章：只按名字认
         my_rank = mine["rank"] if mine else None
         self.run.rankings.setdefault(int(self.layer or 0), []).append(
             {"my_rank": my_rank, "rows": fields.get("rows"), "failed": True}
         )
         logger.info("偶像之路第 %s 层不合格：第 %s 名（%s）", self.layer, my_rank, fields.get("rows"))
+        self._observe_result(f, fields, my_rank, passed=False)
         if self.exam_draws is not None:
             self._save_draws(rivals({**fields, "my_rank": my_rank}, self.idol_name))
             self.exam_draws = None
@@ -738,6 +892,7 @@ class TowerPlay:
 
         hs = {"home": self.on_home, "TOWER_CONTEST": self.on_contest, "TOWER_LIST": self.on_list, "TOWER_LAYERS": self.on_layers, "TOWER_LAYER_INFO": self.on_layer_info,
                 "TOWER_FORMATION": self.on_formation, "TOWER_MEMORY_SELECT": self.on_memory_select, "TOWER_EXAM": self.on_exam, "EXAM": self.on_exam_page,
+                "EXAM_CARD_MOVE": self.on_exam,  # 考试里的技能卡移动选卡页（N280）：交回后重进考试，由考试循环处理
                 "TOWER_RANKING": self.on_ranking, "TOWER_RESULT": self.on_result, "TOWER_RETRY_CONFIRM": self.on_retry_confirm,
                 "TOWER_RESUME": self.on_resume}  # fmt: skip
 
@@ -745,6 +900,10 @@ class TowerPlay:
             def h(rt, f, hit):
                 if self._acted is not None and self._acted[0] != page:
                     self._acted = None  # 换到别的页面了：刚点过的那一页下次照常处理
+                if page not in ("TOWER_EXAM", "EXAM", "EXAM_CARD_MOVE"):
+                    # 交回后没有直接重进考试（例如到了结果页、再挑戦）：之后那一场是新的一场，照常计场次
+                    self._handed_back_layer = None
+                    self._handed_back_after_seq = None
                 return fn(rt, f, hit)
 
             return h
@@ -807,6 +966,7 @@ def play_segment(rt, session, tp, *, start=None) -> None:
     def resume():
         # 日切换打断的那一场作废：结果页、再挑戦确认框、刚点过的页面、抽牌记录都从头来
         tp.result_handled, tp._acted, tp._partial_since, tp.exam_draws = False, None, None, None
+        tp._list_reset()  # 路线列表找偶像也从头来：回首页再进来，列表在顶上（#495 review）
         tp._nav_reset()  # 选层搜索从头来：回首页再进来，层选择页的位置变了，之前看过的层也要按新的一天重看（CodeRabbit #96）
         today = tower_cache.game_day()
         if today != day[0]:
@@ -855,27 +1015,15 @@ def run(args) -> int:
     try:
         play_segment(rt, session, tp, start=lambda: ensure_start_page(rt))
         return 0
-    except ResumeBlocked as e:
-        logger.error("%s", e)
-        print(str(e))
-        return 3
-    except DeviceError as e:  # 设备没了 / 连续空帧（hiro.devices）：停机交给人，不带着 traceback 整个崩掉
-        logger.error("设备出错，停机：%s: %s", type(e).__name__, e)
-        print(f"设备出错，停机：{e}")
-        return 3
+    except (ResumeBlocked, DeviceError) as e:  # 停机交给人（设备没了 / 连续空帧也是），不带着 traceback 整个崩掉
+        return outcome.stop_for(e)
     finally:
         active.use(None)
         device.close()
         if lease is not None:
             lease.release()
         logger.info("偶像之路这一段：%s", tp.run.summary())
-        from hiro.bench_bridge.advisor import START_FAILURES
-
-        for line in dict.fromkeys(START_FAILURES):  # N196：搜索开局失败任务结束时再列一遍，不只留在中间的日志里
-            try:  # 写不出去也不能盖掉这一段的退出结果（CodeRabbit #346）
-                print(f"⚠ 出牌搜索没用上：{line}")
-            except (OSError, ValueError):
-                logger.warning("出牌搜索没用上：%s", line)
+        # N196 的「搜索开局失败任务结束时再列一遍」改由结果文件汇总（hiro.outcome.degraded → 任务结果）
 
 
 def main(argv=None) -> int:
@@ -895,4 +1043,4 @@ def main(argv=None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(outcome.main(main))

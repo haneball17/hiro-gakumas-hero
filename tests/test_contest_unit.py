@@ -1,4 +1,4 @@
-"""竞赛编队（hiro.daily.contest_unit）：页面解析。数据是 11-25 账号 3 实机画面的 RapidOCR / Vision 结果原样抄下。"""
+"""竞赛编队（hiro.daily.contest_unit）：页面解析。数据是 11-25 实机画面的 RapidOCR / Vision 结果原样抄下。"""
 
 from types import SimpleNamespace as NS
 

@@ -1,4 +1,4 @@
-"""初 LEGEND（produce-006）适配（11-28 Bjan：脚本里唯独初 LEGEND 打不了）：模式表、课程档位、属性上限、续跑接回难度、任务参数。
+"""初 LEGEND（produce-006）适配（11-28 群友：脚本里唯独初 LEGEND 打不了）：模式表、课程档位、属性上限、续跑接回难度、任务参数。
 剧本页「初 ⇄」切换的端到端在 test_hajime_legend_switch.py。"""
 
 import json

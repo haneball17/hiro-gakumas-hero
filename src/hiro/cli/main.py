@@ -9,6 +9,7 @@ import argparse
 import json
 import os
 import sys
+from collections.abc import Callable
 
 from hiro.cli import registry
 from hiro.cli.registry import Arg, CliError, Risk, command
@@ -16,6 +17,7 @@ from hiro.cli.registry import Arg, CliError, Risk, command
 # 各命令模块：import 时注册
 _MODULES: tuple[str, ...] = (
     "hiro.cli.cmd_info",
+    "hiro.cli.cmd_device",
     "hiro.cli.catalog",
     "hiro.cli.cmd_run",
     "hiro.cli.secrets",
@@ -43,7 +45,7 @@ PENDING_EXIT = 3  # 待确认：信封 ok=true，data.pending 有编号
 # 桌面程序以 Codex / Claude 命令行当对话后端时设 HIRO_AGENT_SANDBOX=1：这些命令一律拒绝（除了 ACT 命令）
 # 删文件的存储命令虽然是 READ 级（不碰游戏），也不让对话模式自己跑：只能玩家在设置页点（CodeRabbit #215）；
 # 更新游戏数据也只由玩家在设置页点（P2）
-AGENT_READONLY_DENY = {"confirm", "cancel", "secret copy", "secret set", "secret delete", "storage delete",
+AGENT_READONLY_DENY = {"confirm", "cancel", "device select", "device prepare", "secret copy", "secret set", "secret delete", "storage delete",
                        "storage clear-cache", "storage prune", "data update", "schedule init"}  # fmt: skip
 
 
@@ -85,16 +87,33 @@ def emit(envelope: dict) -> None:
     sys.stdout.flush()
 
 
-def fail(code: str, message: str, hint: str = "") -> dict:
-    return {"ok": False, "error": {"code": code, "message": message, "hint": hint}}
+def fail(code: str, message: str, hint: str = "", data: dict | None = None) -> dict:
+    err: dict = {"code": code, "message": message, "hint": hint}
+    if data is not None:  # 只有带结构化数据的错误才有 data，其余信封和以前一样
+        err["data"] = data
+    return {"ok": False, "error": err}
 
 
-def run(argv: list[str]) -> tuple[int, dict]:
+# 育成设备配置（HIRO_HOME/device.json）读不了时照常放行的命令：停止 / 暂停 / 接手 / 继续正在跑的任务、改选设备
+# （#414 CodeRabbit：原来所有命令都先报 device_config，连 run stop 都发不到服务）。其他命令照旧报错，不拿错的设备开局
+DEVICE_CONFIG_EXEMPT = {"run stop", "run pause", "run takeover", "run resume", "device list", "device select"}
+
+
+def run(argv: list[str], *, on_exam_pending: Callable[[dict], None] | None = None) -> tuple[int, dict]:
+    from hiro.devices import selection
+
+    device_err = None
+    try:
+        selection.apply_selected()
+    except (OSError, ValueError) as exc:
+        device_err = exc
     _load_all()
     cmd, rest = registry.resolve(argv)
     if cmd is None:
         what = " ".join(argv) or "（空）"
         return 2, fail("unknown_command", f"没有这条命令：{what}", "运行 hiro tools 查看全部命令")
+    if device_err is not None and cmd.name not in DEVICE_CONFIG_EXEMPT:
+        return 1, fail("device_config", f"育成设备配置读取失败：{device_err}", "检查 HIRO_HOME/device.json")
     try:
         args = _parse(cmd, rest)
     except _ArgError as e:
@@ -109,21 +128,33 @@ def run(argv: list[str]) -> tuple[int, dict]:
         try:
             cmd.precheck(args)
         except CliError as e:
-            return e.exit_code, fail(e.code, e.message, e.hint)
+            return e.exit_code, fail(e.code, e.message, e.hint, e.data)
     if cmd.risk is Risk.ACT:
         from hiro.cli import pending
 
-        summary = cmd.confirm_summary(args) if cmd.confirm_summary else f"执行 hiro {cmd.name}"
+        exam_preview = False
+        if on_exam_pending is not None and cmd.name == "run start":
+            from hiro.cli import cmd_run
+
+            exam_preview = args["kind"] in cmd_run.EXAM_KINDS
+            summary = cmd_run._summary(args, check_exam=not exam_preview)
+        else:
+            summary = cmd.confirm_summary(args) if cmd.confirm_summary else f"执行 hiro {cmd.name}"
         access = cmd.access(args) if cmd.access else "all"
         snap = cmd.snapshot(args) if cmd.snapshot else None
         rec = pending.create(cmd.name, args, summary, access, snap)
-        return PENDING_EXIT, {
-            "ok": True,
-            "data": {
-                "pending": pending.public(rec),
-                "message": f"需要用户确认：{summary}。用户同意后运行 hiro confirm {rec['id']}；不要自己确认。",
-            },
+        data = {
+            "pending": pending.public(rec),
+            "message": f"需要用户确认：{summary}。用户同意后运行 hiro confirm {rec['id']}；不要自己确认。",
         }
+        if on_exam_pending is not None and exam_preview:
+            from hiro.cli.cmd_run import start_exam_warning
+
+            def show_checking() -> None:
+                on_exam_pending({"ok": True, "data": {**data, "exam_check_pending": True}})
+
+            data["exam_warning"] = start_exam_warning(args["kind"], on_check=show_checking)
+        return PENDING_EXIT, {"ok": True, "data": data}
     return _execute(cmd, args)
 
 
@@ -131,12 +162,14 @@ def _execute(cmd: registry.Command, args: dict) -> tuple[int, dict]:
     try:
         data = cmd.handler(args)
     except CliError as e:
-        return e.exit_code, fail(e.code, e.message, e.hint)
+        return e.exit_code, fail(e.code, e.message, e.hint, e.data)
     return 0, {"ok": True, "data": data}
 
 
 def main(argv: list[str] | None = None) -> int:
-    code, env = run(sys.argv[1:] if argv is None else argv)
+    # 桌面确认窗流式读取预检进度
+    preview = emit if os.environ.get("HIRO_DESKTOP_START_PREVIEW") == "1" else None
+    code, env = run(sys.argv[1:] if argv is None else argv, on_exam_pending=preview)
     emit(env)
     return code
 
@@ -180,7 +213,7 @@ def _confirm(a: dict) -> dict:
     code, env = _execute(cmd, rec["args"])
     if not env["ok"]:
         e = env["error"]
-        raise CliError(e["code"], e["message"], e["hint"], exit_code=code)
+        raise CliError(e["code"], e["message"], e["hint"], exit_code=code, data=e.get("data"))
     return env["data"]
 
 

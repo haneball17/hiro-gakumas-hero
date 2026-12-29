@@ -1,5 +1,8 @@
 """跑完关游戏（hiro.runtime.close_game）+ 未读剧情停下等人（hiro.runtime.unread_story）。不碰设备：命令和截图都是假的。"""
 
+import subprocess
+import sys
+
 from hiro.loop import pause_flag, skip_settings
 from hiro.runtime import close_game as cg
 from hiro.runtime import unread_story as us
@@ -48,6 +51,44 @@ def test_dmm_and_adb_commands():
         ["ld.exe", "quit", "--index", "0"],
     ]
     assert cg.commands("maatools", "emulator", {}) == []
+
+    scrcpy_cmds = cg.commands("scrcpy", "game", {"HIRO_DEVICE": "scrcpy", "HIRO_ADB": "R52W00TEST"})
+    assert scrcpy_cmds == [
+        ["adb", "-s", "R52W00TEST", "shell", "am", "force-stop", cg.PACKAGE],
+        [sys.executable, "-m", "hiro.devices.scrcpy", "--close-session", "--no-close-app"],
+    ]
+
+
+@pytest.mark.parametrize("devices", ["", "A\tdevice\nB\tdevice\n"])
+def test_scrcpy_close_without_unique_serial_only_releases_session(monkeypatch, caplog, devices):
+    from hiro.devices import scrcpy_session
+
+    monkeypatch.setattr(scrcpy_session, "find_active_session", lambda **_kw: None)
+    monkeypatch.setattr(
+        cg.subprocess,
+        "run",
+        lambda cmd, **_kw: subprocess.CompletedProcess(cmd, 0, "List of devices attached\n" + devices),
+    )
+    ran = []
+    assert cg.close("game", env={"HIRO_DEVICE": "scrcpy"}, run=lambda cmd: ran.append(cmd) or 0) is False
+    assert ran == [[sys.executable, "-m", "hiro.devices.scrcpy", "--close-session", "--no-close-app"]]
+    assert "无法确定唯一的 scrcpy 设备" in caplog.text
+
+
+@pytest.mark.parametrize("force_stop_code", [0, 1])
+def test_scrcpy_close_requires_successful_force_stop(force_stop_code):
+    ran = []
+
+    def run(cmd):
+        ran.append(cmd)
+        return force_stop_code if "force-stop" in cmd else 0
+
+    env = {"HIRO_DEVICE": "scrcpy", "HIRO_ADB": "TEST"}
+    assert cg.close("game", env=env, run=run) is (force_stop_code == 0)
+    assert ran == [
+        ["adb", "-s", "TEST", "shell", "am", "force-stop", cg.PACKAGE],
+        [sys.executable, "-m", "hiro.devices.scrcpy", "--close-session", "--no-close-app"],
+    ]
 
 
 def test_close_at_exit_respects_switch_and_parent():
@@ -302,7 +343,6 @@ def test_run_hif_does_not_close_game_per_segment():
 
 def test_taskkill_not_found_counts_as_closed(monkeypatch):
     """#123 review：游戏本来就不在时 taskkill 返回 128，算关好了（原来当成失败、提示要管理员）。"""
-    import subprocess
 
     class R:
         def __init__(self, code):
@@ -369,3 +409,114 @@ def test_classifier_page_with_story_bar_is_still_story(tmp_path):
     r = Rig(tmp_path, [COMMU] + [odd] * 30, timeout="60")
     with pytest.raises(us.UnreadStoryTimeout):
         r.run()
+
+
+# ---------------------------------------------------------------- 授業开场（12-16 用户：只是系统提示，不该当剧情停下）
+def _box(text, x, y):
+    from types import SimpleNamespace as NS
+
+    return NS(text=text, rect=NS(center=NS(x=x, y=y)))
+
+
+def test_lesson_intro_detected_by_top_left_tab_only():
+    """授業开场左上页签只写「授業」（前面偶尔多一个图标读成的单字）；真剧情是「親愛度 第N話」「プロデュースコミュ」等。
+    12-16 本机 100 多张未读剧情帧离线核对：「授業」只出现在授業开场。"""
+    assert us.is_lesson_intro([_box("圆", 40, 60), _box("授業", 120, 60), _box("ログ", 400, 1200)])
+    assert us.is_lesson_intro([_box("授 業", 110, 58)])
+    assert not us.is_lesson_intro([_box("親愛度", 80, 40), _box("第32話", 80, 80)])
+    assert not us.is_lesson_intro([_box("プロデュースコミュ", 120, 40), _box("試験の結果は...", 120, 80)])
+    assert not us.is_lesson_intro([_box("授業", 360, 1000)])  # 台词里的「授業」不算
+
+
+LINE1 = COMMU + [("本戦前とっても重要", 1000)]
+LINE2 = COMMU + [("アイドルのコンディション維持", 1000)]
+STUDY = ["ビジュアルレッスンの基礎", "ライブとビジュアルの関係", "最新の体型維持法", "トラブル追加", "早送り"]
+
+
+class IntroRig(Rig):
+    def __init__(self, tmp_path, screens, *, intro=True, **kw):
+        super().__init__(tmp_path, screens, **kw)
+        self.intro = intro
+
+    def run(self):
+        return us.handle(cancel=lambda: self.calls.append("cancel"), confirm=lambda: self.calls.append("confirm"), texts=self.texts,
+                         sleep=self.sleep, clock=lambda: self.t, close=lambda what, why: self.calls.append(("close", what)),
+                         notifier=lambda t, b: self.notes.append(t), env=self.env,
+                         intro=lambda: self.intro, advance=lambda: self.calls.append("advance"))  # fmt: skip
+
+
+def test_lesson_intro_that_ends_after_one_tap_does_not_pause(tmp_path):
+    """授業开场：点キャンセル后再点一下台词框，剧情就没了（进了授業三选一）→ 不是剧情，不写等人文件、不通知，接着跑。"""
+    r = IntroRig(tmp_path, [LINE1, STUDY])
+    assert r.run() == "intro"
+    assert r.calls == ["cancel", "advance"] and r.notes == [] and not us.wait_file(r.env).exists()
+
+
+def test_lesson_intro_with_next_line_pauses_like_a_story(tmp_path):
+    """点一下后进了下一句：为保险起见照常当剧情停下通知（只多点了这一下）。"""
+    r = IntroRig(tmp_path, [LINE1, LINE2], delete_at=30)
+    assert r.run() == "user"
+    assert r.calls == ["cancel", "advance"] and r.notes
+
+
+def test_lesson_intro_unclear_after_tap_pauses(tmp_path):
+    """点一下后一直认不出（还是同一句、过场黑屏）：按剧情停下通知，不猜。"""
+    r = IntroRig(tmp_path, [LINE1, LINE1], delete_at=30)
+    assert r.run() == "user" and r.notes
+
+
+def test_real_story_is_not_tapped(tmp_path):
+    """不是授業开场（真剧情）：只点キャンセル，不多点一下（不跳过第一句）。"""
+    r = IntroRig(tmp_path, [LINE1], intro=False, delete_at=30)
+    assert r.run() == "user"
+    assert r.calls == ["cancel"] and r.notes
+
+
+def test_lesson_intro_tab_merged_with_icon():
+    """OCR 偶尔把页签图标和字读成一个框（「签授業」）。"""
+    assert us.is_lesson_intro([_box("签授業", 100, 60)])
+    assert not us.is_lesson_intro([_box("授業の前に", 100, 60)])
+
+
+def test_lesson_intro_single_frame_without_bar_does_not_count(tmp_path):
+    """review #1：点完一帧漏读了剧情底栏（台词假名多）不算结束，要连续 INTRO_SURE 帧都是游戏页。"""
+    glitch = [("アイドルのコンディションを維持しましょう", 1000)]
+    r = IntroRig(tmp_path, [LINE1, glitch, LINE1], delete_at=30)
+    assert r.run() == "user" and r.notes
+
+
+def test_lesson_intro_dialog_still_open_does_not_tap(tmp_path):
+    """review #2：キャンセル没点上（确认框还在）时不多点台词框，照常等人。"""
+    r = IntroRig(tmp_path, [DIALOG + COMMU] * 5 + [COMMU], delete_at=30)  # 等底栏的窗口里框一直在
+    assert r.run() == "user" and "advance" not in r.calls and r.notes
+
+
+def test_lesson_intro_waits_for_story_bar_after_cancel(tmp_path):
+    """review 2-#2：点完キャンセル那一帧剧情底栏还没淡入，等一会儿认出来再点，不直接当剧情通知。"""
+    r = IntroRig(tmp_path, [[("本戦前とっても重要", 1000)], LINE1, STUDY])
+    assert r.run() == "intro" and r.calls == ["cancel", "advance"] and r.notes == []
+
+
+def test_lesson_intro_check_error_still_pauses(tmp_path):
+    """#654 CodeRabbit：判授業开场的截图 / OCR 出了普通异常，原来整个 handle 抛出去，跳过通知、等人文件和等待。
+    现在当成不是授業开场：不多点，照常通知等人。设备没了（DeviceError）照样往外抛。"""
+    from hiro.devices.base import DeviceError
+
+    def boom(exc):
+        def f():
+            raise exc
+
+        return f
+
+    r = IntroRig(tmp_path, [LINE1], delete_at=30)
+    r.intro = None
+    r.run = lambda: us.handle(cancel=lambda: r.calls.append("cancel"), confirm=lambda: None, texts=r.texts, sleep=r.sleep,
+                              clock=lambda: r.t, close=lambda what, why: None, notifier=lambda t, b: r.notes.append(t), env=r.env,
+                              intro=boom(ValueError("ocr")), advance=lambda: r.calls.append("advance"))  # fmt: skip
+    assert r.run() == "user"
+    assert r.calls == ["cancel"] and r.notes
+    us._allow_until[0] = 0.0  # 删等人文件开的「随后按決定」窗口：清掉，下一次照常走等人
+    with pytest.raises(DeviceError):
+        us.handle(cancel=lambda: None, confirm=lambda: None, texts=r.texts, sleep=r.sleep, clock=lambda: r.t,
+                  close=lambda what, why: None, notifier=lambda t, b: None, env=r.env,
+                  intro=boom(DeviceError("gone")), advance=lambda: None)  # fmt: skip

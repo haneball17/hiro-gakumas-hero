@@ -192,10 +192,3 @@ def test_install_if_enabled_skips_download_unless_wanted(
     monkeypatch.setenv("HIRO_GAKUMAS_ENGINE", "1")
     assert mod.main(["install", "--if-enabled"]) == 0
     assert len(calls) == 2
-
-
-def test_setup_scripts_only_install_when_enabled() -> None:
-    for name in ("setup.sh", "setup.ps1"):
-        text = (ROOT / "scripts" / name).read_text(encoding="utf-8")
-        lines = [ln for ln in text.splitlines() if "gakumas_engine.py" in ln and "install" in ln]
-        assert lines and all("--if-enabled" in ln for ln in lines), (name, lines)

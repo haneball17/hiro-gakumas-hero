@@ -11,25 +11,30 @@
 - ExamAdvisor.decide(state, memory, previews, legal) → Decision（契约）；默认实现（hiro.defaults.advisor）= 社区规则 + LLM。
 """
 
+import json
 import logging
 import os
 import time
 from collections.abc import Callable
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
 
-from hiro import master
+from hiro import master, outcome
 from hiro.brain.battle import BattleBrain
 from hiro.brain.cards import card_view, drink_view
 from hiro.brain.rules import Decision
 from hiro.brain.state import BattleState, ExamMemory
 from hiro.contracts import Action, ExecutionResult
 from hiro.contracts import Decision as DecisionContract
-from hiro.devices.active import Loop, device, sleep
+from hiro.devices.active import Loop, device, page_name, sleep
+from hiro.devices.active import clock as active_clock
 from hiro.exec import schedule_probe
+from hiro.loop.errors import HandBack, ResumeBlocked
 from hiro.perception.lesson import _read_int
 from hiro.produce import ops
+from hiro.progress import report as report_progress
 from hiro.recorder import Recorder
 from hiro.vision.hif import EXAM_CACHE, hand_cards
 from hiro.vision.ocr import Box, Text, find_text, screen_texts
@@ -47,9 +52,27 @@ NO_WAIT = ("save_playing", "hand_count_1", "sim_error", "hand_cards", "save_stal
 CHANGE_POLL = 0.2  # 等变化时的轮询间隔（每轮一张截图 + 一次 HUD 读取）
 DIALOG_SETTLE = 2.0  # 处理弹窗后等画面稳定的上限
 STABLE_WAIT_S = 6.0  # 画面一直不稳定时最多等这么久，之后用单帧出决策（第十八局 12 次等满 10s，见 _stable_frame）
+EXAM_STALL_LIMIT = 5  # 本局第几次考试没有进展就停机（每次交回主循环重新判页、能接着打就接着打）
+EXAM_GAP_S = 300.0  # 考试循环两拍之间隔这么久 = 进程 / 系统被卡住（N225；同 runtime.loop.EXEC_GAP_S，比单次 LLM / 慢截图长）：不算没进展
+EXAM_STALL_REPEAT = 2  # 同一场考试连续几次没有进展（交回重进之后一个动作也没生效、残りターン 也没变）就直接停机
 EXAM_STALL_S = 180.0  # 考试里这么久没有进展（没有一个动作生效、残りターン 也没变）就退出 run_exam，交回主循环（主循环有自己的看门狗）。
 # 偶像之路不合格名次页认不出「结束」时 run_exam 空转 5 分钟没日志（Mac 稳定性测试 11-14）；不看画面变不变：名次页背景是动的
 SLOW_DIALOG_AFTER = 5.0  # 画面不像考试帧超过这么久（回合切换动画约 2–3s 不算），弹窗检查才退回整帧 OCR（横屏 LIVE 开始提示等没有标题条的页面）
+# 画面离开考试（12-04 千奈选拔①：考试里开着「所持スキルカード」一览，考试循环自己的弹窗清单里没有它）：画面不像考试帧超过 LEFT_EXAM_AFTER 秒后，
+# 每 LEFT_EXAM_EVERY 秒问一次主循环的判页；连续 LEFT_EXAM_CONFIRM 次判成同一个考试外的页面就不再自己等（以前等满 EXAM_STALL_S 才交回）：
+# 考试结果类页面按考试结束（交给收尾），其他页面交回主循环（HandBack）处理，回到考试画面后重进、读回本场记忆
+LEFT_EXAM_AFTER = 4.0
+LEFT_EXAM_EVERY = 1.5
+LEFT_EXAM_CONFIRM = 2
+# 只认明确在考试外的培育流程页。主判页在考试帧上会误判：本地 3000 张考试决策帧里 PRACTICE 377、commu 28、DIALOG 19、
+# TOWER_RANKING 3、ACQUIRE 2、SELECT_CARD 1（离线评估 12-05），这些一律不算离开。
+# 删卡 / 强化页（SKILL_CARD_REMOVAL / ENHANCE）不算：考试里卡效果 / 饮料弹的选卡页和它们同一个布局（N280，12-07 初星黒酢的「移動」页
+# 被判成删卡页交回主循环，按删卡规则选了一张），考试结束也不会直接跳到这两页
+LEFT_EXAM_PAGES = frozenset({
+    "ACTION_SELECT", "home", "PRODUCE_END", "CONSULT", "HIF_ROUND_INTERVAL", "ALLOWANCE", "STUDY", "OUTING",
+    "SELECT_PITEM", "SELECT_DRINK", "DECK_LIST",
+})  # fmt: skip
+EXAM_END_PAGES = frozenset({"HIF_EXAM_RESULT", "HIF_FINALS_RANKING"})  # 考试已经结束、ended 没认出来
 
 
 def _hud_int(img, box, kaa_box) -> int | None:
@@ -331,11 +354,40 @@ def _confirm_dialog(boxes, texts) -> bool:
     # 顺序要紧：确认框叠在详情框上面，先处理上层
     for title, button, min_y in HIF_DIALOGS:
         if any(title in t for t in texts):
+            if title == "横画面で開始" and _watch_live():
+                return True
             pos = _ocr_button(button, min_y=min_y, boxes=boxes)
             if pos:
                 logger.info("H.I.F「%s」→ %s %s", title, button, pos)
                 sleep(1.0)
                 return True
+    return False
+
+
+def _watch_live() -> bool:
+    """HIRO_LIVE=watch：「横画面で開始 / TAP TO START」不替人点，交给 live_mode.watch_wait 停下等人
+    （你点开始 = 返回；删等人文件 = 这场不看：返回 False，照常点开始，之后演出由 live_mode 跳过）。"""
+    from hiro.runtime import live_mode
+
+    if live_mode.mode() != "watch":
+        return False
+
+    def items():
+        img = device.screenshot()
+        h, w = (img.shape[:2]) if img is not None else (1280, 720)
+        return w, h, [(t.text, (int(t.rect.center.x), int(t.rect.center.y))) for t in screen_texts(img)]
+
+    d = live_mode.driver()
+    if d.watched and d.last is not None and d.clock() - d.last <= live_mode.NEW_LIVE_GAP_S:
+        return True  # 这场已经等过人、你说要看：提示框闪一下又读到也不再通知 / 写等人文件
+    d._reset(
+        d.clock()
+    )  # 新的一场：上一场留下的「这场不看」等不能带过来（--then-main 时选拔、本战两场 LIVE 在一个服务里接连跑）
+    if live_mode.watch_wait(items=items) == "user":
+        d.watched = True  # 同一场 LIVE 不再在曲目页 / 没曲目页时重复等人、通知
+        d.last = d.clock()
+        return True
+    d.skip_this, d.last = True, d.clock()  # 这场不看：接下来的横屏帧（30 秒内）照这个跳过
     return False
 
 
@@ -492,6 +544,27 @@ SETTLE_MIN_S = float(os.environ.get("HIRO_SETTLE_MIN_S") or 0)
 STALE_MAX = 3
 
 
+def _tops_sleep_transition(exam, state, img) -> bool:
+    # Run29 32435：飞跃动画保留粉色数字，不能凭底部仅剩眠气就执行下一步。
+    if not str(exam).startswith("tops-") or len(state.hand) != 1:
+        return False
+    if getattr(state.hand[0], "card_id", None) != "p_card-00-acc-0_002":
+        return False
+    from hiro.vision.hand_slots import raised_card
+
+    return raised_card(img) is not None
+
+
+def _tops_effect_transition(exam, state, img) -> bool:
+    # 37197、35957：TOPS 效果动画也有粉色分数，抬牌位于手牌正上方。
+    if not str(exam).startswith("tops-") or len(state.hand) < 2:
+        return False
+    from hiro.vision.hand_slots import raised_card
+
+    pos = raised_card(img)
+    return pos is not None and abs(pos[0] - 360) <= 12 and 796 <= pos[1] <= 824
+
+
 def _stale_before_tap(frame) -> str | None:
     """点击前重新截图，与决策帧比剩余回合和手牌位置（_lite_sig，约 25ms）。不一致返回原因，一致或判断不了返回 None。
     决策帧或点击前的画面里刚打出的牌还停在中间（hand_slots.played_card_floating）：那是出牌 / 回合切换的过渡帧，也算过时
@@ -642,22 +715,47 @@ def _hif_drink_dialogs(*, force: bool = False, boxes=None) -> bool:
 
 
 MOVE_CLOSED_S = 3.0  # 技能卡移动对话框消失后再看这么久，确认真关了
+# 最多处理这么久（实机 10 局 26 次真框，每次约 12s，含关后确认 MOVE_CLOSED_S）。12-04 千奈选拔①：「所持スキルカード」一览被当成这个框，
+# 没有上限地双击卡、点不存在的 ✔，13 分钟没有日志；到了就放手，交回考试循环（再不行有 EXAM_STALL_S / 执行层看门狗）
+MOVE_MAX_S = 20.0
+_RUN: dict = {"session": None, "saved": set(), "deciders": None, "brain": None, "move_src": None}
+# 当前这场考试的会话；saved：这场已经存过帧的诊断（每种存一帧）；deciders：培育决策器（技能卡移动页交给 card_move）；
+# move_src：上一个执行的动作（卡 / 饮料）的选卡移动效果 {"what", "dest", "count"}，移动页按它定目的地
+
+
+def _save_once(what: str, img) -> None:
+    """这场考试第一次见到某种画面时存一帧进 trace（技能卡移动真框、考试里开着的牌组一览：trace 里一帧都没有，没法核对）。"""
+    s = _RUN["session"]
+    if s is None or what in _RUN["saved"] or img is None:
+        return
+    _RUN["saved"].add(what)
+    try:
+        shot = s.trace.save_frame(s.trace.next_seq(), img)
+        s.note(f"考试中{what}（帧 {shot}）")
+    except Exception:  # noqa: BLE001  存帧失败不影响
+        logger.debug("存帧失败：%s", what, exc_info=True)
 
 
 def _skill_card_move() -> bool:
-    """技能卡移动对话框（照 KAA handle_skill_card_move 移植，行为不变）：全屏找卡名首字母框（A、M、T 依次），对话框还在就双击
-    最后一个、点 ✔，直到对话框消失 MOVE_CLOSED_S 秒。没找到卡返回 False；处理完和 KAA 一样返回 None（调用方照旧往下查别的弹窗）。
+    """技能卡移动对话框（照 KAA handle_skill_card_move 移植）：全屏找卡名首字母框（A、M、T 依次），对话框还在就双击
+    最后一个、点 ✔，直到对话框消失 MOVE_CLOSED_S 秒，最多 MOVE_MAX_S 秒。没找到卡返回 False；处理完（或到上限放手）和 KAA 一样
+    返回 None（调用方照旧往下查别的弹窗）。
     注意：选哪张是盲选（沿用 KAA，取找到的最后一张），出牌决策没有接管这个对话框。"""
 
     def letters(img):
         return [m for name in ("InProduce.A", "InProduce.M", "InProduce.T") for m in tpl(name).find_all(img)]
 
-    cards = letters(device.screenshot())
+    first = device.screenshot()
+    cards = letters(first)
     if not cards:
         logger.info("技能卡移动：没找到卡")
         return False
-    closed_at = None
+    _save_once("技能卡移动框", first)
+    start, closed_at, taps = time.monotonic(), None, 0
     for _ in Loop():
+        if time.monotonic() - start >= MOVE_MAX_S:
+            logger.warning("技能卡移动：%.0fs 对话框还在（双击了 %d 次），放手交回考试循环", MOVE_MAX_S, taps)
+            break
         img = device.screenshot()
         if not tpl("InProduce.IconTitleSkillCardMove").exists(img):
             closed_at = closed_at if closed_at is not None else time.monotonic()
@@ -671,6 +769,8 @@ def _skill_card_move() -> bool:
             if not cards:
                 continue  # KAA 这里会对空列表 pop 抛异常；这里等下一帧
         card = cards.pop()
+        taps += 1
+        logger.info("技能卡移动：双击 (%d,%d)，点 ✔", *card.center)
         device.double_click(*card.center)
         sleep(1)
         tap("Common.IconButtonCheck", device.screenshot(), device.click)
@@ -681,10 +781,29 @@ def _handle_dialogs(img=None, *, slow: bool = False, select: bool = True) -> boo
     """处理出牌过程中会弹出的对话框（读最近一次截图 img）。返回是否处理了什么。
     处理后等弹窗区域变化 / 画面稳定再返回，不固定睡 2s。"""
     img = img if img is not None else device.screenshot()
-    if tpl("InProduce.IconTitleSkillCardMove").exists(img):  # noqa: SIM102
-        if _skill_card_move():
-            ops.wait_stable(timeout=DIALOG_SETTLE)
+    if _comm_error_dialog(img):
+        # 12-08 Mac 偶像之路：考试最后一回合弹「通信エラー / 別の端末でログイン…」，考试循环不认识，原来等 EXAM_STALL_S（180 s）
+        # 才交回主循环；现在立刻交回，由中断层（hiro.runtime.interrupts.comm）重试 / 停机写明原因
+        raise HandBack("考试里弹了「通信エラー」：交回主循环处理", kind="comm_error", category="dialog")
+    if _forced_title_dialog(img):
+        # N342（12-15 Windows N.I.A MASTER）：最后一回合游戏推送数据更新，弹「データ更新 / タイトルへ」，考试循环原来也要等 180 s
+        # 才交回；日期切换 / 数据更新只能回标题，立刻交回，由中断层（hiro.runtime.interrupts）点タイトルへ 回首页续跑。
+        # 单独一类（forced_title），不占「考试没有进展」（exam_stall）的停机次数
+        raise HandBack(
+            "考试里弹了日期切换 / 数据更新框：交回主循环回首页续跑", kind="forced_title", category="date_change"
+        )
+    if _close_skill_detail(img, effects=slow):
+        return True
+    if _deck_list_open(img):
+        return True
+    if _card_move_page(img):
+        return True
+    if tpl("InProduce.IconTitleSkillCardMove").exists(img):
+        # 移动框模板命中、但上面 _card_move_page 没认出（标题 / 按钮的「移動」漏读）：重读一次；还认不出就停下交给人。
+        # 原来接 KAA 的 _skill_card_move——双击找到的最后一张、点 ✔，盲选不经决策，和「推不出就停、不乱选」相反（CodeRabbit #473）
+        if _card_move_page(device.screenshot()):
             return True
+        raise ResumeBlocked("考试里出现了技能卡移动框，但没读到「移動」、认不出是哪种移动：停下交给人，不盲选")
     if _exam_dialogs(img, slow=slow, select=select):
         return True
     if tpl("InProduce.DialogSkillCardUseConfirm.Title").exists(img):
@@ -695,6 +814,354 @@ def _handle_dialogs(img=None, *, slow: bool = False, select: bool = True) -> boo
             ops.wait_change(before, roi=btn.rect.xywh, timeout=DIALOG_SETTLE, use_signature=False)
             return True
     return False
+
+
+CARD_MOVE_TAP_TRIES = 3  # 点候选卡后没出选中框再点几次
+CARD_MOVE_CLOSE_S = 6.0  # 点「移動」后等这一页消失
+CARD_MOVE_DESTS = (
+    "lost",
+    "grave",
+    "hold",
+    "hand",
+    "deck_top",
+)  # ProduceDeciders.card_move 认的目的地（MOVE_OUT + MOVE_KEEP）
+
+
+def move_source(state, d) -> dict | None:
+    """刚执行的动作（出牌 / 饮料）带不带「选卡移动」效果：{"what", "dest", "count"}；没有 None。
+    先看主数据效果 id（…-deck_grave-hand-select-1_1），读不到再看说明文字（「…を選択し、手札に移動」）。"""
+    from hiro.vision import card_move
+
+    kind, slot = getattr(d, "kind", None), getattr(d, "slot", None)
+    ids: list = []
+    text, what = None, None
+    if kind == "drink":
+        v = next((x for x in getattr(state, "drinks", ()) or () if getattr(x, "slot", None) == slot), None)
+        if v is None:
+            return None
+        what, text = getattr(v, "name", None), getattr(v, "text", None)
+        if getattr(v, "drink_id", None):
+            try:
+                row = next(
+                    iter(master.rows("SELECT produceDrinkEffectIds FROM ProduceDrink WHERE id = ?", v.drink_id)), None
+                )
+                ids = json.loads(row[0] or "[]") if row is not None else []
+            except Exception:  # noqa: BLE001  主数据读不到就看文字
+                ids = []
+    elif kind == "play":
+        hand = getattr(state, "hand", ())
+        v = hand[slot] if isinstance(slot, int) and 0 <= slot < len(hand) else None
+        if v is None:
+            return None
+        what, text = getattr(v, "name", None), getattr(v, "text", None)
+        cid = getattr(v, "card_id", None)
+        c = master.card(cid, getattr(v, "upgrade", 0) or 0) if cid else None
+        if c is not None:
+            ids = [e.get("produceExamEffectId") for e in json.loads(c._play_effects or "[]") if isinstance(e, dict)]
+    else:
+        return None
+    spec = card_move.spec_from_effects(ids) or card_move.spec_from_text(text)
+    return None if spec is None else {"what": what, "dest": spec[0], "count": spec[1]}
+
+
+def _card_move_deciders():
+    d = _RUN.get("deciders")
+    if d is None:
+        from hiro.brain.deciders import ProduceDeciders
+
+        brain = _RUN.get("brain")
+        d = _RUN["deciders"] = ProduceDeciders(getattr(brain, "profile", None), None)
+    return d
+
+
+def _tops_alpha_pair_page(img) -> bool:
+    from hiro.vision import card_move
+
+    centers = card_move.tops_alpha_pair(img)
+    if not centers:
+        return False
+    sleep(0.35)
+    if card_move.tops_alpha_pair(device.screenshot()) != centers:
+        raise ResumeBlocked("TOPS 双α选择页不稳定，停止")
+    for before, center in enumerate(centers):
+        for _ in range(2):
+            device.click(*center)
+            ops.wait_stable(timeout=DIALOG_SETTLE)
+            cur = device.screenshot()
+            if card_move.title(cur) != "選択" or card_move.footer_meta(cur)[1] != 2:
+                raise ResumeBlocked("TOPS 双α选择页标题或配额变化，停止")
+            count = card_move.footer_selected_count(cur)
+            if count == before + 1:
+                break
+            if count != before:
+                raise ResumeBlocked("TOPS 双α勾选数量异常，停止")
+        else:
+            raise ResumeBlocked("TOPS 双α未勾选，停止")
+    cur = device.screenshot()
+    if (
+        card_move.title(cur) != "選択"
+        or card_move.footer_meta(cur)[1] != 2
+        or card_move.footer_selected_count(cur) != 2
+    ):
+        raise ResumeBlocked("TOPS 双α确认前未读到 2/2，停止")
+    btn = find_text(cur, "決定", rect=Box(380, 1100, 660, 1210))
+    if btn is None:
+        raise ResumeBlocked("TOPS 双α未读到确定按钮，停止")
+    device.click(int(btn.rect.center.x), int(btn.rect.center.y))
+    ops.wait_stable(timeout=DIALOG_SETTLE)
+    if card_move.title(device.screenshot()) == "選択":
+        raise ResumeBlocked("TOPS 双α确认后仍在选择页，停止")
+    logger.info("TOPS 双α选择页核验 2/2 并确认返回")
+    _RUN["move_src"] = None
+    return True
+
+
+def _card_move_page(img) -> bool:
+    """考试里的技能卡移动选卡页（N280：饮料 / 卡效果「…を選択し、手札に移動」，标题和按钮都是「移動」）：读候选，交给
+    决策 card_move（EXAM_CARD_MOVE）选，点选中的卡、核对选中框，再点「移動」，等这一页消失。返回是否处理了。
+    以前没认这一页：考试循环 13 秒在舞台空白处空点，然后判页把它当成删卡页交回主循环，按删卡规则选了一张（12-07 N.I.A）。
+    决策给不出（候选没读出来）或点了不生效：停机交给人，不空点、不乱选。"""
+    from hiro.contracts import GameState
+    from hiro.vision import card_move
+    from hiro.vision.deck import REMOVAL_GRID, read_card_dialog
+
+    if img is not None and str(_RUN.get("exam", "")).startswith("tops-s") and _tops_alpha_pair_page(img):
+        return True
+    if img is None or not card_move.is_card_move(img):
+        return False
+    _save_once("技能卡移动选卡页", img)
+    from hiro.produce.card_ops import read_loaded
+
+    img, dlg = read_loaded(device.screenshot, REMOVAL_GRID, img=img)
+    cards = dlg["cards"]
+    used_geometry: str | None = None
+    if not cards:
+        # 仅剩 1 张候选时 _geometry() 无间距参考会误选 list 几何（COL_TOL=8 漏检）；回退 dialog 几何精准识别！
+        d_dlg = read_card_dialog(img, REMOVAL_GRID, geometry="dialog")
+        if d_dlg["cards"]:
+            dlg = d_dlg
+            cards = d_dlg["cards"]
+            used_geometry = "dialog"
+    for _retry in range(2):
+        if cards:
+            break
+        sleep(0.35)
+        img2 = device.screenshot()
+        if img2 is None or not card_move.is_card_move(img2):
+            logger.info("技能卡移动页已自动关闭（动画过渡帧），跳过本次处理")
+            _RUN["move_src"] = None
+            return False
+        img, dlg = read_loaded(device.screenshot, REMOVAL_GRID, img=img2)
+        cards = dlg["cards"]
+        if not cards:
+            d_dlg = read_card_dialog(img, REMOVAL_GRID, geometry="dialog")
+            if d_dlg["cards"]:
+                dlg = d_dlg
+                cards = d_dlg["cards"]
+                used_geometry = "dialog"
+    if not cards:
+        logger.warning("技能卡移动页连读 3 次仍为空（疑似淡入/淡出空帧），交回主循环重检")
+        return False
+    sel_idx, detail = dlg.get("selected"), dlg.get("detail")
+    if sel_idx is not None and 0 <= sel_idx < len(cards) and detail and not cards[sel_idx].get("card_id"):
+        cards[sel_idx] = {
+            **cards[sel_idx],
+            "card_id": detail.get("card_id"),
+            "name": detail.get("name"),
+            "upgrade": detail.get("upgrade"),
+        }
+    src = _RUN.get("move_src") or {}
+    title_text = card_move.title(img)
+    t_spec = card_move.spec_from_title(title_text)
+    can_cancel, footer_quota = card_move.footer_meta(img)
+    dest = src.get("dest")
+    if dest not in CARD_MOVE_DESTS and t_spec is not None:
+        dest = t_spec[0]
+    count = src.get("count") or footer_quota or (t_spec[1] if t_spec is not None else 1)
+    cands = [{"index": i, "card_id": c.get("card_id"), "upgrade": c.get("upgrade")} for i, c in enumerate(cards)]
+    s = _RUN.get("session")
+    base = getattr(s, "state", None) if s is not None else None
+    pf = {"destination": dest, "count": count, "can_cancel": can_cancel, "title": title_text or card_move.MOVE,
+          "candidates": cands, "source": src.get("what")}  # fmt: skip
+    if pf["destination"] not in CARD_MOVE_DESTS:
+        # 目的地推不出（触发它的不是刚执行的动作：P 道具 / 回合开始效果…，或主数据没有）：card_move 会按老办法选最后一张，
+        # 这里不让它动手，停机交给人（#473 review）
+        raise ResumeBlocked(
+            f"考试里的技能卡移动页：不知道移到哪里（来源 {src.get('what') or '未知'}，标题 {title_text or '未读到'}），停下交给人，不乱选"
+        )
+    state = replace(base, page_fields=pf) if base is not None else GameState(page_fields=pf)
+    d = _card_move_deciders().decide("EXAM_CARD_MOVE", state)
+    picks = list((d.action.args or {}).get("pick_indexes") or [])  # WAIT 等没有 pick_indexes：选不出来
+    logger.info("技能卡移动页（来源 %s → %s）：候选 %s；决策 %s：%s", src.get("what") or "未知", dest or "未识别",
+                [f"{c.get('name') or c.get('card_id')}" for c in cards], d.source, d.reason)  # fmt: skip
+    if s is not None:
+        try:
+            s.note(f"考试中技能卡移动：{d.reason}")
+        except Exception:  # noqa: BLE001
+            logger.debug("记备注失败", exc_info=True)
+    if d.source == "rule" and not picks and can_cancel:
+        fx1, fy1, fx2, fy2 = card_move.FOOTER_BAND
+        c_btn = find_text(img, "キャンセル", rect=Box(fx1, fy1, fx2, fy2))
+        cx, cy = (int(c_btn.rect.center.x), int(c_btn.rect.center.y)) if c_btn is not None else (238, 1159)
+        device.click(cx, cy)
+        t0 = time.monotonic()
+        while time.monotonic() - t0 < CARD_MOVE_CLOSE_S:
+            sleep(0.3)
+            if not card_move.bubble(device.screenshot()):
+                break
+        _RUN["move_src"] = None
+        ops.wait_stable(timeout=DIALOG_SETTLE)
+        return True
+    if d.source == "fallback" or not picks or any(not 0 <= i < len(cards) for i in picks):
+        raise ResumeBlocked(f"考试里的技能卡移动页选不出来（{d.reason}）：停下交给人，不空点")
+    for want_cnt, i in enumerate(picks, start=1):
+        x, y, w, h = cards[i]["rect"]
+        max_taps = (CARD_MOVE_TAP_TRIES + 1) if footer_quota is not None else CARD_MOVE_TAP_TRIES
+        for _ in range(max_taps):
+            device.click(x + w // 2, y + h // 2)
+            ops.wait_stable(timeout=DIALOG_SETTLE)
+            cur = device.screenshot()
+            if footer_quota is not None:
+                # 带 k/N 配额的多选移动页（如ミニホワイトボード 0/3）：首次点击仅预览（「再タップで選択」），第二次点击才真正勾选使 k 递增并点亮「移動」！
+                sel_cnt = card_move.footer_selected_count(cur)
+                if sel_cnt is not None and sel_cnt >= want_cnt:
+                    break
+            elif len(picks) > 1 or read_card_dialog(cur, REMOVAL_GRID, geometry=used_geometry)["selected"] == i:
+                break
+        else:
+            raise ResumeBlocked(
+                f"考试里的技能卡移动页：点了第 {i + 1} 张（{cards[i].get('name')}）{max_taps} 次没选中，停下交给人"
+            )
+    cur = device.screenshot()
+    x1, y1, x2, y2 = card_move.BUTTON_BAND
+    btn = find_text(cur, card_move.MOVE, rect=Box(x1, y1, x2, y2))
+    if btn is None:
+        raise ResumeBlocked("考试里的技能卡移动页：选好了卡，底部没读到「移動」按钮，停下交给人")
+    device.click(int(btn.rect.center.x), int(btn.rect.center.y))
+    t0 = time.monotonic()
+    while time.monotonic() - t0 < CARD_MOVE_CLOSE_S:
+        sleep(0.3)
+        shot = device.screenshot()
+        if not card_move.bubble(shot):
+            # 选不满配额上限（如ミニホワイトボード 1/3）点「移動」后会弹出「スキルカード選択確認（上限まで選択せず実行しますか？）」
+            sub_txt = card_move._band_text(shot, (120, 780, 620, 1200)).replace(" ", "")
+            if "選択確認" in sub_txt or "上限まで選択せず" in sub_txt:
+                ok_btn = find_text(shot, "決定", rect=Box(380, 1100, 660, 1210))
+                cx, cy = (int(ok_btn.rect.center.x), int(ok_btn.rect.center.y)) if ok_btn is not None else (523, 1159)
+                device.click(cx, cy)
+                sleep(0.45)
+            break
+    else:
+        raise ResumeBlocked(f"考试里的技能卡移动页：点「移動」后 {CARD_MOVE_CLOSE_S:.0f}s 还在，停下交给人")
+    _RUN["move_src"] = None
+    ops.wait_stable(timeout=DIALOG_SETTLE)
+    return True
+
+
+_TOP_DIALOG: list = [
+    None,
+    None,
+]  # [上一次判过的那帧, 读到的弹窗 dict 或 None]：通信エラー / 日期切换两项检查共用一次读字
+
+
+def _top_dialog(img) -> dict | None:
+    """画面上最上层的弹窗（pages.read_dialog）。先用像素判有没有弹窗标题条（约 20 ms，正常出牌画面没有），有才读标题字；
+    同一帧只读一次。不是截图（测试替身等）返回 None。"""
+    from hiro.vision import pages
+
+    if getattr(img, "shape", None) is None:
+        return None
+    if _TOP_DIALOG[0] is img:
+        return _TOP_DIALOG[1]
+    d = None if pages.dialog_header(img) is None else pages.read_dialog(img)
+    _TOP_DIALOG[:] = [img, d]
+    return d
+
+
+def _comm_error_dialog(img) -> bool:
+    """画面上开着「通信エラー」框（网络错误 / 被别的设备挤下线 / 令牌过期）。不给每一步多加 OCR（见 _top_dialog）。"""
+    return (_top_dialog(img) or {}).get("kind") == "comm_error"
+
+
+def _forced_title_dialog(img) -> bool:
+    """画面上开着日期切换 / 数据更新框（标题「日付変更」「データ更新」，只有「タイトルへ」）：游戏要求回标题（N342）。"""
+    from hiro.loop.date_change import is_forced_title
+
+    return is_forced_title(_top_dialog(img))
+
+
+DECK_LIST_CLOSE_BAND = Box(
+    240, 1110, 500, 1210
+)  # 牌组一览底部「閉じる」按钮那一带（12-04 实机 8 帧读到的中心约 (380,1158)）
+
+
+def _skill_detail_close_point(img) -> tuple[int, int] | None:
+    dialog = _top_dialog(img)
+    if not dialog or dialog.get("danger", True) or dialog.get("title") != "スキルカード詳細":
+        return None
+    btn = find_text(img, lambda t: t == "閉じる", rect=DECK_LIST_CLOSE_BAND)
+    if btn is None:
+        return None
+    x, y = int(btn.rect.center.x), int(btn.rect.center.y)
+    if 330 <= x <= 410 and 1130 <= y <= 1190:
+        return x, y
+    return None
+
+
+def _effects_close_point(img) -> tuple[int, int] | None:
+    """Run29 S3 只读效果列表。先核对白底双对角线，再核对效果说明。"""
+    if getattr(img, "shape", ()) != (1280, 720, 3) or _top_dialog(img):
+        return None
+    import numpy as np
+
+    panel = img[730:778, 336:384]
+    if (panel > 220).mean() < 0.70:
+        return None
+    cross = panel[8:40, 8:40]
+    idx = np.arange(32)
+    if (cross[idx, idx] < 175).mean() < 0.9 or (cross[idx, 31 - idx] < 175).mean() < 0.9:
+        return None
+    text = "".join(t.text for t in screen_texts(img) if t.rect.center.y < 710)
+    if all(k in text for k in ("好調", "スコア上昇量", "ターン終了時", "再演")):
+        return 360, 754
+    return None
+
+
+def _close_skill_detail(img, *, effects: bool = False) -> bool:
+    detect = _skill_detail_close_point
+    point = detect(img)
+    if point is None and effects:
+        detect = _effects_close_point
+        point = detect(img)
+    if point is None:
+        return False
+    sleep(0.2)
+    fresh = detect(device.screenshot())
+    if fresh is not None and max(abs(a - b) for a, b in zip(point, fresh)) <= 6:
+        logger.info("考试只读详情双帧核验通过，关闭详情")
+        device.click(*fresh)
+        ops.wait_stable(timeout=DIALOG_SETTLE)
+    # 第二帧变化时也丢弃旧图，防止后续处理器继续操作旧弹窗。
+    return True
+
+
+def _deck_list_open(img) -> bool:
+    """考试里开着「所持スキルカード」一览（底栏牌组按钮 / DMM 点击被当成长按打开的？）：点「閉じる」，返回是否处理了。
+    放在技能卡移动之前：一览标题左边的 ✦ 和技能卡移动框是同一个图标，那个模板会命中（12-04 千奈选拔①，实机 8 帧 0.83）。
+    底部读到「閉じる」才点（「保留に移動」的选牌框还没见过真帧，万一标题一样，底部按钮不同就不当一览处理）。"""
+    from hiro.vision import deck
+
+    if img is None or not deck.is_deck_list(img, any_tab=True):
+        return False
+    btn = find_text(img, "閉じる", rect=DECK_LIST_CLOSE_BAND)
+    _save_once("开着的牌组一览", img)
+    if btn is None:
+        logger.warning("考试里像是牌组一览，底部却没读到「閉じる」：不当一览处理")
+        return False
+    logger.warning("考试里开着「所持スキルカード」一览 → 点「閉じる」")
+    device.click(int(btn.rect.center.x), int(btn.rect.center.y))
+    ops.wait_stable(timeout=DIALOG_SETTLE)
+    return True
 
 
 def _usable(f: Frame) -> bool:
@@ -748,6 +1215,35 @@ def _stable_frame(*, accept_unstable: bool = False, first=None) -> Frame | None:
     if accept_unstable and _usable(b):
         return b
     return None
+
+
+class _LeftExam:
+    """考试循环里画面持续不像考试帧时，按 LEFT_EXAM_* 节流问主判页（hiro.devices.active.page_name），
+    连续 LEFT_EXAM_CONFIRM 次判成同一个别的页面才算离开了考试（动画 / 过场一闪而过的帧不算）。"""
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self) -> None:
+        self.t, self.page, self.n = -1e9, None, 0
+
+    def check(self, img, unusable_s: float) -> str | None:
+        """画面已经离开考试就返回主判页给的页名，否则 None。"""
+        now = time.monotonic()
+        if unusable_s < LEFT_EXAM_AFTER or now - self.t < LEFT_EXAM_EVERY:
+            return None
+        self.t = now
+        try:
+            page = page_name(img)
+        except Exception:  # noqa: BLE001  判页出错不打断考试
+            logger.debug("考试里问主判页出错", exc_info=True)
+            page = None
+        if page not in LEFT_EXAM_PAGES and page not in EXAM_END_PAGES:
+            self.page, self.n = None, 0
+            return None
+        self.n = self.n + 1 if page == self.page else 1
+        self.page = page
+        return page if self.n >= LEFT_EXAM_CONFIRM else None
 
 
 class BoundedWait:
@@ -1179,6 +1675,8 @@ def mode_of_exam(label: str | None, produce_mode: str | None = None) -> str:
     lab = label or ""
     if lab.startswith("tower"):
         return "tower"
+    if lab.startswith("tops"):
+        return "tops"
     from hiro.state import modes
 
     fam = modes.family(produce_mode)
@@ -1226,6 +1724,8 @@ class GuardedAdvisor:
             plugin_ctx = dict(context or {})
             eff_idol = self.idol or plugin_ctx.get("idol")
             plugin_ctx["options"] = _strategy.current().options_for(pid, mode=self.mode, idol=eff_idol)
+            if (bind := getattr(self.plugin, "bind", None)) is not None:  # 外部插件代理：按偶像取超时、跳过没声明的模式
+                bind(mode=self.mode, idol=eff_idol)
         self.broken = self._guard(lambda: self.plugin.on_round_start(round_no, plugin_ctx), "on_round_start")
         if self.fallback is not None:
             self.fallback.on_round_start(round_no, context)
@@ -1242,13 +1742,29 @@ class GuardedAdvisor:
                 self._guard(lambda hook=hook: hook(action, why), "not_executed")
 
     def executed(self, action) -> None:
-        """这一步的动作在游戏里生效了（run_exam 调）：如果是插件定的，计一次「已定」。"""
+        """这一步的动作在游戏里生效了（run_exam 调）：如果是插件定的，计一次「已定」，插件有 executed 钩子时告诉它。"""
         if not self._pending:
             return
         from hiro.plugin_record import RECORD
 
         self._pending = False
         RECORD.decided(self.point, self.label)
+        if (hook := getattr(self.plugin, "executed", None)) is not None:
+            self._guard(lambda: hook(action), "executed")
+
+    def _decide(self, state, memory, previews, legal):
+        """调插件的 decide；strategy.json 的 timeouts 给这个插件写了单步超时时按它限时（设计稿 8.2：原来考试路径不看 timeouts）。"""
+        pid = self.plugin_id or getattr(self.plugin, "id", None)
+        limit = None
+        if pid:
+            from hiro import strategy as _strategy
+
+            limit = _strategy.current().explicit_timeout(pid, idol=self.idol)
+        if limit is None or getattr(self.plugin, "enforces_timeout", False):  # 外部插件代理自己限时并杀进程
+            return self.plugin.decide(state, memory, previews, legal)
+        from hiro.brain.plugin_gate import call_with_timeout
+
+        return call_with_timeout(lambda: self.plugin.decide(state, memory, previews, legal), limit, key=f"exam:{pid}")
 
     def _guard(self, fn, what: str) -> str | None:
         """调插件的钩子；出错时记一次错并返回原因，没出错返回 None。"""
@@ -1273,7 +1789,12 @@ class GuardedAdvisor:
             why = "开局回调出错，这一场不再用它"
         else:
             try:
-                d = self.plugin.decide(state, memory, previews, legal)
+                d = self._decide(state, memory, previews, legal)
+                if d is None:  # 插件这一步不管：交回原来的出招，不算出错
+                    RECORD.deferred(self.point, self.label)
+                    if self.fallback is None:
+                        raise RuntimeError(f"出招插件 {self.label} 这一步不管，也没有原来的出招可交")
+                    return self.fallback.decide(state, memory, previews, legal)
                 if not isinstance(d, DecisionContract):
                     why = f"返回的不是契约 Decision（{type(d).__name__}）"
                 elif not any(d.action == a for a in legal):
@@ -1338,7 +1859,7 @@ def _exam_family(label: str | None, session) -> str | None:
     lab = str(label or "").lower()
     if lab in ("r1", "r2") or lab.startswith("qualify"):
         return "hif"
-    for f in ("hajime", "nia", "tower"):
+    for f in ("hajime", "nia", "tower", "tops"):
         if lab.startswith(f):
             return f
     return None
@@ -1361,11 +1882,11 @@ def seed_max_hp(memory: ExamMemory, session, rec=None, profile=None) -> int | No
     elif (
         known := (getattr(profile, "known_max_hp", None) or {}).get(_exam_family(memory.exam, session))
     ) and memory.set_max_hp(known, "profile_known"):
-        logger.warning(
-            "[%s] 培育页没读出体力上限：最大体力按构筑表兜底 %s（%s 的已知值）",
-            memory.exam,
-            memory.max_hp,
-            getattr(profile, "name", "?"),
+        outcome.degraded(
+            "体力上限读数",
+            f"培育页没读出，按 {getattr(profile, 'name', '?')} 的已知值 {memory.max_hp}",
+            fallback="构筑表",
+            where=str(memory.exam),
         )
     else:
         logger.warning("[%s] 最大体力未读到（培育页没读出体力上限）：半血 / 道具判断按未知处理", memory.exam)
@@ -1434,6 +1955,7 @@ def run_exam(
     advisor=None,
     round_no: int | None = None,
     wrap: Callable[[Any], Any] | None = None,
+    deciders=None,
 ) -> ExamMemory:
     """一场考试的主循环。brain：记忆管理（new_memory / commit）与偶像档案；source / advisor：局面来源与出招（不给时取
     hiro.plugins 注册 / 默认的实现）。session 给出时每个决策点写一条 trace Step（观测 → 状态 → 决策 → 执行结果，带分阶段耗时）。"""
@@ -1442,6 +1964,7 @@ def run_exam(
     # 2026-11-25 插件架构：strategy.json 可按模式换出招插件、配数据来源（没配时下面两行什么都不改）
     from hiro import plugins as _plugins
     from hiro import strategy as _strategy
+    from hiro.runtime.loop import TakeoverInterrupted
 
     st = getattr(session, "state", None)
     produce = (st.produce if st is not None else None) or {}
@@ -1475,28 +1998,18 @@ def run_exam(
         from hiro.defaults.exam_bridge import ObservationExamStateSource
 
         source = ObservationExamStateSource(source)
-    # Windows DMM H.I.F 本战 R2 首批考试数值直读主来源包装（已内建 R2 直读的 ScreenExamStateSource 不重复包装）
-    from hiro.defaults.exam_state import ScreenExamStateSource
-    from hiro.devices.exam_direct import DmmR2ExamStateSource, HifR2DirectObserver, is_hif_r2
-
-    if source is not None and not isinstance(source, (DmmR2ExamStateSource, ScreenExamStateSource)) and is_hif_r2(exam):
-        r2_fetcher = getattr(device, "read_r2_exam_snapshot", None)
-        if callable(r2_fetcher):
-            from hiro.devices.exam_direct import DirectExamSnapshot
-
-            sess_key = getattr(device, "session_key", "") or "dmm-session"
-            exam_uid = f"{exam}:{id(session) if session is not None else id(rec)}"
-            obs_r2 = HifR2DirectObserver(session_key=sess_key, exam_id=exam_uid, exam_label=exam)
-
-            def _fetch_r2(dp: int) -> DirectExamSnapshot | None:
-                got = r2_fetcher(exam_uid, dp)
-                return got if isinstance(got, DirectExamSnapshot) else None
-
-            source = DmmR2ExamStateSource(source, observer=obs_r2, fetch_snapshot=_fetch_r2)
     if source is None or advisor is None:
         raise RuntimeError("考试需要 ExamStateSource 与 ExamAdvisor 插件（hiro.plugins），一个都没拿到")
     memory = brain.new_memory(exam)
     restored = None
+    _RUN.update(exam=exam, session=session, saved=set(), deciders=deciders, brain=brain, move_src=None)
+    # 同一场考试连续没有进展的次数 [场次, 次数]：记在会话上（本局内跨交回 / 重进），有进展清零，换一场重计
+    stall = getattr(session, "exam_stall", None)
+    if not stall or stall[0] != exam:
+        stall = [exam, 0]
+        if session is not None:
+            setattr(session, "exam_stall", stall)  # noqa: B010  Session 上没有声明这个字段
+    left = _LeftExam()
     if session is not None:
         session.state.exam_session.label = exam
         if (got := load_exam_memory(session.trace.dir, exam)) is not None:
@@ -1509,6 +2022,8 @@ def run_exam(
                 last_remaining=memory.last_remaining,
             )
             session.note(f"读回本场考试记忆（{restored.name}）：T{memory.turn}")
+    if restored is None:
+        stall[1] = 0  # 没有没打完的记忆可读：新的一场（同名的再挑戦），不接着上一场的没进展次数
     seed_max_hp(memory, session, rec, brain.profile)
     begin_ctx = {
         "exam": exam,
@@ -1518,13 +2033,8 @@ def run_exam(
         "brain": brain,
         "rec": rec,
     }
-    if callable(getattr(device, "ui_snapshot", None)) or callable(getattr(device, "read_r2_exam_snapshot", None)):
-        begin_ctx["direct_provider"] = device
     source.begin(begin_ctx)
-    _DIRECT_R2_STATE["active"] = bool(
-        is_hif_r2(exam)
-        and (getattr(source, "_r2_observer", None) is not None or isinstance(source, DmmR2ExamStateSource))
-    )
+    _DIRECT_R2_STATE["active"] = bool(getattr(source, "r2_active", False))
     advisor.on_round_start(round_no if round_no is not None else (2 if exam == "r2" else 1),
                            {"exam": exam, "idol": brain.profile.idol_id if brain.profile else None, "brain": brain, "max_hp": getattr(memory, "max_hp", None),
                             "deck": _round_deck(session), "session": session})  # fmt: skip
@@ -1547,25 +2057,38 @@ def run_exam(
     UNPLAYABLE["hit"] = False
     result_info: dict = {}
     last_state = None
-    progress_t, progress_remaining, stalled = time.monotonic(), None, False
+    progress_t, progress_remaining = active_clock(), None  # 活动时钟：录屏暂停期间不走
+    beat_t = progress_t  # 上一拍开头的时刻
     try:
         for _ in Loop(interval=0.1):
-            if (idle := time.monotonic() - progress_t) >= EXAM_STALL_S:
-                stalled = True
+            now = active_clock()
+            if now - beat_t >= EXAM_GAP_S:
+                # 卡住的那段不算进没进展的时间；补偿后不推到 now 之后（CodeRabbit #420）
+                progress_t = min(progress_t + now - beat_t, now)
+            beat_t = now
+            if (idle := now - progress_t) >= EXAM_STALL_S:
                 logger.error(
                     "[%s] 考试 %.0fs 没有进展（没有动作生效、残りターン 没变），退出考试循环交回主循环", exam, idle
                 )
                 rec.log(
                     "exam_stalled", exam=exam, idle_s=round(idle, 1), turn=memory.turn, remaining=progress_remaining
                 )
-                if session is not None:
-                    session.recover("unhandled", f"考试 {idle:.0f}s 没有进展，退出考试循环交回主循环")
-                break
+                stall[1] += 1
+                if stall[1] >= EXAM_STALL_REPEAT:
+                    # 交回重进后还是一个动作都没生效：再交回也是空转（还会连点「跳过回合」），停机
+                    raise ResumeBlocked(
+                        f"[{exam}] 考试连续 {stall[1]} 次 {EXAM_STALL_S:.0f}s 没有进展（交回主循环重进也没用）"
+                    )
+                # 交回主循环重新判页（HandBack）：框被关掉、画面回到考试时考试处理器还能接着打（本场记忆存成没打完、场次沿用）；
+                # 以前是正常返回，收尾后考试入口关门，回到考试画面只能等主循环停机。恢复记录由主循环记（Runtime._hand_back）
+                raise HandBack(f"[{exam}] 考试 {idle:.0f}s 没有进展，退出考试循环交回主循环", kind="exam_stall",
+                               limit=EXAM_STALL_LIMIT, category="unhandled")  # fmt: skip
             img = device.screenshot()
             with _phase("dialogs"):
                 slow = unusable_since is not None and time.monotonic() - unusable_since >= SLOW_DIALOG_AFTER
                 if _handle_dialogs(img, slow=slow):
                     _guard_dialog_loop(img, session, memory, last_action, exam)
+                    left.reset()  # 中间处理过弹窗：之前问到的判页不算「连续」
                     continue
             with _phase("ended"):
                 if ended(img):
@@ -1586,50 +2109,66 @@ def run_exam(
             if frame is None:
                 if unusable_since is None:
                     unusable_since = time.monotonic()
+                elif (page := left.check(img, time.monotonic() - unusable_since)) is not None:
+                    if page in EXAM_END_PAGES:
+                        logger.warning("[%s] 画面已经是 %s（结束判断没认出来）：按考试结束，交给收尾", exam, page)
+                        rec.log("exam_left", exam=exam, page=page, ended=True)
+                        break
+                    rec.log("exam_left", exam=exam, page=page, ended=False)
+                    raise HandBack(
+                        f"[{exam}] 考试里画面变成 {page}（不是考试帧 {time.monotonic() - unusable_since:.0f}s）：交回主循环处理",
+                        kind="exam_left",
+                        category="page_misjudged",
+                    )
                 continue
             unusable_since = None
-            if callable(getattr(source, "prepare_frame", None)):
-                source.prepare_frame(frame)
-            if frame.remaining is not None and frame.remaining != progress_remaining:
-                progress_t, progress_remaining = time.monotonic(), frame.remaining
+            left.reset()
+            candidate = source.prepare_frame(frame) if callable(getattr(source, "prepare_frame", None)) else None
+            remaining = (
+                candidate.get("remaining_turns", frame.remaining) if isinstance(candidate, dict) else frame.remaining
+            )
+            if remaining is not None and remaining != progress_remaining:
+                if progress_remaining is not None:
+                    stall[1] = 0  # 这一趟里剩余回合真的变了（重进后第一次读到不算）
+                progress_t, progress_remaining = active_clock(), remaining
             if UNPLAYABLE.pop("hit", False) and last_action is not None:
                 memory.block(last_action)
                 why = UNPLAYABLE.pop("why", None) or "使用条件不满足（一直停在选中态）"
                 logger.warning("[%s] %s %s，本回合禁用", exam, last_action, why)
                 if session is not None:
                     session.recover("tap_no_effect", f"{last_action} {why}，本回合禁用")
-            if restored is not None:
-                if (
-                    frame.remaining is not None
-                    and memory.last_remaining is not None
-                    and frame.remaining > memory.last_remaining
-                ):
+            if restored is not None and (candidate is None or remaining is not None):
+                if remaining is not None and memory.last_remaining is not None and remaining > memory.last_remaining:
                     rec.log(
                         "exam_memory_discarded",
                         exam=exam,
-                        screen_remaining=frame.remaining,
+                        screen_remaining=remaining,
                         memory_remaining=memory.last_remaining,
                     )
                     memory = brain.new_memory(exam)  # 画面剩余回合比记忆多：不是同一场（再挑戦 / 新开）
                     seed_max_hp(memory, session, rec, brain.profile)
+                    stall[1] = 0
                 restored = None
             if stable_wait.waited >= STABLE_WAIT_S and session is not None:
                 session.note(f"画面 {stable_wait.waited:.0f}s 不稳定，用单帧出决策")
             stable_wait.reset()
             if (schedule_probe.enabled() and schedule_probe.should_probe(exam) and exam not in SCHEDULE_PROBED and memory.turn <= 1
-                    and restored is None and frame.remaining is not None):  # fmt: skip
+                    and restored is None and remaining is not None):  # fmt: skip
                 # 审查日程探测（默认关）：每场考试第 1 回合出牌前点开一次，存帧、关掉、记耗时，回到考试画面后重新截图再决策
                 SCHEDULE_PROBED.add(exam)
                 from hiro.vision.schedule import read_schedule_panel
 
+                report_progress("读取审查日程", page="HIF_EXAM")
                 with _phase("schedule_probe"):
                     got = schedule_probe.probe(frame.img, exam=exam, shoot=device.screenshot, click=lambda x, y: device.click(x, y),
                                                ocr_boxes=ops.ocr_boxes, is_exam=schedule_probe.back_in_exam, log=rec.log,
                                                note=session.note if session is not None else None, read_panel=read_schedule_panel,
-                                               swipe=lambda *a: device.swipe(*a), total_turns=frame.remaining)  # fmt: skip
+                                               swipe=lambda *a: device.swipe(*a), total_turns=remaining)  # fmt: skip
                 if (fixed := schedule_probe.exam_from_panel(exam, got.get("panel"))) is not None:
                     # 面板写着这是第几场选拔，和标签不符：以面板为准，局面来源 / 出招重新开这一场（第 1 回合，还没出牌）
-                    logger.warning("[%s] 审查日程面板写的是 %s：改用 %s", exam, got["panel"].get("pass_text"), fixed)
+                    logger.warning(
+                        "[%s] 审查日程面板写的是 %s：改用 %s", exam, got["panel"].get("pass_text"), fixed
+                    )  # 不算降级（换成更准的场次）
                     if session is not None:
                         session.note(f"场次以审查日程面板为准：{exam} → {fixed}（{got['panel'].get('pass_text')}）")
                         session.state.exam_session.label = fixed
@@ -1671,9 +2210,28 @@ def run_exam(
                 animating = True
                 continue
             wait_state.reset()
+            if str(exam).startswith("tops-") and stale_streak < STALE_MAX:
+                from hiro.vision.hand_slots import played_card_floating
+
+                if (
+                    played_card_floating(frame.img)
+                    or _tops_sleep_transition(exam, state, frame.img)
+                    or _tops_effect_transition(exam, state, frame.img)
+                ):
+                    stale_streak += 1
+                    _count("stale_frame")
+                    logger.debug("[%s] 决策前跳过过渡帧（刚打出的牌仍停在画面中间），等待动画结束", exam)
+                    sleep(0.28)
+                    _move_to_redo()
+                    animating = True
+                    continue
             last_state = state
             obs = session.last if session is not None else None
             # ---- 决策（插件）
+            remaining = frame.remaining
+            report_progress(
+                f"剩余 {remaining} 回合，正在计算出牌" if remaining is not None else "正在计算出牌", page="HIF_EXAM"
+            )
             t_decide = time.monotonic()
             previews = source.previews(state)
             legal = [Action.from_legal(a) for a in state.legal_actions()]
@@ -1732,6 +2290,11 @@ def run_exam(
             with _phase("execute"):
                 taps = _execute(todo, frame)
             last_action = d.action
+            try:  # 这一步要是触发选卡移动，移动页按它定目的地（N280）；只是辅助信息，出错不打断考试
+                _RUN["move_src"] = move_source(state, d)
+            except Exception:  # noqa: BLE001
+                logger.debug("读选卡移动效果出错", exc_info=True)
+                _RUN["move_src"] = None
             with _phase("wait_change"):
                 changed = _wait_change(frame.signature)
             missed = None
@@ -1762,7 +2325,8 @@ def run_exam(
             elif changed:
                 if todo.kind != "play" or PLAY_RESULT["confirmed"]:
                     # 没看到 SELECT、没点确认的出牌：画面变了可能只是卡停在选中态（G1-F6），不算进展；真打出去了剩余回合会变
-                    progress_t = time.monotonic()
+                    progress_t = active_clock()
+                    stall[1] = 0
                 brain.commit(state, memory, d)
                 source.executed(Action.from_legal(d.action), result)
                 if not WAIT_INFO["select"] and not UNPLAYABLE.get("hit"):
@@ -1796,8 +2360,17 @@ def run_exam(
             _anim["taps"] = 0
             t_cycle = t_done
             animating = animating or changed
-        if not stalled:
-            result_info = {"exam": exam, "turns": memory.turn, "history": memory.history}
+        result_info = {"exam": exam, "turns": memory.turn, "history": memory.history}
+    except TakeoverInterrupted:
+        # 保留已执行动作的历史；复制效果、P 道具次数等可能已被玩家用掉，交给新画面确认。
+        memory.plan.clear()
+        memory.expected_hand = None
+        memory.blocked.clear()
+        memory.repeat_pending, memory.repeat_target = False, None
+        memory.actions_left = 1
+        memory.item_charges_left = None
+        memory.resync_turn = True
+        raise
     finally:
         _DIRECT_R2_STATE["active"] = False
         rec.log("exam_brain_end", exam=exam, turns=memory.turn, history=memory.history)
@@ -1812,7 +2385,6 @@ def run_exam(
         source.end(result_info or None)
         advisor.on_round_end(result_info or None)
         if session is not None:
-            save_exam_memory(
-                session.trace.dir, memory, finished=not stalled
-            )  # 卡住退出的不算打完：主循环再进考试时读回记忆
+            # 接管、卡住或交回主循环都不算打完；下次认出同场考试仍可读回记忆。
+            save_exam_memory(session.trace.dir, memory, finished=bool(result_info))
     return memory

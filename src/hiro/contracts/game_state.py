@@ -51,6 +51,12 @@ class ExamSession:
     # 初的练习课（hiro.runtime.hajime）：开课画面读数 + 主数据对照。{kind, attr, nth（同种同属性第几次）, turns_total, clear_target,
     # perfect_target, param_start, level_ids, exam_extra_turn, lesson_limit_up_score}；读不到 / 对不上的项是 None
     lesson: dict | None = None
+    # 和 last_remaining 对不上、等下一拍确认的剩余回合读数（N352：hiro.brain.state.plausible_remaining）；None 时不写
+    pending_remaining: int | None = field(default=None, metadata=OPTIONAL)
+    unread_remaining: int = field(default=0, metadata=OPTIONAL)  # 上一次采信剩余回合之后连着几拍没读到；0 时不写
+    # 上一次采信剩余回合之后见过结算 / 名次 / 再挑戦确认 / 过场 / 加载页（hiro.loop.reduce.LEFT_EXAM_PAGES）：剩余回合上跳 2 以上
+    # 可以直接当新的一场（N352）；False 时不写
+    left_exam: bool = field(default=False, metadata=OPTIONAL)
 
 
 @dataclass

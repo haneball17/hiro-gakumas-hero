@@ -23,7 +23,9 @@ description: 运行环境和平台问题：自检各项怎么看、缺了怎么�
 **Windows · DMM 版**
 - DMM 客户端以管理员身份运行，初星助手也要以管理员身份运行，否则截不到画面、点不到。向导里有「以管理员身份重新打开」。
 - 只认真实鼠标：运行期间不要动鼠标，游戏窗口不要切到前台（前台时点击会变成长按）。
-- 必须是日文原版客户端，汉化补丁会让文字识别失效。
+- 缺省必须是日文原版客户端（`HIRO_DMM_LOCALE=ja`），未验收的汉化补丁会让文字识别失效并被拦截。
+- 仅已核定的 Hosted 简体中文组合（`GakuLoader v1.2.2` + `GakuAutoTools f08dc05` + `GakuLocalify Hosted v3.6.2+gaku.2`）可在显式设置 `HIRO_DMM_LOCALE=zh-CN`（或在设置页选「简体中文（GakuLocalify）」）后使用；关闭该开关不会卸载玩家的汉化插件。详情与回滚见 `docs/dmm-zh-coexistence.md`。
+- 诊断 DMM 状态时先跑 `doctor`（或 `doctor --probe`）看 `dmm_diagnosis`（安装 / 会话 / 任务三级结论与脱敏阶段标签：`未安装` / `插件未激活` / `翻译资源未就绪` / `画面未核对` / `可以运行` / `需要人工接管`）。
 
 **Windows · MuMu 12**
 - 走 ADB，后台运行不占鼠标；hiro 进程约占 3 GB 内存，内存紧时会卡。

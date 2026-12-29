@@ -14,13 +14,15 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from hiro.cli.lock import FileLock
+from hiro.devices.dmm_locale import resolve_dmm_locale
 from hiro.devices.gaku_autotools import (
     ErrorCode,
     GakuDeviceError,
@@ -28,11 +30,256 @@ from hiro.devices.gaku_autotools import (
     SessionIdentity,
     SessionMismatchError,
     normalize_install_dir,
+    session_ref,
 )
 from hiro.loop.errors import ResumeBlocked
 from hiro_local.store.file_lease import FileOperationLease, lease_lock_path  # noqa: F401
 
 logger = logging.getLogger(__name__)
+_ACTIVATE_SUMMARY_RE = re.compile(r"\[ActivateSummary\].*order=\[([^\]]*)\]")
+
+
+class DmmAdmissionError(GakuDeviceError):
+    """DMM 运行时准入校验失败（语言模式冲突、配置损坏、资源更新中或缺少激活证据）。"""
+
+    def __init__(self, code: str, message: str, *, details: dict[str, Any] | None = None) -> None:
+        super().__init__(
+            ErrorCode.PLUGIN_NOT_READY,
+            message,
+            details={"admission_code": code, **(details or {})},
+        )
+        self.admission_code = code
+
+
+def parse_activated_plugins_from_log(log_path: Path) -> set[str] | None:
+    """Parse plugin IDs from the latest session's [ActivateSummary] line in gakuloader.log."""
+    if not log_path.is_file():
+        return None
+    try:
+        text = log_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    if "Session started" not in text:
+        return None
+    last_session = text.rsplit("Session started", 1)[-1]
+    matches = _ACTIVATE_SUMMARY_RE.findall(last_session)
+    if not matches:
+        return None
+    order_raw = matches[-1].strip()
+    if not order_raw:
+        return set()
+    return {item.strip().lower() for item in re.split(r"\s*(?:->|,)\s*", order_raw) if item.strip()}
+
+
+def _is_localify_plugin_id(plugin_id: str) -> bool:
+    low = plugin_id.strip().lower()
+    return "localify" in low
+
+
+def verify_dmm_runtime_admission(
+    game_dir: str | Path | None,
+    *,
+    locale: str | None = None,
+    local_root: Path | None = None,
+    activated_plugins: Sequence[str] | None = None,
+    screen_shows_zh: bool = False,
+    require_activation_evidence: bool | None = None,
+    check_resources: bool = True,
+    gakuloader_log_path: Path | None = None,
+) -> str:
+    """Enforce runtime locale, config integrity, update-in-progress, and plugin activation evidence checks."""
+    from hiro.devices.dmm_components import (
+        APPROVED_HOSTED_LOADER_SHA256S,
+        APPROVED_HOSTED_LOCALIFY_SHA256S,
+        GAKU_AUTOTOOLS_ZH_DLL_SHA256,
+        HOSTED_GAKULOADER_INI_REL,
+    )
+    from hiro.devices.localify_migration import (
+        classify_localify_installation,
+        inspect_resource_readiness,
+    )
+    from hiro_local.store.component_store import IniFormatError, is_pe_x64, read_ini_document, sha256_file
+    from hiro_local_core import KNOWN_NON_JP_CONFLICTS
+
+    try:
+        eff_locale = resolve_dmm_locale(locale)
+    except ValueError as exc:
+        raise DmmAdmissionError("invalid_locale", str(exc)) from exc
+
+    # 1. Explicit screen observation mismatch check (always active, even without disk path)
+    if screen_shows_zh and eff_locale == "ja":
+        raise DmmAdmissionError(
+            "ja_mode_screen_shows_zh",
+            "当前为日文模式（HIRO_DMM_LOCALE=ja），但画面显示中文汉化界面，已阻止操作",
+        )
+
+    # 2. Explicit activated plugin list check
+    eff_activated: set[str] | None = (
+        {str(p).strip().lower() for p in activated_plugins if str(p).strip()} if activated_plugins is not None else None
+    )
+    if eff_activated is not None:
+        zh_active = any(_is_localify_plugin_id(pid) for pid in eff_activated)
+        if eff_locale == "ja" and zh_active:
+            raise DmmAdmissionError(
+                "ja_mode_zh_plugin_active",
+                "当前为日文模式（HIRO_DMM_LOCALE=ja），但运行中会话已激活汉化插件，已阻止操作",
+                details={"activated_plugins": sorted(eff_activated)},
+            )
+        if eff_locale == "zh-CN" and not {"gakumas.localify", "gaku.autotools"} <= eff_activated:
+            raise DmmAdmissionError(
+                "zh_mode_missing_activation_evidence",
+                "当前为中文模式（HIRO_DMM_LOCALE=zh-CN），但未检测到 GakuLocalify 插件激活证据",
+                details={"activated_plugins": sorted(eff_activated)},
+            )
+
+    raw_dir = str(game_dir or "").strip()
+    if not raw_dir or raw_dir == "dmm-default":
+        if eff_locale == "zh-CN":
+            raise DmmAdmissionError(
+                "zh_mode_game_dir_missing",
+                "中文模式要求核对真实游戏安装目录与插件激活证据，但未提供有效目录",
+            )
+        return eff_locale
+
+    gdir = Path(raw_dir)
+    if not gdir.is_dir():
+        if eff_locale == "zh-CN":
+            raise DmmAdmissionError("zh_mode_game_dir_missing", f"中文模式游戏目录不存在：{gdir}")
+        return eff_locale
+
+    # 3. Validate gakuloader.ini syntax & duplicate keys (never treat =true as proof of activation!)
+    for ini_rel in (HOSTED_GAKULOADER_INI_REL, "gakuloader.ini"):
+        ini_path = gdir / ini_rel
+        if ini_path.is_file():
+            try:
+                read_ini_document(ini_path)
+            except IniFormatError as exc:
+                raise DmmAdmissionError(
+                    "corrupt_gakuloader_ini",
+                    f"配置文件 {ini_rel} 损坏或存在大小写重复键，仅允许诊断：{exc}",
+                    details={"ini_path": ini_rel},
+                ) from exc
+
+    # 4. Check pending updates / fresh-init / interrupted migrations
+    _mig_state, mig_reasons = classify_localify_installation(
+        gdir,
+        approved_loader_sha256s=APPROVED_HOSTED_LOADER_SHA256S,
+        approved_hosted_dll_sha256s=APPROVED_HOSTED_LOCALIFY_SHA256S,
+    )
+    blocking_update_reasons = [
+        r
+        for r in mig_reasons
+        if r.startswith(
+            (
+                "pending_fresh_init:",
+                "pending_update_sandbox",
+                "unreadable_update_sandbox",
+                "incomplete_migration_",
+                "corrupt_migration_journal:",
+            )
+        )
+    ]
+    if blocking_update_reasons:
+        raise DmmAdmissionError(
+            "resource_update_in_progress",
+            "检测到 GakuLocalify 资源初始化或更新尚未完成，仅允许诊断：" + "、".join(blocking_update_reasons),
+            details={"reasons": blocking_update_reasons},
+        )
+
+    # 5. Inspect DLL presence against requested locale
+    plugins_dir = gdir / "GakuLoader" / "plugins"
+    root_dlls = [p for p in gdir.iterdir() if p.is_file() and p.suffix.lower() == ".dll"]
+    plugin_dlls = (
+        [p for p in plugins_dir.iterdir() if p.is_file() and p.suffix.lower() == ".dll"] if plugins_dir.is_dir() else []
+    )
+    zh_dlls = [
+        p
+        for p in root_dlls + plugin_dlls
+        if p.name.lower() == "gakulocalify.dll" or any(m in p.stem.lower() for m in KNOWN_NON_JP_CONFLICTS)
+    ]
+
+    if eff_locale == "ja":
+        if zh_dlls:
+            raise DmmAdmissionError(
+                "ja_mode_zh_plugin_active",
+                "当前为日文模式（HIRO_DMM_LOCALE=ja），但游戏目录存在汉化插件，已阻止操作："
+                + "、".join(p.relative_to(gdir).as_posix() for p in zh_dlls),
+            )
+        return eff_locale
+
+    # zh-CN strict admission
+    if not zh_dlls:
+        raise DmmAdmissionError(
+            "zh_mode_hosted_plugin_missing",
+            "中文模式缺少已核定的 GakuLoader/plugins/GakuLocalify.dll",
+        )
+    if len(zh_dlls) > 1:
+        raise DmmAdmissionError(
+            "zh_mode_duplicate_localify",
+            "中文模式检测到多个汉化/改字 DLL 并存：" + "、".join(p.relative_to(gdir).as_posix() for p in zh_dlls),
+        )
+    hosted_dll = zh_dlls[0]
+    if hosted_dll.parent != plugins_dir or hosted_dll.name.lower() != "gakulocalify.dll":
+        raise DmmAdmissionError(
+            "zh_mode_legacy_proxy_detected",
+            f"检测到非托管路径的汉化代理：{hosted_dll.relative_to(gdir).as_posix()}",
+        )
+    if not is_pe_x64(hosted_dll) or sha256_file(hosted_dll) not in APPROVED_HOSTED_LOCALIFY_SHA256S:
+        raise DmmAdmissionError(
+            "zh_mode_hosted_plugin_unapproved",
+            "GakuLoader/plugins/GakuLocalify.dll 架构或 SHA256 与已核定候选清单不一致",
+        )
+
+    if not (gdir / "version.dll").is_file():
+        raise DmmAdmissionError("zh_mode_root_proxy_missing", "缺少已核定的 GakuLoader")
+    gat = plugins_dir / "GakuAutoTools.dll"
+    if not gat.is_file() or not is_pe_x64(gat) or sha256_file(gat) != GAKU_AUTOTOOLS_ZH_DLL_SHA256:
+        raise DmmAdmissionError("zh_mode_gaku_unapproved", "GakuAutoTools 缺失或与核定版本不一致")
+    if _mig_state != "hosted_ready":
+        raise DmmAdmissionError("zh_mode_conflict", "汉化状态冲突：" + "、".join(mig_reasons))
+    for rd in root_dlls:
+        if rd.name.lower() == "version.dll" and (
+            not is_pe_x64(rd) or sha256_file(rd) not in APPROVED_HOSTED_LOADER_SHA256S
+        ):
+            raise DmmAdmissionError(
+                "zh_mode_root_proxy_conflict",
+                "根目录 version.dll 与已核定 GakuLoader v1.2.2 不一致或不是 x64 PE",
+            )
+
+    if check_resources:
+        cand_roots = [local_root] if local_root is not None else [gdir / "GakuLoader", gdir / "gakumas-local"]
+        checked_root = next(
+            (r for r in cand_roots if r is not None and (r / "PluginData" / "gakumas.localify").is_dir()),
+            None,
+        )
+        if checked_root is None:
+            raise DmmAdmissionError(
+                "zh_mode_resources_not_ready",
+                "中文模式未找到 PluginData/gakumas.localify 资源目录，仅允许诊断",
+            )
+        readiness = inspect_resource_readiness(checked_root)
+        if not readiness.ready:
+            raise DmmAdmissionError(
+                "zh_mode_resources_not_ready",
+                "中文翻译资源尚未就绪：" + "、".join(readiness.blockers),
+                details=readiness.to_dict(),
+            )
+
+    req_act = True if require_activation_evidence is None else bool(require_activation_evidence)
+    if req_act and eff_activated is None:
+        log_path = gakuloader_log_path or (gdir / "GakuLoader" / "Logs" / "gakuloader.log")
+        parsed = parse_activated_plugins_from_log(log_path)
+        if parsed is None or not {"gakumas.localify", "gaku.autotools"} <= parsed:
+            raise DmmAdmissionError(
+                "zh_mode_missing_activation_evidence",
+                "未在当前会话 gakuloader.log 中确认 GakuLocalify 插件已激活（不能仅凭 INI 配置项放行）",
+                details={
+                    "log_path": str(log_path),
+                    "activated_plugins": sorted(parsed) if parsed is not None else None,
+                },
+            )
+
+    return eff_locale
 
 
 DEFAULT_DMM_LAUNCH_URI = "dmmgameplayer://play/GCL/gakumas/cl/win"
@@ -443,7 +690,7 @@ def send_windows_graceful_close(
         except SessionMismatchError:
             raise
         except (OSError, ValueError, RuntimeError) as exc:  # v0.1.0 无此端点或连接已断开时退回 WM_CLOSE
-            logger.debug("POST /lifecycle/exit 不可用，退回 WM_CLOSE：%s", exc)
+            logger.debug("POST /lifecycle/exit 不可用，退回 WM_CLOSE：%s", exc)  # 不算降级
 
     if os.name != "nt" or not allow_wm_close:
         return
@@ -474,9 +721,16 @@ def prepare_gaku_task_device(
     *,
     owner_prefix: str = "task",
     allow_launch: bool | None = None,
-) -> DmmOperationLease | None:
-    """统一为任务连接设备：对 GakuAutoTools 设备先校验任务准入与跨进程操作权租约，按需走官方 DMM 拉起再 connect。"""
-    from hiro.devices import is_gaku_autotools_device
+    allow_verify: bool = False,
+    locale: str | None = None,
+    activated_plugins: Sequence[str] | None = None,
+    screen_shows_zh: bool = False,
+    require_activation_evidence: bool | None = None,
+    check_resources: bool = True,
+    gakuloader_log_path: Path | None = None,
+) -> DmmOperationLease | _CompositeOperationLease | None:
+    """统一为任务连接设备：对 GakuAutoTools 设备先校验任务准入、语言模式与跨进程操作权租约，按需走官方 DMM 拉起再 connect。"""
+    from hiro.devices import dmm_backend_name, is_gaku_autotools_device
     from hiro.devices.dmm_components import assert_dmm_tasks_allowed
     from hiro.devices.gaku_autotools import GameNotRunningError
 
@@ -484,19 +738,33 @@ def prepare_gaku_task_device(
         device.connect()
         return None
 
-    assert_dmm_tasks_allowed()
+    dmm_backend_name()
+    try:
+        locale = resolve_dmm_locale(locale)
+    except ValueError as exc:
+        raise DmmAdmissionError("invalid_locale", str(exc)) from exc
+
     install_dir = getattr(device, "install_dir", "") or os.environ.get("HIRO_DMM_GAME_DIR", "") or "dmm-default"
-    owner_token = os.environ.get("HIRO_DMM_OWNER_TOKEN") or f"{owner_prefix}-{os.getpid()}"
+    resolved_game_dir = Path(install_dir) if install_dir and install_dir != "dmm-default" else None
+    assert_dmm_tasks_allowed(game_dir=resolved_game_dir, allow_verify=allow_verify, locale=locale)
+    verify_dmm_runtime_admission(
+        install_dir,
+        locale=locale,
+        activated_plugins=activated_plugins,
+        screen_shows_zh=screen_shows_zh,
+        require_activation_evidence=require_activation_evidence,
+        check_resources=check_resources,
+        gakuloader_log_path=gakuloader_log_path,
+    )
+    owner_token = f"{owner_prefix}-{os.getpid()}-{os.urandom(16).hex()}"
     lease = DmmOperationLease(install_dir, owner_token=owner_token)
     lease.__enter__()
-    if hasattr(device, "attach_lease"):
-        device.attach_lease(lease)
     auto_launch = (os.environ.get("HIRO_DMM_AUTO_LAUNCH", "0") == "1") if allow_launch is None else bool(allow_launch)
     try:
         try:
             device.connect()
         except GameNotRunningError:
-            if not auto_launch:
+            if not auto_launch or os.environ.get("HIRO_DMM_INSTANCE_REF"):
                 raise
             mgr = DmmLifecycleManager(install_dir)
             launched = [False]
@@ -509,7 +777,7 @@ def prepare_gaku_task_device(
                 if not launched[0]:
                     return None, None
                 resolver = getattr(device, "identity_resolver", None)
-                ident = resolver() if callable(resolver) else None
+                ident = getattr(device, "session_identity", None) or (resolver() if callable(resolver) else None)
                 diag = getattr(device, "diagnose_readiness", None)
                 rep = diag() if callable(diag) else None
                 return ident, rep
@@ -528,13 +796,56 @@ def prepare_gaku_task_device(
                 poll_launch_step=_poll,
             )
         actual_dir = normalize_install_dir(getattr(device, "install_dir", ""))
-        if actual_dir and not lease.covers_dir(actual_dir):
+        if locale == "zh-CN":
+            if not actual_dir or actual_dir != normalize_install_dir(install_dir):
+                raise DmmAdmissionError("zh_mode_dir_changed", "会话安装目录不匹配")
+            ident = getattr(device, "session_identity", None)
+            log = gakuloader_log_path or Path(actual_dir) / "GakuLoader/Logs/gakuloader.log"
+            if ident is None:
+                raise DmmAdmissionError("zh_mode_stale_activation", "未绑定游戏进程")
+            try:
+                # G1 exposes the process start as Windows FILETIME, in 100 ns ticks.
+                started_ns = (int(ident.start_time) - 116444736000000000) * 100
+                activated = parse_activated_plugins_from_log(log) or set()
+                if (
+                    not ident.is_bound()
+                    or started_ns <= 0
+                    or log.stat().st_mtime_ns < started_ns
+                    or not {"gakumas.localify", "gaku.autotools"} <= activated
+                ):
+                    raise ValueError
+            except (OSError, ValueError, TypeError, AttributeError) as exc:
+                raise DmmAdmissionError("zh_mode_stale_activation", "缺少当前进程的双插件激活记录") from exc
+        if actual_dir:
+            assert_dmm_tasks_allowed(game_dir=Path(actual_dir), allow_verify=allow_verify, locale=locale)
+            verify_dmm_runtime_admission(
+                actual_dir,
+                locale=locale,
+                activated_plugins=activated_plugins,
+                screen_shows_zh=screen_shows_zh,
+                require_activation_evidence=require_activation_evidence,
+                check_resources=check_resources,
+                gakuloader_log_path=gakuloader_log_path,
+            )
+        if not actual_dir or (resolved_game_dir and not lease.covers_dir(actual_dir)):
+            raise SessionMismatchError("实际游戏目录与任务不符")
+        if not lease.covers_dir(actual_dir):
             real_lease = DmmOperationLease(actual_dir, owner_token=owner_token)
             real_lease.__enter__()
-            composite = _CompositeOperationLease(lease, real_lease)
-            if hasattr(device, "attach_lease"):
-                device.attach_lease(composite)
-            return composite  # type: ignore[return-value]
+            lease = _CompositeOperationLease(lease, real_lease)
+        report = device.diagnose_readiness()
+        ident = device.session_identity
+        if not ident or not ident.is_bound() or not ident.start_time or not lease.covers_dir(ident.install_dir):
+            raise SessionMismatchError("游戏实例未绑定或操作权不覆盖实际目录")
+        expected = os.environ.get("HIRO_DMM_INSTANCE_REF")
+        if expected and session_ref(ident) != expected:
+            raise SessionMismatchError("排队时绑定的 DMM 实例已经更换")
+        if not report.ready:
+            raise DmmAdmissionError("not_ready", "请核对插件版本和能力、运行状态、虚拟输入、菜单和首帧坐标")
+        if not allow_verify and hasattr(device, "attach_lease"):
+            device.attach_lease(lease)
+        if not allow_verify and hasattr(device, "apply_window_preferences"):
+            device.apply_window_preferences()
         return lease
     except Exception:
         lease.release()

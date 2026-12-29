@@ -76,6 +76,45 @@ def test_to_top_stops_fast_when_cannot_leave_detail():
     assert p.swipes < 20
 
 
+def animated_grid():
+    img = np.full((1280, 720, 3), 250, np.uint8)
+    rng = np.random.default_rng(0)
+    for y in (585, 722, 859):
+        for x in (35, 255, 475):
+            tile = rng.integers(30, 180, (120, 210, 3), np.uint8)
+            img[y : y + 120, x : x + 210] = tile
+    animated = img.copy()
+    grid = animated[mp.GRID_Y[0] : mp.GRID_Y[1], mp.GRID_X[0] : mp.GRID_X[1]]
+    grid[grid < 180] += 12
+    return img, animated
+
+
+def test_grid_still_ignores_card_animation_but_not_scroll(monkeypatch):
+    img, animated = animated_grid()
+    roi = (mp.GRID_X[0], mp.GRID_Y[0], mp.GRID_X[1] - mp.GRID_X[0], mp.GRID_Y[1] - mp.GRID_Y[0])
+    assert mp.roi_diff(img, animated, roi) > 2.0  # 旧像素判断会把静止的 SSR 闪光当成滚动
+    monkeypatch.setenv("HIRO_SCAN_PIPELINE", "0")
+    assert not mp.grid_still(img, animated)
+    monkeypatch.setenv("HIRO_SCAN_PIPELINE", "1")
+    assert mp.grid_still(img, animated)
+    moved = animated.copy()
+    moved[560:1040] = np.roll(moved[560:1040], -137, axis=0)
+    assert not mp.grid_still(img, moved)
+
+
+def test_to_top_stops_after_two_stationary_animated_frames(monkeypatch):
+    monkeypatch.setenv("HIRO_SCAN_PIPELINE", "1")
+    frames = animated_grid()
+
+    class AnimatedPicker(FakePicker):
+        def _img(self):
+            return frames[self.swipes % 2]
+
+    p = AnimatedPicker(detail_at=999)
+    mp.to_top(p)
+    assert p.swipes == 2
+
+
 def test_detail_page_real_frame():
     """实机帧（G3r6 calib/0001-page000.jpg）认成回忆详情页、不是选择页。"""
     from hiro.vision.ocr import ocr_boxes

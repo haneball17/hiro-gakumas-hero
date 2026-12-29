@@ -37,8 +37,15 @@ def parse_identity_from_status(payload: dict[str, Any], fallback_dir: str = "") 
     pid = parse_optional_int(payload.get("pid") or payload.get("processId") or payload.get("gamePid"))
     start_time = payload.get("processStartTime") or payload.get("startTime") or payload.get("sessionStartTime")
     start_str = str(start_time) if start_time is not None and str(start_time) != "" else None
+    paths = payload.get("paths")
+    native_root = paths.get("gameRoot") if isinstance(paths, dict) else None
     install_dir = str(
-        payload.get("gameRoot") or payload.get("installDir") or payload.get("gameDir") or fallback_dir or ""
+        payload.get("gameRoot")
+        or payload.get("installDir")
+        or payload.get("gameDir")
+        or native_root
+        or fallback_dir
+        or ""
     )
     return SessionIdentity(pid=pid, start_time=start_str, install_dir=normalize_scope_key(install_dir))
 

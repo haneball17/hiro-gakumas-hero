@@ -193,6 +193,7 @@ def _build_device(
     *,
     require_capabilities: bool = True,
 ) -> tuple[GakuAutoToolsDevice, WriterDevice]:
+    transport.status_body["paths"]["gameRoot"] = str(tmp_path)
     gaku_dev = GakuAutoToolsDevice(
         host="127.0.0.1",
         port=1,
@@ -341,6 +342,7 @@ def _build_prod_default_device(
 ):
     from hiro_local.store.file_lease import FileOperationLease
 
+    transport.status_body["paths"]["gameRoot"] = str(install_dir)
     gaku_dev = GakuAutoToolsDevice(
         host="127.0.0.1",
         port=1,

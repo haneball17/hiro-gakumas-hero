@@ -60,7 +60,7 @@ class R2ExamBridge:
         explicit = getattr(frame, "sample_id", None) or getattr(frame, "frame_id", None)
         if explicit:
             return str(explicit)
-        return f"frame:{id(frame)}:dp:{decision_id}"
+        return f"dp:{decision_id}"
 
     def _decode_or_reuse(
         self,
@@ -132,11 +132,7 @@ class R2ExamBridge:
             "use_direct_only": use_direct_only,
             "pre_reason": pre_reason,
         }
-        if use_direct_only and sample is not None and sample.remaining_turns is not None and sample.hp is not None:
-            with contextlib.suppress(Exception):
-                setattr(frame, self.frame_adapter.remaining_attr, sample.remaining_turns)
-                setattr(frame, self.frame_adapter.hp_attr, sample.hp)
-        self._frame_cache[id(frame)] = prepared
+        self._frame_cache = {id(frame): prepared}
         return prepared
 
     def resolve_frame(

@@ -373,7 +373,7 @@ def test_bad_wrapper_goes_outside_strategy_plugin(monkeypatch):
 
     plugin_adv, given = object(), object()
     monkeypatch.setattr(ex, "_plugin", lambda kind: None)  # 没有局面来源：包完之后报错停下，正好看包的是谁
-    monkeypatch.setattr(ex, "pick_advisor", lambda exam, mode, given=None: plugin_adv)
+    monkeypatch.setattr(ex, "pick_advisor", lambda exam, mode, given=None, idol=None: plugin_adv)
     seen = []
 
     def wrap(a):
@@ -381,7 +381,8 @@ def test_bad_wrapper_goes_outside_strategy_plugin(monkeypatch):
         return a
 
     with pytest.raises(RuntimeError):
-        ex.run_exam(None, "hajime-lesson-da", None, lambda shot: True, advisor=given, wrap=wrap)
+        # brain 不能是 None：run_exam 先读 brain.profile 取偶像（按偶像选出招插件，#349）
+        ex.run_exam(NS(profile=None), "hajime-lesson-da", None, lambda shot: True, advisor=given, wrap=wrap)
     assert len(seen) == 1 and isinstance(seen[0], ex.GuardedAdvisor)
 
 

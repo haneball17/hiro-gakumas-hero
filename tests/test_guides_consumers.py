@@ -178,3 +178,20 @@ def test_signature_buff_per_style():
         _signature_buff(i)
         for i in ("i_card-amao-3-000", "i_card-hrnm-3-012", "i_card-kllj-3-008", FKTN, "i_card-shro-3-007")
     ] == ["好調", "集中", "強気", "好印象", "やる気"]
+
+
+@pytest.mark.master
+def test_turn_buff_cards_count_as_signature_source():
+    """好調是按回合计的（卡面「好調5ターン」，没有「好調+N」）：好調流的偶像，给好調的可复用卡不算「不给拿手 buff」，
+    相談 / 商店不删（群友 12-13：卡组里只有 スポットライト，进商店照样删它）。集中流的偶像照旧可以删。"""
+    from hiro.brain.deciders import _flow_delete_pool
+
+    # ファンサ：パラメータ+10；スポットライト：元気+7、好調5ターン、抽牌
+    fansa, spotlight = "p_card-01-act-1_001", "p_card-01-men-2_011"
+    cards = [{"index": 0, "card_id": fansa}, {"index": 1, "card_id": spotlight}]
+
+    def pool(idol: str) -> list[str]:
+        return [c["card_id"] for c in _flow_delete_pool(cards, idol, "produce-002")]
+
+    assert pool("i_card-amao-3-000") == [fansa]  # 麻央 Fluorite：好調
+    assert pool("i_card-hrnm-3-012") == [fansa, spotlight]  # 莉波 Howling：集中

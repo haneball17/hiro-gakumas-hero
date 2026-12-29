@@ -44,6 +44,7 @@ TEMPLATES = Path(__file__).with_name("templates")
 SKIP_TAP = (12, 12)
 # 「開催期間」页面上有这些字就不是登录奖励（扭蛋 / 礼包 / 商店公告）。「ジュエル」不算：登录奖励本身就送ジュエル
 EVENT_PURCHASE_WORDS = ("引く", "購入", "ガシャ", "パック", "円")
+ZH_EVENT_PURCHASE_WORDS = ("抽取", "购买", "購買", "扭蛋", "礼包", "禮包", "付费", "付費", "充值", "氪金")
 EVENT_PURCHASE_STRIP = (900, 1280)  # 只 OCR 屏幕下部（按钮 / 价格所在），约 50ms
 
 
@@ -56,23 +57,34 @@ GACHA_TICKET_RE = re.compile(r"ガシャチケ[ットッ]*")
 # 「円」只在像价格的位置算：单独一个「円」（价格被拆成两个框）或前面是数字 / 逗号 / ¥。
 # 「学マス水曜日」的花体 logo 整屏 OCR 读成「曜日円」（#304 review：rapidocr 实读），前面是汉字，不是价格
 YEN_PRICE_RE = re.compile(r"(?:^|[\d,，¥￥])円")
+CNY_PRICE_RE = re.compile(r"(?:^|[\d,，¥￥])元")
 
 
-def _purchase_word_in(t: str) -> bool:
-    t = GACHA_TICKET_RE.sub("", t.replace(" ", ""))
-    return any(w in t for w in EVENT_PURCHASE_WORDS if w != "円") or bool(YEN_PRICE_RE.search(t))
+def _purchase_word_in(t: str, *, locale: str = "ja") -> bool:
+    raw = GACHA_TICKET_RE.sub("", t.replace(" ", ""))
+    if any(w in raw for w in EVENT_PURCHASE_WORDS if w != "円") or bool(YEN_PRICE_RE.search(raw)):
+        return True
+    if locale == "zh-CN":
+        from hiro.vision.localify_dict import normalize_display_text
+
+        norm = normalize_display_text(raw, field_scope="dialog")[0].replace(" ", "")
+        return any(w in raw or w in norm for w in ZH_EVENT_PURCHASE_WORDS) or bool(CNY_PRICE_RE.search(norm))
+    return False
 
 
-def has_purchase_words(texts) -> bool:
-    return any(_purchase_word_in(t) for t in texts)
+def has_purchase_words(texts, *, locale: str | None = None) -> bool:
+    from hiro.devices.dmm_locale import resolve_dmm_locale
+
+    eff_locale = resolve_dmm_locale(locale)
+    return any(_purchase_word_in(t, locale=eff_locale) for t in texts)
 
 
-def event_purchase_page(img) -> bool:
+def event_purchase_page(img, *, locale: str | None = None) -> bool:
     """「開催期間」页面下部有购买类按钮 / 价格（「回引く」也含「引く」）。"""
     from hiro.vision.ocr import ocr
 
     y1, y2 = EVENT_PURCHASE_STRIP
-    return has_purchase_words(t for t, _ in ocr(img[y1:y2]))
+    return has_purchase_words((t for t, _ in ocr(img[y1:y2])), locale=locale)
 
 
 LOGIN_BONUS_TAP = (360, 1180)  # 活动登录奖励：底部空白（正中央是道具框，点它不翻页；执行 23e6965 实机验证）
@@ -83,11 +95,12 @@ GRAY_TPL = {  # 名称 → (搜索区域, 阈值)
         (100, 640, 620, 760),
         0.85,
     ),  # 「カスタム後を選択してください」：正例 0.98–1.0，反例 ≤ 0.30
-    "quick_gift_label": ((40, 20, 200, 90), 0.9),  # 左上「差し入れ」标签（选饮料 / 选卡页也有，要再看没有选择面板）
-    "quick_drink_gain": (
-        (150, 660, 560, 800),
-        0.8,
-    ),  # 礼物袋打开后的「Pドリンク獲得」光效：正例 0.93–1.0（q15–q18 9 帧），反例 ≤ 0.52
+    # 左上「差し入れ」标签（选饮料 / 选卡页也有，要再看没有选择面板）：MuMu 0.93–0.97，DMM 小窗口等部分 trace 0.866–0.89（渲染不同，
+    # 原阈值 0.9 在 DMM 上从没认出，礼物箱一直靠 LLM 兜底，12-08 兜底超时停机）；本机 9019 张竖屏帧其余 ≤ 0.6
+    "quick_gift_label": ((40, 20, 200, 90), 0.8),
+    # 礼物袋打开后的「Pドリンク獲得」光效：MuMu 正例 0.93–1.0（q15–q18 9 帧），DMM 0.74–0.78（本机 152 帧，haiku 逐张看过 14 帧
+    # 都是光效）；反例 ≤ 0.57（本机 9019 帧）
+    "quick_drink_gain": ((150, 660, 560, 800), 0.65),
     "quick_tap_en": ((300, 1180, 420, 1260), 0.85),  # 「TAP」：正例 0.95–1.0，反例 ≤ 0.63
     "quick_tap_ja": ((240, 1160, 490, 1240), 0.85),  # 「タップして次へ」：正例 0.92–1.0（动画中 0.74，下一帧再认）
     "quick_hud_label": (
@@ -146,13 +159,23 @@ COUNTDOWN_BAND = (60, 180, 120, 620)  # (y1, y2, x1, x2)
 SAFE_BLANK_TAP = (40, 380)
 
 
-def day_countdown(img) -> str | None:
-    """倒计时横幅的文字（含「まで」和「日」），不是返回 None。"""
+def day_countdown(img, *, locale: str | None = None) -> str | None:
+    """倒计时横幅的文字（ja：「まで」+「日」；zh-CN：另认「距离/还有」+「天」），不是返回 None。"""
+    from hiro.devices.dmm_locale import resolve_dmm_locale
     from hiro.vision.ocr import ocr
 
+    eff_locale = resolve_dmm_locale(locale)
     y1, y2, x1, x2 = COUNTDOWN_BAND
     text = "".join(t for t, _ in ocr(img[y1:y2, x1:x2])).replace(" ", "")
-    return text if "まで" in text and "日" in text else None
+    if "まで" in text and "日" in text:
+        return text
+    if eff_locale == "zh-CN":
+        from hiro.vision.localify_dict import normalize_display_text
+
+        norm = normalize_display_text(text, field_scope="general")[0].replace(" ", "")
+        if ("距离" in norm or "还有" in norm) and ("天" in norm or "日" in norm):
+            return text
+    return None
 
 
 # 日程表覆盖层（スケジュール / 育成目標 / 編成）：点左上「選抜試験Nまで」框会打开。底部青色标签栏 + 下方白色圆形 ✕。
@@ -162,6 +185,7 @@ SCHEDULE_CLOSE = (360, 1200)
 SCHEDULE_CLOSE_BOX = (335, 1180, 385, 1230)
 SCHEDULE_BAR_SAT = 0.6  # 标签栏一行里饱和像素至少这么多（实拍：H.I.F 橙红 0.70–1.0；tab 之间的白色小星点占不到 0.1）
 SCHEDULE_TAB_WORDS = ("スケジュール", "育成目標")
+ZH_SCHEDULE_TAB_WORDS = ("日程", "培育目标", "育成目标")
 ACQ_BAR_Y, ACQ_BAR_X, ACQ_BAR_ROWS = (840, 920), (160, 560), (16, 26)  # 获得演出名称栏：白色横条 20–21 行
 
 
@@ -178,11 +202,13 @@ def _score(gray: np.ndarray, name: str) -> float:
 BRIEF_HINT_BAND = (220, 1150, 500, 1250)  # 考前说明页底部「タップして次へ」那一条（x1, y1, x2, y2）
 
 
-def _brief_hint_by_ocr(img: np.ndarray) -> tuple[int, int] | None:
+def _brief_hint_by_ocr(img: np.ndarray, *, locale: str | None = None) -> tuple[int, int] | None:
     """考前说明页的「タップして次へ」：灰度模板认不出时（N177，12-03 Windows 选拔①：提示压在浅色衣服上，模板 0.47 / 线 0.85，
     三场选拔都判成 exam_bonus 不点、12 秒后交 LLM），读提示那一条的字。认出返回那一条的中心，读不出 / 出错返回 None。"""
+    from hiro.devices.dmm_locale import resolve_dmm_locale
     from hiro.vision.ocr import ocr
 
+    eff_locale = resolve_dmm_locale(locale)
     x1, y1, x2, y2 = BRIEF_HINT_BAND
     try:
         boxes = ocr(img[y1:y2, x1:x2])
@@ -191,6 +217,12 @@ def _brief_hint_by_ocr(img: np.ndarray) -> tuple[int, int] | None:
     text = "".join(t for t, _ in boxes).replace(" ", "")
     if ("タップ" in text and "次" in text) or "して次" in text:  # 末尾「へ」常读丢（rapidocr：「タップして次」）
         return ((x1 + x2) // 2, (y1 + y2) // 2)  # 提示居中，点那一条中间
+    if eff_locale == "zh-CN":
+        from hiro.vision.localify_dict import normalize_display_text
+
+        norm = normalize_display_text(text, field_scope="general")[0].replace(" ", "")
+        if ("点击" in norm or "轻触" in norm) and ("继续" in norm or "下一步" in norm or "下步" in norm):
+            return ((x1 + x2) // 2, (y1 + y2) // 2)
     return None
 
 
@@ -369,13 +401,17 @@ def _dialog(img: MatLike) -> bool:
     return False
 
 
-def quick_page(img: MatLike) -> dict | None:
-    """→ {page, tap, dispatch, fields, ms} 或 None（见模块说明）。"""
+def quick_page(img: MatLike, *, locale: str | None = None) -> dict | None:
+    """→ {page, tap, dispatch, fields, ms} 或 None（见模块说明）。
+
+    zh-CN 模式下若快判结果与已打开的弹窗冲突，一律返回 None 交由完整弹窗读数处理（fail closed）。"""
+    from hiro.devices.dmm_locale import resolve_dmm_locale
     from hiro.vision.pitem_select import is_select_pitem
 
     if img is None or img.shape[0] < img.shape[1]:
         _Frame.reset(None)
         return None  # LIVE 横屏帧（1280x720）：区域都按竖屏 720x1280 定，裁出来是空图（第十八局每帧抛 cvtColor !_src.empty()）
+    eff_locale = resolve_dmm_locale(locale)
     _Frame.reset(img)
     t0 = time.perf_counter()
 
@@ -387,6 +423,20 @@ def quick_page(img: MatLike) -> dict | None:
             "fields": fields or {},
             "ms": round((time.perf_counter() - t0) * 1000, 1),
         }
+
+    # zh-CN：快判与打开的弹窗冲突时，先让完整弹窗识别接管（refresh_confirm 例外，它自己完整读弹窗）
+    if eff_locale == "zh-CN" and _dialog(img):
+        if (ry := _refresh_dialog(img)) is not None:
+            from hiro.vision.pages import read_refresh_confirm
+
+            confirm = read_refresh_confirm(img, ry, locale=eff_locale)
+            cancel = confirm.get("cancel")
+            return done(
+                "DIALOG",
+                tap=tuple(cancel) if cancel is not None else None,
+                fields={"kind": "refresh_confirm", "title": "リフレッシュ確認", "danger": False, "confirm": confirm},
+            )
+        return None
 
     from hiro.vision.deck import is_deck_list
 
@@ -405,7 +455,7 @@ def quick_page(img: MatLike) -> dict | None:
     ):  # 开源版不带活动 Logo 美术模板，只靠「開催期間」白字（全帧验证可单独认出）
         # 日切换（04:00）后的活动登录奖励弹窗（每周三「学マス水曜日」：道具图标 + 数量，没有按钮）：点空白就过。
         # 第二十六局开局前收尾阶段卡 180 秒（协调 2026-11-04）；收尾 / 回首页阶段由执行接推进器调 quick_page
-        if event_purchase_page(img):
+        if event_purchase_page(img, locale=eff_locale):
             # 限时扭蛋 / 礼包 / 活动公告也可能印着「開催期間」，底部中间正是「引く」「購入」：不当登录奖励点，交回原来的等待
             return done("TRANSITION", fields={"kind": "event_purchase"})
         return done("TRANSITION", tap=LOGIN_BONUS_TAP, fields={"kind": "login_bonus"})
@@ -434,8 +484,9 @@ def quick_page(img: MatLike) -> dict | None:
         # 第十八局本战轮间它挂了 30 秒没人处理（总控 2026-11-02，约定同执行 f0f2d10）。
         from hiro.vision.pages import read_refresh_confirm
 
-        confirm = read_refresh_confirm(img, ry)
-        return done("DIALOG", tap=tuple(confirm["cancel"]),
+        confirm = read_refresh_confirm(img, ry, locale=eff_locale)
+        cancel = confirm.get("cancel")
+        return done("DIALOG", tap=tuple(cancel) if cancel is not None else None,
                     fields={"kind": "refresh_confirm", "title": "リフレッシュ確認", "danger": False, "confirm": confirm})  # fmt: skip
     if _dialog(img):
         return None  # 确认框 / 弹窗：原流程处理
@@ -449,11 +500,11 @@ def quick_page(img: MatLike) -> dict | None:
         # 考前说明页（选拔「合格条件」/ 本战「優勝条件」）：各属性倍率是本场考试的真值（用户 2026-11-02「读那个最准」）。
         # 「タップして次へ」出来 = 倍率定格：整屏 OCR 读一次（约 1.5 秒）再点提示；之前是ボーナス演出（倍率在跳），不读不点。
         if hint_xy is None:
-            hint_xy = _brief_hint_by_ocr(img)  # N177：提示压在浅色背景上灰度模板认不出，读那一条的字
+            hint_xy = _brief_hint_by_ocr(img, locale=eff_locale)  # N177：提示压在浅色背景上灰度模板认不出，读那一条的字
         if hint_xy is not None:
             from hiro.vision.pages import _texts, read_exam_briefing
 
-            brief = read_exam_briefing(img, _texts(img))
+            brief = read_exam_briefing(img, _texts(img), locale=eff_locale)
             if brief["complete"]:
                 return done("HIF_EXAM_BRIEFING", tap=hint_xy, fields=brief)
         return done("TRANSITION", fields={"kind": "exam_bonus"})
@@ -483,29 +534,50 @@ def quick_page(img: MatLike) -> dict | None:
         # 礼物袋已打开、「Pドリンク獲得」光效：接着淡入饮料三选一弹窗。光效是最大的高亮色块，原来被当礼物袋点，
         # 点击落在淡入中的弹窗说明文字上（第十八局 #21 #22，执行 23e6965 报）。不点，等弹窗。
         return done("TRANSITION", fields={"kind": "gift_effect"})
-    if _hit(gray, "quick_gift_label") and not _runs(white, *PANEL_Y, 40) and not _receive_button(hsv):
+    # 礼物箱：没有选择面板、没有底部消息气泡（「…にチェンジしました」时卡图是最大的彩色块，不当礼物袋点，交给下面的气泡）
+    if (
+        _hit(gray, "quick_gift_label")
+        and not _runs(white, *PANEL_Y, 40)
+        and not _runs(white, *BUBBLE_Y, 40)
+        and not _receive_button(hsv)
+    ):
         from hiro.vision.pages import read_gift
 
         bag = read_gift(img)["bag"]
         if bag is not None:
             return done("GIFT", tap=tuple(bag), fields={"bag": bag})
-    if not _hit(gray, "quick_hud_label") and (cd := day_countdown(img)) is not None:
+    if (
+        not _hit(gray, "quick_hud_label")
+        and (cd := (day_countdown(img) if eff_locale == "ja" else day_countdown(img, locale=eff_locale))) is not None
+    ):
         # 「選抜試験Nまで N日」/「H.I.F本戦まで N日」日初倒计时：会自己切到选行动页，不点（以前认不出、连点 (12,12)，
         # 切过去后正好点进左上「選抜試験Nまで」框打开日程表，DMM dmm2 qualifydmm2-…-00229）；等久了由主循环点 SAFE_BLANK_TAP
         return done("TRANSITION", fields={"kind": "day_countdown", "text": cd})
-    if _schedule_overlay(hsv) and _schedule_tabs(img):
+    if _schedule_overlay(hsv) and (
+        _schedule_tabs(img) if eff_locale == "ja" else _schedule_tabs(img, locale=eff_locale)
+    ):
         return done("TRANSITION", tap=SCHEDULE_CLOSE, fields={"kind": "schedule"})  # 日程表覆盖层：点底部 ✕ 关掉
     if _hit(  # noqa: SIM102
         gray, "quick_hud_label"
     ):  # 剧情对话框 / 事件过场 / 主页菜单下方也有白块：只在培育画面（右上「審査基準」）认气泡
-        if (bubble := bottom_bubble(img, hsv, white)) is not None:
+        if (
+            bubble := (
+                bottom_bubble(img, hsv, white)
+                if eff_locale == "ja"
+                else bottom_bubble(img, hsv, white, locale=eff_locale)
+            )
+        ) is not None:
             page, fields = bubble
             return done(page, tap=SKIP_TAP, fields=fields)
     return None
 
 
 def bottom_bubble(
-    img: MatLike, hsv: np.ndarray | None = None, white: np.ndarray | None = None
+    img: MatLike,
+    hsv: np.ndarray | None = None,
+    white: np.ndarray | None = None,
+    *,
+    locale: str | None = None,
 ) -> tuple[str, dict] | None:
     """底部白色消息气泡（上方没有选择面板）→ read_bubble 的 (页面名, 字段)；没有气泡 None。
     不看是不是培育画面：调用方自己把关（quick_page 要右上「審査基準」；N.I.A 采样只在认不出的画面上用）。"""
@@ -522,7 +594,7 @@ def bottom_bubble(
     top = runs[0][0]
     while top > PANEL_Y[0] and frac[top - 1] >= 0.5:
         top -= 1
-    return read_bubble(img, top, runs[-1][1])
+    return read_bubble(img, top, runs[-1][1], locale=locale)
 
 
 def _schedule_overlay(hsv) -> bool:
@@ -547,11 +619,20 @@ def _bar_texts(img: MatLike) -> str:
     return "".join(t for t, _ in ocr(img[y1:y2, 20:700])).replace(" ", "")
 
 
-def _schedule_tabs(img: MatLike) -> bool:
-    """标签栏读得出「スケジュール」或「育成目標」：颜色关只看饱和，彩色按钮条之类要靠这一步排除。"""
+def _schedule_tabs(img: MatLike, *, locale: str | None = None) -> bool:
+    """标签栏读得出「スケジュール」或「育成目標」（zh-CN 另认「日程」「培育目标」「育成目标」）。"""
+    from hiro.devices.dmm_locale import resolve_dmm_locale
     from hiro.vision.textnorm import contains_any
 
-    return contains_any(_bar_texts(img), SCHEDULE_TAB_WORDS)
+    raw = _bar_texts(img)
+    if contains_any(raw, SCHEDULE_TAB_WORDS):
+        return True
+    if resolve_dmm_locale(locale) == "zh-CN":
+        from hiro.vision.localify_dict import normalize_display_text
+
+        norm = normalize_display_text(raw, field_scope="general")[0].replace(" ", "")
+        return contains_any(norm, ZH_SCHEDULE_TAB_WORDS)
+    return False
 
 
 def split_card_names(text: str) -> list[dict] | None:
@@ -570,22 +651,39 @@ def split_card_names(text: str) -> list[dict] | None:
 
 
 BADGE_ONLY = re.compile(r"(おすすめ|NEW|ＮＥＷ)*")  # 卡片角标：只读到这些的「气泡」其实是选择框的白底（G1-F4）
+ZH_BADGE_ONLY = re.compile(r"(推荐|推薦|NEW|ＮＥＷ|新)*")
 
 
-def read_bubble(img: MatLike, y1: int, y2: int) -> tuple[str, dict] | None:
+def read_bubble(img: MatLike, y1: int, y2: int, *, locale: str | None = None) -> tuple[str, dict] | None:
     """底部消息气泡的文字（局部 OCR，约 50 ms）→ (页面名, 字段)：
     「〜を強化しました」→ UPGRADE_RESULT；「〜をカスタマイズしました」→ CUSTOMIZE_RESULT；
     「A と B を削除しました」→ DELETE_RESULT {cards[{card_id, name, upgrade}], text}（考试后自动处理基础卡 / 相談删卡；认不全时 cards=None）；
     其余 → TRANSITION {kind: message, text}。
     读到的只有卡片角标（「おすすめ」「NEW」）或什么都没有 → None：那是选择框（课程后三选一）卡片下面的白底，不是消息气泡
     （G1-F4，11-26 Mac：当成消息一直点 (12,12)，180 秒看门狗停机）。"""
+    from hiro.devices.dmm_locale import resolve_dmm_locale
     from hiro.vision.ocr import ocr
     from hiro.vision.pages import read_upgrade_result
 
+    eff_locale = resolve_dmm_locale(locale)
     crop = img[max(0, y1 - 10) : y2 + 10, 30:690]
     text = "".join(t for t, _ in ocr(crop, scale=2)).replace(" ", "")
     if BADGE_ONLY.fullmatch(text):
         return None
+    if eff_locale == "zh-CN":
+        from hiro.vision.localify_dict import normalize_display_text
+
+        norm = normalize_display_text(text, field_scope="general")[0].replace(" ", "")
+        if ZH_BADGE_ONLY.fullmatch(norm):
+            return None
+        if re.search(r"强化了|強化了", norm):
+            return "UPGRADE_RESULT", read_upgrade_result(text, locale=eff_locale)
+        if re.search(r"定制了|自定义了", norm):
+            from hiro.vision.customize import read_customize_result
+
+            return "CUSTOMIZE_RESULT", read_customize_result(text)
+        if re.search(r"删除了|移除了", norm):
+            return "DELETE_RESULT", {"cards": None, "text": text}
     from hiro.vision.ocr import engine
 
     if engine() != "vision" and re.search(r"を(強化|削.|カスタマイズ)しまし", text):
@@ -594,7 +692,9 @@ def read_bubble(img: MatLike, y1: int, y2: int) -> tuple[str, dict] | None:
         if alt.replace("+", "") == text.replace("+", "") and alt.count("+") > text.count("+"):
             text = alt
     if "を強化しました" in text:
-        return "UPGRADE_RESULT", read_upgrade_result(text[: text.index("を強化しました") + len("を強化しました")])
+        return "UPGRADE_RESULT", read_upgrade_result(
+            text[: text.index("を強化しました") + len("を強化しました")], locale=eff_locale
+        )
     if "をカスタマイズしまし" in text:
         from hiro.vision.customize import read_customize_result
 

@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"image"
 	"image/png"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,6 +16,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/matto49/hiro-gakumas-hero/app/extplugin"
 	"github.com/matto49/hiro-gakumas-hero/app/hiroapi"
 	"github.com/matto49/hiro-gakumas-hero/app/plugin"
 	"github.com/matto49/hiro-gakumas-hero/app/shell"
@@ -30,7 +33,8 @@ func TestPreviewPolish(t *testing.T) {
 	if out == "" {
 		t.Skip("没设 HIRO_PREVIEW_OUT")
 	}
-	t.Setenv("HIRO_CLI", "/usr/bin/true") // 环境当成装好了（向导场景另外设 WizardDone）
+	t.Setenv("HIRO_CLI", "/usr/bin/true")                        // 环境当成装好了（向导场景另外设 WizardDone）
+	t.Setenv("HIRO_MARKET_API", previewMarket(t)+"/api/plugins") // 插件市场用本机假服务，不连 gakumas.wiki
 	only := os.Getenv("HIRO_PREVIEW_ONLY")
 	for _, sc := range polishScenes() {
 		if only != "" && !strings.Contains(sc.name, only) {
@@ -136,7 +140,14 @@ func polishScenes() []polishScene {
 		{name: "usage-1", do: func(p *polishCtx) { p.open("usage", "") }},
 		{name: "usage-2-empty", fx: polishFx{empty: true}, do: func(p *polishCtx) { p.open("usage", "") }},
 		{name: "storage-1", do: func(p *polishCtx) { p.open("settings", "storage") }},
-		{name: "plugins-1", do: func(p *polishCtx) { p.open("settings", "plugins") }},
+		{name: "plugins-1", do: func(p *polishCtx) { p.open(extplugin.TabID, "installed") }},
+		{name: "plugins-2-market", do: func(p *polishCtx) { p.open(extplugin.TabID, "market") }},
+		{name: "plugins-3-detail", do: func(p *polishCtx) { p.open(extplugin.TabID, "market"); p.click("H.I.F 出牌顾问") }},
+		{name: "plugins-4-perms", do: func(p *polishCtx) {
+			p.open(extplugin.TabID, "market")
+			p.click("H.I.F 出牌顾问")
+			p.click("权限与接管")
+		}},
 		// 设置
 		{name: "settings-1-general", do: func(p *polishCtx) { p.open("settings", "general") }},
 		{name: "settings-2-model", do: func(p *polishCtx) { p.open("settings", "model") }},
@@ -326,4 +337,35 @@ func renderPolishScene(t *testing.T, sc polishScene, w, h int) image.Image {
 	app.PollJobs()
 	settle()
 	return tt.Image()
+}
+
+// previewMarket 是预览用的假插件市场（目录 + 详情）。
+func previewMarket(t *testing.T) string {
+	t.Helper()
+	entry := func(id, name, desc, author, cat, tier string, avg float64, n, dl int, extra string) string {
+		return fmt.Sprintf(`{"id":%q,"name":%q,"description":%q,"author":%q,"category":%q,"tier":%q,"version":"1.2.0",
+"updated":"2026-12-06T10:00:00Z","sha256":"00","size":1,"rating":{"avg":%v,"count":%d},"downloads":%d,
+"manifest":{"id":%q,"name":%q,"version":"1.2.0","acts":["run start daily"]%s}}`, id, name, desc, author, cat, tier, avg, n, dl, id, name, extra)
+	}
+	list := []string{
+		entry("hif-advisor", "H.I.F 出牌顾问", "按社区攻略给 H.I.F 考试出牌", "matto", "exam", "official", 4.6, 23, 1234,
+			`,"uses_hidden":false,"contributes":{"advisors":[{"kind":"exam_advisor","modes":["hif","nia"]}]}`),
+		entry("produce-route", "育成路线规划", "按偶像和支援卡排一条育成路线", "alice", "produce", "community", 4.2, 8, 312,
+			`,"contributes":{"advisors":[{"kind":"produce_advisor","modes":["hajime"],"pages":["lesson"]}]}`),
+		entry("ocr-patch", "画面读数补丁", "修正几个界面上的数字读错", "bob", "source", "community", 3.9, 5, 88, ""),
+		entry("live-board", "实时数据面板", "对局时在侧栏显示分数曲线", "carol", "tools", "community", 0, 0, 12, ""),
+	}
+	catalog := `{"plugins":[` + strings.Join(list, ",") + `],"blocked":[]}`
+	readme := "# H.I.F 出牌顾问\n\n按社区攻略的打法给每回合出牌建议。\n\n## 用法\n\n- 装上并同意后，在「权限与接管」里打开 H.I.F 的考试出牌\n- 对局里照常开始，出牌由插件给\n\n## 说明\n\n只用画面上看得到的信息，不读种子。"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch strings.TrimPrefix(r.URL.Path, "/api/plugins") {
+		case "", "/":
+			_, _ = w.Write([]byte(catalog))
+		default:
+			_, _ = fmt.Fprintf(w, `{"readme":%q,"versions":[{"version":"1.2.0","uploaded":"2026-12-06T10:00:00Z","notes":"N.I.A 也能接管","status":"approved"},`+
+				`{"version":"1.1.0","uploaded":"2026-11-28T10:00:00Z","notes":"第一个上架版本","status":"approved"}]}`, readme)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL
 }

@@ -17,13 +17,14 @@ import (
 // #267 审查：设置与向导美化之后补的测试（原来改回去也全绿的几处）。
 
 // 不要 Key 的三种（Codex / Claude 命令行、不使用模型）：「下一步」能点，点了把选择存下来再往下走（去掉「保存」后这三种原来存不下来）。
+// Codex / Claude 存下后还要测通才往下走（#649 审查，测不通留在这一步见 TestWizardCLIProviderNextTests）；不使用模型不测。
 func TestWizardModelNoKeyProvidersSaveAndAdvance(t *testing.T) {
 	for _, prov := range []string{"none", "codex", "claude"} {
 		f := &fake{secrets: map[string]string{}, ready: true}
 		f.s = Settings{Provider: "deepseek", Model: "deepseek-chat"} // 先前选过 DeepSeek
 		h := plugintest.New(map[string]string{"doctor": `{"items":[]}`})
 		d := f.deps()
-		d.Test = func(context.Context) (bool, string) { return false, "测不通" } // 不要 Key 的不靠测试往下走
+		d.Test = func(context.Context) (bool, string) { return true, "模型回答：好" }
 		s := New(d)
 		tt := ui.NewTester(func(c *ui.Context) { s.Gate(c, h) }, 1280, 900)
 		tt.Frame()
@@ -37,6 +38,7 @@ func TestWizardModelNoKeyProvidersSaveAndAdvance(t *testing.T) {
 		if err := plugintest.ClickButton(tt, "下一步"); err != nil {
 			t.Fatalf("%s：%v", prov, err)
 		}
+		tt.Frame()
 		tt.Frame()
 		if f.s.Provider != prov || f.s.Model != "" || s.step != 4 {
 			t.Errorf("%s：要存下选择（不带上一家的模型名）并进下一步：存的 %q %q，第 %d 步", prov, f.s.Provider, f.s.Model, s.step)
@@ -81,7 +83,6 @@ func TestWizardConnectButtons(t *testing.T) {
 	}
 
 	h.Resp["doctor --probe"] = hiroapi.Result{OK: true, Data: []byte(`{"items":[{"id":"platform","ok":true,"detail":"学マス（PlayCover）：已连上"}]}`)}
-	s.connectAuto = false // 连上后先别自己往下走（自动前进另有测试）
 	s.Probe(h)
 	for i := 0; i < 3; i++ {
 		tt.Frame()
@@ -235,13 +236,9 @@ func TestWizardModelEditAfterTestSavesAgain(t *testing.T) {
 	tt.Frame()
 	s.provider, s.model, s.key = "deepseek", "deepseek-chat", "sk-test-not-real"
 	tt.Frame()
-	if err := plugintest.ClickButton(tt, "测试连接"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	tt.Frame()
+	testedThenBack(t, tt, s) // 向导里没有「测试连接」（N92）：下一步测通进第 4 步，再回到这一步
 	if !s.testedOK() || s.step != 3 {
-		t.Fatalf("测试连接测通、不自己往下走：%v 第 %d 步", s.testedOK(), s.step)
+		t.Fatalf("测通后回到模型这一步：%v 第 %d 步", s.testedOK(), s.step)
 	}
 	s.model = "deepseek-reasoner"
 	tt.Frame()
@@ -313,10 +310,7 @@ func TestWizardModelRetestAfterSavingOther(t *testing.T) {
 	tt.Frame()
 	s.provider, s.model, s.key = "deepseek", "deepseek-chat", "sk-test-not-real"
 	tt.Frame()
-	if err := plugintest.ClickButton(tt, "测试连接"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
+	testedThenBack(t, tt, s)
 	s.provider = "none"
 	tt.Frame()
 	if err := plugintest.ClickButton(tt, "下一步"); err != nil {
@@ -387,4 +381,21 @@ func TestFooterLastProbeNotOverwrittenByCloseGame(t *testing.T) {
 	if !tt.HasText("上次检测：已连接 10:00") {
 		t.Errorf("上次检测要是真正那次试连：%q", tt.Texts())
 	}
+}
+
+// testedThenBack：向导模型这一步点「下一步」测通（自己进第 4 步），再点「上一步」回来，表单还是测通的那一份。
+func testedThenBack(t *testing.T, tt *ui.Tester, s *S) {
+	t.Helper()
+	if err := plugintest.ClickButton(tt, "下一步"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	tt.Frame()
+	if s.step != 4 {
+		t.Fatalf("下一步测通应进第 4 步：第 %d 步 %q", s.step, tt.Texts())
+	}
+	if err := plugintest.ClickButton(tt, "上一步"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
 }

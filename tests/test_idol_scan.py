@@ -53,7 +53,7 @@ def test_scan_dedupes_until_two_idle_screens_then_backs_out():
 
 
 def test_swipe_stays_inside_the_grid_and_overlaps():
-    """11-23 账号 2 实测：原来的滑动起点 (360,1000) 压在「プラン ALL」筛选按钮上，列表不动，只读到第一屏 8 张就当成到底。
+    """11-23 实测：原来的滑动起点 (360,1000) 压在「プラン ALL」筛选按钮上，列表不动，只读到第一屏 8 张就当成到底。
     滑动要在卡片网格里（避开 y≈975–1025、x≥205 的筛选按钮），而且一次挪动（实测约为手指距离的 1.5 倍）小于点击覆盖的高度，屏与屏有重叠。"""
     x1, y1, _x2, y2 = m.SWIPE
     in_filter_bar = 205 <= x1 <= 695 and 975 <= y1 <= 1025
@@ -96,6 +96,29 @@ def test_attach_ids_matches_heart_variants(monkeypatch):
         "idols"
     ]
     assert got[0]["idol_card_id"] == "i_card-fktn-2-000"
+
+
+def test_attach_ids_matches_hime_variant(monkeypatch):
+    """12-10 Windows 一键全收集：角色名「姫崎莉波」OCR 读成中文字形「姬崎莉波」，没对上编号（入库又和上次带编号的那条并存）。"""
+
+    class Cat:
+        def rows_merged(self, table):
+            if table == "Character":
+                return [{"id": "hrnm", "lastName": "姫崎", "firstName": "莉波"}]
+            return [
+                {
+                    "id": "i_card-hrnm-2-000",
+                    "name": "『私らしさ』のはじまり",
+                    "characterId": "hrnm",
+                    "rarity": "IdolCardRarity_Sr",
+                }
+            ]
+
+    monkeypatch.setattr("hiro.state.context.catalog", lambda: Cat())
+    got = m.attach_ids({"idols": [{"title": "『私らしさ』のはじまり", "character": "姬崎莉波", "rarity": None}]})[
+        "idols"
+    ]
+    assert got[0]["idol_card_id"] == "i_card-hrnm-2-000" and got[0]["rarity"] == "SR"
 
 
 def test_attach_ids_fills_rarity_from_master(monkeypatch):
@@ -195,9 +218,12 @@ def test_scan_stops_when_list_cannot_move():
     assert out["complete"] is True and len(swipes) == 1 + m.SWIPE_RETRIES  # 滑了又滑都不动：到底
 
 
-def test_scan_stops_when_list_lost():
-    """N203（12-03 Mac 账号 3 一键全收集）：读完第 1 张后画面回到首页，scan 继续按网格坐标盲点，点开了活动页、又差点点进培育。
+def test_scan_stops_when_list_lost(monkeypatch):
+    """N203（12-03 Mac 一键全收集）：读完第 1 张后画面回到首页，scan 继续按网格坐标盲点，点开了活动页、又差点点进培育。
     N212 起每次点击前核还在不在一览；不在就停（ListLost），不再盲点，已读到的卡带在异常里。"""
+    monkeypatch.setenv(
+        "HIRO_SCAN_PIPELINE", "0"
+    )  # 假 OCR 按点击次数给读数，只对同步逐张读成立；流水线那条路见 tests/test_scan_pipeline.py 的偶像卡用例
     import pytest
 
     taps = []
@@ -213,7 +239,10 @@ def test_scan_stops_when_list_lost():
     assert [c["title"] for c in e.value.partial["idols"]] == ["A卡"]
 
 
-def test_scan_keeps_going_when_still_on_list():
+def test_scan_keeps_going_when_still_on_list(monkeypatch):
+    monkeypatch.setenv(
+        "HIRO_SCAN_PIPELINE", "0"
+    )  # 假 OCR 按点击次数给读数，只对同步逐张读成立；流水线那条路见 tests/test_scan_pipeline.py 的偶像卡用例
     taps = []
     ocr = lambda img: head("A卡", "有村麻央") if len(taps) == 1 else []  # noqa: E731
     out = m.scan(lambda: None, lambda x, y: taps.append((x, y)), lambda *a: None, ocr, sleep=lambda s: None,
@@ -221,8 +250,11 @@ def test_scan_keeps_going_when_still_on_list():
     assert [c["title"] for c in out["idols"]] == ["A卡"]
 
 
-def test_scan_last_tap_leaves_list_is_not_reported_complete():
+def test_scan_last_tap_leaves_list_is_not_reported_complete(monkeypatch):
     """一屏最后一下点完画面已经离开一览（读不到卡头就 continue）：屏末先核，抛 ListLost，不点 BACK、不报完整（CodeRabbit #367）。"""
+    monkeypatch.setenv(
+        "HIRO_SCAN_PIPELINE", "0"
+    )  # 假 OCR 按点击次数给读数，只对同步逐张读成立；流水线那条路见 tests/test_scan_pipeline.py 的偶像卡用例
     import pytest
 
     cells = len(m.ROW_Y) * len(m.COL_X)
@@ -246,3 +278,136 @@ def test_scan_leaving_list_during_swipe_does_not_tap_back():
                lambda *a: swipes.append(a), lambda img: head("A卡", "有村麻央"), sleep=lambda s: None,
                on_list=lambda img: not swipes)  # fmt: skip
     assert m.BACK not in taps and len(swipes) >= 1
+
+
+class _HskiCat:
+    def rows_merged(self, table):
+        if table == "Character":
+            return [{"id": "hski", "lastName": "花海", "firstName": "咲季"}]
+        return [{"id": "i_card-hski-2-000", "name": "わたしが一番！", "characterId": "hski", "rarity": "IdolCardRarity_Sr"},
+                {"id": "i_card-hski-1-000", "name": "学園生活", "characterId": "hski", "rarity": "IdolCardRarity_R"}]  # fmt: skip
+
+
+def test_attach_ids_drops_same_card_read_twice(monkeypatch):
+    """N254（12-06 Windows）：【わたしが一番!】一次读成「ー番」，按卡名原文去重两条都留下、又都对上同一张卡 → 只留一条，
+    卡名和主数据一字不差的那条优先（哪怕后读到）。"""
+    monkeypatch.setattr("hiro.state.context.catalog", lambda: _HskiCat())
+    inv = {"idols": [{"title": "わたしがー番!", "character": "花海咲季", "rarity": None, "plan": "logic"},
+                     {"title": "学園生活", "character": "花海咲季", "rarity": None},
+                     {"title": "わたしが一番!", "character": "花海咲季", "rarity": "SR", "plan": "logic"}]}  # fmt: skip
+    got = m.attach_ids(inv)["idols"]
+    assert [c["idol_card_id"] for c in got] == ["i_card-hski-2-000", "i_card-hski-1-000"]
+    assert got[0]["title"] == "わたしが一番!"
+
+
+def test_dedupe_keeps_unmatched_and_first_of_equal():
+    idols = [{"title": "A", "character": "x", "idol_card_id": "i1"}, {"title": "?", "character": "y", "idol_card_id": None},
+             {"title": "A2", "character": "x", "idol_card_id": "i1"}, {"title": "?", "character": "y", "idol_card_id": None}]  # fmt: skip
+    got = m.dedupe_ids(idols)
+    assert [c["title"] for c in got] == ["A", "?", "?"]
+
+
+def test_import_dedupes_old_scan_with_ids(monkeypatch):
+    """N254 修之前的扫描结果（id 都有、同一张卡两条）入库时也只留一条。"""
+    from hiro.cli.cmd_info import normalize_idols
+
+    rows = normalize_idols({"idols": [
+        {"title": "わたしがー番!", "character": "花海咲季", "rarity": "SR", "idol_card_id": "i_card-hski-2-000"},
+        {"title": "わたしが一番!", "character": "花海咲季", "rarity": "SR", "idol_card_id": "i_card-hski-2-000"}]})  # fmt: skip
+    assert [r["id"] for r in rows] == ["i_card-hski-2-000"]
+
+
+def test_scan_log_fills_rarity_from_master(monkeypatch, caplog):
+    """N254 附带：稀有度角标没读到时，进度日志按主数据补（12-06 Windows 96 张里 80 张日志写 None）；结果里的 rarity 不在扫描时改。"""
+    monkeypatch.setattr("hiro.state.context.catalog", lambda: _HskiCat())
+    texts = head("学園生活", "花海 咲季", rarity="")
+    with caplog.at_level("INFO", logger="hiro.produce.idol_scan"):
+        out = m.scan(
+            lambda: None, lambda x, y: None, lambda *a: None, lambda img: texts, sleep=lambda s: None, max_screens=2
+        )
+    assert "【学園生活】花海咲季 R logic" in caplog.text
+    assert out["idols"][0]["rarity"] is None
+
+
+# ---------------------------------------------------------------- 每行只点一次、不点卡缝（12-09 提速探索）
+
+
+def _list_frame(name):
+    import os
+    from pathlib import Path
+
+    import cv2
+    import pytest
+
+    p = Path(os.environ.get("HIRO_FIXTURES", Path(__file__).parent / "fixtures")) / "idol_scan" / name
+    if not p.exists():
+        pytest.skip(f"需要实机截图 idol_scan/{name}")
+    return cv2.resize(cv2.imread(str(p)), (720, 1280))
+
+
+def test_tap_points_one_per_visible_card_row():
+    """探索（12-09，Mac 2ebf）：每屏固定点 4 个高度 × 4 列 = 16 下（每下约 1.25 s），一屏只露出约 1.7 行，
+    240 下只认出 74 张，69% 点在已读的卡或卡缝上。现在按像素找出露出来的卡片行，每行在露出部分的中间点一次。"""
+    import pytest
+
+    top = m.tap_points(_list_frame("list-top-20261204.jpg"))  # 行带 598–791、817–（被底部挡住）
+    assert sorted({y for _, y in top}) == [pytest.approx(694, abs=6), pytest.approx(888, abs=6)]
+    assert len(top) == 8 and {x for x, _ in top} == set(m.COL_X)
+    scrolled = m.tap_points(
+        _list_frame("list-scrolled1-win-dmm-20261206.jpg")
+    )  # 行带 573–704（上沿被挡）、730–923、949–
+    ys = sorted({y for _, y in scrolled})
+    assert len(ys) == 2 and 590 < ys[0] < 704 and 730 < ys[1] < 923  # 底下只露 11 像素的那行不点
+    for _, y in top + scrolled:
+        assert m.GRID_TOP < y < m.GRID_BOTTOM
+
+
+def test_tap_points_skip_empty_cells_in_last_row():
+    """最后一行不满 4 张：空格（白底）不点。"""
+    img = _list_frame("list-top-20261204.jpg").copy()
+    img[598:800, 445 - 80 : 615 + 80] = 245  # 第一行右边两格抹成白底
+    pts = m.tap_points(img)
+    assert (445, pts[0][1]) not in pts and (615, pts[0][1]) not in pts
+    assert (105, pts[0][1]) in pts
+
+
+def test_tap_points_fall_back_to_fixed_grid_when_not_an_image():
+    assert m.tap_points(None) == [(x, y) for y in m.ROW_Y for x in m.COL_X]
+
+
+def _one_screen_list(flaky_first_read_of):
+    """一屏 3 张卡（固定网格前 3 格），之后滑不动；flaky_first_read_of 那张卡第一次读卡头读不出（返回空），再点一次就正常。"""
+    cards = [("A卡", "有村麻央"), ("B卡", "姫崎莉波"), ("C卡", "葛城リーリヤ")]
+    state = {"last": None, "reads": {}}
+
+    def tap(x, y):
+        if (x, y) == m.BACK or y not in m.ROW_Y:
+            return
+        i = m.COL_X.index(x) + 4 * m.ROW_Y.index(y)
+        state["last"] = cards[i] if i < 3 else None
+
+    def shoot():
+        return ("frame", state["last"])  # 不是图片：tap_points 退回固定 16 下；截图时就带上当前卡（流水线异步识别）
+
+    def ocr(img):
+        c = img[1] if isinstance(img, tuple) else None
+        if c is None:
+            return []
+        n = state["reads"][c] = state["reads"].get(c, 0) + 1
+        return [] if (c == flaky_first_read_of and n == 1) else head(*c)
+
+    return shoot, tap, ocr
+
+
+def test_scan_retaps_once_when_a_header_read_fails():
+    """复核（12-09）：每屏只点一次后，约 40% 的卡全程只被点 1 次；那一下卡头读不出就漏卡、还报 complete。读不出就原位补点一次。"""
+    shoot, tap, ocr = _one_screen_list(("B卡", "姫崎莉波"))
+    out = m.scan(shoot, tap, lambda *a: None, ocr, sleep=lambda s: None, max_screens=1)
+    assert "B卡" in [c["title"] for c in out["idols"]]
+
+
+def test_batched_scan_retaps_once_when_a_header_read_fails(monkeypatch):
+    monkeypatch.setenv("HIRO_SCAN_PIPELINE", "1")
+    shoot, tap, ocr = _one_screen_list(("B卡", "姫崎莉波"))
+    out = m.scan(shoot, tap, lambda *a: None, ocr, sleep=lambda s: None, max_screens=1, on_list=lambda img: True)
+    assert "B卡" in [c["title"] for c in out["idols"]]

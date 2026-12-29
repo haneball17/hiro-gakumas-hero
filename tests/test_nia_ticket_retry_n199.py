@@ -189,3 +189,128 @@ def test_nia_known_cost_but_no_confirm_button_is_not_success(monkeypatch):
     c, btn, notes, clicks = _confirm_core(monkeypatch, [frame])
     assert c._click_retry("nia-mid2", btn, [], require_cost=True) is None
     assert (200, 900) in clicks and any("没找到确认键" in n for n in notes)
+
+
+def _declined_r2(monkeypatch):
+    """12-03 千奈本战 R2：第 2 名、离第 1 差 95 万（本轮分 4.25 万），_finals_retry 决定不再挑戦，然后点「次へ」弹出「再挑戦確認」。"""
+    from types import SimpleNamespace as NS
+
+    import hiro.produce.hif as hif
+
+    c, texts = _core("あと1回")
+    c.s = NS(note=lambda m: None)
+    c._handoff_retry = lambda label: False
+    c._retry_gap_max = lambda: 0.3
+    c._gap_to_first = lambda f: (951_414, 22.37)
+    final = {"kind": "final", "rank": 2, "outcome": "敗退", "score": 942_000, "round_score": 42_537}
+    monkeypatch.setattr("hiro.vision.pages.classify_page", lambda img: ("HIF_FINALS_RANKING", final))
+    monkeypatch.setattr("hiro.vision.ocr.screen_texts", lambda img: texts)
+    monkeypatch.setattr(hif, "screen_texts", lambda img: texts)
+    assert c._finals_retry(None, "r2") is False
+    return c
+
+
+def test_end_produce_blocked_after_declined_retry_says_why(monkeypatch):
+    """程序自己决定不再挑戦（差距太大）后，停机说明不能写「程序没有点上再挑戦」，要写决定了不再挑戦和原因；照旧不替用户点「プロデュース終了」。"""
+    c = _declined_r2(monkeypatch)
+    why = c._end_produce_blocked("r2", None)
+    assert why
+    assert "没有点上" not in why
+    assert "不再挑戦" in why and "差距太大" in why and "951,414" in why
+    assert "プロデュース終了" in why
+
+
+def test_end_produce_blocked_declined_other_exam_keeps_default(monkeypatch):
+    """不再挑戦是 R2 定的：R1 的确认框照旧按「没点上」说。"""
+    c = _declined_r2(monkeypatch)
+    why = c._end_produce_blocked("r1", None)
+    assert why and "没有点上" in why
+
+
+def test_end_produce_blocked_declined_left_unreadable(monkeypatch):
+    """已决定不再挑戦、读不出「あと N回」：照样说明是程序决定的、不替用户点。"""
+    from types import SimpleNamespace as NS
+
+    import hiro.produce.hif as hif
+
+    c = _declined_r2(monkeypatch)
+    monkeypatch.setattr("hiro.vision.ocr.screen_texts", lambda img: [NS(text="リザルト")])
+    monkeypatch.setattr(hif, "device", NS(screenshot=lambda: None))
+    why = c._end_produce_blocked("r2", None)
+    assert why and "读不出" in why and "差距太大" in why and "没有点上" not in why
+
+
+def test_end_produce_blocked_on_confirm_dialog_frame_keeps_reason(monkeypatch):
+    """收尾循环的真实顺序：结算页上决定不再挑戦 → 点「次へ」→ 下一轮先拿「再挑戦確認」框那一帧过 _finals_retry（实测认成
+    DIALOG / retry_confirm，12-03 frames/00672）→ _end_produce_blocked：要沿用结算页上的决定和原因。"""
+    c = _declined_r2(monkeypatch)
+    monkeypatch.setattr("hiro.vision.pages.classify_page", lambda img: ("DIALOG", {"kind": "retry_confirm"}))
+    assert c._finals_retry(None, "r2") is False
+    why = c._end_produce_blocked("r2", None)
+    assert why and "差距太大" in why and "没有点上" not in why
+
+
+def test_end_produce_blocked_ignores_decision_from_older_page(monkeypatch):
+    """上一张结算页的「不再挑戦」不能套到这一次：认出了一张新的结算页、这张页上没做决定（没找到再挑戦按钮），停机说明照旧。"""
+    c = _declined_r2(monkeypatch)
+    c._gap_to_first = lambda f: (10_000, 0.1)
+    newer = {"kind": "final", "rank": 2, "outcome": "敗退", "score": 990_000, "round_score": 90_000}
+    monkeypatch.setattr("hiro.vision.pages.classify_page", lambda img: ("HIF_FINALS_RANKING", newer))
+    assert c._finals_retry(None, "r2") is False
+    why = c._end_produce_blocked("r2", None)
+    assert why and "没有点上" in why and "差距太大" not in why
+
+
+def test_exam_reentry_forgets_last_final_page(monkeypatch):
+    """再挑戦重开 / 进下一场考试时清掉「刚看过的结算页」，旧决定不会带进新的一场。"""
+    from types import SimpleNamespace as NS
+
+    import hiro.produce.hif as hif
+
+    c = _declined_r2(monkeypatch)
+    c._battle_label = lambda ctx: "r2"
+    c.brain = c.advisor = None
+    c.rec = NS(log=lambda *a, **k: None)
+    c.s = NS(state=NS(exam_session=NS(label=None)))
+    monkeypatch.setattr(hif, "device", NS(screenshot=lambda: None))
+    monkeypatch.setattr(hif, "run_exam", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("stop")))
+    with pytest.raises(RuntimeError):
+        c.on_exam_entered(None)
+    assert c._declined_why("r2") == ""
+
+
+def test_end_produce_blocked_after_handoff_says_handed(monkeypatch):
+    """交给人处理过再挑戦、交回后不再自动挑戦：停机说明写这个原因。"""
+    c = _declined_r2(monkeypatch)
+    c._retry_declined = None
+    c._handoff_retry = lambda label: True
+    c._handoff_in_exam = False
+    assert c._finals_retry(None, "r2") is False
+    why = c._end_produce_blocked("r2", None)
+    assert why and "交给你处理过" in why and "没有点上" not in why
+
+
+def test_end_produce_blocked_retry_tap_not_taken_is_not_a_decision(monkeypatch):
+    """点了再挑戦但没生效（DMM 后台点击丢了）是没做成，不是程序决定不打：停机说明照旧说「没有点上」，结尾要补逻辑，不说「等你决定」。"""
+    from types import SimpleNamespace as NS
+
+    import hiro.produce.hif as hif
+
+    c, texts = _core("あと1回")
+    c.s = NS(note=lambda m: None)
+    c._handoff_retry = lambda label: False
+    c._retry_gap_max = lambda: 0.3
+    c._gap_to_first = lambda f: (10_000, 0.1)
+    texts = [*texts, NS(text="再挑戦", rect=NS(center=NS(x=360, y=1100)))]
+    clicked = []
+    c._click_retry = lambda label, btn, texts, **kw: clicked.append(label) or "free"
+    c._retry_took_effect = lambda label: False
+    final = {"kind": "final", "rank": 2, "outcome": "敗退", "score": 990_000, "round_score": 90_000}
+    monkeypatch.setattr("hiro.vision.pages.classify_page", lambda img: ("HIF_FINALS_RANKING", final))
+    monkeypatch.setattr("hiro.vision.ocr.screen_texts", lambda img: texts)
+    monkeypatch.setattr(hif, "screen_texts", lambda img: texts)
+    assert c._finals_retry(None, "r2") is False
+    assert clicked == ["r2"]
+    assert c._declined_why("r2") == ""
+    why = c._end_produce_blocked("r2", None)
+    assert why and "没有点上" in why and "没生效" not in why

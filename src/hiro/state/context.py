@@ -337,9 +337,9 @@ def situation(state: ProduceState, unknown: set[str] | frozenset = frozenset()) 
                    + f"从今天起还能花钱（相談 / 特別指導）的日子：{spending_days(state) or '没有了'}",
         "资源": {"体力": f"{state.stamina}/{state.max_stamina}", "P点": state.produce_point, "饮料": val("drinks", drinks),
                  "ワッペン剩余": val("wappen_left"), "禁用剩余": val("excludes_left"), "刷新剩余": val("rerolls_left")},
-        "属性": {a: (f"{state.params[a]}（成长率 {state.growth_permil[a] / 10:.1f}%）" if isinstance(state.params.get(a), (int, float)) else "未读到")
+        "属性": {a: (f"{state.params[a]}（{_growth_text(state, a)}）" if isinstance(state.params.get(a), (int, float)) else "未读到")
                  for a in ATTRS} | {"上限": val("param_cap")},
-        "主属性": "{0}（{1}；社区：课程只上这一项，赌 SP）".format(*main_attr_basis(state)),  # noqa: UP030
+        "主属性": "{0}（{1}；社区：课程只上这一项，赌 SP）".format(*_main_attr_text(state)),  # noqa: UP030
         "星星": {"当前": state.star,
                  "获得倍率": f"{UNKNOWN}（预演里的星星按 1× 估，实际多半更高）" if "star_permil" in unknown else f"{state.star_permil / 1000:g}×",
                  "离 R2 基准 800": (max(0, 800 - state.star) or "已达到（继续拿，最多到 3 倍）") if state.star is not None else "未读到",
@@ -375,20 +375,43 @@ def support_counts(state: ProduceState) -> dict | None:
     return counts
 
 
-def main_attr_basis(state: ProduceState) -> tuple[str, str]:
+def _main_attr_text(state: ProduceState) -> tuple[str, str]:
+    main, basis = main_attr_basis(state)
+    return main or "未知", basis
+
+
+def growth(state: ProduceState, attr: str) -> int:
+    """成长率千分比；没读到按 1000（无加成）算，同 state.events。"""
+    return (state.growth_permil or {}).get(attr) or 1000
+
+
+def _growth_text(state: ProduceState, attr: str) -> str:
+    v = (state.growth_permil or {}).get(attr)
+    return f"成长率 {v / 10:.1f}%" if v else "成长率未读到，按无加成估"
+
+
+def main_attr_basis(state: ProduceState) -> tuple[str | None, str]:
     """主属性与依据：显式指定 > 支援卡编成里最多的属性（同数看成长率）> 成长率最高（推测）。
     社区：主属性由支援卡编成决定（4-2 / 4-1-1 编成里 4 张的那项），课程只上这一项。"""
     if state.main_attr in ATTRS:
         return state.main_attr, "运行配置指定"
     counts = support_counts(state)
     if counts and any(counts.values()):
-        best = max(ATTRS, key=lambda a: (counts[a], state.growth_permil[a]))
-        return best, "支援卡编成 " + " / ".join(f"{a} {counts[a]}" for a in ATTRS)
-    best = max(ATTRS, key=lambda a: state.growth_permil[a])
+        basis = "支援卡编成 " + " / ".join(f"{a} {counts[a]}" for a in ATTRS)
+        top = [a for a in ATTRS if counts[a] == max(counts.values())]
+        if len(top) > 1 and any(not (state.growth_permil or {}).get(a) for a in top):
+            # 张数并列、要靠成长率分，成长率又没读全：按 1000 占位分会默认选 ATTRS 里靠前的（Vo），同下面不知道就说不知道
+            return None, basis + "并列、成长率没读全，主属性未知"
+        best = max(top, key=lambda a: growth(state, a))
+        return best, basis
+    if any(not (state.growth_permil or {}).get(a) for a in ATTRS):
+        # 成长率没读全：三项按 1000 同分会默认选第一个（Vo），当成依据会让「只上主属性」规则直接定。不知道就说不知道
+        return None, "支援卡未识别、成长率也没读全，主属性未知"
+    best = max(ATTRS, key=lambda a: growth(state, a))
     return best, "支援卡未识别，按成长率最高推测，可能不准"
 
 
-def main_attr(state: ProduceState) -> str:
+def main_attr(state: ProduceState) -> str | None:
     return main_attr_basis(state)[0]
 
 
@@ -546,8 +569,8 @@ def preview_lessons(
         sub, sub_note = (o.sub, None) if o.sub else _likely_sub(state, o.main)
         for sp in [o.sp] if o.sp is not None else [True, False]:
             row = next(r for r in rows if r["subParameterType"].endswith(_ENUM[sub]) and ("-sp-" in r["id"]) == sp)
-            gains = {o.main: _scale(row["mainParameter"], state.growth_permil[o.main]),
-                     sub: _scale(row["subParameter"], state.growth_permil[sub])}  # fmt: skip
+            gains = {o.main: _scale(row["mainParameter"], growth(state, o.main)),
+                     sub: _scale(row["subParameter"], growth(state, sub))}  # fmt: skip
             after, real = _apply_params(state, gains)
             star = _scale(row["star"], state.star_permil)
             hp = state.stamina - row["stamina"]

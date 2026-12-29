@@ -8,12 +8,12 @@ def test_import_account_saves_unlocks_under_that_account(hiro_home):
     from hiro.cli.store import open_store
 
     hif = {"state": "locked", "hint": "いずれかのアイドルの親愛度Lv27で解放"}
-    inv = {"plv": 38, "producer_id": "LHLB56ZP", "name": "P", "unlocks": {"modes": {"hif": hif}}}
+    inv = {"plv": 38, "producer_id": "ZXCV9012", "name": "P", "unlocks": {"modes": {"hif": hif}}}
     import_inventory("account", inv, source="t")
     st = open_store()
-    assert st.current_account() == "LHLB56ZP"
+    assert st.current_account() == "ZXCV9012"
     assert unlocks.state_of(st.unlocks(), "modes.hif") == "locked"
-    import_inventory("account", {"plv": 65, "producer_id": "VRRL6GVW"}, source="t")  # 换号：另一份档案
+    import_inventory("account", {"plv": 65, "producer_id": "QWER5678"}, source="t")  # 换号：另一份档案
     assert unlocks.state_of(open_store().unlocks(), "modes.hif") == "unknown"
 
 
@@ -139,7 +139,7 @@ def test_import_account_without_producer_id_does_not_write_unlocks(hiro_home):
     from hiro.cli.cmd_info import import_inventory
     from hiro.cli.store import open_store
 
-    import_inventory("account", {"plv": 65, "producer_id": "VRRL6GVW"}, source="t")
+    import_inventory("account", {"plv": 65, "producer_id": "QWER5678"}, source="t")
     import_inventory(
         "account", {"plv": 38, "unlocks": {"modes": {"hif": {"state": "locked", "hint": "x"}}}}, source="t"
     )

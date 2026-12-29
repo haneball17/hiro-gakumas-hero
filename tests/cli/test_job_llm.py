@@ -40,23 +40,21 @@ def test_model_env_reaches_the_job_but_not_disk(run_cli, service, hiro_home, mon
     assert "llm=openai:deepseek-chat base=https://api.deepseek.com key=set" in logs
     from hiro.cli import client
 
+    # Check service.json while the server owns it. During Windows shutdown it may be delete-pending.
+    lock = hiro_home / "service.lock"
+    for path in hiro_home.rglob("*"):
+        if path.is_file() and path != lock:
+            assert KEY.encode() not in path.read_bytes(), path
     client.shutdown()
-    for p in hiro_home.rglob("*"):
-        if p.is_file():
-            if p.name == "service.lock":
-                # Windows 上 msvcrt 字节锁在进程完全退出前阻止读取（锁文件只存占位字节，不存密钥）
-                deadline = time.time() + 5
-                while time.time() < deadline:
-                    try:
-                        data = p.read_bytes()
-                        break
-                    except PermissionError:
-                        time.sleep(0.1)
-                else:
-                    continue
-            else:
-                data = p.read_bytes()
-            assert KEY.encode() not in data, p
+    deadline = time.monotonic() + 5
+    while lock.exists():
+        try:
+            assert KEY.encode() not in lock.read_bytes()
+            break
+        except PermissionError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.1)
 
 
 def test_llm_off_means_rules_only(hiro_home):

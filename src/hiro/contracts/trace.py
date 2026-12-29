@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from hiro import imgio
-from hiro.contracts.base import VERSION, Contract
+from hiro.contracts.base import OPTIONAL, VERSION, Contract
 from hiro.contracts.decision import Decision
 from hiro.contracts.events import Check, Event, Prediction
 from hiro.contracts.execution import ExecutionResult
@@ -50,6 +50,19 @@ class Step(Contract):
     predictions: list[Prediction] = field(default_factory=list)  # 1.2：事件之后的预测
     checks: list[Check] = field(default_factory=list)  # 1.2：互验结果（正常模式只写不一致的，调试模式全写）
     version: str = VERSION
+    r2: dict[str, Any] | None = field(default=None, metadata=OPTIONAL)
+    initial_state: GameState | None = field(default=None, metadata=OPTIONAL)
+
+
+def _account_meta() -> dict[str, Any]:
+    """开局时信息库里的当前账号（プロデューサーID）：续跑只接同账号的 trace（N205）。不知道就不写。"""
+    try:
+        from hiro.state import idol_locks
+
+        account = idol_locks.current_account_info()[0]
+    except Exception:  # noqa: BLE001  拿不到账号不影响写 trace
+        account = None
+    return {"account": account} if account else {}
 
 
 class TraceWriter:
@@ -62,7 +75,7 @@ class TraceWriter:
         self._steps = (self.dir / "steps.jsonl").open("a", encoding="utf-8")
         run = self.dir / "run.json"
         self._native_known = False
-        this = {"started": time.time(), "platform": _platform_meta(), **(meta or {})}
+        this = {"started": time.time(), "platform": _platform_meta(), **_account_meta(), **(meta or {})}
         try:
             old = json.loads(run.read_text(encoding="utf-8")) if run.exists() else None
         except (OSError, ValueError):

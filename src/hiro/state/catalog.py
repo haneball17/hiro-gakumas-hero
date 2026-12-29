@@ -101,7 +101,9 @@ class Catalog:
         below = [r for r in rows if (r.get("upgradeCount") or 0) <= upgrade]
         pick = (max(below, key=lambda r: r.get("upgradeCount") or 0) if below
                 else min(rows, key=lambda r: r.get("upgradeCount") or 0))  # fmt: skip
-        logger.debug("ProduceCard:%s 没有强化档 %s，退回 %s", card_id, upgrade, pick.get("upgradeCount"))
+        logger.debug(
+            "ProduceCard:%s 没有强化档 %s，退回 %s", card_id, upgrade, pick.get("upgradeCount")
+        )  # 不算降级：查表取最近的强化档
         return pick
 
 

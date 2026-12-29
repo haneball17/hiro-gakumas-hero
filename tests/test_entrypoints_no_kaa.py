@@ -63,12 +63,15 @@ def test_every_kind_has_an_entry():
 
 @pytest.mark.parametrize(("kind", "target"), _entries())
 def test_entry_does_not_load_kaa(kind, target):
+    import os
+
+    py_path = os.pathsep.join((str(ROOT / "src"), str(ROOT / "packages" / "hiro_local_core" / "src")))
     r = subprocess.run(
         [sys.executable, "-c", PROBE, kind, target],
         capture_output=True,
         text=True,
         cwd=ROOT,
-        env={**__import__("os").environ, "PYTHONPATH": str(ROOT / "src")},
+        env={**os.environ, "PYTHONPATH": py_path},
         timeout=120,
     )
     assert r.returncode == 0, r.stderr[-2000:]

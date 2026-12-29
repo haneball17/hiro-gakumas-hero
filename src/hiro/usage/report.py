@@ -50,7 +50,7 @@ def _tzinfo(name: str):
         hours = FALLBACK_OFFSETS.get(name)
         if name not in _warned_tz:
             _warned_tz.add(name)
-            log.warning("找不到时区 %s（系统没有时区数据，可装 tzdata），改用固定偏移 %+d 小时算高峰时段", name,
+            log.warning("找不到时区 %s（系统没有时区数据，可装 tzdata），改用固定偏移 %+d 小时算高峰时段", name,  # 不算降级：用量报告的时区
                         8 if hours is None else hours)  # fmt: skip
         return timezone(timedelta(hours=8 if hours is None else hours))
 
@@ -92,7 +92,8 @@ def row_cost(r: dict, prices: dict) -> tuple[float | None, str | None, str]:
     return cost, entry["currency"], "priced"
 
 
-def _empty() -> dict:
+def empty() -> dict:
+    """一组全零的用量（各项见 summarize）。"""
     return {"calls": 0, **dict.fromkeys(TOKEN_KEYS, 0), "total": 0, "cost": {}, "subscription_usd": 0.0,
             "unpriced": 0, "no_usage": 0, "failed": 0}  # fmt: skip
 
@@ -130,8 +131,8 @@ def summarize(
     subscription_usd、unpriced、no_usage、failed；breakdown 时每组再带 models（按模型）。按 key 排序。"""
     prices = prices or load_prices()
     fn = KEYS[key]
-    groups: dict = defaultdict(_empty)
-    models: dict = defaultdict(lambda: defaultdict(_empty))
+    groups: dict = defaultdict(empty)
+    models: dict = defaultdict(lambda: defaultdict(empty))
     for r in rows:
         k = fn(r)
         _add(groups[k], r, prices)
@@ -153,7 +154,7 @@ def job_usage(job_id: str, rows: list[dict], prices: dict | None = None) -> dict
     """一局的用量：合计 + by_source + by_model + items（每次调用一行：时间、来源、模型、token、花费）。没调用时 calls=0。"""
     prices = prices or load_prices()
     mine = [r for r in rows if r.get("job") == job_id]
-    (total,) = summarize(mine, prices=prices) or [{"key": "all", **_empty()}]
+    (total,) = summarize(mine, prices=prices) or [{"key": "all", **empty()}]
     total.pop("key", None)
     items = []
     for r in mine:
@@ -172,7 +173,7 @@ def job_usage(job_id: str, rows: list[dict], prices: dict | None = None) -> dict
 
 
 def _group_by(rows: list[dict], field: str, prices: dict) -> list[dict]:
-    groups: dict = defaultdict(_empty)
+    groups: dict = defaultdict(empty)
     for r in rows:
         _add(groups[r.get(field)], r, prices)
     return [{"key": k, **v} for k, v in groups.items()]

@@ -43,10 +43,12 @@ def test_full_read_replaces_slice_incremental_appends_new_only(st):
 
 
 def test_incomplete_full_read_does_not_drop_old_entries(st):
-    """全读中途停了（complete=False）：没读到的不能当成卖掉了，只追加。"""
+    """全读中途停了（complete=False）：没读到的不能当成卖掉了，原来的都留着。
+    #454（12-08 Windows 实机）起也不追加读到的：认不出的里面有同一份回忆换了 OCR 读法的，追加会存两条；读完整片再替换，
+    新入手的（这里的 c）在读完这一片或下次增量补扫时进库。"""
     st.save_slice("sense:hif", [_e("a"), _e("b")], mode="full", complete=True)
     st.save_slice("sense:hif", [_e("c")], mode="full", complete=False)
-    assert sorted(e["card"]["card_id"] for e in st.slice_entries("sense:hif")) == ["a", "b", "c"]
+    assert sorted(e["card"]["card_id"] for e in st.slice_entries("sense:hif")) == ["a", "b"]
     assert st.slice_coverage()["sense:hif"]["complete"] is False
 
 
@@ -203,8 +205,9 @@ def test_offset_contexts_compared_by_formation_and_cards(st):
         "sense:hif", [_e("a", vi=90)], mode="incremental", complete=True, context={**a, "cards": ["x", "y", "w"]}
     )
     assert r["added"] == 0
-    r = st.save_slice("sense:hif", [_e("b", vi=79)], mode="incremental", complete=True, context=dict(a))
-    assert r["added"] == 1  # 同一个上下文照常合并
+    # 同一个上下文照常合并：新的 b 在第一份已知的 a 前面（增量补扫一份已知都没认出时不追加，N315）
+    r = st.save_slice("sense:hif", [_e("b", vi=79), _e("a", vi=79)], mode="incremental", complete=True, context=dict(a))
+    assert r["added"] == 1
 
 
 def test_newer_whole_snapshot_beats_older_slices(st, monkeypatch):

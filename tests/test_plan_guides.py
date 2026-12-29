@@ -120,7 +120,14 @@ def test_support_guide_share_pulls_recommended_card_in():
 
 
 def _memories(card_ids):
-    base = {"stats": {"Vo": 10, "Da": 10, "Vi": 10, "hp": 0}, "timing": "mid", "abilities": [], "effect": []}
+    # produce：导入的回忆要算得出在选择页哪一片才参与选（#492），这里当作初（hajime）得的
+    base = {
+        "stats": {"Vo": 10, "Da": 10, "Vi": 10, "hp": 0},
+        "timing": "mid",
+        "abilities": [],
+        "effect": [],
+        "produce": "hajime",
+    }
     return {
         "entries": [
             {**base, "id": f"m{i}", "card": {"card_id": c, "name": c, "upgrade": 1}} for i, c in enumerate(card_ids)

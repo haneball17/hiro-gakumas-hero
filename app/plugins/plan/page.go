@@ -173,7 +173,7 @@ func (s *state) planCard(c *ui.Context, h plugin.Host, p *Summary, pn planNames,
 				if kit.Secondary(c, label).Key("plan-regen").Clicked() {
 					s.genOpen = !s.genOpen
 				}
-				if kit.Ghost(c, "刷新").Key("plan-reload").Clicked() {
+				if kit.Ghost(c.Key("plan-reload"), "刷新").Clicked() {
 					s.err = ""
 					s.load(h)
 				}
@@ -377,19 +377,23 @@ func (s *state) slotOptions(sc, kind, cur string) []string {
 
 func (s *state) slotLabel(sc, kind string, n int) string {
 	base := fmt.Sprintf("%d 号", n)
+	empty := base + " · 空"
+	if d := s.staleDay(sc, kind, n); d != "" { // N345：沿用旧读数的号写上哪天读的，不说成现在空着
+		empty += "（" + d + " 读）"
+	}
 	if r := s.regRow(sc, kind, n); r != nil {
 		switch {
 		case r.IdolName != "":
 			return base + " · " + r.IdolName
 		case r.State == "empty":
-			return base + " · 空"
+			return empty
 		case slotTitle(r) != "":
 			return base + " · " + slotTitle(r)
 		}
 	}
 	if f := s.slotFilled(sc, kind, n); f != nil {
 		if *f == 0 {
-			return base + " · 空"
+			return empty
 		}
 		return base + " · 有卡"
 	}
@@ -421,6 +425,16 @@ func (s *state) regRow(sc, kind string, n int) *regSlot {
 		}
 	}
 	return nil
+}
+
+// staleDay：这个号在最近一次读数里是沿用上次的（carried）时给读到那天「12-10」，否则空串。
+func (s *state) staleDay(sc, kind string, n int) string {
+	for _, r := range s.slots {
+		if r.Mode == sc && r.Kind == kind && r.Set == n && r.Carried && len(r.ReadAt) >= 10 {
+			return r.ReadAt[5:10]
+		}
+	}
+	return ""
 }
 
 func (s *state) slotFilled(sc, kind string, n int) *int {
@@ -493,6 +507,8 @@ func (s *state) overwriteNote(sc string, p *Summary) string {
 				own += "「" + t + "」"
 			}
 			parts = append(parts, head+own+"，写入会换掉")
+		case ((r != nil && r.State == "empty") || (f != nil && *f == 0)) && s.staleDay(sc, k.kind, n) != "":
+			parts = append(parts, head+" "+s.staleDay(sc, k.kind, n)+" 读到是空的，现在可能有卡：原来有卡的话会被换掉")
 		case (r != nil && r.State == "empty") || (f != nil && *f == 0):
 			parts = append(parts, head+"空着")
 		case f != nil:
@@ -557,8 +573,15 @@ func attentionItems(h plugin.Host, p *Summary, pn planNames) []attnItem {
 	if p.Support.Method == "rate" {
 		for _, o := range p.Support.Own {
 			if now, reach := levels(o.Level, o.LevelNow, o.LevelReach); now != nil && reach != nil && *now < *reach {
-				out = append(out, attnItem{warn: true, text: fmt.Sprintf("%s 现在 Lv%d，开局前先升到 Lv%d。", pn.zh(o.ID, o.Name), *now, *reach)})
+				pt := ""
+				if n := upgradePt(p, o.ID, *reach); n != nil {
+					pt = "（约 " + thousands(*n) + " Pt）"
+				}
+				out = append(out, attnItem{warn: true, text: fmt.Sprintf("%s 现在 Lv%d，开局前先升到 Lv%d%s。", pn.zh(o.ID, o.Name), *now, *reach, pt)})
 			}
+		}
+		if n := len(p.Support.Upgrade); n > 1 && p.Support.UpgradePt != nil {
+			out = append(out, attnItem{warn: true, text: fmt.Sprintf("%d 张卡先升级合计约 %s Pt。", n, thousands(*p.Support.UpgradePt))})
 		}
 	}
 	for _, x := range p.Support.Shortages {
@@ -587,7 +610,7 @@ func (s *state) attention(c *ui.Context, h plugin.Host, p *Summary, pn planNames
 			ui.Text(c, "要你看一下").FontSize(kit.FSmall).FontWeight(650).TextColor(kit.Ink)
 			pill(c, fmt.Sprintf("%d 条", len(items)), kit.BrandT, kit.WarnInk)
 			ui.Spacer(c)
-			if kit.Ghost(c, map[bool]string{true: "展开", false: "收起"}[s.attnClosed]).Key("attn-toggle").Clicked() {
+			if kit.Ghost(c.Key("attn-toggle"), map[bool]string{true: "展开", false: "收起"}[s.attnClosed]).Clicked() {
 				s.attnClosed = !s.attnClosed
 			}
 		})
@@ -602,7 +625,7 @@ func (s *state) attention(c *ui.Context, h plugin.Host, p *Summary, pn planNames
 				}
 				ui.Box(c).Size(7, 7).Radius(4).Background(dot).Shrink(0).Margin(kit.S2, 0, 0, 0)
 				ui.Text(c, it.text).FontSize(kit.FSmall).TextColor(kit.Ink).Wrap().Grow(1).Shrink(1)
-				if it.act != nil && kit.Ghost(c, it.act.Label).Key(fmt.Sprintf("attn-act-%d", i)).Clicked() {
+				if it.act != nil && kit.Ghost(c.Key(fmt.Sprintf("attn-act-%d", i)), it.act.Label).Clicked() {
 					it.act.Do()
 				}
 			})
@@ -743,6 +766,9 @@ func (s *state) supportList(c *ui.Context, h plugin.Host, p *Summary, pn planNam
 		now, reach := levels(o.Level, o.LevelNow, o.LevelReach)
 		if now != nil && reach != nil && *now < *reach {
 			lv = "Lv" + intStr(now) + "，能升到 " + intStr(reach)
+			if n := upgradePt(p, o.ID, *reach); n != nil {
+				lv += "，约 " + thousands(*n) + " Pt"
+			}
 			if rate {
 				r.tags = append(r.tags, rowTag{"先升级", kit.WarnT, kit.WarnInk})
 			}
@@ -791,6 +817,34 @@ func (s *state) supportList(c *ui.Context, h plugin.Host, p *Summary, pn planNam
 			})
 		})
 	}
+}
+
+// upgradePt 是这张卡升到 target 级要多少支援卡强化 Pt（plan show 的 support.upgrade）；没有这张卡、目标等级对不上或查不到消耗给 nil。
+func upgradePt(p *Summary, id string, target int) *int {
+	for _, u := range p.Support.Upgrade {
+		if u.ID == id && u.LevelTarget == target {
+			return u.Pt
+		}
+	}
+	return nil
+}
+
+// thousands 把整数写成千分位：207700 → "207,700"。
+func thousands(n int) string {
+	s := strconv.Itoa(n)
+	neg := strings.HasPrefix(s, "-")
+	s = strings.TrimPrefix(s, "-")
+	var b strings.Builder
+	for i, r := range s {
+		if i > 0 && (len(s)-i)%3 == 0 {
+			b.WriteByte(',')
+		}
+		b.WriteRune(r)
+	}
+	if neg {
+		return "-" + b.String()
+	}
+	return b.String()
 }
 
 // levels 是支援卡现在的等级和不用重复卡能升到的等级（没写的取 Level：新方案 Level 同现在的等级，旧方案 Level 是能升到的）。
@@ -860,7 +914,7 @@ func (s *state) memoryList(c *ui.Context, h plugin.Host, p *Summary, pn planName
 	if len(lack) > 0 {
 		ui.Row(c).Gap(kit.S3).AlignItems(ui.Center).Wrap().Padding(kit.S2, kit.S2, 0, kit.S2).Children(func() {
 			ui.Text(c, "排行里更常用的 "+strings.Join(lack, "、")+" 库存里没扫到。").FontSize(kit.FNote).TextColor(kit.Ink2).Wrap().Grow(1).Shrink(1)
-			if kit.Ghost(c, "看缺的卡").Key("mem-go-missing").Clicked() {
+			if kit.Ghost(c.Key("mem-go-missing"), "看缺的卡").Clicked() {
 				s.tab = tabMissing
 			}
 		})
@@ -956,7 +1010,7 @@ func (s *state) emptyCard(c *ui.Context, h plugin.Host, sc, modeName string) {
 			kit.Note(c, "当前方案是 "+common.Shared.Name(h, s.plan.Idol.ID, s.plan.Idol.Name)+" 的 "+modeLabel(s.plan.Mode)+" 方案，切到 "+modeLabel(s.plan.Mode)+" 能看到。")
 		}
 		s.genForm(c, h, sc, false)
-		if kit.Ghost(c, "刷新").Key("plan-reload-empty").Clicked() { // 在对话里生成过：点一下读回来
+		if kit.Ghost(c.Key("plan-reload-empty"), "刷新").Clicked() { // 在对话里生成过：点一下读回来
 			s.noPlan = false
 			s.load(h)
 		}

@@ -80,6 +80,13 @@ def _at_slot(e: dict, i: int) -> dict:
     return {**e, "slot": i, "cell": [i // 3, i % 3]}
 
 
+def _unshift(e: dict, off: dict) -> dict:
+    """属性扣掉偏移（N315），原来读到的留在 stats_read。"""
+    stats = e.get("stats") or {}
+    out = {k: v - int(off.get(k) or 0) if isinstance(v, int | float) else v for k, v in stats.items()}
+    return {**e, "stats": out, "stats_read": stats}
+
+
 def now() -> str:
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
@@ -93,6 +100,9 @@ class Store:
         if "account" not in cols:  # 旧库：补列，原有快照的账号是 NULL（不知道是谁的）
             with self.db:
                 self.db.execute("ALTER TABLE snapshots ADD COLUMN account TEXT")
+        if "resume" not in {r[1] for r in self.db.execute("PRAGMA table_info(slice_coverage)")}:
+            with self.db:  # #454：全读中途停了，这一片读到哪（续读用）；旧库补列，原有的是 NULL（没有续读点）
+                self.db.execute("ALTER TABLE slice_coverage ADD COLUMN resume TEXT")
 
     def current_account(self) -> str | None:
         row = self.db.execute("SELECT value FROM meta WHERE key='account'").fetchone()
@@ -246,7 +256,9 @@ class Store:
         scanned_at: str | None = None,
     ) -> dict:
         """存一片的扫描结果（扫描原始条目）。mode=full 且 complete：整片替换成这次读到的（卖掉、删掉的不在了）；
-        其余（增量，或全读中途停了）：只追加资料库里还没有的（按 memory_sig.KnownSet 认）。返回 {read, added}。"""
+        全读中途停了：已有数据时只记断点、不动原来的回忆，第一次读时先存下读到的；
+        增量补扫：只追加第一份资料库里已有的（按 memory_sig.KnownSet 认，先按这批读数估出属性偏移）之前的，追加的属性换算成库里的读法；
+        没读完又一份已知的都没认出时不追加（N315）。返回 {read, added}。"""
         from hiro.produce.memory_sig import KnownSet
 
         acc, at = self._acc(), scanned_at or now()
@@ -254,24 +266,64 @@ class Store:
         replace = mode == "full" and complete
         prev = self.slice_coverage().get(slice_key) or {}
         same_ctx = _same_context(prev.get("context") or {}, context or {})
-        if not replace and old and not same_ctx:
+        # N315（12-10 Windows 账号 1）：同一份回忆在不同次扫描里读到的属性差一个常数偏移（选中的支援卡编成的平加成，N312），
+        # 回忆编成空着、同一个编成号也会变，精确比一份都认不出（KnownSet 先估偏移再认）。读到一半预算到了（开局前补扫 --budget-s 180），估了偏移还是一份已知的都没有：
+        # 没法区分新入手和读法变了，追加会整片重复入库、旧格子整体下移（找不到格子）。按上下文不同处理：不追加，只记没读完，下次全读
+        # 估不出偏移（片里混着两种偏移：旧版续读拼的，N315 审查）也一样：按多数票会把少数派的旧回忆当新的追加。不追加、记没读完，
+        # 下次全读整片换掉（自愈）
+        known = KnownSet(old).fit(entries)
+        lost = (
+            not replace and old and mode != "full" and (known.offset is None or not any(known.take(e) for e in entries))
+        )
+        if not replace and old and (not same_ctx or lost):
             # 编成上下文不同（一个从空编成读、一个带偏移）又不是完整全读：签名对不上，合并会重复入库。不合并，旧数据和上下文不动，
             # 只标最近一次没读完（complete=0：下次全读），完整全读时间保留，原来的数据照样能用（#116 第二轮 / 第三轮审查）
             with self.db:
                 self.db.execute(
-                    "UPDATE slice_coverage SET scanned_at=?, mode=?, complete=0, read=?, added=0 WHERE account=? AND slice=?",
+                    "UPDATE slice_coverage SET scanned_at=?, mode=?, complete=0, read=?, added=0, resume=NULL"
+                    " WHERE account=? AND slice=?",
                     (at, mode, len(entries), acc, slice_key),
                 )
             return {"read": len(entries), "added": 0}
+        # #454（12-08 Windows 实机）：已有数据的片，这次全读读到一半停了：库里原来的回忆不动、不追加，只记断点和「没读完」，
+        # 读完整片再一次替换。追加「库里认不出的」会把同一份回忆存两条：两次 OCR 读法不同（截断位置、ポーナス / ボーナス）
+        # 签名对不上（sense:nia 停后 133 → 153 行，十几对重复），续扫读完前自动编成可能选到重复的那份。
+        # 库里还没有这一片（第一次读）时照旧先存下读到的。
+        if mode == "full" and not complete and old:
+            resume = entries if any(e.get("cell") for e in entries) else None
+            with self.db:
+                self.db.execute(
+                    "UPDATE slice_coverage SET scanned_at=?, mode=?, complete=0, read=?, added=0, resume=?"
+                    " WHERE account=? AND slice=?",
+                    (at, mode, len(entries), None if resume is None else json.dumps(resume, ensure_ascii=False),
+                     acc, slice_key),
+                )  # fmt: skip
+            return {"read": len(entries), "added": 0}
+        shift = None
         if replace:
-            known = KnownSet(old)
+            known = KnownSet(old).fit(entries)
             added = sum(not known.take(e) for e in entries)
             keep = [dict(e, slice=slice_key) for e in entries]
         else:
-            known = KnownSet(old)
-            new = [dict(e, slice=slice_key) for e in entries if not known.take(e)]
+            known = KnownSet(old).fit(entries)
+            hit = [known.take(e) for e in entries]
+            if mode != "full" and any(hit):
+                # 增量补扫（N315 审查）：入手排序下新回忆都在最上面，只追加第一份已知之前的。已知之后又认不出的是旧回忆换了读法
+                # （OCR 出入、偏移），追加就是重复入库
+                picked = entries[: hit.index(True)]
+            else:
+                picked = [e for e, h in zip(entries, hit) if not h]
+            off = known.offset or {}
+            if old and any(off.values()):
+                # N315：这次读数整体差一个偏移，追加的换算成库里的读法（片里不混两种偏移，N316），片的上下文照旧
+                shift = off
+                picked = [_unshift(e, off) for e in picked]
+            new = [dict(e, slice=slice_key) for e in picked]
             # 入手排序下新回忆在最上面，旧的整体往后挪：新的放前面、整片重算格子位置（终审 C1：写编成按行 / 列找）
             added, keep = len(new), [_at_slot(e, i) for i, e in enumerate(new + old)]
+        # #454：全读中途停了（预算到、任务被停）：记下这次全读读到的（带原来的格子位置），下次从这里接着读；
+        # 读完整了 / 增量补扫不留续读点
+        resume = entries if mode == "full" and not complete and any(e.get("cell") for e in entries) else None
         with self.db:
             self.db.execute("DELETE FROM memory_slices WHERE account=? AND slice=?", (acc, slice_key))
             self.db.executemany(
@@ -279,12 +331,27 @@ class Store:
                 [(acc, slice_key, i, json.dumps(e, ensure_ascii=False)) for i, e in enumerate(keep)],
             )
             self.db.execute(
-                "INSERT OR REPLACE INTO slice_coverage(account, slice, scanned_at, full_at, mode, complete, context, read, added)"
-                " VALUES (?,?,?,?,?,?,?,?,?)",
+                "INSERT OR REPLACE INTO slice_coverage(account, slice, scanned_at, full_at, mode, complete, context, read,"
+                " added, resume) VALUES (?,?,?,?,?,?,?,?,?,?)",
                 (acc, slice_key, at, at if replace else prev.get("full_at"), mode, int(complete),
-                 json.dumps(context or {}, ensure_ascii=False), len(entries), added),
+                 json.dumps((prev.get("context") if shift else context) or {}, ensure_ascii=False), len(entries), added,
+                 None if resume is None else json.dumps(resume, ensure_ascii=False)),
             )  # fmt: skip
         return {"read": len(entries), "added": added}
+
+    def slice_resume(self, slice_key: str) -> dict | None:
+        """这一片上次全读没读完时读到哪（#454）：{"row": 最后读到的行号, "entries": 那次全读读到的（原来的格子位置）}；没有 None。"""
+        row = self.db.execute(
+            "SELECT resume FROM slice_coverage WHERE account=? AND slice=?", (self._acc(), slice_key)
+        ).fetchone()
+        if not row or not row[0]:
+            return None
+        try:
+            entries = json.loads(row[0])
+        except ValueError:
+            return None
+        rows = [e["cell"][0] for e in entries if isinstance(e, dict) and e.get("cell")]
+        return {"row": max(rows), "entries": entries} if rows else None
 
     def slice_coverage(self) -> dict[str, dict]:
         """当前账号每一片的最近一次扫描：{片: {scanned_at, full_at（最近一次完整全读）, mode, complete, context, read, added, count}}。"""

@@ -148,6 +148,7 @@ func (a *App) pagesView(c *ui.Context) {
 	})
 	a.reg.Overlays(c, a) // 插件自己的弹窗（首页「开始培育」「领日常奖励」），在确认框下面
 	a.pageConfirm(c)
+	a.pageAsk(c)
 	a.PanelSession() // 每帧记下现在显示的是哪一页：离开再回来（插件页 → 首页 → 同一页）时编号会变
 }
 
@@ -261,9 +262,17 @@ func (a *App) pageBody(c *ui.Context) {
 			width = PageWideMaxWidth
 		}
 	}
-	ui.Scroll(c).Grow(1).Children(func() {
-		ui.Column(c).FillWidth().AlignItems(ui.Center).Padding(kit.S6, kit.S7, kit.S8, kit.S7).Children(func() {
-			ui.Column(c).FillWidth().MaxWidth(width).Gap(kit.S4).Children(func() {
+	// N69：整页网页（复盘、插件网页面板）自己占满高度：不套滚动容器，外面两层跟着撑开（滚动容器里 Grow(1) 撑不开，网页只有 480 高）
+	fill := p != nil && p.FullHeight != nil && p.FullHeight(a.ui.pageRoute)
+	grow := func(e ui.Element) ui.Element {
+		if fill {
+			return e.Grow(1)
+		}
+		return e
+	}
+	body := func() {
+		grow(ui.Column(c).FillWidth().AlignItems(ui.Center).Padding(kit.S6, kit.S7, kit.S8, kit.S7)).Children(func() {
+			grow(ui.Column(c).FillWidth().MaxWidth(width).Gap(kit.S4)).Children(func() {
 				ui.Row(c).Gap(kit.S3).AlignItems(ui.Center).Padding(0, 0, kit.S2, 0).Children(func() {
 					if icon != nil {
 						ui.Icon(c, icon).FontSize(kit.IconM).TextColor(kit.Ink2)
@@ -280,7 +289,12 @@ func (a *App) pageBody(c *ui.Context) {
 				}
 			})
 		})
-	})
+	}
+	if fill {
+		ui.Column(c).Grow(1).Children(body)
+	} else {
+		ui.Scroll(c).Grow(1).Children(body)
+	}
 	if p != nil && p.ActionBar != nil {
 		ui.Column(c).Shrink(0).FillWidth().AlignItems(ui.Center).Padding(kit.S3, kit.S7).Background(kit.Bg).
 			BorderColor(kit.Line).BorderWidth(kit.Hair, 0, 0, 0).Children(func() {
@@ -382,6 +396,80 @@ func (a *App) pageConfirm(c *ui.Context) {
 	}
 	if a.ui.resolving[p.ID] {
 		a.cancelStalePages(card)
+	}
+}
+
+// askWaiting 是这张卡是不是还在等玩家选的支援卡升级问卡（N278；不是待确认，没有过期时间）。
+func askWaiting(card plugin.Card) bool {
+	return card["type"] == "support_upgrade" && card["status"] == "waiting"
+}
+
+// pageAskWaiting 是页面记录里最新一张还在等玩家选的支援卡升级问卡。
+func (a *App) pageAskWaiting() (*Message, plugin.Card) {
+	if a.pages == nil {
+		return nil, nil
+	}
+	for i := len(a.pages.Messages) - 1; i >= 0; i-- {
+		m := a.pages.Messages[i]
+		for j := len(m.Cards) - 1; j >= 0; j-- {
+			if askWaiting(m.Cards[j]) {
+				return m, m.Cards[j]
+			}
+		}
+	}
+	return nil, nil
+}
+
+// pageAsk 把页面上开局时 CLI 问的「要不要升级支援卡」弹成框（N278，同确认框）：框里画的就是开局插件的问卡，
+// 「升级」「不升级」由卡自己带 --support-upgrade 重新发起开局；点外面 / Esc = 取消（不当成「不升级」，不重发）。
+// 有确认框在等时先不弹（一次只弹一个）；只弹最新那张，更早还在等的问卡一并取消，不再一张张弹出来。
+func (a *App) pageAsk(c *ui.Context) {
+	if _, waiting := a.pageWaiting(); waiting != nil {
+		return
+	}
+	_, card := a.pageAskWaiting()
+	if card == nil {
+		return
+	}
+	_, view := a.reg.CardView("support_upgrade")
+	if view == nil {
+		return
+	}
+	a.cancelStaleAsks()
+	open := true
+	ui.Modal(c, &open, func() {
+		ui.Column(c).Width(560).MaxHeight(720).Children(func() { // 和确认框同宽
+			card["inModal"] = true // 卡自己不再描边、加阴影（弹窗本身就是框，同确认框）
+			ui.Scroll(c).Children(func() { view(c, pagesHost{a}, card) })
+			delete(card, "inModal")
+		})
+	})
+	if !open && askWaiting(card) {
+		card["status"] = "cancelled"
+	}
+}
+
+// pagesHost 是页面弹框里画插件卡用的宿主：卡里的 RunArgs 写回页面记录（走页面开局的预览确认），
+// 不随当前界面写进对话（切到「AI 助手」时问卡照样弹出来，review #1）。
+type pagesHost struct{ *App }
+
+func (h pagesHost) RunArgs(label string, args []string) { h.runArgsIn(h.pages, label, args, nil) }
+
+// cancelStaleAsks 取消页面记录里除最新那张以外还在等的问卡（连点了两次开局）。
+func (a *App) cancelStaleAsks() {
+	latest := true
+	for i := len(a.pages.Messages) - 1; i >= 0; i-- {
+		cards := a.pages.Messages[i].Cards
+		for j := len(cards) - 1; j >= 0; j-- {
+			if !askWaiting(cards[j]) {
+				continue
+			}
+			if latest {
+				latest = false
+				continue
+			}
+			cards[j]["status"] = "cancelled"
+		}
 	}
 }
 

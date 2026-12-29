@@ -10,6 +10,7 @@ import (
 
 var states = map[string]string{
 	"running":  "运行中",
+	"pausing":  "等待暂停",
 	"paused":   "已暂停",
 	"takeover": "接管中",
 	"stopping": "停止中",
@@ -20,6 +21,7 @@ var states = map[string]string{
 }
 
 var kinds = map[string]string{
+	"tops":            "TOPS 等级考试",
 	"hif":             "H.I.F",
 	"hajime":          "初",
 	"nia":             "N.I.A",
@@ -39,6 +41,40 @@ var kinds = map[string]string{
 }
 
 var pages = map[string]string{
+	"TOPS_CONTEST":                     "竞赛",
+	"TOPS_DATA_DISCARD":                "存档冲突",
+	"TOPS_RESUME":                      "中断存档",
+	"TOPS_TOP":                         "TOPS首页",
+	"TOPS_PREP_1":                      "核对偶像",
+	"TOPS_PREP_2":                      "核对回忆编成",
+	"TOPS_PREP_3":                      "确认开局",
+	"TOPS_REROLL_CONFIRM":              "确认重抽",
+	"TOPS_CARD_SELECT_CONFIRM":         "确认选卡",
+	"TOPS_REWARD":                      "领取奖励",
+	"TOPS_LESSON_SELECT":               "选择课程",
+	"TOPS_LESSON":                      "上课中",
+	"TOPS_LESSON_RESULT":               "课程结果",
+	"TOPS_SETUP":                       "考前准备",
+	"TOPS_SETUP_HEAL_CONFIRM":          "确认恢复体力",
+	"TOPS_SETUP_ENHANCE":               "强化技能卡",
+	"TOPS_SETUP_CUSTOMIZE":             "定制技能卡",
+	"TOPS_SETUP_CUSTOMIZE_MENU":        "选择定制效果",
+	"TOPS_SETUP_CUSTOMIZE_CONFIRM":     "确认定制",
+	"TOPS_SETUP_ACTION_CONFIRM":        "确认操作",
+	"TOPS_EXAM_BRIEFING":               "考试说明",
+	"TOPS_SPLASH":                      "等级考试",
+	"TOPS_EXAM":                        "考试中",
+	"TOPS_EXAM_RESULT":                 "考试结果",
+	"TOPS_RETRY_CONFIRM":               "确认再挑战",
+	"TOPS_RETRY_TICKET_CONFIRM":        "确认再挑战券",
+	"TOPS_BREAKTHROUGH":                "选择突破奖励",
+	"TOPS_FREE_CUSTOMIZE":              "免费定制",
+	"TOPS_FREE_CUSTOMIZE_SKIP_CONFIRM": "确认跳过定制",
+	"TOPS_CARD_SWAP":                   "换卡",
+	"TOPS_CARD_SWAP_CONFIRM":           "确认换卡",
+	"TOPS_CARD_SWAP_SKIP_CONFIRM":      "确认跳过换卡",
+	"TOPS_FINAL_RESULT":                "等级结算",
+
 	"HOME":                  "首页",
 	"SELFTEST":              "自检",
 	"ACTION_SELECT":         "选行动",
@@ -76,7 +112,9 @@ var pages = map[string]string{
 	"STAR_GAIN":             "获得星",
 	"MENU":                  "菜单",
 	"TRANSITION":            "切换中",
+	"LOADING":               "加载中",
 	"GIFT":                  "礼物",
+	"ALLOWANCE":             "活动支给",
 	"commu":                 "剧情",
 	"unknown":               "未知页面",
 	"TOWER_LAYERS":          "偶像之路 · 选层",
@@ -183,6 +221,14 @@ func pick(m map[string]string, k, empty string) string {
 // Page 是页面名（trace 的场景名）的中文；没收录的原样返回，空的是「—」。
 func Page(p string) string { return pick(pages, p, "—") }
 
+// ProgressPage 只返回可显示的页面名；不明确时让进度文案说明正在做什么。
+func ProgressPage(p string) string {
+	if p == "unknown" {
+		return ""
+	}
+	return pages[p]
+}
+
 // Action 是动作名的中文。
 func Action(a string) string { return pick(actions, a, "") }
 
@@ -203,7 +249,7 @@ func State(s string) string { return pick(states, s, "") }
 // Plays 是一步步打牌 / 培育的任务（有步骤、有画面、说「游玩中」「已打」）；扫描、检查设置、日常这些不是（N6，11-26 G1）。
 func Plays(kind string) bool {
 	switch kind {
-	case "hajime", "nia", "tower", "hif", "main-task", "story", "selftest":
+	case "hajime", "nia", "tower", "tops", "hif", "main-task", "story", "selftest":
 		return true
 	}
 	return false
@@ -374,6 +420,14 @@ func Exam(label string) string {
 		return "本战 R1" // H.I.F 本战两轮（选拔是 qualify-N）
 	case l == "r2":
 		return "本战 R2"
+	case strings.HasPrefix(l, "tops-s"):
+		n, stage, _ := strings.Cut(strings.TrimPrefix(l, "tops-s"), "-")
+		if stage == "lesson" {
+			return "第 " + n + " 关课程"
+		}
+		if stage == "exam" {
+			return "第 " + n + " 关考试"
+		}
 	case strings.HasPrefix(l, "tower-"):
 		if n := strings.TrimPrefix(l, "tower-"); n != "" && n != "x" {
 			return "第 " + n + " 层"

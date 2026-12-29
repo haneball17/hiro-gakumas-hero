@@ -6,6 +6,8 @@
   你自己点开始、看完，程序接着走；照片你自己选（hiro.runtime.photo_pick）。
   曲目页 HIRO_LIVE_TIMEOUT_S 秒（缺省 60）还在 = 没人在，关游戏 / 模拟器（同未读剧情），抛 LiveWatchTimeout（run_hif 退出码 3，之后 resume）。
   删掉等人文件 = 这场不看了：程序点开始再跳过，照片仍然等你选。
+  没有曲目页、直接开播的 LIVE（12-17 H.I.F 选拔突破后：剧情一跳过就横屏开播）：停不下来，播了 NO_START_PAGE_S 秒还没见曲目页
+  就发一次通知、把窗口挪到正中，演出照样不点。
 - pick（跳过 LIVE，我自己选照片）：演出里点右上角 SKIP；照片你自己选。
 - auto（全自动）：跳过 LIVE，照片用默认的第一张（不管 HIRO_PHOTO_PICK）。
 LIVE 里游戏照样自动拍照，跳过不影响选照片（用户 11-21）。
@@ -36,6 +38,7 @@ POLL_S = 3.0
 STARTED_POLLS = 2  # 连续这么多次不在曲目页 = 你点了开始
 REVEAL_S = 8.0
 REVEAL_MAX = 6
+NO_START_PAGE_S = 6.0  # watch：横屏这么久还没见曲目页 = 这场直接开播了，发通知
 NEW_LIVE_GAP_S = 30.0  # 这么久没见横屏帧，下一次横屏算新的一场 LIVE
 
 Items = list  # [(文字, (cx, cy))]
@@ -212,7 +215,7 @@ class LiveDriver:
         self._reset(None)
 
     def _reset(self, now: float | None) -> None:
-        self.first, self.last, self.watched, self.skip_this = now, now, False, False
+        self.first, self.last, self.watched, self.skip_this, self.noted = now, now, False, False, False
         self.reveal_at, self.reveals, self.skip_taps, self.skip_at = now, 0, 0, None
 
     def step(self, w: int, h: int, items: Items, tap: Callable[[int, int], object],
@@ -250,6 +253,15 @@ class LiveDriver:
             logger.info("LIVE 曲目页：点 %s 开始演出", p)
             return "start"
         if (
+            m == "watch"
+            and not self.watched
+            and not self.noted
+            and now - (now if self.first is None else self.first) >= NO_START_PAGE_S
+        ):
+            self.noted = True
+            self._note_playing()
+            return "noted"
+        if (
             skipping
             and self.reveals < REVEAL_MAX
             and now - (now if self.reveal_at is None else self.reveal_at) >= REVEAL_S
@@ -259,6 +271,17 @@ class LiveDriver:
             logger.info("LIVE：没认到 SKIP，点一下画面中间调出菜单（第 %d 次）", self.reveals)
             return "reveal"
         return None
+
+    def _note_playing(self) -> None:
+        """watch：这场 LIVE 没有曲目页、已经在播，停不下来：通知你来看（不写等人文件，不等）。"""
+        from hiro.runtime import unread_story
+
+        env = self.env if self.env is not None else os.environ
+        logger.warning("LIVE：这场没有开始前的曲目页，已经直接开播了（停不下来），发通知；演出照样不点")
+        unread_story._show_game(env, "LIVE")
+        (self.wait_kw.get("notifier") or unread_story.notify)(
+            "数字小广：LIVE 已经开始了", "这场 LIVE 没有开始页，已经直接开播，程序不点、等它播完；照片你自己选。"
+        )
 
 
 _driver: list = [None]

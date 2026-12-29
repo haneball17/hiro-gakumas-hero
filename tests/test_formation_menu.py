@@ -255,6 +255,23 @@ def test_write_memory_only_changes_wrong_slots_and_reads_back(monkeypatch):
     assert calls == [fm.MEMORY_TILES]
 
 
+def test_write_memory_totals_check_error_does_not_fail_the_write(monkeypatch):
+    """回读已经通过：参数合计核对（只是核对、写日志）里 OCR / 截图出异常，不能让写编成算失败（#492 review）。"""
+    seq = [_reads(["men-2_001", "act-9_999", "men-2_003", None])] * 2 + [
+        _reads(["men-2_001", "men-2_002", "men-2_003", "men-2_004"])
+    ] * 2
+    it = iter(seq)
+    monkeypatch.setattr(fm, "read_memory_icons", lambda img: next(it))
+    monkeypatch.setattr(fm, "fix_memory", lambda dev, plan, **kw: [{"slot": 1}, {"slot": 3}])
+
+    def boom(dev, plan):
+        raise RuntimeError("OCR 后端挂了")
+
+    monkeypatch.setattr(fm, "check_memory_totals", boom)
+    dev = Device(shoot=lambda: None, click=None, swipe=None, sleep=lambda s: None)
+    assert fm.write_memory(dev, PLAN, make_picker=None) == [{"slot": 1}, {"slot": 3}]
+
+
 def test_write_memory_read_back_mismatch_stops(monkeypatch):
     it = iter(
         [_reads(["men-2_001", None, "men-2_003", "men-2_004"])] * 2
@@ -414,6 +431,29 @@ def test_snapshot_says_empty_but_set_is_not(game, monkeypatch):
     )
     got = fm.open_picker(dev, "memory", ready=lambda img: img["where"] == "picker", use_set=lambda mode: ("hif", 19))
     assert got["used"] == 19 and got["empty"] is False
+
+
+def test_empty_check_waits_for_icons_to_settle(game, monkeypatch):
+    """#478：要去现场核对快照里不知道空不空的编成位，单帧不够——翻过来的头一两帧卡面还在过场、整排看着是空的
+    （formation_survey 批量读的注释、11-29 审查）。要读稳了才算空，读稳后有卡就是 empty=False。"""
+    g, dev = game
+    g.mode, g.tab, g.number = "nia", "memory", 20
+    seen = []
+
+    def icons(img):
+        seen.append(img["number"])
+        if img["number"] != 17:
+            return [{"empty": False, "known": True, "card": "x"}] * 4
+        n = sum(1 for x in seen if x == 17)
+        return (
+            [{"empty": True, "known": False, "card": None}] * 4
+            if n <= 2
+            else [{"empty": False, "known": True, "card": "act-1_021"}] * 4
+        )
+
+    monkeypatch.setattr(fm, "read_memory_icons", icons)
+    got = fm.open_picker(dev, "memory", ready=lambda img: img["where"] == "picker", use_set=lambda mode: ("nia", 17))
+    assert got["used"] == 17 and got["empty"] is False
 
 
 def test_open_picker_switches_mode_for_empty_set_and_back(game, monkeypatch):
@@ -755,7 +795,7 @@ def test_switch_dialog_never_opens_saves_frame_and_stops(game, monkeypatch):
 
 
 def test_read_switch_dialog_on_locked_hif_frame():
-    """12-03 账号 3（PLv 38）实机：H.I.F 横幅带锁「いずれかのアイドルの親愛度Lv27で解放」，初 / N.I.A 开放。"""
+    """12-03 低等级账号实机：H.I.F 横幅带锁「いずれかのアイドルの親愛度Lv27で解放」，初 / N.I.A 开放。"""
     img = _frame("switch-hif-locked")
     got = fm.read_switch_dialog(fm._texts(img, _ocr))
     assert got["hif"]["state"] == "locked" and "親愛度" in got["hif"]["hint"]
@@ -859,3 +899,299 @@ def test_open_picker_closes_leftover_switch_dialog_before_falling_back(game, mon
     monkeypatch.setattr(fm.Menu, "_open_switch", stuck)
     got = fm.open_picker(dev, "memory", ready=lambda img: img["where"] == "picker", use_set=lambda mode: ("nia", 3))
     assert (g.mode, g.number, g.where) == ("hajime", 10, "picker") and got["used"] is None
+
+
+@pytest.mark.parametrize("name, want", [
+    ("hajime-support7", 7),  # N217（12-05 Mac）：RapidOCR 稳定把「7/20」读成「1/20」
+    ("hajime-support8", 8),
+    ("hajime-support13", 13),
+    ("hajime-support1", 1),
+    ("hif-support20", 20),
+    ("hif-memory20", 20),
+])  # fmt: skip
+def test_set_number_from_page_dots(name, want):
+    """编成号先按底部 20 个圆点里橙色那个的位置读（不靠 OCR），OCR 只在圆点读不出时兜底。"""
+    img = _frame(name)
+    assert fm._set_number(img, fm._texts(img, _ocr)) == want
+    assert fm._dot_number(img) == want
+
+
+def test_tool_device_saves_failure_frames(tmp_path, monkeypatch):
+    """#479：编成补读「等不到プロデュース編成页」时 wait_menu 会 snap 最后一帧，但 tool_device 没接 calib，
+    初星助手任务里一张都没存下（job 2ee9 只剩 live 的最后 8 帧）。现在存进 HIRO_CALIB_DIR/<时间>-编成菜单/，有上限。"""
+    import sys
+    import types
+
+    monkeypatch.setenv("HIRO_CALIB_DIR", str(tmp_path))
+    fake_ocr = types.ModuleType("hiro.vision.ocr")
+    fake_ocr.screen_texts = lambda img: []
+    monkeypatch.setitem(sys.modules, "hiro.vision.ocr", fake_ocr)
+    d = NS(screenshot=lambda: None, tap=lambda x, y: None, swipe=lambda *a, **k: None)
+    dev = fm.tool_device(d)
+    img = np.zeros((1280, 720, 3), np.uint8)
+    for _ in range(fm.SNAP_MAX + 5):
+        dev.snap(img, "menu-wait-fail-プロデュース編成页")
+    files = sorted(tmp_path.glob("*-编成菜单/*.jpg"))
+    assert len(files) == fm.SNAP_MAX
+    assert files[0].name == "01-menu-wait-fail-プロデュース編成页.jpg"
+
+
+def test_wait_menu_failure_logs_last_frame_text(game, caplog):
+    """#479：等不到编成页时日志写最后一帧 OCR 读到的字，离线分得清是画面换了还是 OCR 读空了。"""
+    import logging
+
+    g, dev = game
+    g.where = "home"
+    with caplog.at_level(logging.INFO), pytest.raises(FormationWriteError, match="等不到プロデュース編成页"):
+        fm.Menu(dev).wait_menu(why="プロデュース編成页")
+    assert "最后一帧 OCR 2 段：ホーム、コンテスト" in caplog.text
+
+
+# ---------------------------------------------------------------- #471 后续：停在本战「開始確認」页时回首页
+@pytest.mark.parametrize("name, want", [
+    ("formation_menu/hif-memory20", {"Vo": 40, "Da": 15, "Vi": 35, "hp": 0}),
+    ("formation_menu/nia-memory17-empty-dmm-20261208", {"Vo": 0, "Da": 0, "Vi": 0, "hp": 0}),
+])  # fmt: skip
+def test_read_param_totals_on_device_frames(name, want):
+    """回忆编成页上排「ボーカル +40 / ダンス +15 / ビジュアル +35 / 体力 +0」= 四份回忆的参数合计。"""
+    img = _frame(name.split("/", 1)[1])
+    assert fm.read_param_totals(img, fm._texts(img, _ocr)) == want
+
+
+def _totals_dev(totals, monkeypatch):
+    monkeypatch.setattr(fm, "read_param_totals", lambda img, texts: dict(zip(("Vo", "Da", "Vi", "hp"), totals)))
+    texts: list = []
+    return Device(shoot=lambda: None, click=None, swipe=None, ocr=lambda img: [(t, 1.0, b) for t, b in texts],
+                  sleep=lambda s: None)  # fmt: skip
+
+
+def _content_plan(stats):
+    return {"memory": {"chosen": [{"card_id": f"c{i}", "locate": "content", "stats": s} for i, s in enumerate(stats)]}}
+
+
+STATS4 = [{"Vo": 15, "Da": 0, "Vi": 0, "hp": 0}, {"Vo": 0, "Da": 20, "Vi": 0, "hp": 0},
+          {"Vo": 0, "Da": 0, "Vi": 15, "hp": 0}, {"Vo": 15, "Da": 15, "Vi": 15, "hp": 0}]  # fmt: skip
+
+
+def test_totals_match_plan_logged(caplog, monkeypatch):
+    import logging
+
+    with caplog.at_level(logging.INFO):
+        assert fm.check_memory_totals(_totals_dev([30, 35, 30, 0], monkeypatch), _content_plan(STATS4)) is True
+    assert "参数合计" in caplog.text and "对上" in caplog.text
+
+
+def test_totals_mismatch_warns_but_does_not_stop(caplog, monkeypatch):
+    """同卡另一份（属性不一样）被放进去了：合计对不上，写一条警告，不停下（页面合计 = 四份之和还没实机核过）。"""
+    import logging
+
+    with caplog.at_level(logging.INFO):
+        assert fm.check_memory_totals(_totals_dev([30, 35, 30, 5], monkeypatch), _content_plan(STATS4)) is False
+    assert "对不上" in caplog.text
+
+
+def test_totals_only_cards_when_plan_has_no_own_stats(caplog, monkeypatch):
+    """扫描出来的方案（cell 位置）属性带着其余几格的偏移，不是每份自己的：日志写明只核了卡。"""
+    import logging
+
+    plan = {"memory": {"chosen": [{"card_id": "c", "cell": [0, i]} for i in range(4)]}}
+    with caplog.at_level(logging.INFO):
+        assert fm.check_memory_totals(_totals_dev([0, 0, 0, 0], monkeypatch), plan) is None
+    assert "只核了卡" in caplog.text
+
+
+# ---------------------------------------------------------------- 翻号前不再重复确认当前号（12-09 提速探索）
+
+
+def _count_ocr(dev):
+    n = {"ocr": 0}
+    real = dev.ocr
+
+    def ocr(img):
+        n["ocr"] += 1
+        return real(img)
+
+    dev.ocr = ocr
+    return n
+
+
+def test_next_set_skips_reconfirming_the_set_just_confirmed(game, monkeypatch):
+    """探索（12-09）：ensure_set 开头连读两次 OCR 确认当前号，可上一号刚刚确认过、中间没点过东西（每号多 2 次整屏 OCR + 0.5 s）。
+    现在上一号确认的结果缓存下来，底部圆点（像素）还是那一号就直接用。"""
+    g, dev = game
+    monkeypatch.setattr(fm, "_dot_number", lambda img: img["number"] if isinstance(img, dict) else None)
+    menu = fm.Menu(dev)
+    menu.ensure_set(2)
+    n = _count_ocr(dev)
+    assert menu.ensure_set(3)["number"] == 3 and g.number == 3
+    assert n["ocr"] <= 3  # 原来 5 次：开头确认 2 次 + 点后等号变 1 次 + 读稳 2 次
+
+
+def test_cached_set_is_not_trusted_when_dots_disagree(game, monkeypatch):
+    """缓存的号和圆点对不上（中间被翻过 / 别的原因）、或圆点读不出（被弹窗盖住）：照旧读稳再翻。"""
+    g, dev = game
+    dots = {"on": True}
+    monkeypatch.setattr(fm, "_dot_number", lambda img: img["number"] if dots["on"] and isinstance(img, dict) else None)
+    menu = fm.Menu(dev)
+    menu.ensure_set(2)
+    g.number = 7  # 中间被翻到了 7
+    assert menu.ensure_set(3)["number"] == 3 and g.number == 3
+    menu.ensure_set(4)
+    dots["on"] = False
+    n = _count_ocr(dev)
+    assert menu.ensure_set(5)["number"] == 5 and n["ocr"] >= 5  # 圆点读不出：退回原来的确认
+
+
+def test_switching_tab_drops_the_cached_set(game, monkeypatch):
+    _, dev = game
+    monkeypatch.setattr(fm, "_dot_number", lambda img: img["number"] if isinstance(img, dict) else None)
+    menu = fm.Menu(dev)
+    menu.ensure_set(2)
+    menu.ensure_tab("memory")
+    n = _count_ocr(dev)
+    menu.ensure_set(3)
+    assert n["ocr"] >= 3  # 换了页签：不用上一页签的缓存（开头读稳 2 次 + 点后认页 1 次；用缓存时只有 1 次）
+
+
+def test_cached_set_needs_the_same_menu_page_not_just_the_dots():
+    """复核（12-09）：914 张夹具里有 2 张非编成页（获得页 acquire-gold-bar 等）的底部圆点也读成了 15。只看圆点的话，画面被换掉后
+    可能在别的页上盲点箭头。缓存时连底部页签那条带一起存，命中前比一下，不像同一页就不用缓存（照旧读稳：先认页再点）。"""
+    import os
+    from pathlib import Path
+
+    import cv2
+
+    fix = Path(os.environ.get("HIRO_FIXTURES", Path(__file__).parent / "fixtures"))
+    menu_p, other_p = fix / "formation_menu" / "hajime-support7.jpg", fix / "pages" / "acquire-gold-bar.jpg"
+    if not (menu_p.exists() and other_p.exists()):
+        pytest.skip("需要实机截图 formation_menu/hajime-support7.jpg、pages/acquire-gold-bar.jpg")
+    menu_img = cv2.resize(cv2.imread(str(menu_p)), (720, 1280))
+    other = cv2.resize(cv2.imread(str(other_p)), (720, 1280))
+    assert fm._same_menu_page(menu_img, menu_img.copy())
+    assert not fm._same_menu_page(menu_img, other)
+
+
+def test_arrow_step_waits_on_dots_then_reads_page_once(game, monkeypatch):
+    """探索（12-09）：点箭头后要整屏 OCR 等号变（≥1 次）+ 读稳（2 次 + 0.5 s），而读号本来就优先信底部圆点（N217）。
+    现在点完先看圆点（像素）：连续两帧是目标号（同一页）就只做 1 次 OCR 认页。"""
+    g, dev = game
+    monkeypatch.setattr(fm, "_dot_number", lambda img: img["number"] if isinstance(img, dict) else None)
+    menu = fm.Menu(dev)
+    menu.fast_steps = True  # 只读扫描才开
+    menu.ensure_set(1)
+    n = _count_ocr(dev)
+    assert menu.ensure_set(4)["number"] == 4 and g.number == 4
+    assert n["ocr"] <= 3  # 翻 3 步：每步 1 次（原来每步 ≥ 3 次）
+
+
+def test_arrow_step_falls_back_when_dots_unreadable(game, monkeypatch):
+    g, dev = game
+    monkeypatch.setattr(fm, "_dot_number", lambda img: None)
+    menu = fm.Menu(dev)
+    assert menu.ensure_set(4)["number"] == 4 and g.number == 4  # 圆点读不出：照旧 OCR 等号变 + 读稳
+
+
+def _dots_from_dict(monkeypatch):
+    monkeypatch.setattr(fm, "_dot_number", lambda img: img["number"] if isinstance(img, dict) else None)
+
+
+def test_dot_fast_step_is_only_for_read_only_survey(game, monkeypatch):
+    """复核（12-09）：写编成也走 ensure_set，写错号会覆盖玩家的编成——只读扫描才用圆点快速翻号，写编成照旧 OCR 等号变 + 读稳。"""
+    _, dev = game
+    _dots_from_dict(monkeypatch)
+    menu = fm.Menu(dev)  # 缺省：写编成用的
+    menu.ensure_set(1)
+    n = _count_ocr(dev)
+    menu.ensure_set(2)
+    assert n["ocr"] >= 3  # 照旧：等号变 ≥1 + 读稳 2
+
+
+def test_dot_fast_step_catches_a_late_second_flip(game, monkeypatch):
+    """复核（12-09）：一下点击被游戏算成两次、第二次晚一会儿才生效：到号后观察窗口太短会把 18 当到了、实际停在 19。
+    现在圆点要连续 ≥ 0.5 s 是目标号、认页后再看一眼圆点：第二次翻号在这期间生效就看得出来、照旧走读稳 + 回弹核对。"""
+    g, dev = game
+    _dots_from_dict(monkeypatch)
+    menu = fm.Menu(dev)
+    menu.fast_steps = True
+    menu.ensure_set(17)
+    late = {"armed": False, "t": 0.0, "done": False}
+    real_click, real_shoot, real_sleep = dev.click, dev.shoot, dev.sleep
+
+    def flip_if_due():
+        if late["armed"] and late["t"] >= 0.4:  # 号变后约 0.4 s 第二次翻号才生效
+            g.number = min(20, g.number + 1)
+            late["armed"] = False
+
+    def click(x, y):
+        real_click(x, y)
+        if (x, y) == fm.ARROWS["next"] and not late["done"]:
+            late.update(armed=True, t=0.0, done=True)
+
+    def sleep(sec):
+        late["t"] += sec
+        real_sleep(sec)
+
+    def shoot():
+        flip_if_due()
+        return real_shoot()
+
+    dev.click, dev.shoot, dev.sleep = click, shoot, sleep
+    got = menu.ensure_set(18)["number"]
+    late["t"] = 9.0
+    flip_if_due()  # 返回之后时间照样走：第二次翻号该生效还是会生效
+    assert got == 18 and g.number == 18
+
+
+def test_dot_fast_step_needs_two_frames_and_matching_page_read(game, monkeypatch):
+    g, dev = game
+    menu = fm.Menu(dev)
+    menu.fast_steps = True
+    menu.ensure_set(1)
+    seq = iter([2, 1, 2] + [2] * 20)  # 先闪一下 2、又回 1：不能凭一帧就认
+    monkeypatch.setattr(fm, "_dot_number", lambda img: next(seq) if isinstance(img, dict) else None)
+    assert menu.ensure_set(2)["number"] == 2 and g.number == 2
+    # 圆点到号、但认页读到的号不是（read_menu 给别的号）：回退，不多点箭头
+    menu2 = fm.Menu(dev)
+    menu2.fast_steps = True
+    menu2.ensure_set(2)
+    monkeypatch.setattr(fm, "_dot_number", lambda img: 3 if isinstance(img, dict) else None)
+    real = fm.read_menu
+    reads = {"n": 0}
+
+    def flaky(img, texts):
+        m = real(img, texts)
+        reads["n"] += 1
+        return {**m, "number": 9} if m and reads["n"] == 1 else m
+
+    monkeypatch.setattr(fm, "read_menu", flaky)
+    clicks = len(g.clicks)
+    assert menu2._dots_reached(3, None) is None and len(g.clicks) == clicks
+
+
+def test_dot_fast_step_rejects_other_page_with_matching_dots(monkeypatch):
+    """非编成页（获得页 acquire-gold-bar）底部圆点也读成 15：同页带对不上，不认（认页那一步就算读出 15 也不认）。"""
+    import os
+    from pathlib import Path
+
+    import cv2
+
+    fix = Path(os.environ.get("HIRO_FIXTURES", Path(__file__).parent / "fixtures"))
+    a, b = fix / "formation_menu" / "hajime-support7.jpg", fix / "pages" / "acquire-gold-bar.jpg"
+    if not (a.exists() and b.exists()):
+        pytest.skip("需要实机截图")
+    menu_img, other = (cv2.resize(cv2.imread(str(p)), (720, 1280)) for p in (a, b))
+    assert fm._dot_number(other) == 15
+
+    class Dev:
+        ocr = staticmethod(lambda img: [])
+
+        def shoot(self):
+            return other
+
+        def sleep(self, s):
+            pass
+
+    monkeypatch.setattr(fm, "read_menu", lambda img, texts: {"number": 15, "mode": "hajime", "tab": "support"})
+    menu = fm.Menu(Dev())
+    assert menu._dots_reached(15, menu_img) is None
+    assert menu._dots_reached(15, other.copy()) is not None  # 同一页（带一样）才认：确认上面是同页检查挡下的

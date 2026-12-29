@@ -131,7 +131,7 @@ def test_begin_called_once():
 
 
 def test_allowed_kinds_cover_all_pages():
-    assert set(plugin_gate.ALLOWED_KINDS) == set(strategy.PRODUCE_PAGES)
+    assert set(plugin_gate.ALLOWED_KINDS) == set(strategy.PRODUCE_PAGES) | set(strategy.TOPS_PAGES)
     assert all(ActionKind.RECOVER not in v for v in plugin_gate.ALLOWED_KINDS.values())
 
 

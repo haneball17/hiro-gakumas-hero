@@ -56,6 +56,23 @@ type JobUsage struct {
 	ByModel  []Group          `json:"by_model"`
 	Items    []Item           `json:"items"`
 	Checked  string           `json:"prices_checked"`
+	// Game 是这一局停了再续打、分了几段时的整局合计（N126）；只有一段时为 nil。
+	Game *GameUsage `json:"game"`
+}
+
+// GameUsage 是整局合计：各段任务编号、这是第几段、各项用量加总。
+type GameUsage struct {
+	Group
+	Segments []string `json:"segments"`
+	Segment  int      `json:"segment"`
+}
+
+// game 是分了 2 段以上的整局合计；没有就是 nil。
+func (u JobUsage) game() *GameUsage {
+	if u.Game == nil || len(u.Game.Segments) < 2 {
+		return nil
+	}
+	return u.Game
 }
 
 // Table 是 usage daily / monthly / chat 的结果。
@@ -72,6 +89,8 @@ type Recent struct {
 		Job     string `json:"job"`
 		Kind    string `json:"kind"`
 		Summary string `json:"summary"`
+		// Segments：这一局停了再续打、分了几段时各段的任务编号（N126，用量已加总；Job 是最后一段）
+		Segments []string `json:"segments"`
 	} `json:"jobs"`
 	Checked string `json:"prices_checked"`
 }
@@ -82,7 +101,7 @@ func decode(b []byte, v any) error { return json.Unmarshal(b, v) }
 const Refresh = 15 * time.Second
 
 // playKinds 是会调模型的对局；别的任务（领日常、扫描）没调用时不发卡。
-var playKinds = map[string]bool{"hajime": true, "nia": true, "hif": true, "tower": true}
+var playKinds = map[string]bool{"hajime": true, "nia": true, "hif": true, "tower": true, "tops": true}
 
 var sourceNames = map[string]string{"decision": "决策", "rescue": "兜底", "chat": "对话"}
 var sourceOrder = []string{"decision", "rescue", "chat"}
@@ -345,16 +364,22 @@ func jobCard(c *ui.Context, h plugin.Host, card plugin.Card) {
 	}
 	id, _ := card["jobId"].(string)
 	kit.Card(c).MaxWidth(560).Children(func() {
-		ui.Text(c, "本局花费").FontSize(kit.FSmall).FontWeight(600).TextColor(kit.Ink)
-		main := Line(u.Group)
-		if u.Calls == 0 {
+		game := u.game()
+		head, main := "本局花费", Line(u.Group)
+		if game != nil { // 分了几段的局：先写整局，再写这一段（N126）
+			head, main = fmt.Sprintf("这一局花费（分了 %d 段）", len(game.Segments)), Line(game.Group)
+		} else if u.Calls == 0 {
 			main = "本局没有调用模型"
 		}
+		ui.Text(c, head).FontSize(kit.FSmall).FontWeight(600).TextColor(kit.Ink)
 		ui.Text(c, main).FontSize(kit.FBody).TextColor(kit.Ink).Wrap()
+		if game != nil {
+			ui.Text(c, fmt.Sprintf("其中第 %d 段：%s", game.Segment, Line(u.Group))).FontSize(kit.FNote).TextColor(kit.Ink2).Wrap()
+		}
 		if st := sourceText(u.BySource); st != "" && u.Calls > 0 {
 			ui.Text(c, st).FontSize(kit.FNote).TextColor(kit.Ink2).Wrap()
 		}
-		if id != "" && u.Calls > 0 && kit.Ghost(c, "看明细").Key("usage-open-"+id).Clicked() {
+		if id != "" && (u.Calls > 0 || game != nil) && kit.Ghost(c.Key("usage-open-"+id), "看明细").Clicked() {
 			h.OpenPanel("usage", "job/"+id)
 		}
 	})
@@ -375,7 +400,7 @@ func tableCard(c *ui.Context, h plugin.Host, card plugin.Card) {
 			if st := sourceText(u.BySource); st != "" {
 				ui.Text(c, st).FontSize(kit.FNote).TextColor(kit.Ink2).Wrap()
 			}
-			if u.Job != "" && u.Calls > 0 && kit.Ghost(c, "看明细").Key("usage-tool-open-"+u.Job).Clicked() {
+			if u.Job != "" && u.Calls > 0 && kit.Ghost(c.Key("usage-tool-open-"+u.Job), "看明细").Clicked() {
 				h.OpenPanel("usage", "job/"+u.Job)
 			}
 			pricesNote(c, u.Checked)
@@ -566,6 +591,9 @@ func (s *state) homePanel(c *ui.Context, h plugin.Host) {
 	}
 	for i, j := range x.recent.Jobs {
 		label := jobTime(j.Job) + " " + labels.Title(j.Summary)
+		if len(j.Segments) > 1 { // 分了几段的局并成一行：时间写第一段开始的（N126）
+			label = jobTime(j.Segments[0]) + " " + labels.Title(j.Summary) + fmt.Sprintf("（分了 %d 段）", len(j.Segments))
+		}
 		id := j.Job
 		if kit.RowButton(c, fmt.Sprintf("job-%d", i), label, false).Padding(kit.S1, 0).Children(func() {
 			ui.Column(c).Gap(kit.S0).Shrink(1).Children(func() {
@@ -653,7 +681,7 @@ const maxItems = 200
 
 func (s *state) jobPanel(c *ui.Context, h plugin.Host, id string) {
 	s.loadJob(h, id)
-	if kit.Ghost(c, "‹ 用量").Key("usage-back").Clicked() {
+	if kit.Ghost(c.Key("usage-back"), "‹ 用量").Clicked() {
 		h.OpenPanel("usage", "")
 	}
 	title := s.jobTitle(h, id)
@@ -668,7 +696,12 @@ func (s *state) jobPanel(c *ui.Context, h plugin.Host, id string) {
 		return
 	}
 	u := p.u
-	ui.Text(c, Line(u.Group)).FontSize(kit.FBody).TextColor(kit.Ink).Wrap()
+	if game := u.game(); game != nil { // 分了几段的局：先写整局，下面的明细是这一段的（N126）
+		ui.Text(c, fmt.Sprintf("这一局分了 %d 段，一共 %s", len(game.Segments), Line(game.Group))).FontSize(kit.FBody).TextColor(kit.Ink).Wrap()
+		ui.Text(c, fmt.Sprintf("下面是第 %d 段：%s", game.Segment, Line(u.Group))).FontSize(kit.FSmall).TextColor(kit.Ink2).Wrap()
+	} else {
+		ui.Text(c, Line(u.Group)).FontSize(kit.FBody).TextColor(kit.Ink).Wrap()
+	}
 	if len(u.BySource) > 0 {
 		kit.Section(c, "按来源")
 		for _, k := range bySource(u.BySource) {

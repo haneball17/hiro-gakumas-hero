@@ -292,7 +292,7 @@ def install_dotnet(deps: Path, *, timeout: float = DOTNET_TIMEOUT) -> bool:
         if _install_from_mirror(deps):
             return True
     except (InstallError, OSError) as e:  # OSError：建目录 / 换目录失败（磁盘满、权限、被占用）
-        print(f"  镜像没装成（{e}），改用微软官方安装脚本", flush=True)
+        print(f"  镜像没装成（{e}），改用微软官方安装脚本", flush=True)  # 不算降级：安装脚本换下载源
     target = deps / "dotnet"
     win = sys.platform == "win32"
     url = DOTNET_INSTALL_URL if win else DOTNET_INSTALL_SH_URL
@@ -386,7 +386,9 @@ def main(argv: list[str] | None = None) -> int:
         problems.append(f"SIMD 现在用不了：{why}")
     if problems:
         # 都打到标准输出：安装脚本把 stderr 当错误记录，这里不算安装错误
-        print("SIMD OCR 没装成，文字识别将改用 RapidOCR 备用（不影响使用；网络好了重跑本脚本即可）：")
+        print(
+            "SIMD OCR 没装成，文字识别将改用 RapidOCR 备用（不影响使用；网络好了重跑本脚本即可）："
+        )  # 不算降级：安装脚本自己的总结；运行时用哪种识别由识别模块记
         for p in dict.fromkeys(problems):
             print("  - " + p)
         if args.fallback_rapidocr:

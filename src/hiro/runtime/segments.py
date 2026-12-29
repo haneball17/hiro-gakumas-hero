@@ -34,6 +34,7 @@ def trace_name(
         for d in (root.iterdir() if root.is_dir() else ())
         if d.is_dir() and (m := pat.fullmatch(d.name))
     ]
+    segs = _same_account(segs, root)
     if not segs:
         logger.info("续跑：traces 里没有 %s-* 的上一段，新起 %s（续跑首帧读不到的字段留空）", prefix, stamp)
         return stamp
@@ -42,6 +43,19 @@ def trace_name(
     name = f"{base}-r{n}"
     logger.info("续跑：接上一段 trace %s，这一段 %s", base, name)
     return name
+
+
+def _same_account(segs: list, root: Path) -> list:
+    """只留当前账号的局（按每局第一段 <基名> 的 run.json 判断，N205）；滤掉的写日志。"""
+    from hiro.state import idol_locks
+
+    account, since = idol_locks.current_account_info()
+    if not account:
+        return segs
+    ok = {b: idol_locks.trace_matches_account(root / b, account, since) for b in {b for b, _, _ in segs}}
+    if skipped := sorted(b for b, keep in ok.items() if not keep):
+        logger.info("续跑：跳过不是当前账号 %s 的 trace：%s", account, "、".join(skipped))
+    return [s for s in segs if ok[s[0]]]
 
 
 def prior_trace_dirs(cur: Path) -> list[Path]:

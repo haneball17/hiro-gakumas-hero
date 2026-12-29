@@ -2,7 +2,6 @@ package shell
 
 import (
 	"fmt"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -49,8 +48,9 @@ type statusData struct {
 }
 
 type eventsData struct {
-	State  string            `json:"state"`
-	Events []plugin.JobEvent `json:"events"`
+	PauseReady *bool             `json:"pause_ready"`
+	State      string            `json:"state"`
+	Events     []plugin.JobEvent `json:"events"`
 }
 
 // PollJobs 读一轮任务状态（后台读，回界面线程改）。上一轮没回来时不重叠。
@@ -104,8 +104,10 @@ func (a *App) PollJobs() {
 				a.recent, a.recentOK = sortedRecent(st.Recent), true
 			}
 			before := map[string]string{}
+			beforeDisplay := map[string]string{}
 			for id, v := range a.jobs {
 				before[id] = v.State
+				beforeDisplay[id] = v.DisplayState()
 			}
 			// run status 读失败时不动在跑的任务和任务表（#262 审查：原来清空 a.live，在跑的首页闪回「空闲」、亮出「开始」）
 			var jobs []plugin.Job
@@ -148,13 +150,18 @@ func (a *App) PollJobs() {
 				if ev.State != "" {
 					v.State = ev.State
 				}
+				if ev.PauseReady != nil && v.Job != nil {
+					v.Job.PauseReady = *ev.PauseReady
+				}
 				if ev.State != "" && !plugin.LiveStates[ev.State] {
 					v.Final = true
 				}
 			}
 			busy := a.live != ""
 			for id, v := range a.jobs {
-				a.notify(id, before[id], v)
+				if beforeDisplay[id] != v.DisplayState() {
+					a.notify(id, before[id], v)
+				}
 				a.jobEnded(id, before[id], v)
 				if !v.Final {
 					busy = true
@@ -167,7 +174,7 @@ func (a *App) PollJobs() {
 
 // notify 在任务从「活着」变成要用户管的状态（接手、出错、结束、中断）时，在对话里冒一条消息（每局每种状态一次）。
 func (a *App) notify(id, before string, v *plugin.JobView) {
-	if !a.wasLive(id, before) || before == v.State || v.State == "running" || v.State == "stopping" {
+	if !a.wasLive(id, before) || v.DisplayState() == "pausing" || v.State == "running" || v.State == "stopping" {
 		return
 	}
 	if a.notified == nil {
@@ -210,11 +217,13 @@ func (a *App) notify(id, before string, v *plugin.JobView) {
 			} else {
 				text = "「" + name + "」已完成，编成已写入游戏。可前往「开局」发起培育。"
 			}
-		case v.DoneText() != "":
-			// 日常等任务的「结果：」（每项做了什么）
-			text = "「" + name + "」已完成：" + v.DoneText() + "。"
 		default:
 			text = "「" + name + "」已完成。"
+			if v.DoneText() != "" {
+				// 日常、扫描等任务的「结果：」（每项做了什么）
+				text = "「" + name + "」已完成：" + v.DoneText() + "。"
+			}
+			// 扫描 / 一键全收集有结果行时照样给下一步（12-09 日志重构后它们都写结果行）
 			// N31（G1 第 3 轮 11-26）：第一次三项扫描都做完后对话停在「做完了」，没说下一步能做什么。
 			// 扫描类做完、后面没有排队的扫描了，补一句（notify 在 continueBatch 之前调，这时还看得到排队）
 			// N59（G1 第 5 轮 11-26）：一键全收集（collect-all）做完也要给下一步，原来只认 scan- 开头的
@@ -259,6 +268,10 @@ func (a *App) notify(id, before string, v *plugin.JobView) {
 		text = "「" + name + "」已停止。"
 	default:
 		text = "「" + name + "」" + labels.State(v.State) + "。"
+	}
+	if lines := v.DegradedLines(); len(lines) > 0 && (v.State == "done" || v.State == "failed") {
+		// 12-09 日志重构：没用上的功能（出牌搜索退回 uinet 等）也要在对话里看得到，原来只在日志里
+		text += fmt.Sprintf("另外有 %d 项功能没用上：%s。", len(lines), strings.Join(lines, "；"))
 	}
 	t := a.ownerThread(id)
 	if t != a.pages {
@@ -329,13 +342,14 @@ func isRentalFailureReason(reason string) bool {
 }
 
 // retryHelps：开局前准备这几种停法照原样重试也没用，不提示重试（#194 review）——2 没有方案、4 编成位都满了（要玩家说覆盖哪一号）、
-// 5 回忆库存不新鲜（要先重扫）、7 偶像卡锁着（重试会再被拦）。写编成没成功（3 / 程序出错）这类重试可能就过了。
+// 5 回忆库存不新鲜（要先重扫）、7 偶像卡锁着（重试会再被拦）、
+// 8 账号变了（N218 account_guard 换号停下，重试会拿旧账号的方案开局）。写编成没成功（3 / 程序出错）这类重试可能就过了。
 func retryHelps(code *int) bool {
 	if code == nil {
 		return true
 	}
 	switch *code {
-	case 2, 4, 5, 7: // 7 偶像卡锁着，重试会再被拦
+	case 2, 4, 5, 7, 8: // 7 偶像卡锁着，重试会再被拦；8 账号变了（account_guard 换号停下），重试会拿旧账号的方案开局
 		return false
 	}
 	return true
@@ -343,7 +357,7 @@ func retryHelps(code *int) bool {
 
 func produceKind(kind string) bool {
 	switch kind {
-	case "hajime", "nia", "tower", "hif":
+	case "hajime", "nia", "tower", "tops", "hif":
 		return true
 	}
 	return false
@@ -443,6 +457,11 @@ func (a *App) onJobStarted(card map[string]any) {
 	}
 	a.started[id] = true
 	a.Job(id)
+	if a.live == "" {
+		// 任务一开始就算「在跑」，不等下一次轮询（#424 CodeRabbit：重试刚确认、轮询前点修复卡会发出确认、被服务拒绝后卡就废了）；
+		// 轮询读到它已经结束会照常改回来
+		a.live = id
+	}
 	if a.ui.autoOpened == nil {
 		a.ui.autoOpened = map[string]bool{}
 	}
@@ -500,72 +519,14 @@ func (a *App) pinned(c *ui.Context) {
 			if v.Job != nil {
 				kind = v.Job.Kind
 			}
-			ui.Text(c, labels.StateOf(kind, v.State)).FontSize(kit.FNote).TextColor(kit.Ink3)
+			ui.Text(c, labels.StateOf(kind, v.DisplayState())).FontSize(kit.FNote).TextColor(kit.Ink3)
 		}).Clicked() {
 			a.OpenPanel("cockpit", "job:"+a.live)
 		}
 	})
 }
 
-// collectAllSteps 是一键全收集的步骤顺序（同 hiro.collect_all.STEPS）。
-var collectAllSteps = []string{"account", "idols", "supports", "formations", "memories"}
-
-var reCollectStep = regexp.MustCompile(`一键全收集：第 (\d+)/\d+ 步`)
-
-// 按步隔离后（低等级账号设计）一步失败照样往下做：失败的步写「第 N 步（…）运行出错」，保留现场停下的写「第 N 步（…）要保留现场」
-var reCollectFailed = regexp.MustCompile(`一键全收集：第 (\d+) 步（[^）]*）(运行出错|要保留现场)`)
-
-// resumeCollectAll：一键全收集出错后「再试一次」从出错的那一步接着做，前面做完、已入库的几步不再重扫
-// （N41，G2 11-26：第 3 步支援卡出错，重试又从首页数值、偶像卡做起，白扫 8 分钟）。读不出第几步时原样返回。
+// resumeCollectAll：一键全收集出错后「再试一次」只重做该做的几步（算法在 common.ResumeCollectAll，运行状态页的「重试」也用）。
 func resumeCollectAll(params map[string]any, events []plugin.JobEvent) map[string]any {
-	at := 0
-	redo := map[int]bool{} // 按步隔离后：只重做失败的几步；保留现场停下的那步起都没做
-	summary := false       // 跑到了最后的汇总（「一键全收集：完成 N 步…」）：没有就是中途崩了，后面没开始的步骤也要做
-	for _, e := range events {
-		if m := reCollectStep.FindStringSubmatch(e.Text); m != nil {
-			at, _ = strconv.Atoi(m[1])
-		}
-		if strings.HasPrefix(e.Text, "一键全收集：完成 ") {
-			summary = true
-		}
-		if m := reCollectFailed.FindStringSubmatch(e.Text); m != nil {
-			n, _ := strconv.Atoi(m[1])
-			redo[n] = true
-			if m[2] == "要保留现场" {
-				for k := n + 1; k <= len(collectAllSteps); k++ {
-					redo[k] = true
-				}
-			}
-		}
-	}
-	if at < 1 || at > len(collectAllSteps) {
-		return params
-	}
-	want := map[string]bool{}
-	if only, _ := params["only"].(string); only != "" {
-		for _, k := range strings.Split(only, ",") {
-			want[strings.TrimSpace(k)] = true
-		}
-	}
-	var left []string
-	for i, k := range collectAllSteps {
-		pick := i+1 >= at // 旧格式（出错就停）/ 中途崩了：从停下的那步接着做
-		if len(redo) > 0 && summary {
-			pick = redo[i+1]
-		} else if len(redo) > 0 {
-			pick = pick || redo[i+1] // 中途崩了：之前失败的几步也带上（#371 CodeRabbit）
-		}
-		if pick && (len(want) == 0 || want[k]) {
-			left = append(left, k)
-		}
-	}
-	if len(left) == 0 {
-		return params
-	}
-	out := map[string]any{}
-	for k, v := range params {
-		out[k] = v
-	}
-	out["only"] = strings.Join(left, ",")
-	return out
+	return common.ResumeCollectAll(params, events)
 }

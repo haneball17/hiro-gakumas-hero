@@ -220,3 +220,19 @@ def test_page_read_buttons_fill_in_for_missing_templates():
     buttons = core._with_page_buttons([])
     b = HifCore._match_button(Action.produce_next("training", attr="Da", sp=True), buttons)
     assert b is not None and tuple(b.rect.center) == (360, 1011) and b.template == ""
+
+
+def test_exam_resume_label_cleared_only_off_exam_pages():
+    """考试中途交回主循环后沿用的场次（exam_resume_label）：练习课 / 考试页不清，处理过别的页（这场不会再接着打）就清。"""
+    from hiro.vision.classify import PageHit
+
+    core = FakeCore()
+    core.exam_resume_label = "qualify-1"
+    h = make_handlers(core)
+    h["PRACTICE"](None, None, PageHit("PRACTICE"))
+    assert core.exam_resume_label == "qualify-1"
+    h["CONSULT"](None, None, PageHit("CONSULT"))
+    assert core.exam_resume_label is None
+    core.exam_resume_label = "qualify-2"
+    h["SKILL_CARD_REMOVAL"](None, None, None)  # 旧调用方不给 hit
+    assert core.exam_resume_label is None

@@ -23,6 +23,7 @@
 from __future__ import annotations
 
 import logging
+import os
 from functools import cache, lru_cache  # noqa: F401
 from pathlib import Path
 
@@ -217,25 +218,63 @@ def png_stamp(folder: Path, skip: str | None = None) -> str:
     return f"{n}-{newest}-{size}"
 
 
-def ensure(out: Path = CACHE) -> Path | None:
-    """渲染库在不在、是不是这一版素材的；缺了 / 过期了就用素材包现建（约 20 秒）。建不了（素材不齐）返回 None，调用方走插画退路。
-    11-25 账号 3：初星助手的工作目录里从来没有这个库（以前只能手动 build），回忆认卡一直走插画退路，写编成后核对认不出。
-    手动 build 的旧库没有 stamp 字段：照用，不重建。"""
-    stamp = card_dir_stamp()
-    if out.exists():
+def _lock_path(out: Path) -> Path:
+    return Path(out).with_name(Path(out).name + ".lock")
+
+
+def _fresh(out: Path, stamp: str | None) -> bool:
+    """库在、而且是这一版素材的（没有 stamp 的手动旧库照用）。"""
+    if not out.exists():
+        return False
+    try:
         with np.load(out, allow_pickle=False) as data:
             old = str(data["stamp"]) if "stamp" in data.files else None
-        if old is None or stamp is None or old == stamp:
-            return out
+    except Exception:  # noqa: BLE001  读不出来（坏了）：当没有，重建。截断的 npz 抛 zipfile.BadZipFile，不是 OSError / ValueError（#491 review）
+        return False
+    return old is None or stamp is None or old == stamp
+
+
+def ensure(out: Path = CACHE) -> Path | None:
+    """渲染库在不在、是不是这一版素材的；缺了 / 过期了就用素材包现建（2441 张卡面，Mac 约 3 分钟）。建不了（素材不齐）返回 None，
+    调用方走插画退路。11-25：初星助手的工作目录里从来没有这个库（以前只能手动 build），回忆认卡一直走插画退路。
+    手动 build 的旧库没有 stamp 字段：照用，不重建。
+    12-08 起服务一开就在后台建（hiro.cli.service._warm_card_icons），建的时候拿着锁：任务撞上正在建时等它建完再用，不重复建。"""
+    out = Path(out)
+    stamp = card_dir_stamp()
+    if _fresh(out, stamp):
+        return out
     if stamp is None:
         return None
+    from hiro.cli.lock import FileLock
+
+    lock = FileLock(_lock_path(out))
+    if not lock.acquire(timeout=600):  # 别人建了 10 分钟还没完：不等了，走插画退路
+        logger.warning("回忆认卡：渲染库正在别处生成、等了 10 分钟没完，这次走插画退路")
+        return None
     try:
+        if _fresh(out, stamp):  # 等锁的时候别人建好了
+            return out
         logger.info("回忆认卡：生成渲染库 %s（素材 %s）", out, stamp)
         build(out, stamp=stamp)
     except (SystemExit, OSError, ValueError) as e:
         logger.warning("回忆认卡：渲染库建不了，走插画退路：%s", e)
         return None
+    finally:
+        lock.release()
     return out if out.exists() else None
+
+
+def _save(out: Path, **arrays) -> None:
+    """原子地写 npz：先写同目录的临时文件再改名，别的进程不会读到写了一半的库；出错不留临时文件。"""
+    out = Path(out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out.with_name(out.stem + ".tmp.npz")
+    try:
+        np.savez_compressed(tmp, **arrays)
+        os.replace(tmp, out)
+    finally:
+        if tmp.exists():
+            tmp.unlink()
 
 
 def build(out: Path = CACHE, stamp: str | None = None) -> int:
@@ -263,17 +302,21 @@ def build(out: Path = CACHE, stamp: str | None = None) -> int:
             continue
         names.append(png.stem)
         imgs.append(render(cv2.imread(str(png)), rc[0], rc[1], sprites))
-    out.parent.mkdir(parents=True, exist_ok=True)
     if stamp is None:
-        np.savez_compressed(out, names=np.array(names), imgs=np.stack(imgs))
+        _save(out, names=np.array(names), imgs=np.stack(imgs))
     else:
-        np.savez_compressed(out, names=np.array(names), imgs=np.stack(imgs), stamp=np.array(stamp))
+        _save(out, names=np.array(names), imgs=np.stack(imgs), stamp=np.array(stamp))
     return len(names)
 
 
 if __name__ == "__main__":
     import sys
 
+    if sys.argv[1:2] == ["ensure"] and len(sys.argv) == 3:
+        # 服务后台预热（hiro.cli.service._run_warm）：已是这一版素材的就不动；建不了返回 1。低优先级跑，别抢任务的 CPU
+        if hasattr(os, "nice"):
+            os.nice(10)
+        raise SystemExit(0 if ensure(Path(sys.argv[2])) is not None else 1)
     if sys.argv[1:] != ["build"]:
-        raise SystemExit("用法：python -m hiro.vision.card_icon_render build")
+        raise SystemExit("用法：python -m hiro.vision.card_icon_render build | ensure <路径>")
     print(f"card_icons：{build(stamp=card_dir_stamp())} 张 → {CACHE}")

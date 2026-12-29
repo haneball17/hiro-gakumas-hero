@@ -28,7 +28,7 @@ MB = 1000**2
 DAY = 86400
 RECORD_FILES = ("job.json", "events.jsonl", "usage.json", "out.json")
 LIVE_STATES = ("running", "paused", "takeover", "stopping")
-PRODUCE_KINDS = ("hif", "hajime", "nia", "tower")
+PRODUCE_KINDS = ("hif", "hajime", "nia", "tower", "tops")
 LOG_SUFFIXES = (".log", ".out", ".err", ".txt")  # 「日志保留天数」删的文件
 STALE_RUNNING_S = DAY  # job.json 还写着在跑、但开始超过一天：服务没收尾（崩了），不当在跑
 
@@ -189,16 +189,17 @@ def _jobs(home: Path) -> list[Job]:
 def _locked(jobs: list[Job]) -> set[str]:
     """记录不能删的任务：在跑的；每种培育最近一次打完（done）之后的所有任务（能接着打：续打要读前面每一段的对局记录，
     选过的卡、打过的考试都从那里来。11-28 review：原来只锁最近一个，续打过一次的局，前一段可以被「整局删掉」）。"""
-    from hiro.cli.jobs import RESUME_CHAIN, RESUME_CHAIN_MAX_AGE_S
+    from hiro.cli.jobs import RESUME_CHAIN, RESUME_CHAIN_SAME_IDOL_MAX_AGE_S
 
     out = {j.id for j in jobs if j.running}
     now = time.time()
-    # 只锁续打真会接上的：hif / hajime / nia（偶像之路续打不读上一段），且停下不超过两天（再早的续打也不接，#215 review）
+    # 只锁续打真会接上的：hif / hajime / nia（偶像之路续打不读上一段），且停下不超过续打能接的最长时间
+    # （偶像对得上时 RESUME_CHAIN_SAME_IDOL_MAX_AGE_S，N323；再早的续打也不接，#215 review）
     for kind in RESUME_CHAIN:
         for j in reversed([j for j in jobs if j.kind == kind]):
             if j.state == "done":
                 break
-            if now - (j.ended or j.started) <= RESUME_CHAIN_MAX_AGE_S:
+            if now - (j.ended or j.started) <= RESUME_CHAIN_SAME_IDOL_MAX_AGE_S:
                 out.add(j.id)
     return out
 
@@ -246,8 +247,12 @@ def usage(home: Path) -> dict:
         {"id": "record", "bytes": record_total},
         {"id": "other", "bytes": other},
     ]
+    try:
+        free = shutil.disk_usage(home).free  # 「数据目录」一节写所在盘还剩多少（设计 2026-12-07 2.2）
+    except OSError:
+        free = 0
     return {"home": str(home), "total": sum(c["bytes"] for c in cats), "categories": cats, "jobs": rows,
-            "prefs": prefs(home)}  # fmt: skip
+            "prefs": prefs(home), "free": free}  # fmt: skip
 
 
 # ---------------------------------------------------------------- 删
@@ -343,7 +348,22 @@ def after_job(home: Path, jid: str, ok: bool) -> int:
     j = next((x for x in _jobs(home) if x.id == jid), None)
     if j is None or (not ok and p["keep_error"]):
         return 0
-    return sum(_rm(x) for x in j.shot_paths() if x not in j.daily_dirs)  # 日常截图由 run_daily 自己按每项成败删
+    # 日常截图由 run_daily 自己按每项成败删；关键点击失败 / 补点过的前后帧（calib/*-press-*）留着，按总量上限清（#460）
+    return sum(_rm(x) for x in _shots_but_press(j) if x not in j.daily_dirs)
+
+
+def _shots_but_press(j: Job) -> list[Path]:
+    """任务的截图，排查截图目录里换成「除关键点击前后帧以外的子目录 / 文件」。"""
+    from hiro import shots
+
+    out: list[Path] = []
+    for x in j.shot_paths():
+        kids = list(x.iterdir()) if x.is_dir() and x.parent == j.dir else []
+        if any(shots.is_press_frames(k) for k in kids):
+            out += [k for k in kids if not shots.is_press_frames(k)]
+        else:
+            out.append(x)
+    return out
 
 
 def prune(home: Path, now: float | None = None) -> dict:

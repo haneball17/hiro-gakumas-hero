@@ -26,6 +26,8 @@ TB = ["Traceback (most recent call last):", '  File "x.py", line 1, in <module>'
             "游戏画面截出来是全黑的",
         ),
         ("hiro.devices.base.DeviceGone: adb 设备 127.0.0.1:5555 不在了：offline", "和游戏设备的连接出了问题"),
+        ("hiro.devices.adb.AdbTimeout: adb 超时（8.0s）：exec-out screencap", "和设备的 adb 连接断了"),  # N297
+        ("hiro.daily.common.TaskTimeout: 超时 600s", "程序出错停下了（TaskTimeout）：超时 600s"),  # #522 review：不退化
         (
             "hiro.devices.base.DeviceUnavailable: 截图失败（printwindow）：[WinError 5] PrintWindow 失败（错误码 5）",
             "系统拒绝了初星助手操作游戏",
@@ -88,7 +90,32 @@ def test_pump_keeps_traceback_tail(tmp_path):
 
 
 def test_pump_keeps_trailing_stop(tmp_path):
-    """G1-F2：工具把「停下」写在句尾（扫偶像卡「没进到偶像详情页（…），停下」），原来也进不了 failure_reason。"""
+    """G1-F2：没接 outcome 的旧工具 / 外部插件把「停下」写在句尾、非 0 退出（没有结果文件）：仍从日志认出原因（#537 复审）。"""
     script = "import sys\nprint('没进到偶像详情页（找不到「一覧」），停下', flush=True)\nsys.exit(3)\n"
     j = _run_job(tmp_path, script)
     assert j.state == "failed" and j.reason == "没进到偶像详情页（找不到「一覧」）", j.reason
+
+
+def test_tool_stop_reason_reaches_job(tmp_path):
+    """G1-F2：扫偶像卡停下的原因（原来句尾写「…，停下」，靠猜）。12-09 起工具用 outcome.stop 写进结果文件，任务原因照它。"""
+    script = (
+        "from hiro import outcome\n"
+        "def run():\n"
+        "    outcome.stop('没进到偶像详情页（找不到「一覧」）')\n"
+        "    return 3\n"
+        "raise SystemExit(outcome.main(run))\n"
+    )
+    j = _run_job(tmp_path, script)
+    assert j.state == "failed" and j.reason == "没进到偶像详情页（找不到「一覧」）", j.reason
+
+
+def test_adb_timeout_truncated_traceback_n297():
+    """N297（12-09 MuMu 开飞行模式，scan-idols 8dc6）：日志只留最后几行，traceback 开头没了，只剩缩进行和异常行；
+    原来异常名 AdbTimeout 不在认得的后缀里，原因为空，界面显示「运行出错（无详细原因）」。"""
+    lines = [
+        '  File "C:\\x\\adb.py", line 103, in _subprocess',
+        "    raise AdbTimeout(f\"adb 超时（{timeout}s）：{' '.join(argv[3:])}\") from e",
+        "hiro.devices.adb.AdbTimeout: adb 超时（8.0s）：exec-out screencap",
+    ]
+    why = failure_reason(lines)
+    assert why is not None and why.startswith("和设备的 adb 连接断了") and "「重试」" in why

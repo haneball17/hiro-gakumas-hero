@@ -75,7 +75,7 @@ def test_all_unknown_waits():
 
 
 def test_two_incoming_with_empty_slot_must_take_one():
-    """Mac 账号 2 11-14 #1800：Da SP 课结束随机送 2 瓶（スムージー、初星水），持有 2 瓶（ブレンド、ホエイ）+ 空 1 格。
+    """Mac 11-14 #1800：Da SP 课结束随机送 2 瓶（スムージー、初星水），持有 2 瓶（ブレンド、ホエイ）+ 空 1 格。
     页面「あと1個選択」：要留 3 瓶，「不收」不是可选项（「残す」灰着、没有「離れる」）。原来按满了算（容量 2）选了「不收」，3 次找不到「離れる」停机。"""
     SMOOTHIE, WATER = "pdrink_00-2-001", "pdrink_00-1-001"
     held = [

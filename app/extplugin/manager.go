@@ -43,20 +43,24 @@ type Manager struct {
 	GOOS, GOARCH string
 	Now          func() time.Time
 
-	op        sync.Mutex // 装、更新、回退、卸载一次只做一个（锁顺序：op 在 mu 之前）
-	check     sync.Mutex // 检查更新一次只查一个（后台自动查和手动「检查更新」排队，锁顺序：check 在 mu 之前）
-	mu        sync.Mutex
-	installed map[string]*Manifest
-	broken    map[string]string // 目录名 → 读不了的原因
-	blocked   map[string]string // 插件 id → 不满足 requires.hiro 的原因（不启用）
-	approvals map[string]Approval
-	exts      map[string]*Ext
-	sources   map[string]Source
-	backups   map[string]string // 插件 id → 能退回的上一版版本号
-	updates   updateState
-	official  []Official
-	busy      map[string]string // 插件 id（或 "github"、"check"）→ 正在做的事（界面上禁用按钮）
-	stop      chan struct{}
+	op            sync.Mutex // 装、更新、回退、卸载一次只做一个（锁顺序：op 在 mu 之前）
+	check         sync.Mutex // 检查更新一次只查一个（后台自动查和手动「检查更新」排队，锁顺序：check 在 mu 之前）
+	mu            sync.Mutex
+	installed     map[string]*Manifest
+	broken        map[string]string // 目录名 → 读不了的原因
+	blocked       map[string]string // 插件 id → 不满足 requires.hiro 的原因（不启用）
+	approvals     map[string]Approval
+	exts          map[string]*Ext
+	sources       map[string]Source
+	backups       map[string]string // 插件 id → 能退回的上一版版本号
+	updates       updateState
+	official      []Official
+	market        marketCache       // 插件市场目录（HIRO_HOME/plugins/market.json，market.go）
+	marketErr     string            // 最近一次拉目录失败的原因（成功清空）
+	findGkms      func() string     // 测试换掉找本机 GKMS 的办法（nil = gkmsHome）
+	marketFetchMu sync.Mutex        // 串行化 RefreshMarket 的整个拉取和发布（不和 mu 嵌套在网络请求外面）
+	busy          map[string]string // 插件 id（或 "github"、"check"）→ 正在做的事（界面上禁用按钮）
+	stop          chan struct{}
 	// loaded 是载入过一次了：老同意记录的补记、换目录到一半的恢复只在程序启动后第一次载入时做。
 	loaded bool
 
@@ -70,6 +74,7 @@ type Manager struct {
 	toasted   int
 	confirmRm string          // 正在问「要不要连数据一起删」的插件
 	confirmIn *installConfirm // 正在问「要不要覆盖已装的同 id 插件」
+	tab       tabState        // 插件 tab（tab.go）
 }
 
 func (m *Manager) dir() string { return filepath.Join(m.Home, "plugins") }
@@ -115,6 +120,7 @@ func (m *Manager) Load() {
 	}
 	readJSON(m.sourcesPath(), &m.sources)
 	readJSON(m.updatesPath(), &m.updates)
+	m.loadMarketLocked()
 	if m.sources == nil {
 		m.sources = map[string]Source{}
 	}
@@ -175,6 +181,8 @@ func (m *Manager) Load() {
 			m.Reg.Remove(id)
 		}
 	}
+	// 清理之后再写一次：插件目录全删了（一个都没装）时上面的 reconcile 一次都不会跑，advisors.json 会留着旧项
+	m.writeAdvisorsLocked()
 }
 
 // Refresh applies the same gate as Load and Approve without rereading manifests.
@@ -219,6 +227,12 @@ func (m *Manager) initLocked() {
 }
 
 func (m *Manager) reconcileLocked(id string) bool {
+	on := m.reconcileOneLocked(id)
+	m.writeAdvisorsLocked()
+	return on
+}
+
+func (m *Manager) reconcileOneLocked(id string) bool {
 	man := m.installed[id]
 	m.initLocked()
 	ap, approved := m.approvals[id]
@@ -227,6 +241,9 @@ func (m *Manager) reconcileLocked(id string) bool {
 		if err := checkRequire(man.Requires.Hiro, m.AppVersion); err != nil {
 			m.blocked[id] = err.Error()
 			man = nil // 版本不够：不启用
+		} else if why := m.marketBlockedLocked(id); why != "" {
+			m.blocked[id] = "已被插件市场屏蔽：" + why
+			man = nil // 被屏蔽：停用（不自动删，卡上提示卸载）
 		}
 	}
 	if man != nil && approved && ap.Covers(man) {
@@ -509,6 +526,7 @@ func (m *Manager) Uninstall(id string, withData bool) error {
 		errs = append(errs, m.saveUpdatesLocked())
 	}
 	errs = append(errs, backupErr)
+	m.writeAdvisorsLocked()
 	if withData && idRe.MatchString(id) {
 		if err := os.RemoveAll(dataDir(m.Home, id)); err != nil {
 			errs = append(errs, fmt.Errorf("删不掉插件数据：%w", err))

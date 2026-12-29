@@ -1387,6 +1387,7 @@ def check_formal_tlc(repo_root: Path, tla_jar: Path | None) -> list[CheckResult]
             ("formal/dmm_components", "DmmComponents.tla", "DmmComponents.cfg"),
         )
         negative_specs = (
+            ("formal/dmm_input_freeze", "GakuInputFreeze.tla", "LegacyPartial.cfg", "ConnectedRequiresFullIdentity"),
             ("formal/dmm_input_freeze", "GakuInputFreeze.tla", "LegacyProvider.cfg", "VerifyRequiresFreshFrame"),
             ("formal/dmm_input_freeze", "GakuInputFreeze.tla", "LegacyPresent.cfg", "VerifyRequiresFreshFrame"),
             ("formal/dmm_input_freeze", "GakuInputFreeze.tla", "LegacyMemoryOnly.cfg", "UnknownRemainsFrozen"),

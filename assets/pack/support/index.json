@@ -587,6 +587,12 @@
   "type": "SupportCardType_Visual",
   "rarity": "SupportCardRarity_Sr"
  },
+ "img_general_csprt-2-0085_thumb-landscape": {
+  "id": "s_card-2-0085",
+  "name": "ヒーロー参上",
+  "type": "SupportCardType_Vocal",
+  "rarity": "SupportCardRarity_Sr"
+ },
  "img_general_csprt-3-0000_thumb-landscape": {
   "id": "s_card-3-0000",
   "name": "あなたにも作ってあげる！",
@@ -1280,6 +1286,18 @@
  "img_general_csprt-3-0115_thumb-landscape": {
   "id": "s_card-3-0115",
   "name": "お嬢様、失礼いたします",
+  "type": "SupportCardType_Vocal",
+  "rarity": "SupportCardRarity_Ssr"
+ },
+ "img_general_csprt-3-0116_thumb-landscape": {
+  "id": "s_card-3-0116",
+  "name": "足を引っ張るなよ",
+  "type": "SupportCardType_Dance",
+  "rarity": "SupportCardRarity_Ssr"
+ },
+ "img_general_csprt-3-0117_thumb-landscape": {
+  "id": "s_card-3-0117",
+  "name": "次はボクの番や！",
   "type": "SupportCardType_Vocal",
   "rarity": "SupportCardRarity_Ssr"
  },

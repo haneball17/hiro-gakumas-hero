@@ -24,18 +24,18 @@ def _img(rel):
 
 @pytest.mark.parametrize("rel", [
     "pages/idol-overview-jsna-3-006-row2.jpg",
-    "idol_scan/list-top-acct3-20261204.jpg", "idol_scan/list-tap1-acct3-20261204.jpg",
-    "idol_scan/list-tap2-acct3-20261204.jpg", "idol_scan/list-tap3-acct3-20261204.jpg",
-    "idol_scan/list-scrolled1-acct3-20261204.jpg", "idol_scan/list-scrolled7-acct3-20261204.jpg",
-    "idol_scan/list-scrolled7-tap-acct3-20261204.jpg",
+    "idol_scan/list-top-20261204.jpg", "idol_scan/list-tap1-20261204.jpg",
+    "idol_scan/list-tap2-20261204.jpg", "idol_scan/list-tap3-20261204.jpg",
+    "idol_scan/list-scrolled1-20261204.jpg", "idol_scan/list-scrolled7-20261204.jpg",
+    "idol_scan/list-scrolled7-tap-20261204.jpg",
 ])  # fmt: skip
 def test_on_idol_list_true(rel):
     assert m.on_idol_list(_img(rel))
 
 
 @pytest.mark.parametrize("rel", [
-    "home/home-now.png", "idol_scan/neg-home-acct3-20261204.jpg", "idol_scan/neg-idol-page-acct3-20261204.jpg",
-    "idol_scan/neg-idol-detail-acct3-20261204.jpg", "idol_scan/neg-after-back-acct3-20261204.jpg",
+    "home/home-now.png", "idol_scan/neg-home-20261204.jpg", "idol_scan/neg-idol-page-20261204.jpg",
+    "idol_scan/neg-idol-detail-20261204.jpg", "idol_scan/neg-after-back-20261204.jpg",
     "pages/dialog-consult_end.jpg", "support/list-01.png", "memory/picker-p2.jpg", "tower/pages/07_memory_select.png",
     "tower/pages/29_formation_cleared.png", "special_guidance/q10-card-selected.jpg", "pages/select-card-osusume-g1.png",
 ])  # fmt: skip

@@ -38,6 +38,20 @@ def test_idol_locked_and_not_home():
     assert ids("游戏不在首页，也没能自己退回首页：请先回到首页再试")[0] == "not_home"
 
 
+def test_collect_all_partial_retries_only_failed_steps():
+    # N268（12-07 Windows 第 39 张）：回忆那步失败后 AI 整套一键全收集重跑；对照表要说只补失败的步骤
+    m = agent_fixes.match("一键全收集：完成 4 步，失败 1 步（回忆）")
+    assert m[0]["id"] == "collect_partial" and "--only memories" in m[0]["fix"] and "不要整套重跑" in m[0]["fix"]
+
+
+def test_collect_all_account_failed_summary_still_matches():
+    # 首页数值没认出账号：汇总行中间带「跳过 …」，原来的 pattern（完成 N 步，失败 N 步 紧挨着）匹配不上（CodeRabbit #431）
+    m = agent_fixes.match(
+        "一键全收集：完成 0 步，跳过 1 项（没认出账号，偶像卡、支援卡、编成、回忆没做（免得记到别的账号）），失败 1 步（首页数值）"
+    )
+    assert m and m[0]["id"] == "collect_partial" and "没认出账号" in m[0]["fix"] and "跳过" in m[0]["fix"]
+
+
 def test_unknown_reason_has_no_match():
     assert agent_fixes.match("something completely new") == []
     assert agent_fixes.match("") == []
@@ -84,6 +98,23 @@ def test_job_advise_reason_beats_older_event_warnings(run_cli, hiro_home):
     code, env = run_cli("job", "advise", "J2")
     assert code == 0
     assert [m["id"] for m in env["data"]["matches"]] == ["not_home"]
+
+
+def test_job_advise_collect_all_partial(run_cli, hiro_home):
+    # 任务自己的原因只有「任务出错退出（代码 1）」，哪几步失败写在倒数几条日志里（12-07 第 39 张原话）
+    _job(
+        hiro_home,
+        "J3",
+        "任务出错退出（代码 1），看上面的日志",
+        [
+            ("log", "一键全收集：回忆已入库 831 条（没做完的部分）", []),
+            ("log", "一键全收集：第 5 步（回忆）运行出错（退出码 1），已入库的照样保留，接着做下一步", []),
+            ("log", "一键全收集：完成 4 步，失败 1 步（回忆）", []),
+        ],
+    )
+    code, env = run_cli("job", "advise", "J3")
+    assert code == 0
+    assert env["data"]["matches"][0]["id"] == "collect_partial"
 
 
 def test_job_fixes_lists_table(run_cli):

@@ -40,7 +40,15 @@ ENV = "HIRO_STRATEGY_FILE"
 DEFAULT_TIMEOUT_S = 60.0
 SOURCE_TIMEOUT_S = 1.0  # 数据来源每帧同步问，超过这个就不等（数据本来也只认 0.5 秒内的）
 EXAM_MODES = ("hif", "hajime", "nia", "tower")
-MODES = EXAM_MODES
+MODES = (*EXAM_MODES, "tops")
+TOPS_PAGES = (
+    "TOPS_LESSON_SELECT",
+    "TOPS_REWARD",
+    "TOPS_SETUP",
+    "TOPS_SETUP_ENHANCE",
+    "TOPS_SETUP_CUSTOMIZE",
+    "TOPS_BREAKTHROUGH",
+)
 # 育成决策点 = ProduceDeciders.decide 的分派表（tests/test_strategy.py 核对两边一致）
 PRODUCE_PAGES = (
     "ACTION_SELECT",
@@ -71,7 +79,7 @@ PRODUCE_PAGES = (
 )
 _SCOPE_KEYS = (
     {"exam", "produce", "options", "timeouts"}
-    | {f"exam.{m}" for m in MODES}
+    | {f"exam.{m}" for m in EXAM_MODES}
     | {f"produce.{m}" for m in MODES}
     | {f"options.{m}" for m in MODES}
 )
@@ -109,6 +117,26 @@ def idol_lookup_keys(idol: str | None) -> list[str]:
     if ch and ch not in out:
         out.append(ch)
     return out
+
+
+# 随包育成插件默认接管的页面（插件 id → 页面）。插件本机用不了（没装 GKMS、HIRO_GKMS=0）时不生效
+DEFAULT_PRODUCE: dict[str, tuple[str, ...]] = {
+    "gkms": ("ACTION_SELECT", "SELECT_CARD", "SKILL_CARD_CHANGE_1", "SKILL_CARD_CHANGE_2", "SKILL_CARD_REMOVAL",
+             "SKILL_CARD_ENHANCE", "CONSULT", "HIF_ROUND_INTERVAL"),
+}  # fmt: skip
+
+
+def default_produce(page: str) -> str | None:
+    """没在 strategy.json 里写的育成页面默认用哪个随包插件；没有 / 用不了为 None（2026-11-26 GKMS 插件 spec 4.4：
+    装了 GKMS 就默认启用；12-07 用户定插件市场里它是「内置」卡、随初星助手发布）。"""
+    from hiro import plugins
+
+    for pid, pages in DEFAULT_PRODUCE.items():
+        if pid == "gkms" and os.environ.get("HIRO_GKMS") == "0":
+            continue
+        if page in pages and plugins.get_by_id("produce_advisor", pid) is not None:
+            return pid
+    return None
 
 
 def _id(v: Any) -> str | None:
@@ -162,7 +190,8 @@ class Strategy:
         return scopes
 
     def produce_for(self, page: str, mode: str | None = None, idol: str | None = None) -> str | None:
-        """这一页在指定模式 / 偶像下生效的育成插件 id；没配或显式 builtin 返回 None。"""
+        """这一页在指定模式 / 偶像下生效的育成插件 id；显式 builtin 返回 None。哪一层都没写时，随包插件把这一页列为默认页面、
+        且本机能用时用它（default_produce）。"""
         m = _norm_mode(mode)
         for scope in self._scopes(idol):
             if m and page in scope.produce_modes.get(m, {}):
@@ -171,7 +200,7 @@ class Strategy:
             if page in scope.produce:
                 pid = scope.produce[page]
                 return None if pid == BUILTIN else pid
-        return None
+        return default_produce(page)
 
     def exam_for(self, mode: str | None, idol: str | None = None) -> str | None:
         """这个模式 / 偶像下生效的考试出招插件 id；没配或显式 builtin 返回 None。"""
@@ -198,10 +227,15 @@ class Strategy:
         return out
 
     def timeout_for(self, plugin_id: str, idol: str | None = None) -> float:
+        t = self.explicit_timeout(plugin_id, idol)
+        return DEFAULT_TIMEOUT_S if t is None else t
+
+    def explicit_timeout(self, plugin_id: str, idol: str | None = None) -> float | None:
+        """timeouts 里明确给这个插件写的单步超时（没写为 None；调用方用各自的缺省）。"""
         for scope in self._scopes(idol):
             if plugin_id in scope.timeouts:
                 return float(scope.timeouts[plugin_id])
-        return DEFAULT_TIMEOUT_S
+        return None
 
     def source_timeout_for(self, plugin_id: str, idol: str | None = None) -> float:
         for scope in self._scopes(idol):
@@ -233,6 +267,17 @@ class Strategy:
         _emit_scope_mapping(out, "", self)
         for ik, sub in self.idols.items():
             _emit_scope_mapping(out, f"idols.{ik}.", sub)
+        defaults = []
+        for page in PRODUCE_PAGES:
+            if (
+                page not in self.produce and (pid := default_produce(page)) is not None
+            ):  # 写了 builtin 的也在 produce 里
+                out[f"produce.{page}"] = pid
+                defaults.append(f"produce.{page}")
+        if defaults:
+            out["defaults"] = (
+                defaults  # 没在 strategy.json 全局层写、由随包插件默认接管的决策点（按模式 / 偶像写的照样优先）
+            )
         return out
 
 
@@ -259,6 +304,7 @@ def _parse_produce_map(
     warnings: list[str],
     *,
     keep_builtin: bool,
+    allowed: tuple[str, ...] = PRODUCE_PAGES,
 ) -> dict[str, str]:
     if raw is None:
         return {}
@@ -267,10 +313,8 @@ def _parse_produce_map(
         return {}
     out: dict[str, str] = {}
     for page, pid in raw.items():
-        if page not in PRODUCE_PAGES:
-            warnings.append(
-                f"strategy.json 里不认识的育成页面 {page!r}（{label}），忽略（可选：{', '.join(PRODUCE_PAGES)}）"
-            )
+        if page not in allowed:
+            warnings.append(f"strategy.json 里不认识的育成页面 {page!r}（{label}），忽略（可选：{', '.join(allowed)}）")
             continue
         if (p := _id(pid)) is not None:
             out[page] = p
@@ -324,7 +368,7 @@ def _parse_scope(
     prefix: str,
     keep_base_builtin: bool,
 ) -> None:
-    for key, mode in [("exam", "")] + [(f"exam.{m}", m) for m in MODES]:
+    for key, mode in [("exam", "")] + [(f"exam.{m}", m) for m in EXAM_MODES]:
         v = d.get(key)
         if v is None:
             continue
@@ -336,7 +380,13 @@ def _parse_scope(
     for m in MODES:
         key = f"produce.{m}"
         if key in d and d.get(key) is not None:
-            parsed = _parse_produce_map(d.get(key), f"{prefix}{key}", warnings, keep_builtin=True)
+            parsed = _parse_produce_map(
+                d.get(key),
+                f"{prefix}{key}",
+                warnings,
+                keep_builtin=True,
+                allowed=TOPS_PAGES if m == "tops" else PRODUCE_PAGES,
+            )
             if parsed:
                 scope.produce_modes[m] = parsed
     scope.options = _parse_options_map(d.get("options"), f"{prefix}options", warnings)
@@ -368,7 +418,8 @@ def from_dict(d: Any) -> Strategy:
         s.warnings.append(f"strategy.json 的 sources 应该是 id 列表，收到 {src!r}，不用数据来源")
         src = []
     s.sources = [x for x in (_id(v) for v in src) if x]
-    _parse_scope(d, s, s.warnings, prefix="", keep_base_builtin=False)
+    # 全局层也留着显式的 builtin：随包插件（GKMS）默认接管的页面，要靠它关掉（default_produce）
+    _parse_scope(d, s, s.warnings, prefix="", keep_base_builtin=True)
 
     idols_raw = d.get("idols")
     if idols_raw is not None:
@@ -427,7 +478,7 @@ def _apply_override_key(target: dict[str, Any], key: str, val: str, warnings: li
             target.setdefault("produce", {})[rest] = val
         else:
             warnings.append(f"开局参数 {raw_part!r} 的育成决策点不认识（produce.<页面> / produce.<模式>.<页面>）")
-    elif key == "exam" or (key.startswith("exam.") and key[len("exam.") :] in MODES):
+    elif key == "exam" or (key.startswith("exam.") and key[len("exam.") :] in EXAM_MODES):
         target[key] = val
     elif key.startswith("options."):
         parts = key[len("options.") :].split(".")

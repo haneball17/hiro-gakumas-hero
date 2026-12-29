@@ -7,9 +7,11 @@ from hiro.produce import shop
 from hiro.vision import shop as vshop
 from tests.test_interval import Fake
 
+import pytest
 from test_shop_exec import frame
 
 
+@pytest.mark.fixtures
 def test_read_consult_counts_missing_button_as_zero():
     assert vshop.read_consult(frame("no_reroll_left"))["rerolls_left"] == 0
     assert vshop.read_consult(frame("reroll_left1"))["rerolls_left"] == 1
@@ -20,6 +22,7 @@ def _reroll(fake, left):
                              clock=fake.clock, sleep=fake.sleep, ocr=fake.ocr, calib=False)  # fmt: skip
 
 
+@pytest.mark.fixtures
 def test_executor_does_not_tap_without_button():
     for stale in (1, None):  # 字段过期 / 没读到，都以画面为准
         fake = Fake({"idle": frame("no_reroll_left")}, {}, "idle")
@@ -27,6 +30,7 @@ def test_executor_does_not_tap_without_button():
         assert not res.ok and "リフレッシュ" in res.error and fake.clicks == [], (stale, res.error, fake.clicks)
 
 
+@pytest.mark.fixtures
 def test_executor_taps_visible_button():
     fake = Fake({"idle": frame("reroll_left1")}, {}, "idle")
     res = _reroll(fake, 1)

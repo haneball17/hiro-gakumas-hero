@@ -198,3 +198,92 @@ def test_skip_icon_not_retapped_while_dialog_comes_up(tmp_path):
         801,
         599,
     )
+
+
+def test_watch_live_without_start_page_notifies_once(tmp_path):
+    """12-17 H.I.F 选拔突破后的 LIVE：已读剧情一跳过就直接横屏开播，没有「TAP TO START」曲目页。
+    原来 watch 只在曲目页停，整场 LIVE 不知会，到选照片才通知。现在播了 NO_START_PAGE_S 秒还没曲目页就发一次通知，照样不点。"""
+    clk, taps, notes = Clock(), [], []
+    d, shots = _driver(_env(tmp_path, "watch"), clk)
+    d.wait_kw["notifier"] = lambda t, b: notes.append(t)
+    tap = lambda x, y: taps.append((x, y))  # noqa: E731
+    assert d.step(W, H, PLAYING, tap, shots) is None and notes == []  # 刚开播：可能曲目页还没出来
+    clk.t += lm.NO_START_PAGE_S
+    assert d.step(W, H, PLAYING, tap, shots) == "noted" and len(notes) == 1
+    clk.t += 5
+    assert d.step(W, H, WITH_SKIP, tap, shots) is None and len(notes) == 1 and taps == []  # 不再通知、不跳
+
+
+def test_play_mode_live_without_start_page_does_not_notify(tmp_path):
+    clk, notes = Clock(), []
+    d, shots = _driver(_env(tmp_path, "play"), clk)
+    d.wait_kw["notifier"] = lambda t, b: notes.append(t)
+    d.step(W, H, PLAYING, lambda x, y: None, shots)
+    clk.t += lm.NO_START_PAGE_S + 1
+    assert d.step(W, H, PLAYING, lambda x, y: None, shots) is None and notes == []
+
+
+def test_exam_does_not_tap_landscape_start_prompt_in_watch_mode(monkeypatch):
+    """考试执行层的「横画面で開始 / TAP TO START」提示：watch 时不替人点，交给 live_mode.watch_wait 等人。"""
+    from types import SimpleNamespace as NS
+
+    from hiro.exec import exam
+
+    monkeypatch.setenv("HIRO_LIVE", "watch")
+    clk = Clock()
+    monkeypatch.setattr(lm, "_driver", [lm.LiveDriver(clock=clk)])  # 不动全局那个（测试间顺序依赖）
+    waited, clicks = [], []
+    monkeypatch.setattr(lm, "watch_wait", lambda **kw: waited.append(1) or "user")
+    monkeypatch.setattr(exam, "device", NS(screenshot=lambda: None, click=lambda x, y: clicks.append((x, y))))
+    monkeypatch.setattr(exam, "sleep", lambda s: None)
+    box = lambda t, x, y: NS(text=t, rect=NS(center=NS(x=x, y=y)))  # noqa: E731
+    boxes = [box("横画面で開始します", 360, 500), box("TAP TO START", 360, 900)]
+    monkeypatch.setattr(exam, "screen_texts", lambda img: boxes)
+    assert exam._confirm_dialog(boxes, [b.text for b in boxes]) is True
+    assert waited == [1] and clicks == []
+    clk.t += 2  # 提示框闪了一下又读到：同一场不再等人 / 通知
+    assert exam._confirm_dialog(boxes, [b.text for b in boxes]) is True and waited == [1]
+    monkeypatch.setenv("HIRO_LIVE", "play")
+    assert exam._confirm_dialog(boxes, [b.text for b in boxes]) is True and clicks == [(360, 900)]
+
+
+def test_exam_watch_prompt_new_live_drops_previous_skip(monkeypatch):
+    """上一场 LIVE 删等人文件（这场不看）留下 skip_this：下一场在考试层的提示上你说要看，这场不能照上一场跳过。
+    删等人文件那场：skip_this 要配上 last，之后 30 秒内的横屏帧照样跳过。"""
+    from types import SimpleNamespace as NS
+
+    from hiro.exec import exam
+
+    monkeypatch.setenv("HIRO_LIVE", "watch")
+    clk = Clock()
+    d = lm.LiveDriver(clock=clk)
+    monkeypatch.setattr(lm, "_driver", [d])
+    answer = ["file"]
+    monkeypatch.setattr(lm, "watch_wait", lambda **kw: answer[0])
+    monkeypatch.setattr(exam, "device", NS(screenshot=lambda: None, click=lambda x, y: None))
+    monkeypatch.setattr(exam, "sleep", lambda s: None)
+    assert exam._watch_live() is False and d.skip_this and d.last == clk.t
+    clk.t += 1
+    taps = []
+    d.step(W, H, WITH_SKIP, lambda x, y: taps.append((x, y)), lambda: (W, H, WITH_SKIP))
+    assert taps  # 这场不看：跳
+    clk.t += 5
+    answer[0] = "user"
+    d.watched = False
+    assert exam._watch_live() is True and not d.skip_this and d.watched
+
+
+def test_live_start_noted_is_not_a_tap(monkeypatch):
+    """scenes.live_start：没曲目页时发了通知（noted）不算点了（不当作画面动过去）。"""
+    from types import SimpleNamespace as NS
+
+    from hiro.runtime import scenes
+
+    import numpy as np
+
+    monkeypatch.setattr(lm, "_driver", [NS(step=lambda *a, **k: "noted")])
+    monkeypatch.setattr(scenes, "_fullscreen_dy", lambda rt: 0)
+    frame = NS(img=np.zeros((720, 1280, 3), np.uint8), texts=[])
+    assert scenes.live_start(NS(), frame) is False
+    monkeypatch.setattr(lm, "_driver", [NS(step=lambda *a, **k: "start")])
+    assert scenes.live_start(NS(), frame) is True

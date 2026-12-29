@@ -44,6 +44,11 @@ def _num(s: str) -> int | None:
     return int(m.group(0).replace(",", "")) if m else None
 
 
+def _is_gain(s: str) -> bool:
+    """营业地点卡上的收益「+2,400」。左边的星形图标会被读成一个符号粘在前面：SIMD「☆+2,400」、RapidOCR「&+2,400」。"""
+    return re.match(r"[^\w\s+]?\s*\+\s*\d", s) is not None
+
+
 # ---------------------------------------------------------------- 営業场所：图形为主（用户 11-17：名字读不出不要紧，认准图标 / 颜色和收益）
 CARD_X = 60  # 卡片左边缘那一列：按颜色切出每张卡
 CARD_Y = (380, 1180)
@@ -214,7 +219,7 @@ def read_sales_place(texts, img=None) -> dict | None:
         name = next(
             (s for s, x, y in tx if x < 360 and a <= y <= a + 60 and ("会場" in s or "施" in s or "ゾート" in s)), None
         )
-        gain = next((_num(s) for s, x, y in tx if s.startswith("+") and x < 360 and a + 30 <= y <= a + 110), None)
+        gain = next((_num(s) for s, x, y in tx if _is_gain(s) and x < 360 and a + 30 <= y <= a + 110), None)
         places.append({"index": i, "kind": kind, "name": name, "gain": gain, "hp_cost": cost, "p_cost": p_cost, "cost_type": cost_type,
                        "cost": cost_num, "center": [360, a + 70]})  # fmt: skip
     out = {"places": places, "expanded": bool(starts)}
@@ -270,7 +275,7 @@ def _read_sales_place_text(tx) -> dict | None:
     titles.sort()
     places = []
     for i, (y, kind, name) in enumerate(titles):
-        gain = next((_num(s) for s, x, yy in tx if s.startswith("+") and 20 <= yy - y <= 80 and x < 360), None)
+        gain = next((_num(s) for s, x, yy in tx if _is_gain(s) and 20 <= yy - y <= 80 and x < 360), None)
         cost_txt = next(
             (
                 s
@@ -424,7 +429,11 @@ def read_audition_select(texts, img=None) -> dict | None:
             ),
             None,
         )
-    if not (prompt or start):
+    # N239（12-06 Mac N.I.A PRO 花海咲季）：点了某一档、「オーディション開始」还没滑出来的那几帧，提示语换成了这一档的组合名，
+    # 两样都没有 → 认不出、判成 commu，主循环点 (12,12) 把选中点掉，选档页来回转了 2 分钟。这页两种状态都有「推奨投票数ランク」，
+    # 加上两个以上档位标签也认成选档页（没展开：处理器在 ACT_WAIT_S 内不再点，等按钮出来）
+    ranked = any("推奨投票数ランク" in s for s, _, _ in tx) and len(labels) >= 2
+    if not (prompt or start or ranked):
         return None
     if not labels:
         return None
@@ -433,6 +442,10 @@ def read_audition_select(texts, img=None) -> dict | None:
     tiers = [{"index": i, "number": order.index(n) + 1, "vote_need": n, "locked": False, "center": [360, y - 50]}
              for i, (y, n) in enumerate(labels)]  # fmt: skip
     out = {"tiers": tiers, "votes": read_votes(img), "expanded": start is not None, "stage": _audition_stage(tx)}
+    if not (prompt or start):
+        # 只靠「推奨投票数ランク」认出的过渡帧（按钮在滑入）：档位标签可能没显示全，按可见顺序编的档位号不可靠，
+        # 处理器在这种帧上不重新决策、不记档位号（CodeRabbit #409）
+        out["settling"] = True
     if start is not None:
         below = [(y, n) for y, n in labels if 0 < y - start[1] < 120]
         out["chosen_need"] = below[0][1] if below else None
@@ -498,18 +511,40 @@ def read_briefing(texts, img=None) -> dict | None:
     tx = _t(texts)
     if not (any("審査基準" in s for s, _, _ in tx) and any("合格条件" in s for s, _, _ in tx)):
         return None
-    # 「タップして次へ」压在亮色衣装上时 OCR 只读出半截（初 PRO ことね 11-19：「プして次へ」），读到「次へ」就算
-    tap = next(
-        ((x, y) for s, x, y in tx if ("タップして次へ" in s or "して次へ" in s or s.endswith("次へ")) and y > 1100),
-        None,
-    )
+    # 「タップして次へ」压在亮色衣装上时 OCR 只读出半截（初 PRO ことね 11-19：「プして次へ」），读到「次へ」就算；
+    # 末尾「へ」也常读丢（SIMD / RapidOCR：「タップして次」，同 quick._brief_hint_by_ocr），读到「して次」也算
+    tap = next(((x, y) for s, x, y in tx if ("して次" in s or s.endswith("次へ")) and y > 1100), None)
     if tap is None or img is None:
         return None  # 倍率还在跳（ボーナス演出）：没有「タップして次へ」先不认
     from hiro.vision.pages import read_exam_briefing
 
     boxes = [(t.text, tuple(int(v) for v in t.rect)) if hasattr(t, "rect") else (t[0], tuple(t[-1])) for t in texts]
     brief = read_exam_briefing(img, boxes)
+    mult = brief.get("multiplier_pct") or {}
+    if not brief.get("complete") or any(mult.get(a) is None for a in ("Vo", "Da", "Vi")):
+        # 倍率没读全（或还在加成演出）：不带着缺项往下走，交给 read_briefing_loose 的两帧路径（N236）/ 下一帧再认（同 quick 要 complete）
+        return None
     return {**brief, "_quick": {"page": "HIF_EXAM_BRIEFING", "tap": tap, "dispatch": None, "fields": brief}}
+
+
+BRIEFING_TAP = (360, 1200)  # 「タップして次へ」那一行（读不到字时点这里）
+
+
+def read_briefing_loose(texts, img=None) -> dict | None:
+    """N236（12-06 Mac N.I.A PRO 花海咲季）：考前说明页底部「タップして次へ」压在深色衣装上读成「为」「F」，read_briefing
+    不认，主循环 15 s 停。这里不要那行字：有「審査基準」+「合格条件」、三属性倍率都读到（complete 且 Vo/Da/Vi 都有值）就给出说明页，点 BRIEFING_TAP。
+    倍率还在跳时也可能读全（数字在变），所以调用方（Sampler）要连着两帧倍率一样才认。"""
+    tx = _t(texts)
+    if img is None or not (any("審査基準" in s for s, _, _ in tx) and any("合格条件" in s for s, _, _ in tx)):
+        return None
+    from hiro.vision.pages import read_exam_briefing
+
+    boxes = [(t.text, tuple(int(v) for v in t.rect)) if hasattr(t, "rect") else (t[0], tuple(t[-1])) for t in texts]
+    brief = read_exam_briefing(img, boxes)
+    mult = brief.get("multiplier_pct") or {}
+    if not brief.get("complete") or any(mult.get(k) is None for k in ("Vo", "Da", "Vi")):
+        return None  # 倍率缺一项（q17-427 的 Vo 读不到）连着两帧一样也可能是读漏了同一处
+    return {**brief, "_quick": {"page": "HIF_EXAM_BRIEFING", "tap": BRIEFING_TAP, "dispatch": None, "fields": brief}}
 
 
 def read_nia_page(texts, img=None) -> tuple[str, dict] | None:
