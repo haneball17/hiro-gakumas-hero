@@ -44,6 +44,7 @@ MIGRATION_STATES: tuple[MigrationState, ...] = (
 )
 
 _COMPLETE_JOURNAL_PHASES: frozenset[str] = frozenset({"verified", "active", "complete", "completed", "rolled_back"})
+_MIGRATED_JOURNAL_PHASES: frozenset[str] = _COMPLETE_JOURNAL_PHASES - {"rolled_back"}
 _FONT_EXTS: frozenset[str] = frozenset({".otf", ".ttf", ".ttc"})
 
 
@@ -88,11 +89,12 @@ def _safe_rel_under(root: Path, rel_path: str) -> Path:
     return target
 
 
-def _check_interrupted_markers(base_root: Path, reasons: list[str]) -> bool:
-    """Inspect a candidate data root for incomplete initialization, update sandboxes, or migration journals."""
+def _check_interrupted_markers(base_root: Path, reasons: list[str]) -> tuple[bool, bool]:
+    """Inspect a candidate data root for incomplete markers; returns (interrupted, has_completed_migration)."""
     found = False
+    completed_migration = False
     if not base_root.is_dir():
-        return False
+        return False, False
 
     pdata = _find_child_ci(base_root, "PluginData")
     loc_pd = _find_child_ci(pdata, "gakumas.localify") if pdata else None
@@ -130,8 +132,10 @@ def _check_interrupted_markers(base_root: Path, reasons: list[str]) -> bool:
                 if phase not in _COMPLETE_JOURNAL_PHASES:
                     reasons.append(f"incomplete_migration_journal:{mig_sub.name}:{phase or 'missing'}")
                     found = True
+                elif phase in _MIGRATED_JOURNAL_PHASES:
+                    completed_migration = True
 
-    return found
+    return found, completed_migration
 
 
 def _scan_part_files(root: Path, reasons: list[str]) -> bool:
@@ -165,13 +169,17 @@ def classify_localify_installation(
     legacy_root = _find_child_ci(game_dir, "gakumas-local")
     gaku_root = _find_child_ci(game_dir, "GakuLoader")
 
+    gaku_completed_migration = False
     for cand_root in (gaku_root, legacy_root):
         if cand_root is not None and cand_root.is_dir():
             if has_reparse_point_or_symlink(cand_root, stop_at=game_dir):
                 reasons.append(f"reparse_point:{cand_root.name}")
                 interrupted = True
-            if _check_interrupted_markers(cand_root, reasons):
+            cand_interrupted, cand_completed = _check_interrupted_markers(cand_root, reasons)
+            if cand_interrupted:
                 interrupted = True
+            if cand_root is gaku_root and cand_completed:
+                gaku_completed_migration = True
 
     plugins_dir = _find_child_ci(gaku_root, "plugins") if gaku_root else None
     if plugins_dir is not None and _scan_part_files(plugins_dir, reasons):
@@ -188,8 +196,11 @@ def classify_localify_installation(
         legacy_tex = _find_child_ci(legacy_root, "texture2d")
         legacy_ver = _find_child_ci(legacy_root, "version.txt")
         if any(x is not None for x in (legacy_cfg, legacy_loc_cfg, legacy_files, legacy_tex, legacy_ver)):
-            has_legacy = True
-            reasons.append(f"legacy_data_root:{legacy_root.name}")
+            if gaku_completed_migration:
+                reasons.append(f"retained_legacy_data_root:{legacy_root.name}")
+            else:
+                has_legacy = True
+                reasons.append(f"legacy_data_root:{legacy_root.name}")
         legacy_pd = _find_child_ci(legacy_root, "PluginData")
         legacy_loc_pd = _find_child_ci(legacy_pd, "gakumas.localify") if legacy_pd else None
         if legacy_loc_pd and _find_child_ci(legacy_loc_pd, "layout.json") is not None:

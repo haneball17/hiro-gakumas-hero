@@ -11,12 +11,14 @@ from pathlib import Path
 from hiro.devices.dmm_components import (
     APPROVED_HOSTED_LOCALIFY_SHA256S,
     BASELINE_MANIFEST_V0_1_0,
+    GAKU_AUTOTOOLS_ZH_DLL_SHA256,
     HOSTED_GAKULOADER_INI_REL,
     HOSTED_GAKULOADER_V1_2_2_FILES,
     HOSTED_GAKULOCALIFY_REL_PATH,
     HOSTED_GAKULOCALIFY_V3_6_2_GAKU2_DLL_SHA256,
     HOSTED_LOCALIFY_DATA_TOOL_SHA256,
     HOSTED_ZH_CANDIDATE_MANIFEST,
+    HOSTED_ZH_FULL_CANDIDATE_MANIFEST,
     AssetSpec,
     ComponentManifest,
     DmmComponentManager,
@@ -815,3 +817,132 @@ def test_dual_process_lease_contention_and_user_mod_protection(tmp_path: Path) -
     with pytest.raises(UserModifiedConflictError):
         mgr.rollback_to_previous()
     assert (game_dir / "version.dll").read_bytes() == b"user-edited"
+
+
+# ------------------------------------------------------------------ 7. RC1 preflight & retained legacy regressions
+
+
+def _setup_hosted_loader_bundle(game_dir: Path) -> None:
+    """Copy verified GakuLoader v1.2.2 3-file bundle + GakuLocalify.dll into game_dir."""
+    if not (REAL_LOADER_DLL.is_file() and REAL_LOCALIFY_DLL.is_file()):
+        pytest.skip("verified Hosted release binaries not present in downloads dir")
+    wv2 = DOWNLOADS / "GakuLoader-v1.2.2" / "WebView2Loader.dll"
+    upd = DOWNLOADS / "GakuLoader-v1.2.2" / "GakuLoader" / "tools" / "GakuUpdater.exe"
+    if not (wv2.is_file() and upd.is_file()):
+        pytest.skip("verified GakuLoader v1.2.2 auxiliary files not present in downloads dir")
+    _setup_approved_hosted_game_dir(game_dir)
+    (game_dir / "GakuLoader" / "tools").mkdir(parents=True, exist_ok=True)
+    shutil.copy2(wv2, game_dir / "WebView2Loader.dll")
+    shutil.copy2(upd, game_dir / "GakuLoader" / "tools" / "GakuUpdater.exe")
+    for rel, want_sha in HOSTED_GAKULOADER_V1_2_2_FILES.items():
+        assert sha256_file(game_dir / rel) == want_sha
+
+
+def test_preflight_case1_clean_dir_with_old_gaku_autotools(tmp_path: Path) -> None:
+    """CASE1: clean dir with matching GakuLoader/Localify + old GakuAutoTools.dll reports only old DLL as conflict."""
+    game_dir = tmp_path / "game"
+    state_dir = tmp_path / "state"
+    _setup_hosted_loader_bundle(game_dir)
+    old_gat = game_dir / "GakuLoader" / "plugins" / "GakuAutoTools.dll"
+    old_gat.write_bytes(_make_synthetic_pe(0x8664))
+    assert sha256_file(old_gat) != GAKU_AUTOTOOLS_ZH_DLL_SHA256
+
+    mgr = DmmComponentManager(state_dir=state_dir, game_dir=game_dir)
+    pre = mgr.preflight_check(
+        HOSTED_ZH_FULL_CANDIDATE_MANIFEST,
+        is_game_or_task_running=lambda: False,
+        locale="zh-CN",
+    )
+    assert pre.conflicts == ["GakuLoader/plugins/GakuAutoTools.dll"]
+    assert pre.non_jp_conflicts == []
+    assert pre.has_conflicts is True
+    assert set(pre.unmanaged_matching) == set(HOSTED_GAKULOADER_V1_2_2_FILES.keys())
+    assert pre.migration_state == "hosted_ready"
+
+
+def test_preflight_case2_clean_dir_all_five_files_match_and_install_requires_takeover(tmp_path: Path) -> None:
+    """CASE2: clean dir with all 5 approved SHA256 files has no preflight conflicts, yet install demands takeover."""
+    rc1_gat = Path(
+        r"D:\code\hiro-migration\artifacts\rc1\final-fb7733a2\packages"
+        r"\stage-fb7733a2819a2a3e993c05a2fe8d616143d45235\components\GakuAutoTools.dll"
+    )
+    if not rc1_gat.is_file():
+        pytest.skip("RC1 GakuAutoTools.dll artifact not present")
+    game_dir = tmp_path / "game"
+    state_dir = tmp_path / "state"
+    _setup_hosted_loader_bundle(game_dir)
+    gat_dst = game_dir / "GakuLoader" / "plugins" / "GakuAutoTools.dll"
+    shutil.copy2(rc1_gat, gat_dst)
+    assert sha256_file(gat_dst) == GAKU_AUTOTOOLS_ZH_DLL_SHA256
+
+    mgr = DmmComponentManager(state_dir=state_dir, game_dir=game_dir)
+    pre = mgr.preflight_check(
+        HOSTED_ZH_FULL_CANDIDATE_MANIFEST,
+        is_game_or_task_running=lambda: False,
+        locale="zh-CN",
+    )
+    assert pre.conflicts == []
+    assert pre.non_jp_conflicts == []
+    assert pre.has_conflicts is False
+    expected_unmanaged = {
+        *HOSTED_GAKULOADER_V1_2_2_FILES.keys(),
+        "GakuLoader/plugins/GakuAutoTools.dll",
+    }
+    assert set(pre.unmanaged_matching) == expected_unmanaged
+    assert pre.existing_managed == [HOSTED_GAKULOCALIFY_REL_PATH]
+    assert pre.migration_state == "hosted_ready"
+
+    # Write-mode install MUST still require explicit takeover confirmation for unmanaged files
+    with pytest.raises(ThirdPartyConflictError) as exc:
+        mgr.stage_and_install(
+            HOSTED_ZH_FULL_CANDIDATE_MANIFEST,
+            fetch_asset=lambda a, w: w / a.asset_filename,
+            takeover_conflicts=False,
+            is_game_or_task_running=lambda: False,
+            locale="zh-CN",
+        )
+    assert exc.value.non_jp_conflict is False
+    assert set(exc.value.conflicts) == expected_unmanaged
+
+
+def test_classify_case3_verified_journal_with_retained_legacy_root(tmp_path: Path) -> None:
+    """CASE3: verified migration journal + no root legacy proxy treats retained gakumas-local/ as hosted_ready."""
+    game_dir = tmp_path / "game"
+    _setup_hosted_loader_bundle(game_dir)
+    # Retained gakumas-local/ from sourcePolicy: "retained"
+    legacy = game_dir / "gakumas-local"
+    (legacy / "local-files").mkdir(parents=True)
+    (legacy / "config.json").write_text("{}", encoding="utf-8")
+    (legacy / "localizationConfig.json").write_text("{}", encoding="utf-8")
+    # Completed migration journal under GakuLoader/PluginData/gakumas.localify/migrations/<id>/journal.json
+    mig_dir = game_dir / "GakuLoader" / "PluginData" / "gakumas.localify" / "migrations" / "hiro-zh-v1"
+    mig_dir.mkdir(parents=True)
+    (mig_dir / "journal.json").write_text(json.dumps({"phase": "verified"}), encoding="utf-8")
+
+    state, reasons = classify_localify_installation(game_dir)
+    assert state == "hosted_ready"
+    assert any("retained_legacy_data_root" in r for r in reasons)
+
+    # Root standalone proxy still forces coexisting_both
+    (game_dir / "gakumas-localify.dll").write_bytes(_make_synthetic_pe(0x8664))
+    assert classify_localify_installation(game_dir)[0] == "coexisting_both"
+
+
+def test_classify_non_empty_updates_dir_always_blocks_as_interrupted(tmp_path: Path) -> None:
+    """Non-empty updates/ (pending_update_sandbox) blocks as interrupted_migration even with verified journal."""
+    game_dir = tmp_path / "game"
+    _setup_hosted_loader_bundle(game_dir)
+    legacy = game_dir / "gakumas-local"
+    legacy.mkdir(parents=True)
+    (legacy / "config.json").write_text("{}", encoding="utf-8")
+    pd = game_dir / "GakuLoader" / "PluginData" / "gakumas.localify"
+    mig_dir = pd / "migrations" / "hiro-zh-v1"
+    mig_dir.mkdir(parents=True)
+    (mig_dir / "journal.json").write_text(json.dumps({"phase": "verified"}), encoding="utf-8")
+    upd_sub = pd / "updates" / "18056-236507171-0"
+    upd_sub.mkdir(parents=True)
+    (upd_sub / "download.zip").write_bytes(b"partial-zip")
+
+    state, reasons = classify_localify_installation(game_dir)
+    assert state == "interrupted_migration"
+    assert "pending_update_sandbox" in reasons
