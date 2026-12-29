@@ -808,12 +808,21 @@ class _ProdLoopbackTransport:
                         "virtualInputReady": True,
                         "textInputReady": True,
                         "version": "0.2.0-candidate",
-                        "capabilities": ["present_capture", "unity_ui_snapshot", "virtual_input", "virtual_input_ready_signal"],
+                        "capabilities": [
+                            "present_capture",
+                            "unity_ui_snapshot",
+                            "virtual_input",
+                            "virtual_input_ready_signal",
+                        ],
                     }
                 ).encode("utf-8"),
             )
         if method == "GET" and path == "/tools":
-            return 200, {}, b'{"tools": [{"name": "base.tap"}, {"name": "base.swipe"}, {"name": "input.text"}, {"name": "input.backspace"}]}'
+            return (
+                200,
+                {},
+                b'{"tools": [{"name": "base.tap"}, {"name": "base.swipe"}, {"name": "input.text"}, {"name": "input.backspace"}]}',
+            )
         if method == "GET" and path.startswith("/ui/snapshot"):
             return 200, {}, b'{"activeScene": "Home", "nodes": []}'
         if method == "GET" and path == "/frame.raw":
@@ -1075,12 +1084,21 @@ def test_d12_instance_ref_coalesce_and_freeze_inheritance(monkeypatch: pytest.Mo
             if method == "GET" and path == "/status":
                 payload: dict[str, Any] = {
                     "protocol": {"major": 1, "minMinor": 0, "maxMinor": 1},
-                    "runtimeReady": True, "windowFound": True, "virtualInputReady": True,
-                    "clientWidth": 720, "clientHeight": 1280, "version": "0.2.0-candidate",
+                    "runtimeReady": True,
+                    "windowFound": True,
+                    "virtualInputReady": True,
+                    "clientWidth": 720,
+                    "clientHeight": 1280,
+                    "version": "0.2.0-candidate",
                     "ready": True,
                     "pid": 6101,
                     "processStartTime": "2026-12-18T02:00:00Z",
-                    "capabilities": ["present_capture", "unity_ui_snapshot", "virtual_input", "virtual_input_ready_signal"],
+                    "capabilities": [
+                        "present_capture",
+                        "unity_ui_snapshot",
+                        "virtual_input",
+                        "virtual_input_ready_signal",
+                    ],
                 }
                 if self.install_dir_in_status is not None:
                     payload["installDir"] = self.install_dir_in_status
@@ -1158,7 +1176,7 @@ def test_d12_instance_ref_coalesce_and_freeze_inheritance(monkeypatch: pytest.Mo
 
     from hiro_local_core import compute_instance_ref
 
-    variant_dir = str(real_dir).upper() + "\\" if _os.name == "nt" else str(real_dir).replace("/", "\\") + "\\"
+    variant_dir = str(real_dir).upper() + "\\" if _os.name == "nt" else str(real_dir) + "//"
     monkeypatch.setenv("HIRO_DMM_GAME_DIR", variant_dir)
     t3 = _Transport(install_dir_in_status=str(real_dir))
     t3.fail_tap_with_timeout = False
@@ -1236,13 +1254,22 @@ def test_d12_strict_manual_recovery_and_corrupt_store_protection(
                     json.dumps(
                         {
                             "protocol": {"major": 1, "minMinor": 0, "maxMinor": 1},
-                            "runtimeReady": True, "windowFound": True, "virtualInputReady": True,
-                    "clientWidth": 720, "clientHeight": 1280, "version": "0.2.0-candidate",
+                            "runtimeReady": True,
+                            "windowFound": True,
+                            "virtualInputReady": True,
+                            "clientWidth": 720,
+                            "clientHeight": 1280,
+                            "version": "0.2.0-candidate",
                             "ready": True,
                             "pid": self.pid,
                             "processStartTime": self.start,
                             "installDir": str(game_dir),
-                            "capabilities": ["present_capture", "unity_ui_snapshot", "virtual_input", "virtual_input_ready_signal"],
+                            "capabilities": [
+                                "present_capture",
+                                "unity_ui_snapshot",
+                                "virtual_input",
+                                "virtual_input_ready_signal",
+                            ],
                         }
                     ).encode("utf-8"),
                 )
@@ -1368,13 +1395,22 @@ def test_d13_zero_post_while_frozen_and_forbid_backend_switch(monkeypatch: pytes
                     json.dumps(
                         {
                             "protocol": {"major": 1, "minMinor": 0, "maxMinor": 1},
-                            "runtimeReady": True, "windowFound": True, "virtualInputReady": True,
-                    "clientWidth": 720, "clientHeight": 1280, "version": "0.2.0-candidate",
+                            "runtimeReady": True,
+                            "windowFound": True,
+                            "virtualInputReady": True,
+                            "clientWidth": 720,
+                            "clientHeight": 1280,
+                            "version": "0.2.0-candidate",
                             "ready": True,
                             "pid": 8101,
                             "processStartTime": "2026-12-18T04:00:00Z",
                             "installDir": str(game_dir),
-                            "capabilities": ["present_capture", "unity_ui_snapshot", "virtual_input", "virtual_input_ready_signal"],
+                            "capabilities": [
+                                "present_capture",
+                                "unity_ui_snapshot",
+                                "virtual_input",
+                                "virtual_input_ready_signal",
+                            ],
                         }
                     ).encode("utf-8"),
                 )
@@ -1491,13 +1527,22 @@ def test_formal_counterexample_regressions(
                     json.dumps(
                         {
                             "protocol": {"major": 1, "minMinor": 0, "maxMinor": 1},
-                            "runtimeReady": True, "windowFound": True, "virtualInputReady": True,
-                    "clientWidth": 720, "clientHeight": 1280, "version": "0.2.0-candidate",
+                            "runtimeReady": True,
+                            "windowFound": True,
+                            "virtualInputReady": True,
+                            "clientWidth": 720,
+                            "clientHeight": 1280,
+                            "version": "0.2.0-candidate",
                             "ready": True,
                             "pid": 9101,
                             "processStartTime": "2026-12-18T06:00:00Z",
                             "installDir": str(game_dir),
-                            "capabilities": ["present_capture", "unity_ui_snapshot", "virtual_input", "virtual_input_ready_signal"],
+                            "capabilities": [
+                                "present_capture",
+                                "unity_ui_snapshot",
+                                "virtual_input",
+                                "virtual_input_ready_signal",
+                            ],
                         }
                     ).encode("utf-8"),
                 )

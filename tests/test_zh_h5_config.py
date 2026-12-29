@@ -155,6 +155,7 @@ def test_play_prefs_locale_precedence_and_validation(tmp_path: Path, monkeypatch
 
 
 def test_job_pins_locale_and_resume_inherits(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HIRO_DEVICE", "dmm")
     monkeypatch.delenv("HIRO_DMM_LOCALE", raising=False)
     home = tmp_path / "home"
     home.mkdir()

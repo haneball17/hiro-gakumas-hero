@@ -880,7 +880,8 @@ class GakuAutoToolsDevice:
             health = self.fetch_health()
             status = self.fetch_status()
             report.plugin_healthy = (
-                health.get("ok") is True and status.get("runtimeReady") is True
+                health.get("ok") is True
+                and status.get("runtimeReady") is True
                 and status.get("ok", True) is True
                 and status.get("version") == "0.2.0-candidate"
                 and health.get("version", status.get("version")) == status.get("version")

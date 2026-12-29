@@ -1006,7 +1006,15 @@ def resume_chain(
     return out
 
 
-DEVICE_FIELDS = ("device", "dmm_backend", "dmm_locale", "localify_root", "dmm_game_dir", "device_scope", "dmm_instance_ref")
+DEVICE_FIELDS = (
+    "device",
+    "dmm_backend",
+    "dmm_locale",
+    "localify_root",
+    "dmm_game_dir",
+    "device_scope",
+    "dmm_instance_ref",
+)
 DMM_DEVICES = ("dmm", "dmm-gaku", "dmm-win32")
 
 

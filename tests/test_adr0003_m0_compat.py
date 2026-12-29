@@ -710,12 +710,13 @@ def test_r2_atomic_same_source_fallback_and_recovery(monkeypatch: pytest.MonkeyP
     )
     prep = src.prepare_frame(frame)
     assert prep is not None and prep["use_direct_only"] is True
-    assert frame.remaining == 5 and frame.hp == 17
-    res_ok = src._r2_observer.resolve(
-        decision_point=prep["decision_point"],
-        vision_fields={"remaining_turns": 5, "hp": 17, "score": 0},
-        direct_snapshot=prep["direct_snap"],
+    assert prep["values"]["remaining_turns"] == 5 and prep["values"]["hp"] == 17
+    src._r2_decision_point = src._r2_bridge._decision_point = prep["decision_point"]
+    choice_ok = src._r2_observer._selector.select(
+        prep["point"], prep["sample"], lambda: {"remaining_turns": 5, "hp": 17, "score": 0}
     )
+    src._r2_observer._sync_from_selector(choice_ok)
+    res_ok = src._r2_observer._to_resolution(choice_ok)
     assert res_ok.source == "direct"
     assert res_ok.values == {"remaining_turns": 5, "hp": 17, "score": 0}
 
@@ -726,27 +727,29 @@ def test_r2_atomic_same_source_fallback_and_recovery(monkeypatch: pytest.MonkeyP
     )
     prep_fb = src.prepare_frame(frame_fb)
     assert prep_fb is not None and prep_fb["use_direct_only"] is False
-    res_fb = src._r2_observer.resolve(
-        decision_point=prep_fb["decision_point"],
-        vision_fields={"remaining_turns": 4, "hp": 15, "score": 320},
-        direct_snapshot=prep_fb["direct_snap"],
+    src._r2_decision_point = src._r2_bridge._decision_point = prep_fb["decision_point"]
+    choice_fb = src._r2_observer._selector.select(
+        prep_fb["point"], prep_fb["sample"], lambda: {"remaining_turns": 4, "hp": 15, "score": 320}
     )
+    src._r2_observer._sync_from_selector(choice_fb)
+    res_fb = src._r2_observer._to_resolution(choice_fb)
     assert res_fb.source == "vision"
     assert res_fb.values == {"remaining_turns": 4, "hp": 15, "score": 320}
 
     # 动作后有效恢复 -> 切回直读
-    src._r2_observer.mark_action_sent()
+    src.executed("skip", None)
     t.ui_snapshot = snaps["valid_runtime_model_after_action"]["payload"]
     frame_rec = SimpleNamespace(
         img=np.zeros((1280, 720, 3), np.uint8), exam_label="hif_r2", remaining=4, hp=15, score=320
     )
     prep_rec = src.prepare_frame(frame_rec)
     assert prep_rec is not None and prep_rec["use_direct_only"] is True
-    res_rec = src._r2_observer.resolve(
-        decision_point=prep_rec["decision_point"],
-        vision_fields={"remaining_turns": 4, "hp": 15, "score": 320},
-        direct_snapshot=prep_rec["direct_snap"],
+    src._r2_decision_point = src._r2_bridge._decision_point = prep_rec["decision_point"]
+    choice_rec = src._r2_observer._selector.select(
+        prep_rec["point"], prep_rec["sample"], lambda: {"remaining_turns": 4, "hp": 15, "score": 320}
     )
+    src._r2_observer._sync_from_selector(choice_rec)
+    res_rec = src._r2_observer._to_resolution(choice_rec)
     assert res_rec.source == "direct"
     assert res_rec.values == {"remaining_turns": 4, "hp": 15, "score": 320}
 

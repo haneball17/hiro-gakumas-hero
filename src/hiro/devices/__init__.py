@@ -39,9 +39,9 @@ def dmm_backend_name(env=None) -> str:
     """正式 DMM 入口只接受插件，不能把拼错的配置当成默认值。"""
     env = env if env is not None else os.environ
     raw = env.get("HIRO_DMM_BACKEND")
-    if raw is not None and (not isinstance(raw, str) or raw.strip().lower() not in (
-        "", "gaku-autotools", "gaku_autotools", "gakuautotools"
-    )):
+    if raw is not None and (
+        not isinstance(raw, str) or raw.strip().lower() not in ("", "gaku-autotools", "gaku_autotools", "gakuautotools")
+    ):
         raise ValueError("DMM 不支持 Win32 或未知后端，请迁移到 gaku-autotools")
     if str(env.get("HIRO_DEVICE", "")).strip().lower() in ("dmm-win32", "win32", "legacy", "dmm_win32"):
         raise ValueError("Win32 设备已停用，请迁移到 dmm")

@@ -110,6 +110,13 @@
   },
   "version": {
    "type": "string"
+  },
+  "r2": {
+   "type": [
+    "object",
+    "null"
+   ],
+   "additionalProperties": {}
   }
  },
  "required": [

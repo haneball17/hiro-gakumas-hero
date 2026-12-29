@@ -120,6 +120,13 @@
     },
     "version": {
      "type": "string"
+    },
+    "r2": {
+     "type": [
+      "object",
+      "null"
+     ],
+     "additionalProperties": {}
     }
    },
    "required": [
@@ -1124,6 +1131,13 @@
      },
      "version": {
       "type": "string"
+     },
+     "r2": {
+      "type": [
+       "object",
+       "null"
+      ],
+      "additionalProperties": {}
      }
     },
     "required": [
@@ -1254,6 +1268,13 @@
      },
      "version": {
       "type": "string"
+     },
+     "r2": {
+      "type": [
+       "object",
+       "null"
+      ],
+      "additionalProperties": {}
      }
     },
     "required": [
@@ -1779,6 +1800,13 @@
   },
   "version": {
    "type": "string"
+  },
+  "r2": {
+   "type": [
+    "object",
+    "null"
+   ],
+   "additionalProperties": {}
   },
   "initial_state": {
    "title": "GameState",

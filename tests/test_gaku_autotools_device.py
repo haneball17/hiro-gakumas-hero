@@ -109,7 +109,10 @@ class _FakeGakuServer:
                             "gameRoot": parent.install_dir,
                             "version": parent.version,
                             "capabilities": [
-                                "present_capture", "unity_ui_snapshot", "virtual_input", "virtual_input_ready_signal"
+                                "present_capture",
+                                "unity_ui_snapshot",
+                                "virtual_input",
+                                "virtual_input_ready_signal",
                             ],
                             "virtualInputReady": parent.virtual_ready,
                             "textInputReady": parent.support_text_input,
@@ -1013,10 +1016,19 @@ def test_prepare_hosted_first_post_requires_live_bundle(server, tmp_path, monkey
             fn()
     assert not [r for r in server.request_log if r[0] == "POST"]
 
-@pytest.mark.parametrize(("field", "value"), [
-    ("version", ""), ("version", "unsupported"), ("virtual_ready", "false"),
-    ("swipe", False), ("active_scene", ""), ("client_w", 123), ("frame_format", "bad"),
-])
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("version", ""),
+        ("version", "unsupported"),
+        ("virtual_ready", "false"),
+        ("swipe", False),
+        ("active_scene", ""),
+        ("client_w", 123),
+        ("frame_format", "bad"),
+    ],
+)
 def test_task_requires_readiness_before_first_write(server, tmp_path, monkeypatch, field, value):
     from hiro.devices.dmm_lifecycle import DmmAdmissionError, prepare_gaku_task_device
     from hiro_local.bridge.device_bridge import create_gaku_device

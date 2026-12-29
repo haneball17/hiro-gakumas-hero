@@ -89,9 +89,10 @@ class Win32:
         """窗口可见边框（DWMWA_EXTENDED_FRAME_BOUNDS，不含看不见的缩放边）：WGC 出的整窗画面就是这块。"""
         r = self._wt.RECT()
         dwm = getattr(self._ct, "WinDLL")("dwmapi")  # noqa: B009  同 __init__：按名字取
-        if dwm.DwmGetWindowAttribute(self._wt.HWND(hwnd), 9, self._ct.byref(r), self._ct.sizeof(r)) != 0:
-            left, top, w, h = self.window_rect(hwnd)
-            return left, top, left + w, top + h
+        if dwm.DwmGetWindowAttribute(
+            self._wt.HWND(hwnd), 9, self._ct.byref(r), self._ct.sizeof(r)
+        ) != 0 and not self.user32.GetWindowRect(hwnd, self._ct.byref(r)):
+            raise self._err("GetWindowRect")
         return r.left, r.top, r.right, r.bottom
 
     def capture(self, hwnd: int, method: str) -> np.ndarray:

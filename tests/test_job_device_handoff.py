@@ -233,8 +233,11 @@ def test_queued_job_rejects_reused_pid_before_child_start(home, monkeypatch):
     from hiro.devices import gaku_autotools as gaku
 
     started = "123"
-    monkeypatch.setattr(gaku, "resolve_local_port_identity",
-                        lambda port: gaku.SessionIdentity(pid=42, start_time=started, install_dir=str(home)))
+    monkeypatch.setattr(
+        gaku,
+        "resolve_local_port_identity",
+        lambda port: gaku.SessionIdentity(pid=42, start_time=started, install_dir=str(home)),
+    )
     job = jobs.Job(home, jobs.KINDS["hif"], QUAL)
     started = "124"
     with pytest.raises(ValueError, match="实例"):

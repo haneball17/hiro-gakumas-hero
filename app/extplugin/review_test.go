@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -159,6 +160,9 @@ func TestInstallFromAncestorOfPluginsRejected(t *testing.T) {
 
 // CR2#2：插件进程退出但留下占着 stdout 的子进程时，也要很快认出它退出了。
 func TestExitDetectedWhileChildHoldsStdout(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("依赖 sh 后台子进程语义")
+	}
 	c := newClient(t.TempDir(), []string{"sh", "-c", "sleep 8 2>/dev/null & exit 0"}, os.Environ(), nil)
 	defer c.Close()
 	c.mu.Lock()
@@ -182,10 +186,19 @@ func TestExitDetectedWhileChildHoldsStdout(t *testing.T) {
 
 // CR2#3：写超时只杀它当时写的那一代进程，不误杀新起的。
 func TestTimeoutKillsOnlyItsGeneration(t *testing.T) {
-	c := newClient(t.TempDir(), []string{"sleep", "30"}, os.Environ(), nil)
+	argv := []string{"sleep", "30"}
+	env := os.Environ()
+	if runtime.GOOS == "windows" {
+		argv = []string{os.Args[0]}
+		env = append(env, "EXTPLUGIN_FAKE=1")
+	}
+	c := newClient(t.TempDir(), argv, env, nil)
 	defer c.Close()
 	c.mu.Lock()
-	_ = c.startLocked()
+	if err := c.startLocked(); err != nil {
+		c.mu.Unlock()
+		t.Fatal(err)
+	}
 	gen := c.gen
 	c.gen++ // 假装中间换了一代
 	newer := c.cmd

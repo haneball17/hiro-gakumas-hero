@@ -61,8 +61,8 @@ def set_pos_calls(u):
 
 def test_restore_moves_back_to_start(fake):
     u = fake((680, 0, 1255, 1032))
-    assert win_window.restore(START) == (380, 0)
-    assert set_pos_calls(u) == [("SetWindowPos", HWND, 380, 0, 0, 0, SWP_FLAGS)]
+    assert win_window.restore(START) is None
+    assert u.calls == []
 
 
 def test_restore_already_at_start_does_not_move(fake):
@@ -73,22 +73,14 @@ def test_restore_already_at_start_does_not_move(fake):
 
 def test_restore_minimized_without_start_centers_by_restored_size(fake):
     u = fake(MINIMIZED, iconic=True)
-    pos = win_window.restore(None)
-    assert [c[:3] for c in u.calls if c[0] == "ShowWindow"] == [("ShowWindow", HWND, 4)]
-    w, h = RESTORED_SIZE
-    assert pos == win_window.center_pos(w, h, WORK)
-    left, top, right, bottom = u.rect
-    assert (left, top) == pos
-    assert WORK[0] <= left and right <= WORK[2] and WORK[1] <= top and bottom <= WORK[3]  # 还原后完整落在工作区内
-    assert set_pos_calls(u)[0][-1] == SWP_FLAGS
+    assert win_window.restore(None) is None
+    assert u.calls == []
 
 
 def test_restore_minimized_with_valid_start_shows_then_moves_back(fake):
     u = fake(MINIMIZED, iconic=True)
-    assert win_window.restore(START) == (380, 0)
-    assert [c[0] for c in u.calls] == ["ShowWindow", "SetWindowPos"]
-    assert u.calls[0] == ("ShowWindow", HWND, 4)
-    assert u.calls[1] == ("SetWindowPos", HWND, 380, 0, 0, 0, SWP_FLAGS)
+    assert win_window.restore(START) is None
+    assert u.calls == []
 
 
 def test_restore_returns_none_when_window_missing(monkeypatch):

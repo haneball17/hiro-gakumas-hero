@@ -181,12 +181,10 @@ class ScreenExamStateSource:
         explicit = ctx.get("direct_provider")
         if explicit is not None:
             return explicit, str(ctx.get("session_key") or getattr(explicit, "session_key", "dmm-direct"))
-        import sys
-
         from hiro.devices import active
 
         raw_dev = getattr(active.current(), "raw_device", None)
-        if sys.platform != "win32" or getattr(raw_dev, "name", None) != "dmm-gakuautotools":
+        if getattr(raw_dev, "name", None) != "dmm-gakuautotools":
             return None
         from hiro.devices.gaku_autotools import GakuAutoToolsDevice
 
@@ -481,6 +479,8 @@ class ScreenExamStateSource:
         decision_point = self._r2_decision_point + 1
         sample_id: str | None = None
         was_explicit_prep = False
+        prepared: dict[str, Any] | None = None
+        res: Any = None
 
         if obs is not None and bridge is not None:
             self.last_r2_resolution = None
@@ -504,7 +504,7 @@ class ScreenExamStateSource:
                 direct_snap = prepared["sample"]
                 sample_id = prepared["sample_id"]
 
-        raw = prepared["raw"] if obs is not None and bridge is not None else getattr(frame, "raw", None)
+        raw = prepared["raw"] if prepared is not None else getattr(frame, "raw", None)
         if raw is None:
             raw = read_screen(frame.img, skip_fields=frozenset())
         self.last_raw = raw
@@ -515,7 +515,7 @@ class ScreenExamStateSource:
         lock_fields: frozenset[str] = frozenset()
         field_meta_overrides: dict[str, Any] | None = None
 
-        if obs is not None and bridge is not None:
+        if obs is not None and bridge is not None and prepared is not None:
             from hiro.devices.exam_direct import R2_FIELDS
 
             if prepared["remaining_turns"] is None:
@@ -576,7 +576,7 @@ class ScreenExamStateSource:
             "lock_fields": lock_fields,
             "sample_id": sample_id,
         }
-        if field_meta_overrides is not None:
+        if field_meta_overrides is not None and prepared is not None and res is not None:
             fields_kw["prepared_sources"] = prepared["prepared_sources"]
             fields_kw["field_meta_overrides"] = field_meta_overrides
             fields_kw["r2"] = {
@@ -629,7 +629,7 @@ class ScreenExamStateSource:
         self._action_epoch += 1
         if self._r2_bridge is not None:
             self._r2_bridge.mark_action_sent()
-            if callable(getattr(self.session, "clear_sample_cache", None)):
+            if self.session is not None and callable(getattr(self.session, "clear_sample_cache", None)):
                 self.session.clear_sample_cache()
             self.last_r2_resolution = self.last_raw = None
         if self._r2_observer is not None:

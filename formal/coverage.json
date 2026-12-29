@@ -11,7 +11,7 @@
     "src/hiro_local/store/pending_store.py": "da72e27efd90d643fef09ae62a2496b3b290ec7bea81c9a8eac2142399a5c401",
     "src/hiro_local/store/file_lease.py": "1dae1c3319113a01b2c2e5b4675d0e6d00c04fd4b25fb04438848ae2b0bc78a4",
     "src/hiro_local/store/component_store.py": "54aeba91bdb9d525a8d27bdc4bd5cf79394a7166224e4e9f7f8db89d04b5d08a",
-    "src/hiro/devices/gaku_autotools.py": "d56a6b2a69760bc0321dcdecbcb2a2446e4b53a59b2e0720d5db102e116169ca",
+    "src/hiro/devices/gaku_autotools.py": "2b0028936f28286932f032da211b3ef754cbfbbfb8bc2f704318ec88f9644d2c",
     "src/hiro/devices/dmm_lifecycle.py": "045625406ec1e8b38915d0148f66b00cfd3a5d29a7e4f47c4102c833ac2b678b",
     "src/hiro/devices/dmm_components.py": "367123ff3b7cd6ebdb17675141e0a5b0a5cb890c50876af4a724a26b11273144",
     "src/hiro_local/bridge/device_bridge.py": "c66292bf8c70e03db3f80f8ae5e58e3e9017303cd7c7514b9db78b53fc60e427",

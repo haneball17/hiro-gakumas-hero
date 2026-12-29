@@ -73,11 +73,12 @@ def _r2(session, image, monkeypatch):
         assert state is not None, why
         assert (state.remaining_turns, state.hp, state.score) == expected
         assert src.last_r2_resolution.source == origin
+        if origin == "vision":
+            assert src.last_r2_resolution.fallback_reason == "stale_snapshot_after_action"
         step = session.record(decision=advisor.decide(state, memory, None, [Action.skip()]))
         for field in ("remaining_turns", "hp", "score"):
             assert step.observation.field_meta[field].method == f"r2_{origin}"
         src.executed("skip", None)
-    assert src.last_r2_resolution.fallback_reason == "stale_snapshot_after_action"
 
 
 def test_chinese_service_to_r2_and_resume(tmp_path, monkeypatch):

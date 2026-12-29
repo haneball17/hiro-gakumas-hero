@@ -13,5 +13,6 @@ def test_offline_no_legacy_backend(monkeypatch, backend):
     for name in ("dmm", "dmm-win32"):
         with pytest.raises(ValueError, match="Win32"):
             open_device(name)
-    assert commands("dmm", "emulator") == []
+    with pytest.raises(ValueError, match="Win32"):
+        commands("dmm", "emulator")
     assert open_device("adb").name == "adb"

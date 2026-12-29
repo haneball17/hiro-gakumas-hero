@@ -403,9 +403,12 @@ def test_p2_6_prepare_gaku_task_device_passes_game_dir(tmp_path: Path, monkeypat
     monkeypatch.setattr("hiro.devices.is_gaku_autotools_device", lambda _d: True)
     from test_dmm_lifecycle import SessionIdentity, _ready_report
 
-    dev = SimpleNamespace(install_dir=str(tmp_path / "game"), connect=lambda: None,
-                          diagnose_readiness=_ready_report,
-                          session_identity=SessionIdentity(pid=1, start_time="1", install_dir=str(tmp_path / "game")))
+    dev = SimpleNamespace(
+        install_dir=str(tmp_path / "game"),
+        connect=lambda: None,
+        diagnose_readiness=_ready_report,
+        session_identity=SessionIdentity(pid=1, start_time="1", install_dir=str(tmp_path / "game")),
+    )
     lease = dmm_lifecycle.prepare_gaku_task_device(dev, owner_prefix="test", locale="ja")
     if lease is not None:
         lease.release()

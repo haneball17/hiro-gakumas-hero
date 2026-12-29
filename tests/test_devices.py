@@ -442,6 +442,7 @@ def test_maatools_empty_first_frame_says_window_is_fullscreen(monkeypatch):
     with pytest.raises(DeviceUnavailable, match=r"全屏.*退出全屏幕"):
         dev.screenshot()
 
+
 @pytest.mark.parametrize("backend", ["win32", "dmm-win32", "dmm_win32", "legacy", "unknown"])
 def test_dmm_factory_refuses_backend_before_connect(monkeypatch, backend):
     monkeypatch.setenv("HIRO_DMM_BACKEND", backend)
