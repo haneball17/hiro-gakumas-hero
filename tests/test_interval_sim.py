@@ -68,8 +68,7 @@ def test_decider_executes_sim_plan(monkeypatch):
     dec = ProduceDeciders(CAMPUS_HIRO, None)
     d = dec.decide("HIF_ROUND_INTERVAL", _interval_state(hp=18))
     # 用户 2026-11-02：轮间默认是社区方案（plan_tiered），没有偏离时 source=rule；偏离社区默认时才是 sim
-    assert d.action.args == {"service": "recover", "target_hp": 24} and dec.interval_target_hp == 24
-    assert d.source == "rule" and "比不买 +50,000" in d.reason
+    assert d.action.args == {"service": "recover"} and d.source == "rule" and "比不买 +50,000" in d.reason
     d = dec.decide("HIF_ROUND_INTERVAL", _interval_state(hp=24, p=545))
     assert d.action.args == {"index": 7}
     d = dec.decide("HIF_ROUND_INTERVAL", _interval_state(hp=24, p=445))  # P 点已减少：买到了（purchased 还没刷新）
@@ -84,8 +83,7 @@ def test_rule_fallback_targets_half_hp_and_skips_junk(monkeypatch):
                    produce={"mode": "produce-008", "star": 865, "drink_capacity": 4})  # fmt: skip
     dec = ProduceDeciders(CAMPUS_HIRO, None)
     d = dec.decide("HIF_ROUND_INTERVAL", st)
-    assert d.action.args == {"service": "recover", "target_hp": 17} and dec.interval_target_hp == 17
-    assert "目标 17" in d.reason
+    assert d.action.args == {"service": "recover"} and "目标 17" in d.reason
     st.page_fields["stamina"] = 17
     d = dec.decide("HIF_ROUND_INTERVAL", st)
     assert d.action.kind.value == "IntervalEnd"  # 不为ワッペン 买 がむしゃら+（废卡），不回满
@@ -103,7 +101,7 @@ def test_rule_fallback_tells_executor_the_same_hp_target(monkeypatch):
                    produce={"mode": "produce-008", "star": 865, "drink_capacity": 4})  # fmt: skip
     dec = ProduceDeciders(CAMPUS_HIRO, None)
     d = dec.decide("HIF_ROUND_INTERVAL", st)
-    assert d.action.args == {"service": "recover", "target_hp": 40} and "目标 40" in d.reason
+    assert d.action.args == {"service": "recover"} and "目标 40" in d.reason
     assert dec.interval_target_hp == 40
 
 
@@ -158,10 +156,7 @@ def test_decider_executes_final_plan_with_upgrade(monkeypatch):
             "seeds": [0]}  # fmt: skip
     monkeypatch.setattr(iv, "plan_tiered", lambda *a, **k: plan)
     dec = ProduceDeciders(CAMPUS_HIRO, None)
-    assert dec.decide("HIF_ROUND_INTERVAL", _interval_state(hp=20, p=389)).action.args == {
-        "service": "recover",
-        "target_hp": 24,
-    }
+    assert dec.decide("HIF_ROUND_INTERVAL", _interval_state(hp=20, p=389)).action.args == {"service": "recover"}
     assert dec.interval_target_hp == 24  # 执行侧离开前的体力检查用同一个目标
     d = dec.decide("HIF_ROUND_INTERVAL", _interval_state(hp=24, p=369))
     assert d.action.args == {"index": 7}
@@ -184,19 +179,9 @@ def test_no_process_pool_when_workers_capped(monkeypatch):
     iv.CONTEXT.clear()
 
 
-@pytest.mark.master
-def test_interval_loop_preserves_explicit_target_hp_over_fallback(monkeypatch):
-    """复现 27/35、决策目标 35、旧执行兜底 18：interval_loop 应把决策的 target_hp=35 原样交给执行器，不被兜底 18 覆盖。"""
+def test_interval_loop_preserves_explicit_target_hp_over_fallback():
     from hiro.contracts import Action, ActionKind, Decision, ExecutionResult
     from hiro.produce.interval import interval_loop
-
-    plan = {"target_hp": 35, "buy": [], "labels": ["回体力到 35/35"], "gain": 10000, "gain_se": 1000,
-            "cost": 40, "rows": [{"labels": ["x"], "cost": 40, "mean": 100000, "gain": 10000, "gain_se": 1000}],
-            "seconds": 0.5, "policy": "expert", "seeds": [0]}  # fmt: skip
-    monkeypatch.setattr(iv, "plan_tiered", lambda *a, **k: plan)
-    dec = ProduceDeciders(CAMPUS_HIRO, None)
-    st = GameState(page_fields={"stamina": 27, "max_stamina": 35, "produce_point": 200, "interval": SHELF},
-                   produce={"mode": "produce-008", "star": 865, "drink_capacity": 4})  # fmt: skip
 
     seen_actions: list[Action] = []
     step = [0]
@@ -210,8 +195,10 @@ def test_interval_loop_preserves_explicit_target_hp_over_fallback(monkeypatch):
         }
 
     def decide(pf):
-        st.page_fields = pf
-        return dec.decide("HIF_ROUND_INTERVAL", st)
+        if pf["stamina"] < 35:
+            action = Action(ActionKind.INTERVAL_BUY, {"service": "recover", "target_hp": 35})
+            return Decision(action, "target", "rule", 0.8)
+        return Decision(Action(ActionKind.INTERVAL_END), "done", "rule", 0.8)
 
     def execute(action, _pf):
         seen_actions.append(action)

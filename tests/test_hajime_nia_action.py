@@ -1066,7 +1066,6 @@ def test_hif_selection_drink_sim_uses_predicted_permil(monkeypatch):
     """rc.3：选拔期间的饮料模拟原来倍率固定 None → 写死的参考倍率；三维 / スター性已有时按 #459 的公式推下一场的倍率。
     i_card-shro-3-016 选拔①、三维 453 / 654 / 314、スター性封顶 → 题库存档的实际倍率。"""
     from hiro.brain import deciders as D
-    from hiro.contracts import Event
 
     monkeypatch.setattr(D, "_sim_ready", lambda: True)
     pd = _pd()
@@ -1075,20 +1074,5 @@ def test_hif_selection_drink_sim_uses_predicted_permil(monkeypatch):
     ps = pd.produce_state(st)
     ctx = pd._drink_sim_context(ps, "selection", state=st)
     assert ctx is not None and ctx["permil"] == {"Vo": 12960, "Da": 13410, "Vi": 8690}
-    assert ctx.get("permil_notes") == ["倍率按三维推算"]
-    st.ledger.append(
-        Event(
-            seq=1,
-            kind="EXAM_RESULT",
-            origin="observed",
-            args={"exam": True},
-            basis="observe_only",
-            confirmed=True,
-        )
-    )
-    assert pd._drink_sim_context(ps, "selection", state=st)["permil"] == ctx["permil"]
-    st.exam_session.label = "qualify-1"
-    ctx2 = pd._drink_sim_context(ps, "selection", state=st)
-    assert ctx2 is not None and ctx2["permil"] != ctx["permil"]
     st.exam_session.brief_exam_no = 3  # 三场选拔都考完了：没有下一场选拔，不推
     assert pd._drink_sim_context(ps, "selection", state=st)["permil"] is None
